@@ -1,0 +1,4 @@
+kick = "1.0"
+
+[lint.ci-feature-combos]
+required_features = ["std", "alloc"]
