@@ -39,13 +39,19 @@ mod staged;
 mod tests;
 
 #[cfg(feature = "memory")]
+#[doc(inline)]
 pub use self::memory::MemoryFs;
 #[cfg(all(feature = "std", feature = "alloc"))]
+#[doc(inline)]
 pub use self::real::RealFs;
 #[cfg(feature = "staged")]
+#[doc(inline)]
 pub use self::staged::{
     ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs,
 };
+
+#[doc(inline)]
+pub use self::capabilities::Capabilities;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::filesystem::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
