@@ -1,7 +1,58 @@
-use std::io::ErrorKind::AlreadyExists;
-use std::path::Path;
+use super::*;
 
-use super::{Filesystem, MemoryFs};
+#[test]
+fn waits_for_lock() {
+    let fs = MemoryFs::new();
+    let path = Path::new("/lock");
+    let lock = fs.lock(path).unwrap();
+
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| drop(fs.lock(path).unwrap()));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!other.is_finished());
+        drop(lock);
+    });
+}
+
+#[test]
+fn basic() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.basic(true);
+
+    let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+    fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
+    assert_eq!(fs.list("/"), [Path::new("/a"), Path::new("/b")]);
+
+    let error = fs.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+}
+
+#[test]
+fn fails() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.fail(1, 1);
+    fs.rename(Path::new("/a"), Path::new("/b")).unwrap();
+
+    let error = fs.remove_file(Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), StorageFull);
+    assert_eq!(fs.list("/"), [Path::new("/b")]);
+
+    fs.remove_file(Path::new("/b")).unwrap();
+}
+
+#[test]
+fn clock_moves_forward() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.put("/b", b"b").unwrap();
+
+    let a = fs.metadata(Path::new("/a")).unwrap().changed;
+    let b = fs.metadata(Path::new("/b")).unwrap().changed;
+    assert!(b > a);
+}
 
 #[test]
 fn case_sensitivity_is_configurable() {

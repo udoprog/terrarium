@@ -9,6 +9,106 @@ use core::ptr::NonNull;
 
 use crate::capabilities::Capabilities;
 
+/// Identifies an entry within a particular [`Filesystem`].
+///
+/// The identity is stable while the entry is live. It is not unique across
+/// different filesystem instances, and it may be reused after an entry is
+/// removed.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let first = fs.metadata(Path::new("/file"))?.id;
+/// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
+/// let second = fs.metadata(Path::new("/link"))?.id;
+/// assert_eq!(first, second);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileId {
+    staged: bool,
+    device: u64,
+    file: u64,
+}
+
+impl FileId {
+    pub(crate) const fn new(device: u64, file: u64) -> Self {
+        Self {
+            staged: false,
+            device,
+            file,
+        }
+    }
+
+    pub(crate) const fn new_staged(device: u64, file: u64) -> Self {
+        Self {
+            staged: true,
+            device,
+            file,
+        }
+    }
+
+    /// Whether this identity was created for a staged entry.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"x", false)?;
+    /// assert!(staged.metadata(Path::new("/file"))?.id.staged());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub const fn staged(self) -> bool {
+        self.staged
+    }
+
+    /// The filesystem-specific device identifier.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let id = fs.metadata(Path::new("/file"))?.id;
+    /// assert_eq!(id.device(), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub const fn device(self) -> u64 {
+        self.device
+    }
+
+    /// The identifier of the entry within its device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let id = fs.metadata(Path::new("/file"))?.id;
+    /// assert!(id.file() > 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub const fn file(self) -> u64 {
+        self.file
+    }
+}
+
 struct FileVTable {
     drop: fn(NonNull<()>),
     read: fn(NonNull<()>, &mut [u8]) -> io::Result<usize>,
@@ -301,9 +401,10 @@ pub struct Metadata {
     /// another name or taking one away does not count, but programs can set it
     /// to anything.
     pub modified: i64,
-    /// The same for every name of a file, and different from that of any other
-    /// one: what it is on, and which one it is there.
-    pub id: (u64, u64),
+    /// The same for every hard link to an entry while that entry is live.
+    ///
+    /// This identity is scoped to the filesystem that produced the metadata.
+    pub id: FileId,
 }
 
 /// Something in a directory.
@@ -352,7 +453,7 @@ pub struct DirEntry {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub trait Filesystem: Send + Sync + 'static {
-    /// Get the process-style current directory used to resolve relative paths.
+    /// Get the process-style current directory used to resolve relative paths.zg
     ///
     /// ```
     /// use terrarium::{Filesystem, MemoryFs};

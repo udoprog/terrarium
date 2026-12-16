@@ -172,7 +172,7 @@ fn applies(staged: &StagedFs, base: &dyn Filesystem, root: &Path) {
 }
 
 /// Run a test with everything staged, and apply it at the end.
-pub(super) fn staged(base: Arc<dyn Filesystem>, root: PathBuf, test: fn(&Env)) {
+pub(super) fn staged(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
     let staged = StagedFs::new(base.clone());
 
     let env = Env {
@@ -193,21 +193,19 @@ pub(super) fn staged(base: Arc<dyn Filesystem>, root: PathBuf, test: fn(&Env)) {
 /// Run a test where what has been done is applied before anything else, as long
 /// as nothing is being written to, so that all that is staged is on top of things
 /// in the base.
-pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: PathBuf, test: fn(&Env)) {
+pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
     let staged = StagedFs::new(base.clone());
 
     let fs = Arc::new(Stepwise {
         staged: staged.clone(),
         base: base.clone(),
-        root: root.clone(),
+        root: root.to_path_buf(),
         open: Arc::new(()),
         applying: Mutex::new(()),
     });
 
-    test(&Env {
-        fs,
-        root: root.clone(),
-    });
+    test(&Env { fs, root });
+
     applies(&staged, &*base, &root);
 }
 
@@ -846,8 +844,8 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
 /// The same things are done to a base and to what is staged on top of another
 /// one, which is applied now and then.
 fn random(
-    (plain, plain_root): (Arc<dyn Filesystem>, PathBuf),
-    (base, root): (Arc<dyn Filesystem>, PathBuf),
+    (plain, plain_root): (Arc<dyn Filesystem>, &Path),
+    (base, root): (Arc<dyn Filesystem>, &Path),
     seed: u64,
     exact: bool,
 ) {
@@ -861,7 +859,7 @@ fn random(
 
     let env = Env {
         fs: Arc::new(staged.clone()),
-        root,
+        root: root,
     };
 
     let relative = |(tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path| {

@@ -38,7 +38,6 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
-
 #[cfg(feature = "memory")]
 #[doc(inline)]
 pub use self::memory::MemoryFs;
@@ -55,4 +54,4 @@ pub use self::staged::{
 pub use self::capabilities::Capabilities;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
+pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};

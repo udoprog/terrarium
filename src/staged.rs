@@ -32,9 +32,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::capabilities::Capabilities;
 
 use super::shared::{MAX_FOLLOW, error, guard, now, parts};
-use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
+use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
-type Id = (u64, u64);
+type Id = FileId;
 
 /// Reads what is in a file that is somewhere else than in the filesystem below,
 /// each time that something needs it.
@@ -382,7 +382,7 @@ struct Part {
 /// The numbers are far beyond those that filesystems use.
 fn fresh(device: u64) -> Id {
     static COUNT: AtomicU64 = AtomicU64::new(1 << 63);
-    (device, COUNT.fetch_add(1, Ordering::Relaxed))
+    FileId::new_staged(device, COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Treat something that can't be there as not being there.
@@ -731,7 +731,7 @@ impl State {
             return error(ErrorKind::NotFound);
         };
 
-        Ok((self.dep(parent, Some(&thing)), thing.metadata.id.0))
+        Ok((self.dep(parent, Some(&thing)), thing.metadata.id.device()))
     }
 
     /// Has to be told about everything that gets or loses a name, before that is

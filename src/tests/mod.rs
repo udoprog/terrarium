@@ -12,16 +12,16 @@ use alloc::vec::Vec;
 
 use super::{Filesystem, Kind, MemoryFs, RealFs};
 
-#[path = "tests/memory.rs"]
-mod memory_specific;
+mod capabilities;
+mod memory;
 mod staged;
 
-struct Env {
+struct Env<'a> {
     fs: Arc<dyn Filesystem>,
-    root: PathBuf,
+    root: &'a Path,
 }
 
-impl Env {
+impl Env<'_> {
     fn path(&self, path: &str) -> PathBuf {
         self.root.join(path)
     }
@@ -79,12 +79,12 @@ impl Env {
 
 macro_rules! tests {
     ($($name:ident),* $(,)?) => {
-        tests!(@ real, real, plain, $($name),*);
-        tests!(@ memory, memory, plain, $($name),*);
-        tests!(@ staged_real, real, staged::staged, $($name),*);
-        tests!(@ staged_memory, memory, staged::staged, $($name),*);
-        tests!(@ stepwise_real, real, staged::stepwise, $($name),*);
-        tests!(@ stepwise_memory, memory, staged::stepwise, $($name),*);
+        tests!(@ real_tests, real, plain, $($name),*);
+        tests!(@ memory_tests, memory, plain, $($name),*);
+        tests!(@ staged_real_tests, real, staged::staged, $($name),*);
+        tests!(@ staged_memory_tests, memory, staged::staged, $($name),*);
+        tests!(@ stepwise_real_tests, real, staged::stepwise, $($name),*);
+        tests!(@ stepwise_memory_tests, memory, staged::stepwise, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -100,20 +100,33 @@ macro_rules! tests {
     };
 }
 
-fn real(f: impl FnOnce(Arc<dyn Filesystem>, PathBuf)) {
+fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    f(Arc::new(RealFs), root);
+    let root = dir.path().to_path_buf();
+
+    let fs: Arc<dyn Filesystem> = Arc::new(RealFs);
+    f(fs.clone(), &root);
+    drop(fs);
+
+    if let Err(error) = dir.close() {
+        panic!("failed to clean up {}: {error}", root.display())
+    }
 }
 
-fn memory(f: impl FnOnce(Arc<dyn Filesystem>, PathBuf)) {
+fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     let fs = MemoryFs::new();
-    let root = PathBuf::from("/some/root");
-    fs.create_dir_all(&root).unwrap();
+
+    let root = if cfg!(windows) {
+        Path::new("C:\\tmp")
+    } else {
+        Path::new("/tmp")
+    };
+
+    fs.create_dir_all(root).unwrap();
     f(Arc::new(fs), root);
 }
 
-fn plain(fs: Arc<dyn Filesystem>, root: PathBuf, test: fn(&Env)) {
+fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
     test(&Env { fs, root });
 }
 
@@ -536,58 +549,4 @@ fn locking(env: &Env) {
         env.fs.try_lock(&path).unwrap().is_some()
     });
     assert!(unlocked);
-}
-
-#[test]
-fn waits_for_lock() {
-    let fs = MemoryFs::new();
-    let path = Path::new("/lock");
-    let lock = fs.lock(path).unwrap();
-
-    std::thread::scope(|scope| {
-        let other = scope.spawn(|| drop(fs.lock(path).unwrap()));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(!other.is_finished());
-        drop(lock);
-    });
-}
-
-#[test]
-fn basic() {
-    let fs = MemoryFs::new();
-    fs.put("/a", b"a").unwrap();
-    fs.basic(true);
-
-    let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
-    assert_eq!(error.kind(), Unsupported);
-    fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
-    assert_eq!(fs.list("/"), [Path::new("/a"), Path::new("/b")]);
-
-    let error = fs.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
-    assert_eq!(error.kind(), Unsupported);
-}
-
-#[test]
-fn fails() {
-    let fs = MemoryFs::new();
-    fs.put("/a", b"a").unwrap();
-    fs.fail(1, 1);
-    fs.rename(Path::new("/a"), Path::new("/b")).unwrap();
-
-    let error = fs.remove_file(Path::new("/b")).unwrap_err();
-    assert_eq!(error.kind(), StorageFull);
-    assert_eq!(fs.list("/"), [Path::new("/b")]);
-
-    fs.remove_file(Path::new("/b")).unwrap();
-}
-
-#[test]
-fn clock_moves_forward() {
-    let fs = MemoryFs::new();
-    fs.put("/a", b"a").unwrap();
-    fs.put("/b", b"b").unwrap();
-
-    let a = fs.metadata(Path::new("/a")).unwrap().changed;
-    let b = fs.metadata(Path::new("/b")).unwrap().changed;
-    assert!(b > a);
 }

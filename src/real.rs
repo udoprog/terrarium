@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 
-use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
+use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
 /// The filesystem of the operating system.
 ///
@@ -84,12 +84,12 @@ fn metadata_modified(metadata: &fs::Metadata) -> io::Result<i64> {
 }
 
 #[cfg(unix)]
-fn metadata_id(metadata: &fs::Metadata, _: &Path) -> io::Result<(u64, u64)> {
-    Ok((metadata.dev(), metadata.ino()))
+fn metadata_id(metadata: &fs::Metadata, _: &Path) -> io::Result<FileId> {
+    Ok(FileId::new(metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-fn metadata_id(_: &fs::Metadata, path: &Path) -> io::Result<(u64, u64)> {
+fn metadata_id(_: &fs::Metadata, path: &Path) -> io::Result<FileId> {
     use std::mem::MaybeUninit;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -110,7 +110,10 @@ fn metadata_id(_: &fs::Metadata, path: &Path) -> io::Result<(u64, u64)> {
 
     let information = unsafe { information.assume_init() };
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
-    Ok((u64::from(information.dwVolumeSerialNumber), index))
+    Ok(FileId::new(
+        u64::from(information.dwVolumeSerialNumber),
+        index,
+    ))
 }
 
 #[cfg(unix)]

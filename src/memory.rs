@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::capabilities::Capabilities;
 
 use super::shared::{MAX_FOLLOW, error, guard, now};
-use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
+use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
 /// A filesystem which only exists in memory, for use in tests.
 ///
@@ -969,7 +969,7 @@ impl Filesystem for MemoryFs {
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, id.0),
+                id: FileId::new(0, id.0),
             },
             Node::Symlink(id, target) => Metadata {
                 kind: Kind::Symlink,
@@ -977,7 +977,7 @@ impl Filesystem for MemoryFs {
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, id.0),
+                id: FileId::new(0, id.0),
             },
             Node::File(file) => {
                 let file = guard(file);
@@ -988,7 +988,7 @@ impl Filesystem for MemoryFs {
                     executable: file.executable,
                     changed: file.changed,
                     modified: file.modified,
-                    id: (0, file.id.0),
+                    id: FileId::new(0, file.id.0),
                 }
             }
         })
