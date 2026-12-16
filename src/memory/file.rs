@@ -1,13 +1,13 @@
 //! Files in memory, where what is in them is in memory, in the lower layer of
 //! an overlay, or somewhere else.
 
-use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
-use crate::filesystem::Control;
+use crate::filesystem::{Io, Source, read_slice, seek};
 use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
@@ -183,7 +183,7 @@ pub(super) fn open<L: Lower>(
         MemoryData::Elsewhere(read, _) => {
             let file = file.clone();
             let metadata = move || Ok(file_metadata(&file));
-            Ok(File::from_reader(Cursor::new(read()?), platform, metadata))
+            Ok(File::from_reader(read()?, platform, metadata))
         }
     }
 }
@@ -192,25 +192,20 @@ pub(super) fn open<L: Lower>(
 /// read.
 pub(super) fn directory<M>(metadata: M) -> File
 where
-    M: Fn() -> io::Result<Stat> + Send + 'static,
+    M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
 {
-    File::from_reader(Directory { position: 0 }, Platform::Unix, metadata)
+    File::from_reader(Directory, Platform::Unix, metadata)
 }
 
-struct Directory {
-    position: u64,
-}
+struct Directory;
 
-impl Read for Directory {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+impl Source for Directory {
+    fn read_at(&self, _: &mut [u8], _: u64) -> io::Result<usize> {
         error(ErrorKind::IsADirectory)
     }
-}
 
-impl Seek for Directory {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.position = seek(self.position, from, || Ok(0))?;
-        Ok(self.position)
+    fn size(&self) -> io::Result<u64> {
+        Ok(0)
     }
 }
 
@@ -219,7 +214,7 @@ impl Seek for Directory {
 /// them.
 pub(super) fn checked<C>(file: File, check: C) -> File
 where
-    C: Fn() -> io::Result<()> + Send + 'static,
+    C: Fn() -> io::Result<()> + Send + Sync + 'static,
 {
     File::new(Checked { file, check })
 }
@@ -229,33 +224,32 @@ struct Checked<C> {
     check: C,
 }
 
-impl<C> Read for Checked<C>
+impl<C> Io for Checked<C>
 where
-    C: Fn() -> io::Result<()>,
+    C: Fn() -> io::Result<()> + Send + Sync,
 {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         (self.check)()?;
-        self.file.read(buf)
-    }
-}
-
-impl<C> Write for Checked<C> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
+        (&self.file).read(buf)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        (self.check)()?;
+        self.file.read_at(buf, offset)
     }
-}
 
-impl<C> Seek for Checked<C> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.file.seek(from)
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
     }
-}
 
-impl<C> Control for Checked<C> {
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    fn seek(&self, from: SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(from)
+    }
+
     fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
     }
@@ -278,12 +272,12 @@ impl<C> Control for Checked<C> {
 fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     let shared = file.clone();
     let metadata = move || Ok(file_metadata(&shared));
-    File::from_reader(Shared { file, position: 0 }, platform, metadata)
+    File::from_reader(Shared(file), platform, metadata)
 }
 
 /// What a file that is open to write to needs from the filesystem that it is
 /// in, which is where it is until it is written to.
-pub(super) trait Backing: Send + 'static {
+pub(super) trait Backing: Send + Sync + 'static {
     /// What something in the lower layer is.
     type Origin: Send + 'static;
 
@@ -306,13 +300,14 @@ pub(super) trait Backing: Send + 'static {
     fn metadata(&self) -> io::Result<Stat>;
 }
 
-/// Write to a file, and read it as well if `read`. Everything that is written
-/// goes at the end if `append`. A file which is not in memory yet is when it
-/// is first written to.
+/// Write to a file, and read it as well if `read`, as on `platform`.
+/// Everything that is written goes at the end if `append`. A file which is not
+/// in memory yet is when it is first written to.
 pub(super) fn handle<B: Backing>(
     file: Option<SharedFile<B::Origin>>,
     read: bool,
     append: bool,
+    platform: Platform,
     backing: B,
 ) -> File {
     let ready = OnceLock::new();
@@ -323,10 +318,13 @@ pub(super) fn handle<B: Backing>(
 
     File::new(Handle {
         file: ready,
-        reader: None,
-        position: 0,
+        cursor: Mutex::new(Cursor {
+            position: 0,
+            reader: None,
+        }),
         read,
         append,
+        platform,
         backing,
     })
 }
@@ -404,46 +402,40 @@ fn applied() -> io::Error {
     io::Error::other("the file has already been applied")
 }
 
-struct Shared<O> {
-    file: SharedFile<O>,
-    position: u64,
-}
+struct Shared<O>(SharedFile<O>);
 
-impl<O> Read for Shared<O> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let file = guard(&self.file);
+impl<O: Send> Source for Shared<O> {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let file = guard(&self.0);
 
         let MemoryData::Memory(data) = &file.data else {
             return error(ErrorKind::InvalidInput);
         };
 
-        let start = usize::try_from(self.position)
-            .unwrap_or(usize::MAX)
-            .min(data.len());
-        let count = buf.len().min(data.len() - start);
-        buf[..count].copy_from_slice(&data[start..start + count]);
-        self.position += count as u64;
-        Ok(count)
+        Ok(read_slice(data, buf, offset))
     }
-}
 
-impl<O> Seek for Shared<O> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.position = seek(self.position, from, || Ok(guard(&self.file).len()))?;
-        Ok(self.position)
+    fn size(&self) -> io::Result<u64> {
+        Ok(guard(&self.0).len())
     }
 }
 
 struct Handle<B: Backing> {
     /// The file once it is in memory.
     file: OnceLock<SharedFile<B::Origin>>,
-    /// What it is read through until then.
-    reader: Option<File>,
-    /// Where the next read or write happens, which can be past the end.
-    position: u64,
+    /// Taken by each read, write and seek for as long as it takes.
+    cursor: Mutex<Cursor>,
     read: bool,
     append: bool,
+    platform: Platform,
     backing: B,
+}
+
+struct Cursor {
+    /// Where the next read or write happens, which can be past the end.
+    position: u64,
+    /// What it is read through until the file is in memory.
+    reader: Option<File>,
 }
 
 impl<B: Backing> Handle<B> {
@@ -458,6 +450,39 @@ impl<B: Backing> Handle<B> {
             .backing
             .ready()?
             .map(|file| self.file.get_or_init(|| file)))
+    }
+
+    /// Read from `offset`, through `reader` until the file is in memory.
+    fn read_from(
+        &self,
+        reader: &mut Option<File>,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<usize> {
+        if !self.read {
+            return error(match self.platform {
+                Platform::Unix => ErrorKind::Unsupported,
+                Platform::Windows => ErrorKind::PermissionDenied,
+            });
+        }
+
+        if let Some(file) = self.ready()? {
+            let file = guard(file);
+
+            let MemoryData::Memory(data) = &file.data else {
+                return error(ErrorKind::InvalidInput);
+            };
+
+            return Ok(read_slice(data, buf, offset));
+        }
+
+        let reader = match reader {
+            Some(reader) => reader,
+            None => reader.insert(self.backing.open()?),
+        };
+
+        reader.seek(SeekFrom::Start(offset))?;
+        reader.read(buf)
     }
 
     /// Change what is in the file, if that can still be done.
@@ -499,46 +524,31 @@ fn resize(data: &mut Vec<u8>, len: u64) -> io::Result<()> {
     Ok(())
 }
 
-impl<B: Backing> Read for Handle<B> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if !self.read {
-            return error(ErrorKind::Unsupported);
-        }
-
-        let count = if let Some(file) = self.ready()? {
-            let file = guard(file);
-
-            let MemoryData::Memory(data) = &file.data else {
-                return error(ErrorKind::InvalidInput);
-            };
-
-            let start = usize::try_from(self.position).unwrap_or(usize::MAX);
-            let rest = data.get(start..).unwrap_or_default();
-
-            for (to, from) in buf.iter_mut().zip(rest) {
-                *to = *from;
-            }
-
-            buf.len().min(rest.len())
-        } else {
-            let reader = match &mut self.reader {
-                Some(reader) => reader,
-                None => self.reader.insert(self.backing.open()?),
-            };
-
-            reader.seek(SeekFrom::Start(self.position))?;
-            reader.read(buf)?
-        };
-
-        self.position = self.position.saturating_add(count as u64);
+impl<B: Backing> Io for Handle<B> {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut cursor = guard(&self.cursor);
+        let Cursor { position, reader } = &mut *cursor;
+        let count = self.read_from(reader, buf, *position)?;
+        *position = position.saturating_add(count as u64);
         Ok(count)
     }
-}
 
-impl<B: Backing> Write for Handle<B> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let mut cursor = guard(&self.cursor);
+        let Cursor { position, reader } = &mut *cursor;
+        let count = self.read_from(reader, buf, offset)?;
+
+        if let Platform::Windows = self.platform {
+            *position = offset.saturating_add(count as u64);
+        }
+
+        Ok(count)
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        let mut cursor = guard(&self.cursor);
         let append = self.append;
-        let mut position = self.position;
+        let mut position = cursor.position;
 
         self.modify(|data| {
             if append {
@@ -565,28 +575,26 @@ impl<B: Backing> Write for Handle<B> {
             Ok(())
         })?;
 
-        self.position = position.saturating_add(buf.len() as u64);
+        cursor.position = position.saturating_add(buf.len() as u64);
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    fn flush(&self) -> io::Result<()> {
         Ok(())
     }
-}
 
-impl<B: Backing> Seek for Handle<B> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+    fn seek(&self, from: SeekFrom) -> io::Result<u64> {
+        let mut cursor = guard(&self.cursor);
+
         let len = || match self.ready()? {
             Some(file) => Ok(guard(file).len()),
             None => self.backing.len(),
         };
 
-        self.position = seek(self.position, from, len)?;
-        Ok(self.position)
+        cursor.position = seek(cursor.position, from, len)?;
+        Ok(cursor.position)
     }
-}
 
-impl<B: Backing> Control for Handle<B> {
     fn sync_all(&self) -> io::Result<()> {
         Ok(())
     }
@@ -610,15 +618,4 @@ impl<B: Backing> Control for Handle<B> {
             None => self.backing.metadata(),
         }
     }
-}
-
-/// Where a seek from `position` ends up, in something that is `len` long.
-fn seek(position: u64, from: SeekFrom, len: impl FnOnce() -> io::Result<u64>) -> io::Result<u64> {
-    let position = match from {
-        SeekFrom::Start(position) => i128::from(position),
-        SeekFrom::Current(offset) => i128::from(position) + i128::from(offset),
-        SeekFrom::End(offset) => i128::from(len()?) + i128::from(offset),
-    };
-
-    u64::try_from(position).map_err(|_| io::Error::from(ErrorKind::InvalidInput))
 }

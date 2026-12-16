@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::filesystem::Control;
+use crate::filesystem::Io;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
 
@@ -326,29 +326,27 @@ struct Writing {
     _open: Arc<()>,
 }
 
-impl Read for Writing {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buf)
-    }
-}
-
-impl Seek for Writing {
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.file.seek(pos)
-    }
-}
-
-impl Write for Writing {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
+impl Io for Writing {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        (&self.file).read(buf)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.file.read_at(buf, offset)
     }
-}
 
-impl Control for Writing {
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(pos)
+    }
+
     fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
     }

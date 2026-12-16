@@ -2,7 +2,7 @@
 //! about paths: files that are made in memory, what is done to the base, and
 //! what is compared.
 
-use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -213,14 +213,6 @@ pub(crate) fn open<P>(
     platform: Platform,
     base: impl FnOnce(&P) -> io::Result<File>,
 ) -> io::Result<File> {
-    struct Bytes(Arc<Vec<u8>>);
-
-    impl AsRef<[u8]> for Bytes {
-        fn as_ref(&self) -> &[u8] {
-            &self.0
-        }
-    }
-
     // What was staged is what it is known as, whatever happens after.
     let stat = contents.metadata;
     let metadata = move || Ok(stat);
@@ -228,14 +220,8 @@ pub(crate) fn open<P>(
     match (&contents.source, contents.metadata.kind()) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
-        (Source::Memory(data), _) => Ok(File::from_reader(
-            Cursor::new(Bytes(data.clone())),
-            platform,
-            metadata,
-        )),
-        (Source::Elsewhere(read), _) => {
-            Ok(File::from_reader(Cursor::new(read()?), platform, metadata))
-        }
+        (Source::Memory(data), _) => Ok(File::from_reader(data.clone(), platform, metadata)),
+        (Source::Elsewhere(read), _) => Ok(File::from_reader(read()?, platform, metadata)),
         (Source::Base(path), _) => Ok(base(path)?.with_metadata(move |_| metadata())),
         _ => error(ErrorKind::InvalidInput),
     }

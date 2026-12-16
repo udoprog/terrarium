@@ -13,7 +13,11 @@ use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 use crate::native::{self, units};
 #[cfg(any(feature = "memory", feature = "staged"))]
-use crate::shared::Platform;
+use crate::shared::{Platform, guard};
+#[cfg(any(feature = "memory", feature = "staged"))]
+use alloc::sync::Arc;
+#[cfg(any(feature = "memory", feature = "staged"))]
+use std::sync::Mutex;
 
 /// What something is, no matter what it is called. Two names that have the
 /// same are names of the same file.
@@ -74,6 +78,7 @@ impl FileId {
 struct FileVTable {
     drop: fn(NonNull<()>),
     read: fn(NonNull<()>, &mut [u8]) -> io::Result<usize>,
+    read_at: fn(NonNull<()>, &mut [u8], u64) -> io::Result<usize>,
     write: fn(NonNull<()>, &[u8]) -> io::Result<usize>,
     flush: fn(NonNull<()>) -> io::Result<()>,
     seek: fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>,
@@ -83,8 +88,22 @@ struct FileVTable {
     metadata: fn(NonNull<()>) -> io::Result<Stat>,
 }
 
-/// What a file does besides reading, writing, and seeking.
-pub(crate) trait Control {
+/// What a file does, through a shared reference, so that it can be used from
+/// several threads at once. Where the next read or write happens is kept by
+/// the file, which moves it in the same step as it reads or writes.
+pub(crate) trait Io: Send + Sync {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize>;
+
+    /// Read from `offset`, which moves where the next read or write happens
+    /// only on Windows.
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize>;
+
+    fn flush(&self) -> io::Result<()>;
+
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64>;
+
     fn sync_all(&self) -> io::Result<()>;
 
     fn sync_data(&self) -> io::Result<()>;
@@ -96,7 +115,32 @@ pub(crate) trait Control {
     fn metadata(&self) -> io::Result<Stat>;
 }
 
-impl Control for std::fs::File {
+impl Io for std::fs::File {
+    #[inline]
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        Read::read(&mut &*self, buf)
+    }
+
+    #[inline]
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        crate::real::read_at(self, buf, offset)
+    }
+
+    #[inline]
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        Write::write(&mut &*self, buf)
+    }
+
+    #[inline]
+    fn flush(&self) -> io::Result<()> {
+        Write::flush(&mut &*self)
+    }
+
+    #[inline]
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
+        Seek::seek(&mut &*self, pos)
+    }
+
     #[inline]
     fn sync_all(&self) -> io::Result<()> {
         std::fs::File::sync_all(self)
@@ -120,7 +164,9 @@ impl Control for std::fs::File {
 
 /// An open file with erased concrete storage.
 ///
-/// Files implement [`Read`], [`Write`], and [`Seek`]. Files are obtained from
+/// Files implement [`Read`], [`Write`], and [`Seek`], and so does `&File`, as
+/// with [`std::fs::File`]: there is one position where the next read or write
+/// happens, whichever way it is used. Files are obtained from
 /// [`Filesystem::open`], [`Filesystem::create`], and
 /// [`Filesystem::open_with`].
 ///
@@ -140,16 +186,41 @@ impl Control for std::fs::File {
 /// assert_eq!(text, "hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
+///
+/// Threads can share a file, and read it in turns:
+///
+/// ```
+/// use std::io::Read;
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/log", b"onetwo")?;
+/// let file = Arc::new(fs.open(Path::new("/log"))?);
+///
+/// let other = Arc::clone(&file);
+/// let thread = std::thread::spawn(move || {
+///     let mut first = [0; 3];
+///     (&*other).read_exact(&mut first).map(|()| first)
+/// });
+/// let first = thread.join().unwrap()?;
+///
+/// let mut rest = [0; 3];
+/// (&*file).read_exact(&mut rest)?;
+/// assert_eq!((&first, &rest), (b"one", b"two"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub struct File {
     pointer: NonNull<()>,
     vtable: FileVTable,
 }
 
 impl File {
-    /// Wrap a readable, writable, and seekable value as a file.
+    /// Wrap a value which does what a file does as a file.
     pub(super) fn new<T>(file: T) -> Self
     where
-        T: Read + Write + Seek + Control + Send + 'static,
+        T: Io + 'static,
     {
         let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
 
@@ -158,19 +229,23 @@ impl File {
                 drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
             },
             read: |pointer, buf| {
-                let file = unsafe { pointer.cast::<T>().as_mut() };
+                let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.read(buf)
             },
+            read_at: |pointer, buf, offset| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.read_at(buf, offset)
+            },
             write: |pointer, buf| {
-                let file = unsafe { pointer.cast::<T>().as_mut() };
+                let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.write(buf)
             },
             flush: |pointer| {
-                let file = unsafe { pointer.cast::<T>().as_mut() };
+                let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.flush()
             },
             seek: |pointer, pos| {
-                let file = unsafe { pointer.cast::<T>().as_mut() };
+                let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.seek(pos)
             },
             sync_all: |pointer| {
@@ -198,16 +273,17 @@ impl File {
         Self::new(file)
     }
 
-    /// Wrap a readable and seekable value as a read-only file, which behaves
-    /// like one on `platform`, and which `metadata` says what is known about.
+    /// Wrap what is read from as a read-only file, which behaves like one on
+    /// `platform`, and which `metadata` says what is known about.
     #[cfg(any(feature = "memory", feature = "staged"))]
-    pub(super) fn from_reader<T, M>(reader: T, platform: Platform, metadata: M) -> Self
+    pub(super) fn from_reader<S, M>(source: S, platform: Platform, metadata: M) -> Self
     where
-        T: Read + Seek + Send + 'static,
-        M: Fn() -> io::Result<Stat> + Send + 'static,
+        S: Source + 'static,
+        M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
     {
         Self::new(Reader {
-            inner: reader,
+            source,
+            position: Mutex::new(0),
             platform,
             metadata,
         })
@@ -218,12 +294,43 @@ impl File {
     #[cfg(any(feature = "memory", feature = "staged"))]
     pub(super) fn with_metadata<M>(self, metadata: M) -> Self
     where
-        M: Fn(&File) -> io::Result<Stat> + Send + 'static,
+        M: Fn(&File) -> io::Result<Stat> + Send + Sync + 'static,
     {
         Self::new(Described {
             file: self,
             metadata,
         })
+    }
+
+    /// Read from `offset` into `buf`, like `read_at` on Unix and `seek_read`
+    /// on Windows in std's `FileExt`, returning how much was read, which is
+    /// nothing past the end. On Unix, where the next read or write happens
+    /// does not change; on Windows, it is where this read stopped. Filesystems
+    /// in memory do what the platform they behave like does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file is not open for reading, or if it can't
+    /// be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let file = fs.open(Path::new("/file"))?;
+    /// let mut buf = [0; 3];
+    /// assert_eq!(file.read_at(&mut buf, 2)?, 3);
+    /// assert_eq!(&buf, b"llo");
+    /// assert_eq!(file.read_at(&mut buf, 10)?, 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        (self.vtable.read_at)(self.pointer, buf, offset)
     }
 
     /// What is known about the file, the way that the filesystems go by.
@@ -344,50 +451,82 @@ impl File {
     }
 }
 
+/// What a read-only file reads from.
 #[cfg(any(feature = "memory", feature = "staged"))]
-struct Reader<T, M> {
-    inner: T,
+pub(crate) trait Source: Send + Sync {
+    /// Read from `offset`, which is nothing past the end.
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
+
+    /// How much there is to read.
+    fn size(&self) -> io::Result<u64>;
+}
+
+/// Read from `offset` in `data`, which is nothing past the end.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn read_slice(data: &[u8], buf: &mut [u8], offset: u64) -> usize {
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let rest = data.get(start..).unwrap_or_default();
+
+    for (to, from) in buf.iter_mut().zip(rest) {
+        *to = *from;
+    }
+
+    buf.len().min(rest.len())
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl Source for Vec<u8> {
+    #[inline]
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        Ok(read_slice(self, buf, offset))
+    }
+
+    #[inline]
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.len() as u64)
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl Source for Arc<Vec<u8>> {
+    #[inline]
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        Ok(read_slice(self, buf, offset))
+    }
+
+    #[inline]
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.len() as u64)
+    }
+}
+
+/// Where a seek from `position` ends up, in something that is `len` long.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn seek(
+    position: u64,
+    from: io::SeekFrom,
+    len: impl FnOnce() -> io::Result<u64>,
+) -> io::Result<u64> {
+    let position = match from {
+        io::SeekFrom::Start(position) => i128::from(position),
+        io::SeekFrom::Current(offset) => i128::from(position) + i128::from(offset),
+        io::SeekFrom::End(offset) => i128::from(len()?) + i128::from(offset),
+    };
+
+    u64::try_from(position).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+struct Reader<S, M> {
+    source: S,
+    /// Where the next read happens, which can be past the end.
+    position: Mutex<u64>,
     platform: Platform,
     metadata: M,
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T, M> Read for Reader<T, M>
-where
-    T: Read,
-{
-    #[inline]
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T, M> Write for Reader<T, M> {
-    #[inline]
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::ErrorKind::PermissionDenied.into())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T, M> Seek for Reader<T, M>
-where
-    T: Seek,
-{
-    #[inline]
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.inner.seek(pos)
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T, M> Reader<T, M> {
+impl<S, M> Reader<S, M> {
     /// Windows only flushes what can be written to.
     fn sync(&self) -> io::Result<()> {
         match self.platform {
@@ -398,10 +537,45 @@ impl<T, M> Reader<T, M> {
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T, M> Control for Reader<T, M>
+impl<S, M> Io for Reader<S, M>
 where
-    M: Fn() -> io::Result<Stat>,
+    S: Source,
+    M: Fn() -> io::Result<Stat> + Send + Sync,
 {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut position = guard(&self.position);
+        let count = self.source.read_at(buf, *position)?;
+        *position = position.saturating_add(count as u64);
+        Ok(count)
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let Platform::Windows = self.platform else {
+            return self.source.read_at(buf, offset);
+        };
+
+        let mut position = guard(&self.position);
+        let count = self.source.read_at(buf, offset)?;
+        *position = offset.saturating_add(count as u64);
+        Ok(count)
+    }
+
+    #[inline]
+    fn write(&self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    #[inline]
+    fn flush(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
+        let mut position = guard(&self.position);
+        *position = seek(*position, pos, || self.source.size())?;
+        Ok(*position)
+    }
+
     #[inline]
     fn sync_all(&self) -> io::Result<()> {
         self.sync()
@@ -434,39 +608,35 @@ struct Described<M> {
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<M> Read for Described<M> {
-    #[inline]
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buf)
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<M> Write for Described<M> {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
-    }
-
-    #[inline]
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<M> Seek for Described<M> {
-    #[inline]
-    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.file.seek(pos)
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<M> Control for Described<M>
+impl<M> Io for Described<M>
 where
-    M: Fn(&File) -> io::Result<Stat>,
+    M: Fn(&File) -> io::Result<Stat> + Send + Sync,
 {
+    #[inline]
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        (&self.file).read(buf)
+    }
+
+    #[inline]
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.file.read_at(buf, offset)
+    }
+
+    #[inline]
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
+    }
+
+    #[inline]
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    #[inline]
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(pos)
+    }
+
     #[inline]
     fn sync_all(&self) -> io::Result<()> {
         self.file.sync_all()
@@ -488,14 +658,14 @@ where
     }
 }
 
-impl std::io::Read for File {
+impl Read for &File {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         (self.vtable.read)(self.pointer, buf)
     }
 }
 
-impl std::io::Write for File {
+impl Write for &File {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (self.vtable.write)(self.pointer, buf)
@@ -507,10 +677,36 @@ impl std::io::Write for File {
     }
 }
 
-impl std::io::Seek for File {
+impl Seek for &File {
     #[inline]
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
         (self.vtable.seek)(self.pointer, pos)
+    }
+}
+
+impl Read for File {
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self).read(buf)
+    }
+}
+
+impl Write for File {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self).write(buf)
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self).flush()
+    }
+}
+
+impl Seek for File {
+    #[inline]
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        (&*self).seek(pos)
     }
 }
 
@@ -521,8 +717,11 @@ impl Drop for File {
     }
 }
 
-// The erased value is required to be `Send` by every constructor.
+// The erased value is required to be `Send` and `Sync` by every constructor,
+// through `Io`, and the vtable only ever reaches it through a shared reference
+// until it is dropped.
 unsafe impl Send for File {}
+unsafe impl Sync for File {}
 
 /// How a file is opened with [`Filesystem::open_with`], which is the same as
 /// with [`std::fs::OpenOptions`].

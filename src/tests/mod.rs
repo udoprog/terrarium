@@ -290,7 +290,11 @@ tests!(
     reading_and_writing,
     opening_to_create,
     opening_with_invalid_options,
-    modes
+    modes,
+    shared_reads,
+    reading_at,
+    reading_at_what_is_written,
+    reading_from_threads
 );
 
 fn metadata_follows_links(env: &Env<'_>) {
@@ -1089,6 +1093,142 @@ fn reading_and_writing(env: &Env) {
     file.write_all(b"J").unwrap();
     drop(file);
     assert_eq!(env.read("b").as_deref(), Ok("Jello"));
+}
+
+/// Reading, writing and seeking through shared references to a file, which
+/// all move the one place where the next read or write happens.
+fn shared_reads(env: &Env) {
+    use std::io::SeekFrom;
+
+    env.write("a", "hello world");
+    let file = env.fs.open(&env.path("a")).unwrap();
+    let (mut first, mut second) = (&file, &file);
+    let mut buf = [0; 5];
+    first.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hello");
+    second.read_exact(&mut buf[..1]).unwrap();
+    assert_eq!(&buf[..1], b" ");
+    assert_eq!(first.stream_position().unwrap(), 6);
+
+    assert_eq!(second.seek(SeekFrom::End(-2)).unwrap(), 9);
+    let mut rest = String::new();
+    first.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "ld");
+    assert_eq!(second.stream_position().unwrap(), 11);
+    first.rewind().unwrap();
+    assert_eq!(second.stream_position().unwrap(), 0);
+    drop(file);
+
+    let read_write = OpenOptions::new().read(true).write(true).clone();
+    let file = env.fs.open_with(&env.path("a"), &read_write).unwrap();
+    (&file).write_all(b"J").unwrap();
+    (&file).flush().unwrap();
+    (&file).read_exact(&mut buf[..4]).unwrap();
+    assert_eq!(&buf[..4], b"ello");
+    (&file).seek(SeekFrom::Current(1)).unwrap();
+    (&file).write_all(b"W").unwrap();
+    drop(file);
+    assert_eq!(env.read("a").as_deref(), Ok("Jello World"));
+}
+
+/// Reading from somewhere in particular, which only moves where the next read
+/// happens on Windows, to where it stopped.
+fn reading_at(env: &Env) {
+    use std::io::SeekFrom;
+
+    env.write("a", "hello world");
+    let path = env.path("a");
+    let read_write = OpenOptions::new().read(true).write(true).clone();
+    let files = [
+        env.fs.open(&path).unwrap(),
+        env.fs.open_with(&path, &read_write).unwrap(),
+    ];
+
+    for file in &files {
+        let mut buf = [0; 5];
+        (&*file).seek(SeekFrom::Start(1)).unwrap();
+        assert_eq!(file.read_at(&mut buf, 6).unwrap(), 5);
+        assert_eq!(&buf, b"world");
+        assert_eq!((&*file).stream_position().unwrap(), env.either(1, 11));
+
+        assert_eq!(file.read_at(&mut buf, 0).unwrap(), 5);
+        assert_eq!(&buf, b"hello");
+        assert_eq!(file.read_at(&mut buf, 9).unwrap(), 2);
+        assert_eq!(&buf[..2], b"ld");
+        assert_eq!((&*file).stream_position().unwrap(), env.either(1, 11));
+
+        // Past the end there is nothing.
+        assert_eq!(file.read_at(&mut buf, 11).unwrap(), 0);
+        assert_eq!(file.read_at(&mut buf, 100).unwrap(), 0);
+        assert_eq!(file.read_at(&mut [], 3).unwrap(), 0);
+
+        // Reading goes on from where the file is.
+        (&*file).seek(SeekFrom::Start(2)).unwrap();
+        assert_eq!(file.read_at(&mut buf[..1], 4).unwrap(), 1);
+        assert_eq!((&*file).read(&mut buf[..2]).unwrap(), 2);
+        assert_eq!(&buf[..2], env.either(b"ll", b" w"));
+    }
+
+    // Which a file only open to write to can't do.
+    let write = OpenOptions::new().write(true).clone();
+    let file = env.fs.open_with(&path, &write).unwrap();
+    let error = file.read_at(&mut [0; 1], 0).unwrap_err();
+
+    // Unix has no kind for a file that is not open for reading.
+    if env.windows {
+        assert_eq!(error.kind(), PermissionDenied);
+    }
+}
+
+/// What is written is read from anywhere, and what is not read yet is read
+/// from below.
+fn reading_at_what_is_written(env: &Env) {
+    env.write("a", "hello");
+    let read_write = OpenOptions::new().read(true).write(true).clone();
+    let file = env.fs.open_with(&env.path("a"), &read_write).unwrap();
+    let mut buf = [0; 5];
+    assert_eq!(file.read_at(&mut buf[..3], 2).unwrap(), 3);
+    assert_eq!(&buf[..3], b"llo");
+
+    (&file).rewind().unwrap();
+    (&file).write_all(b"J").unwrap();
+    assert_eq!(file.read_at(&mut buf, 0).unwrap(), 5);
+    assert_eq!(&buf, b"Jello");
+    file.set_len(2).unwrap();
+    assert_eq!(file.read_at(&mut buf, 0).unwrap(), 2);
+    assert_eq!(file.read_at(&mut buf, 2).unwrap(), 0);
+}
+
+/// Threads that share a file read each part of it once, since each read moves
+/// where the next one happens in the same step.
+fn reading_from_threads(env: &Env) {
+    env.write("a", "0123456789abcdef");
+    let file = Arc::new(env.fs.open(&env.path("a")).unwrap());
+
+    let threads = (0..2).map(|_| {
+        let file = Arc::clone(&file);
+
+        std::thread::spawn(move || {
+            let mut read = Vec::new();
+            let mut buf = [0; 1];
+
+            while (&*file).read(&mut buf).unwrap() == 1 {
+                read.extend_from_slice(&buf);
+            }
+
+            read
+        })
+    });
+
+    let threads = threads.collect::<Vec<_>>();
+    let mut read = Vec::new();
+
+    for thread in threads {
+        read.extend(thread.join().unwrap());
+    }
+
+    read.sort_unstable();
+    assert_eq!(read, b"0123456789abcdef");
 }
 
 fn opening_to_create(env: &Env) {

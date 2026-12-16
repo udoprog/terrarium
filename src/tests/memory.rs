@@ -269,6 +269,13 @@ mod unix {
         assert_eq!(&data[..4], b"ello");
         assert_eq!(read(&fs, b"/dir/file").unwrap(), b"Jello");
 
+        // Reading from somewhere in particular counts as well.
+        _ = fs.fail_reads(0, 1, InvalidData);
+        let error = file.read_at(&mut data, 1).unwrap_err();
+        assert_eq!(error.kind(), InvalidData);
+        assert_eq!(file.read_at(&mut data, 1).unwrap(), 4);
+        assert_eq!(&data[..4], b"ello");
+
         // Changes fail on their own.
         _ = fs.fail_reads(0, 1, InvalidData);
         fs.create_dir_all(b"/other").unwrap();

@@ -32,6 +32,14 @@ pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
     return self::windows::file_metadata(file).map(Stat::from);
 }
 
+/// Read a file of the operating system from `offset`, as the platform does.
+pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_at(file, buf, offset);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_read(file, buf, offset);
+}
+
 /// The filesystem of the operating system, with paths.
 ///
 /// This is `UnixReal` on Unix and `WindowsReal` on Windows, given what paths

@@ -1587,7 +1587,13 @@ where
         self.change()?;
         let file = guard(&self.state).made(path, data)?;
         let id = file::file_id(&file);
-        Ok(file::handle(Some(file), false, false, self.backing(id)))
+        Ok(file::handle(
+            Some(file),
+            false,
+            false,
+            Platform::Windows,
+            self.backing(id),
+        ))
     }
 
     /// Open a file as `options` say. What is in a file is copied into memory
@@ -1624,7 +1630,13 @@ where
 
         drop(state);
         let backing = self.backing(id);
-        let file = file::handle(file, options.read, options.append, backing);
+        let file = file::handle(
+            file,
+            options.read,
+            options.append,
+            Platform::Windows,
+            backing,
+        );
         Ok(self.checked(file))
     }
 
