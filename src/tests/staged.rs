@@ -1264,3 +1264,28 @@ fn keeps_what_is_in_a_directory_that_is_moved_meanwhile() {
     assert!(error.applied.is_empty());
     assert_eq!(look(&base, p("/")), before);
 }
+
+/// What is copied from something that is replaced is copied before it is, and
+/// it is replaced at once, so it is there whenever applying it stops.
+#[test]
+fn replaces_what_is_copied_at_once() {
+    let stage = |fs: &StagedFs| {
+        fs.copy(p("/a"), p("/b")).unwrap();
+        fs.remove_file(p("/a")).unwrap();
+        write(fs, "/a", "new");
+    };
+
+    let (base, fs) = with(&["/a"]);
+    stage(&fs);
+    applies(&fs, &base, p("/"));
+
+    for after in 0..4 {
+        let (base, fs) = with(&["/a"]);
+        stage(&fs);
+        _ = base.fail(after, 1);
+        let result = fs.apply();
+        let base: &dyn Filesystem = &base;
+        assert!(result.is_err(), "{after}");
+        assert!(base.read(p("/a")).is_ok(), "{after}");
+    }
+}

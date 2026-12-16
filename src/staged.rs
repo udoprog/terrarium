@@ -1766,16 +1766,24 @@ impl Planner<'_> {
             || matches!(self.state.place(path), Place::Implicit(other) if other == path)
     }
 
-    /// Whether what is at a path in the base is removed, along with something
-    /// that it is in.
-    fn doomed(&self, deletes: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    /// Whether what is at a path in the base is removed before what is copied
+    /// from it is, which is when it, or something that it is in, is replaced
+    /// by or with a directory. What is replaced otherwise is replaced after
+    /// copies are made, and what is removed is removed last.
+    fn removed_early(&self, deletes: &BTreeSet<PathBuf>, path: &Path) -> bool {
         for above in path.ancestors() {
             if self.moves.contains_key(above) || self.inplace.contains(above) {
                 return false;
             }
 
             if deletes.contains(above) {
-                return true;
+                let in_dir = above != path;
+
+                return self.placements.iter().any(|placement| {
+                    placement.virt.as_deref() == Some(above)
+                        && (in_dir
+                            || matches!(placement.what, What::Dir | What::Base(_, Kind::Dir)))
+                });
             }
         }
 
@@ -1855,9 +1863,9 @@ impl Planner<'_> {
                 .any(|above| all.contains(above))
         });
 
-        // What is copied from something that is removed is kept somewhere else
-        // until it has been copied. It can't be moved to where the copy goes,
-        // since there could be other names for it in the base.
+        // What is copied from something that is removed before it is copied is
+        // kept somewhere else until it has been. It can't be moved to where the
+        // copy goes, since there could be other names for it in the base.
         let spare = self
             .placements
             .iter()
@@ -1865,7 +1873,7 @@ impl Planner<'_> {
                 What::Copy(origin) => Some(self.state.base_path(*origin)),
                 _ => None,
             })
-            .filter(|path| self.doomed(&deletes, path))
+            .filter(|path| self.removed_early(&deletes, path))
             .collect::<BTreeSet<_>>();
 
         let placed = self
