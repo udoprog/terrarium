@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::{Component, MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
+use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use alloc::borrow::ToOwned;
@@ -44,10 +44,10 @@ struct State {
     /// Every live node, including roots and nodes no longer reachable through
     /// a directory entry until they are pruned.
     nodes: HashMap<NodeId, Node>,
-    /// The directory that is the root of each drive, by its letter.
-    drives: BTreeMap<u8, NodeId>,
-    /// The drive that a path without one is on.
-    drive: u8,
+    /// The directory that is the root of each volume.
+    roots: Vec<(Volume, NodeId)>,
+    /// The volume that a path without a prefix is on.
+    current: Volume,
     current_dir: PathBuf,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many more changes can be made before they start to fail, and how
@@ -80,12 +80,89 @@ type Node = MemoryNode<NodeId, core::convert::Infallible, SymlinkTarget>;
 type SymlinkTarget = MemorySymlinkTarget<Root>;
 
 /// What the root of a path is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Root {
-    /// The root of whichever drive is the current one, like `/` or `\`.
+    /// The root of whichever volume is the current one, like `/` or `\`.
     Current,
-    /// The root of a drive, like `C:\`.
+    /// The root of a volume, which a path names with its prefix.
+    Volume(Volume),
+}
+
+/// Something that has a root, which is what the prefix of a path refers to.
+/// Each can be named in more than one way, see [`Volume::from_prefix`].
+#[derive(Debug, Clone)]
+pub(crate) enum Volume {
+    /// A drive by its letter, like `C:\`.
     Drive(u8),
+    /// A share on a server, like `\\server\share\`.
+    Share(OsString, OsString),
+    /// Something in the device namespace, like a volume by its identifier as
+    /// in `\\?\Volume{...}\`.
+    Device(OsString),
+}
+
+impl Volume {
+    /// What a prefix refers to. `\\?\` only means that what comes after it is
+    /// not changed in any way before it is used, which is what is done here
+    /// anyway, and `\\.\` and `\\?\` are the same namespace.
+    pub(crate) fn from_prefix(prefix: Prefix<'_>) -> io::Result<Self> {
+        Ok(match prefix {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => Self::Drive(drive_letter(drive)?),
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                Self::Share(server.to_owned(), share.to_owned())
+            }
+            Prefix::DeviceNS(name) | Prefix::Verbatim(name) => match name.as_encoded_bytes() {
+                [drive, b':'] => Self::Drive(drive_letter(*drive)?),
+                _ => Self::Device(name.to_owned()),
+            },
+        })
+    }
+
+    /// Whether this is the same as another one, which does not depend on the
+    /// case of what they are called.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Drive(a), Self::Drive(b)) => a == b,
+            (Self::Share(a, b), Self::Share(c, d)) => {
+                a.eq_ignore_ascii_case(c) && b.eq_ignore_ascii_case(d)
+            }
+            (Self::Device(a), Self::Device(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    }
+
+    /// The path of its root. That has a prefix where paths can, and otherwise
+    /// it is the root of whichever volume is the current one, like `/`.
+    fn path(&self) -> PathBuf {
+        let path = self.spelled();
+
+        match path.components().next() {
+            Some(Component::Prefix(..)) => path,
+            _ => PathBuf::from(MAIN_SEPARATOR_STR),
+        }
+    }
+
+    /// The path of its root where paths can have a prefix.
+    pub(crate) fn spelled(&self) -> PathBuf {
+        let mut path = OsString::new();
+
+        match self {
+            Self::Drive(drive) => path.push(format!("{}:", char::from(*drive))),
+            Self::Share(server, share) => {
+                path.push(r"\\");
+                path.push(server);
+                path.push(r"\");
+                path.push(share);
+            }
+            Self::Device(name) => {
+                path.push(r"\\.\");
+                path.push(name);
+            }
+        }
+
+        path.push(r"\");
+        PathBuf::from(path)
+    }
 }
 type PlainMemoryFile = MemoryFile<core::convert::Infallible>;
 
@@ -191,15 +268,36 @@ impl State {
         id
     }
 
-    /// The drive and directory that the root of a path is.
-    fn root(&self, root: &Path) -> io::Result<(u8, NodeId)> {
-        let drive = match parse_root(root)? {
-            Root::Current => self.drive,
-            Root::Drive(drive) => drive,
+    /// The directory that is the root of a volume.
+    fn volume(&self, volume: &Volume) -> io::Result<NodeId> {
+        self.roots
+            .iter()
+            .find(|(other, _)| other.is(volume))
+            .map(|(_, id)| *id)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    /// Make a volume available, if it is not already.
+    fn add_volume(&mut self, volume: Volume) {
+        if self.volume(&volume).is_err() {
+            let id = next_id();
+            self.nodes.insert(id, Node::Dir(id, BTreeMap::new()));
+            self.roots.push((volume, id));
+        }
+    }
+
+    /// The path and directory that the root of a path is.
+    fn root(&self, root: &Path) -> io::Result<(PathBuf, NodeId)> {
+        self.root_of(&parse_root(root)?)
+    }
+
+    fn root_of(&self, root: &Root) -> io::Result<(PathBuf, NodeId)> {
+        let volume = match root {
+            Root::Current => &self.current,
+            Root::Volume(volume) => volume,
         };
 
-        let id = self.drives.get(&drive).ok_or(ErrorKind::NotFound)?;
-        Ok((drive, *id))
+        Ok((volume.path(), self.volume(volume)?))
     }
 
     fn symlink_target(path: &Path) -> io::Result<SymlinkTarget> {
@@ -209,8 +307,8 @@ impl State {
     }
 
     fn symlink_path(target: &SymlinkTarget) -> PathBuf {
-        let mut path = match target.root {
-            Some(Root::Drive(drive)) => drive_root(drive),
+        let mut path = match &target.root {
+            Some(Root::Volume(volume)) => volume.path(),
             Some(Root::Current) => PathBuf::from(MAIN_SEPARATOR_STR),
             None => PathBuf::new(),
         };
@@ -310,7 +408,7 @@ impl State {
 
     fn prune(&mut self) {
         let mut live = HashSet::new();
-        let mut queue = self.drives.values().copied().collect::<Vec<_>>();
+        let mut queue = self.roots.iter().map(|(_, id)| *id).collect::<Vec<_>>();
 
         while let Some(id) = queue.pop() {
             if !live.insert(id) {
@@ -335,9 +433,9 @@ impl Default for State {
 
         Self {
             nodes,
-            drives: BTreeMap::from([(b'C', id)]),
-            drive: b'C',
-            current_dir: drive_root(b'C'),
+            roots: Vec::from([(Volume::Drive(b'C'), id)]),
+            current: Volume::Drive(b'C'),
+            current_dir: Volume::Drive(b'C').path(),
             locks: HashMap::new(),
             failing: (0, 0),
             failed: false,
@@ -362,28 +460,11 @@ fn drive_letter(drive: u8) -> io::Result<u8> {
     Ok(drive.to_ascii_uppercase())
 }
 
-/// The path of the root of a drive. That has the drive in it where paths can,
-/// like `C:\`, and otherwise it is the root of whichever drive is the current
-/// one, like `/`.
-fn drive_root(drive: u8) -> PathBuf {
-    let path = PathBuf::from(format!("{}:{MAIN_SEPARATOR}", char::from(drive)));
-
-    match path.components().next() {
-        Some(Component::Prefix(..)) => path,
-        _ => PathBuf::from(MAIN_SEPARATOR_STR),
-    }
-}
-
-/// What the root of a path is, which only has a drive in it if paths can.
+/// What the root of a path is, which only has a prefix if paths can.
 fn parse_root(root: &Path) -> io::Result<Root> {
     for component in root.components() {
         if let Component::Prefix(prefix) = component {
-            return match prefix.kind() {
-                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
-                    Ok(Root::Drive(drive_letter(drive)?))
-                }
-                _ => error(ErrorKind::Unsupported),
-            };
+            return Ok(Root::Volume(Volume::from_prefix(prefix.kind())?));
         }
     }
 
@@ -408,8 +489,8 @@ impl Resolver for State {
         };
         let (root, steps) = tree::decompose(path, false)?;
         let root = root.ok_or(ErrorKind::InvalidInput)?;
-        let (drive, id) = self.root(&root)?;
-        Ok((drive_root(drive), id, steps))
+        let (root, id) = self.root(&root)?;
+        Ok((root, id, steps))
     }
 
     fn child(
@@ -436,17 +517,11 @@ impl Resolver for State {
             Node::Symlink(_, target) => target.clone(),
             _ => return error(ErrorKind::InvalidInput),
         };
-        let root = match target.root {
-            Some(Root::Drive(drive)) => {
-                let id = self.drives.get(&drive).ok_or(ErrorKind::NotFound)?;
-                Some((drive_root(drive), *id))
-            }
-            Some(Root::Current) => {
-                let (drive, id) = self.root(Path::new(MAIN_SEPARATOR_STR))?;
-                Some((drive_root(drive), id))
-            }
-            None => None,
-        };
+        let root = target
+            .root
+            .as_ref()
+            .map(|root| self.root_of(root))
+            .transpose()?;
         Ok((root, target.steps))
     }
 }
@@ -492,14 +567,49 @@ impl MemoryFs {
     /// ```
     pub fn add_drive(&self, drive: u8) -> io::Result<()> {
         let drive = drive_letter(drive)?;
-        let mut state = guard(&self.state);
+        guard(&self.state).add_volume(Volume::Drive(drive));
+        Ok(())
+    }
 
-        if !state.drives.contains_key(&drive) {
-            let id = next_id();
-            state.nodes.insert(id, Node::Dir(id, BTreeMap::new()));
-            state.drives.insert(drive, id);
-        }
+    /// Add the volume that the prefix of a path refers to, which is empty.
+    ///
+    /// That can be a drive like `D:\`, a share like `\\server\share\`, or
+    /// something in the device namespace like `\\?\Volume{...}\`. Each of
+    /// those can be named in more than one way, like `\\?\D:\` and `D:\`,
+    /// which all refer to the same one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error with [`ErrorKind::InvalidInput`] if the path does not
+    /// have a prefix, which is always the case where paths can't have one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let share = Path::new(r"\\server\share\");
+    ///
+    /// // Only where paths can have a prefix, like on Windows.
+    /// if fs.add_root(share).is_ok() {
+    ///     fs.put(share.join("file"), b"shared")?;
+    ///     let file = Path::new(r"\\?\UNC\SERVER\share\file");
+    ///     assert_eq!((&fs as &dyn Filesystem).read(file)?, b"shared");
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let Some(Component::Prefix(prefix)) = path.as_ref().components().next() else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "the path does not have a prefix",
+            ));
+        };
 
+        let volume = Volume::from_prefix(prefix.kind())?;
+        guard(&self.state).add_volume(volume);
         Ok(())
     }
 
@@ -527,15 +637,11 @@ impl MemoryFs {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn select_drive(&self, drive: u8) -> io::Result<()> {
-        let drive = drive_letter(drive)?;
+        let volume = Volume::Drive(drive_letter(drive)?);
         let mut state = guard(&self.state);
-
-        if !state.drives.contains_key(&drive) {
-            return error(ErrorKind::NotFound);
-        }
-
-        state.drive = drive;
-        state.current_dir = drive_root(drive);
+        state.volume(&volume)?;
+        state.current_dir = volume.path();
+        state.current = volume;
         Ok(())
     }
 
@@ -924,9 +1030,9 @@ impl Filesystem for MemoryFs {
             return error(ErrorKind::NotADirectory);
         }
 
-        // That is also the drive that paths without one are on.
-        if let Root::Drive(drive) = parse_root(&found.path)? {
-            state.drive = drive;
+        // That is also the volume that paths without a prefix are on.
+        if let Root::Volume(volume) = parse_root(&found.path)? {
+            state.current = volume;
         }
 
         state.current_dir = found.path;

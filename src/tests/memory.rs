@@ -126,16 +126,118 @@ fn supports_multiple_drives() {
     let c = fs.current_dir().unwrap();
     assert_eq!(read(Path::new("/file")).unwrap(), b"c");
 
-    // Where paths can have a drive in them, they go by it whichever one is
-    // selected, and going to a directory on another one selects that.
-    if c != d {
-        assert_eq!(read(&d.join("file")).unwrap(), b"d");
-        assert_eq!(read(&c.join("file")).unwrap(), b"c");
+    // Where paths can't have a prefix, nothing else can be named.
+    if c == d {
+        let error = fs.add_root(r"\\server\share\").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        return;
+    }
 
-        (&fs as &dyn Filesystem)
-            .create_dir_all(&d.join("dir"))
-            .unwrap();
-        fs.set_current_dir(&d.join("dir")).unwrap();
-        assert_eq!(read(Path::new("/file")).unwrap(), b"d");
+    // Where they can, they go by it whichever one is selected, and going to a
+    // directory on another one selects that.
+    assert_eq!(read(&d.join("file")).unwrap(), b"d");
+    assert_eq!(read(&c.join("file")).unwrap(), b"c");
+    assert_eq!(read(Path::new(r"\\?\d:\file")).unwrap(), b"d");
+    assert_eq!(read(Path::new(r"\\.\D:\file")).unwrap(), b"d");
+
+    (&fs as &dyn Filesystem)
+        .create_dir_all(&d.join("dir"))
+        .unwrap();
+    fs.set_current_dir(&d.join("dir")).unwrap();
+    assert_eq!(read(Path::new("/file")).unwrap(), b"d");
+}
+
+/// Every prefix that a path can have names something, which has to be added
+/// before it can be used.
+#[test]
+fn supports_every_prefix() {
+    let fs = MemoryFs::new();
+    let read = |path: &str| (&fs as &dyn Filesystem).read(Path::new(path));
+
+    // Where paths can't have a prefix, these are just names.
+    if fs.add_root(r"\\server\share\").is_err() {
+        return;
+    }
+
+    assert!(read(r"\\.\Volume{1}\file").is_err());
+    fs.add_root(r"\\?\Volume{1}").unwrap();
+
+    fs.put(r"\\server\share\file", b"share").unwrap();
+    fs.put(r"\\.\Volume{1}\file", b"volume").unwrap();
+
+    for path in [r"\\server\share\file", r"\\?\UNC\SERVER\Share\file"] {
+        assert_eq!(read(path).unwrap(), b"share");
+    }
+
+    for path in [r"\\.\Volume{1}\file", r"\\?\volume{1}\file"] {
+        assert_eq!(read(path).unwrap(), b"volume");
+    }
+
+    // A directory on one of them is like one on any other.
+    let dir = Path::new(r"\\server\share\dir");
+    (&fs as &dyn Filesystem).create_dir_all(dir).unwrap();
+    fs.set_current_dir(dir).unwrap();
+    assert_eq!(read("/file").unwrap(), b"share");
+    assert_eq!(
+        fs.canonicalize(Path::new("..")).unwrap(),
+        Path::new(r"\\server\share\")
+    );
+}
+
+/// Which prefixes name the same thing, which goes for every platform even if
+/// only some of them have paths with prefixes.
+#[test]
+fn prefixes_name_volumes() {
+    use crate::memory::Volume;
+    use std::ffi::OsStr;
+    use std::path::Prefix;
+
+    let os = OsStr::new;
+    let volume = |prefix| Volume::from_prefix(prefix).unwrap();
+
+    let groups = [
+        (
+            r"C:\",
+            [
+                Prefix::Disk(b'C'),
+                Prefix::VerbatimDisk(b'c'),
+                Prefix::DeviceNS(os("c:")),
+                Prefix::Verbatim(os("C:")),
+            ],
+        ),
+        (
+            r"\\server\share\",
+            [
+                Prefix::UNC(os("server"), os("share")),
+                Prefix::VerbatimUNC(os("SERVER"), os("share")),
+                Prefix::UNC(os("Server"), os("SHARE")),
+                Prefix::VerbatimUNC(os("server"), os("Share")),
+            ],
+        ),
+        (
+            r"\\.\Volume{1}\",
+            [
+                Prefix::DeviceNS(os("Volume{1}")),
+                Prefix::Verbatim(os("volume{1}")),
+                Prefix::DeviceNS(os("VOLUME{1}")),
+                Prefix::Verbatim(os("Volume{1}")),
+            ],
+        ),
+    ];
+
+    for (n, (spelled, prefixes)) in groups.iter().enumerate() {
+        let first = volume(prefixes[0]);
+        assert_eq!(first.spelled(), Path::new(spelled));
+
+        for (m, (_, others)) in groups.iter().enumerate() {
+            for other in others {
+                assert_eq!(first.is(&volume(*other)), n == m, "{prefixes:?} {other:?}");
+            }
+        }
+    }
+
+    for bad in [Prefix::Disk(b'1'), Prefix::DeviceNS(os("1:"))] {
+        let error = Volume::from_prefix(bad).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
     }
 }
