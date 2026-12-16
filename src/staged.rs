@@ -49,6 +49,19 @@ type Id = FileId;
 type Key = u64;
 type Shared = Arc<Mutex<MemoryFile<Found>>>;
 
+impl MemoryFile<Found> {
+    fn metadata(&self) -> Metadata {
+        Metadata {
+            kind: Kind::File,
+            size: self.len(),
+            executable: self.executable,
+            changed: self.changed,
+            modified: self.modified,
+            id: self.id,
+        }
+    }
+}
+
 /// Reads what is in a file that is somewhere else than in the filesystem below,
 /// each time that something needs it.
 ///

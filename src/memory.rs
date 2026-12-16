@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
-use super::memory_node::{MemoryData, MemoryFile, MemoryNode, MemorySymlinkTarget};
+use super::memory_node::{MemoryData, MemoryFile};
 use super::shared::{error, guard, now};
 use super::tree::{self, Resolver, Step};
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
@@ -76,8 +76,19 @@ struct Resolved {
     path: PathBuf,
 }
 
-type Node = MemoryNode<NodeId, core::convert::Infallible, SymlinkTarget>;
-type SymlinkTarget = MemorySymlinkTarget<Root>;
+#[derive(Clone)]
+enum Node {
+    Dir(NodeId, BTreeMap<OsString, NodeId>),
+    Symlink(NodeId, SymlinkTarget),
+    File(Arc<Mutex<PlainMemoryFile>>),
+}
+
+/// Where a symbolic link leads, which is kept the way that it was given.
+#[derive(Clone)]
+struct SymlinkTarget {
+    root: Option<Root>,
+    steps: Vec<Step>,
+}
 
 /// What the root of a path is.
 #[derive(Debug, Clone)]
@@ -165,6 +176,20 @@ impl Volume {
     }
 }
 type PlainMemoryFile = MemoryFile<core::convert::Infallible>;
+
+impl PlainMemoryFile {
+    fn plain(data: Vec<u8>, executable: bool, id: FileId, now: i64) -> Self {
+        Self::new(id, MemoryData::Memory(Arc::new(data)), executable, now)
+    }
+
+    /// Has to come after what is in it has been changed, which also takes away
+    /// what it was allowed to do.
+    fn written(&mut self, now: i64) {
+        self.capabilities = Capabilities::NONE;
+        self.modified = now;
+        self.changed = now;
+    }
+}
 
 struct Shared {
     file: Arc<Mutex<PlainMemoryFile>>,

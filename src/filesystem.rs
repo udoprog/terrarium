@@ -45,6 +45,7 @@ impl FileId {
         }
     }
 
+    #[cfg(feature = "staged")]
     pub(crate) const fn new_staged(device: u64, file: u64) -> Self {
         Self {
             staged: true,
@@ -184,6 +185,7 @@ impl File {
     }
 
     /// Wrap a readable and seekable value as a read-only file.
+    #[cfg(any(feature = "memory", feature = "staged"))]
     pub(super) fn from_reader<T>(reader: T) -> Self
     where
         T: Read + Seek + Send + 'static,
@@ -192,6 +194,7 @@ impl File {
     }
 
     /// Wrap a writable value as a write-only file.
+    #[cfg(any(feature = "memory", feature = "staged"))]
     pub(super) fn from_writer<T>(writer: T) -> Self
     where
         T: Write + Send + 'static,
@@ -200,8 +203,10 @@ impl File {
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 struct Reader<T>(T);
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Read for Reader<T>
 where
     T: Read,
@@ -212,6 +217,7 @@ where
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Write for Reader<T> {
     #[inline]
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -224,6 +230,7 @@ impl<T> Write for Reader<T> {
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Seek for Reader<T>
 where
     T: Seek,
@@ -234,8 +241,10 @@ where
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 struct Writer<T>(T);
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Read for Writer<T> {
     #[inline]
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -243,6 +252,7 @@ impl<T> Read for Writer<T> {
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Write for Writer<T>
 where
     T: Write,
@@ -258,6 +268,7 @@ where
     }
 }
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Seek for Writer<T> {
     fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
         Err(io::ErrorKind::Unsupported.into())

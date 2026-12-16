@@ -1,43 +1,47 @@
-use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 
-use super::tree::Step;
-use super::{FileId, Kind, Metadata};
+use super::FileId;
 
 pub(crate) type ReadElsewhere = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
-
-#[derive(Clone)]
-pub(crate) enum MemoryNode<I, B, S> {
-    Dir(I, BTreeMap<OsString, I>),
-    Symlink(I, S),
-    File(Arc<Mutex<MemoryFile<B>>>),
-}
-
-#[derive(Clone)]
-pub(crate) struct MemorySymlinkTarget<I> {
-    pub(crate) root: Option<I>,
-    pub(crate) steps: Vec<Step>,
-}
 
 pub(crate) struct MemoryFile<B> {
     pub(crate) id: FileId,
     pub(crate) data: MemoryData<B>,
     pub(crate) executable: bool,
+    #[cfg_attr(
+        not(feature = "memory"),
+        expect(dead_code, reason = "only a memory filesystem has them")
+    )]
     pub(crate) capabilities: Capabilities,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    /// Whether what is staged has been applied, which it then can't be
+    /// written to.
+    #[cfg_attr(
+        not(feature = "staged"),
+        expect(dead_code, reason = "only what is staged is applied")
+    )]
     pub(crate) applied: bool,
 }
 
 #[derive(Clone)]
 pub(crate) enum MemoryData<B> {
     Memory(Arc<Vec<u8>>),
+    /// What is in something in the base, and how much of it there is.
+    #[cfg_attr(
+        not(feature = "staged"),
+        expect(dead_code, reason = "only what is staged has a base")
+    )]
     Base(B, u64),
+    /// What is read from somewhere else, and how much of it there is.
+    #[cfg_attr(
+        not(feature = "staged"),
+        expect(dead_code, reason = "only what is staged is read from elsewhere")
+    )]
     Elsewhere(ReadElsewhere, u64),
 }
 
@@ -59,28 +63,5 @@ impl<B> MemoryFile<B> {
             MemoryData::Memory(data) => data.len() as u64,
             MemoryData::Base(_, size) | MemoryData::Elsewhere(_, size) => *size,
         }
-    }
-
-    pub(crate) fn written(&mut self, now: i64) {
-        self.capabilities = Capabilities::NONE;
-        self.modified = now;
-        self.changed = now;
-    }
-
-    pub(crate) fn metadata(&self) -> Metadata {
-        Metadata {
-            kind: Kind::File,
-            size: self.len(),
-            executable: self.executable,
-            changed: self.changed,
-            modified: self.modified,
-            id: self.id,
-        }
-    }
-}
-
-impl MemoryFile<core::convert::Infallible> {
-    pub(crate) fn plain(data: Vec<u8>, executable: bool, id: FileId, now: i64) -> Self {
-        Self::new(id, MemoryData::Memory(Arc::new(data)), executable, now)
     }
 }
