@@ -1,26 +1,12 @@
-use std::ffi::OsString;
-
 use std::io::{self, ErrorKind};
-use std::path::{Component, Path};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use alloc::borrow::ToOwned;
 
 use core::sync::atomic::{AtomicI64, Ordering};
 
 /// How many symbolic links are followed before assuming that they go around in
 /// circles, which is the same as on Linux.
 pub(super) const MAX_FOLLOW: usize = 40;
-
-/// The components of a path in reverse.
-pub(super) fn parts(path: &Path) -> impl Iterator<Item = OsString> {
-    path.components().rev().filter_map(|part| match part {
-        Component::Normal(part) => Some(part.to_owned()),
-        Component::ParentDir => Some(OsString::from("..")),
-        _ => None,
-    })
-}
 
 pub(super) fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

@@ -48,6 +48,8 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
+#[cfg(any(feature = "memory", feature = "staged"))]
+mod tree;
 #[cfg(feature = "memory")]
 #[doc(inline)]
 pub use self::memory::MemoryFs;

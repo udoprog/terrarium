@@ -31,7 +31,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
-use super::shared::{MAX_FOLLOW, error, guard, now, parts};
+use super::shared::{error, guard, now};
+use super::tree::{self, PathTree, Resolver, Step as PathStep, Target};
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
 type Id = FileId;
@@ -291,18 +292,8 @@ pub enum Reason {
 
 struct State {
     base: Arc<dyn Filesystem>,
-    /// What differs from the base, by its path without any symbolic links. What
-    /// is in a directory that is not here is in the closest one that is.
-    nodes: BTreeMap<PathBuf, Node>,
-    /// The directories that something has been looked up in, with their paths
-    /// without any symbolic links. They are found both by that and by the paths
-    /// that led to them.
-    ///
-    /// Creating something where there was nothing changes none of these. Once a
-    /// directory or a symbolic link is moved or removed all of them are forgotten,
-    /// see [`State::touch`]. If something else changes them in the base, that is
-    /// found out when what was staged is applied.
-    dirs: HashMap<PathBuf, (PathBuf, Thing)>,
+    /// Sparse overlay graph and its resolved-directory cache.
+    tree: PathTree<Node, Thing>,
     /// When files in the base were given another name or lost one.
     touched: HashMap<Id, i64>,
     log: Vec<Step>,
@@ -461,8 +452,7 @@ impl State {
     fn new(base: Arc<dyn Filesystem>) -> Self {
         Self {
             base,
-            nodes: BTreeMap::new(),
-            dirs: HashMap::new(),
+            tree: PathTree::default(),
             touched: HashMap::new(),
             log: Vec::new(),
             seen: HashMap::new(),
@@ -475,10 +465,10 @@ impl State {
     fn place(&self, path: &Path) -> Node {
         if let Some(dir) = path.parent()
             && let Some(name) = path.file_name()
-            && let Some((real, thing)) = self.dirs.get(dir)
+            && let Some((real, thing)) = self.tree.dir(dir)
             && real == dir
         {
-            return match (self.nodes.get(path), &thing.node) {
+            return match (self.tree.node(path), &thing.node) {
                 (Some(node), _) => node.clone(),
                 (None, Node::Base(base)) => Node::Base(base.join(name)),
                 _ => Node::Gone,
@@ -486,7 +476,7 @@ impl State {
         }
 
         for at in path.ancestors() {
-            let Some(node) = self.nodes.get(at) else {
+            let Some(node) = self.tree.node(at) else {
                 continue;
             };
 
@@ -548,79 +538,7 @@ impl State {
     /// nothing as long as the directory that it is in is there. `follow` is
     /// whether the last component is followed if it is a symbolic link.
     fn resolve(&mut self, path: &Path, follow: bool) -> io::Result<(PathBuf, Option<Thing>)> {
-        let path = self.absolute(path)?;
-
-        let known = path
-            .ancestors()
-            .enumerate()
-            .skip(1)
-            .find_map(|(left, at)| Some((left, self.dirs.get(at)?.clone())));
-
-        let (left, mut out, mut thing) = if let Some((left, (real, dir))) = known {
-            (left, real, Some(dir))
-        } else {
-            let root = PathBuf::from("/");
-            let thing = self.look(&root)?;
-            (usize::MAX, root, thing)
-        };
-
-        // What is left to resolve, with what comes next at the end.
-        let mut rest = parts(&path).take(left).collect::<Vec<_>>();
-        // The directory that it is in, until that is known.
-        let mut parent = path.parent().filter(|_| left != 1);
-        let mut followed = 0;
-
-        while let Some(part) = rest.pop() {
-            let dir = match &thing {
-                Some(thing) if thing.is_dir() => thing,
-                Some(..) => return error(ErrorKind::NotADirectory),
-                None => return error(ErrorKind::NotFound),
-            };
-
-            // The last part is the first one that has nothing after it, which
-            // also is so if it turns out to be a symbolic link.
-            if rest.is_empty()
-                && let Some(parent) = parent.take()
-            {
-                let found = (out.clone(), dir.clone());
-                self.dirs.insert(out.clone(), found.clone());
-                self.dirs.insert(parent.to_owned(), found);
-            }
-
-            if part == ".." {
-                out.pop();
-                thing = self.look(&out)?;
-                continue;
-            }
-
-            out.push(part);
-            thing = self.look(&out)?;
-
-            if let Some(link) = &thing
-                && link.kind() == Kind::Symlink
-                && (follow || !rest.is_empty())
-            {
-                followed += 1;
-
-                if followed > MAX_FOLLOW {
-                    // The kind for this can't be named in stable Rust.
-                    return Err(io::Error::other("too many levels of symbolic links"));
-                }
-
-                let target = self.target(link)?;
-                rest.extend(parts(&target));
-
-                if target.is_absolute() {
-                    out = PathBuf::from("/");
-                } else {
-                    out.pop();
-                }
-
-                thing = self.look(&out)?;
-            }
-        }
-
-        Ok((out, thing))
+        tree::resolve(self, path, follow)
     }
 
     /// Like [`Self::resolve`], for something that has to be there.
@@ -649,10 +567,7 @@ impl State {
 
     /// Every node inside of a directory.
     fn inside<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = (&'a PathBuf, &'a Node)> {
-        self.nodes
-            .range(dir.to_owned()..)
-            .take_while(move |(path, _)| path.starts_with(dir))
-            .filter(move |(path, _)| *path != dir)
+        self.tree.inside(dir)
     }
 
     /// What is in a directory.
@@ -724,7 +639,7 @@ impl State {
     fn dep_parent(&mut self, path: &Path) -> io::Result<(Dep, u64)> {
         let parent = parent(path)?;
 
-        let known = self.dirs.get(parent).map(|(_, thing)| thing.clone());
+        let known = self.tree.dir(parent).map(|(_, thing)| thing.clone());
 
         let Some(thing) = known.map_or_else(|| self.look(parent), |thing| Ok(Some(thing)))? else {
             return error(ErrorKind::NotFound);
@@ -737,7 +652,7 @@ impl State {
     /// in [`Self::nodes`]. How many a file has also is something about it.
     fn touch(&mut self, thing: &Thing) {
         if matches!(thing.kind(), Kind::Dir | Kind::Symlink) {
-            self.dirs.clear();
+            self.tree.clear_dirs();
         }
 
         match &thing.node {
@@ -751,35 +666,21 @@ impl State {
 
     /// Take every node inside of a directory, with their paths in it.
     fn take(&mut self, dir: &Path) -> Vec<(PathBuf, Node)> {
-        let paths = self.inside(dir).map(|(path, _)| path.clone());
-
-        paths
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|path| {
-                let node = self.nodes.remove(&path)?;
-                Some((path.strip_prefix(dir).ok()?.to_owned(), node))
-            })
-            .collect()
+        self.tree.take(dir)
     }
 
     /// Make there be nothing at a path.
     fn vacate(&mut self, path: &Path) {
         self.take(path);
-        self.nodes.remove(path);
+        self.tree.remove(path);
 
         if !matches!(self.place(path), Node::Gone) {
-            self.nodes.insert(path.to_owned(), Node::Gone);
+            self.tree.insert(path.to_owned(), Node::Gone);
         }
     }
 
     fn put(&mut self, path: &Path, node: Node, inside: Vec<(PathBuf, Node)>) {
-        self.take(path);
-        self.nodes.insert(path.to_owned(), node);
-
-        for (rest, node) in inside {
-            self.nodes.insert(path.join(rest), node);
-        }
+        self.tree.put(path, node, inside);
     }
 
     /// Stage something that has been resolved and does not exist. `make` is given
@@ -911,7 +812,7 @@ impl State {
         self.touch(&thing);
         // The original gets a node as well, which is what tells that it was not
         // moved from there.
-        self.nodes.insert(original, thing.node.clone());
+        self.tree.insert(original, thing.node.clone());
         self.put(&path, thing.node, Vec::new());
         Ok(())
     }
@@ -1188,7 +1089,7 @@ impl State {
         let mut kept = HashSet::new();
         let mut elsewhere = Vec::new();
 
-        for (path, node) in &self.nodes {
+        for (path, node) in self.tree.nodes() {
             let Node::Base(base) = node else {
                 continue;
             };
@@ -1214,7 +1115,7 @@ impl State {
 
         for (path, base) in elsewhere {
             // If there is a node there it is one of those that are looked at here.
-            let there = !self.nodes.contains_key(base)
+            let there = !self.tree.contains(base)
                 && matches!(self.place(base), Node::Base(other) if other == *base);
 
             // Only one of the names of a file is the one that was moved.
@@ -1329,6 +1230,68 @@ impl State {
 
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+}
+
+impl Resolver for State {
+    type Node = Thing;
+
+    fn start(&mut self, path: &Path) -> io::Result<(PathBuf, Thing, Vec<PathStep>)> {
+        let absolute = self.absolute(path)?;
+        let known = absolute
+            .ancestors()
+            .skip(1)
+            .find_map(|at| Some((at, self.tree.dir(at)?.clone())));
+
+        if let Some((at, (real, thing))) = known {
+            let rest = absolute
+                .strip_prefix(at)
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            let (_, steps) = tree::decompose(rest, true)?;
+
+            if !steps.iter().any(|step| matches!(step, PathStep::Parent)) {
+                return Ok((real, thing, steps));
+            }
+        }
+
+        let (root, steps) = tree::decompose(&absolute, false)?;
+        let root = root.ok_or(ErrorKind::InvalidInput)?;
+        let thing = self.look(&root)?.ok_or(ErrorKind::NotFound)?;
+        Ok((root, thing, steps))
+    }
+
+    fn child(
+        &mut self,
+        _parent: &Thing,
+        name: &OsString,
+        path: &Path,
+    ) -> io::Result<Option<(OsString, Thing)>> {
+        Ok(self.look(path)?.map(|thing| (name.to_owned(), thing)))
+    }
+
+    fn is_dir(&self, node: &Thing) -> bool {
+        node.is_dir()
+    }
+
+    fn is_symlink(&self, node: &Thing) -> bool {
+        node.kind() == Kind::Symlink
+    }
+
+    fn target(&mut self, node: &Thing) -> io::Result<Target<Thing>> {
+        let target = State::target(self, node)?;
+        let (root, steps) = tree::decompose(&target, true)?;
+
+        if root.is_none() {
+            return Ok((None, steps));
+        }
+
+        let (root, thing, steps) = Resolver::start(self, &target)?;
+        Ok((Some((root, thing)), steps))
+    }
+
+    fn cache(&mut self, path: &Path, node: &Thing) {
+        self.tree
+            .insert_dir(path.to_owned(), (path.to_owned(), node.clone()));
     }
 }
 

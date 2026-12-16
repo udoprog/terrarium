@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -17,7 +16,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
-use super::shared::{MAX_FOLLOW, error, guard, now};
+use super::shared::{error, guard, now};
+use super::tree::{self, Resolver, Step};
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
 /// A filesystem which only exists in memory, for use in tests.
@@ -72,13 +72,6 @@ struct NodeId(u64);
 struct Resolved {
     id: NodeId,
     path: PathBuf,
-}
-
-#[derive(Clone)]
-enum Step {
-    Name(OsString),
-    Parent,
-    Current,
 }
 
 #[derive(Clone)]
@@ -282,7 +275,7 @@ impl State {
     }
 
     fn symlink_target(&mut self, path: &Path) -> io::Result<SymlinkTarget> {
-        let (root, steps) = decompose(path, true)?;
+        let (root, steps) = tree::decompose(path, true)?;
         let root = root.as_deref().map(|path| self.ensure_root(path));
         Ok(SymlinkTarget { root, steps })
     }
@@ -321,82 +314,15 @@ impl State {
 
     /// Determine the real path and node of something. `follow` controls
     /// whether the last component is followed if it is a symbolic link.
-    fn resolved(&self, path: &Path, follow: bool) -> io::Result<Resolved> {
-        let absolute;
-        let path = if path.is_relative() {
-            absolute = self.current_root.join(path);
-            absolute.as_path()
-        } else {
-            path
-        };
-        let (root, steps) = decompose(path, false)?;
-        let Some(root) = root else {
-            return error(ErrorKind::InvalidInput);
-        };
-        let mut root = self.qualify_root(&root).into_owned();
-        let mut root_id = self.root(&root)?;
-        let mut current = root_id;
-        let mut trail = Vec::<(OsString, NodeId)>::new();
-        let mut pending = steps.into_iter().rev().collect::<Vec<_>>();
-        let mut followed = 0;
-
-        while let Some(step) = pending.pop() {
-            match self.find(current)? {
-                Node::Dir(..) => {}
-                _ => return error(ErrorKind::NotADirectory),
-            }
-
-            let name = match step {
-                Step::Parent => {
-                    if trail.pop().is_some() {
-                        current = trail.last().map_or(root_id, |(_, id)| *id);
-                    }
-
-                    continue;
-                }
-                Step::Current => continue,
-                Step::Name(name) => name,
-            };
-
-            let entries = self.entries(current)?;
-            let (stored, id) = self
-                .lookup(entries, &name)
-                .ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
-
-            if matches!(self.find(id)?, Node::Symlink(..)) && (follow || !pending.is_empty()) {
-                let target = match self.find(id)? {
-                    Node::Symlink(_, target) => target.clone(),
-                    _ => return error(ErrorKind::InvalidInput),
-                };
-
-                followed += 1;
-
-                if followed > MAX_FOLLOW {
-                    return Err(io::Error::other("too many levels of symbolic links"));
-                }
-
-                if let Some(target_root) = target.root {
-                    self.root_path(target_root)?.clone_into(&mut root);
-                    root_id = target_root;
-                    current = root_id;
-                    trail.clear();
-                }
-
-                pending.extend(target.steps.into_iter().rev());
-                continue;
-            }
-
-            trail.push((stored.clone(), id));
-            current = id;
+    fn resolved(&mut self, path: &Path, follow: bool) -> io::Result<Resolved> {
+        match tree::resolve(self, path, follow)? {
+            (path, Some(id)) => Ok(Resolved { id, path }),
+            _ => error(ErrorKind::NotFound),
         }
-
-        let mut path = root;
-        path.extend(trail.into_iter().map(|(name, _)| name));
-        Ok(Resolved { id: current, path })
     }
 
     /// Resolve where something new is to be created.
-    fn vacant(&self, path: &Path) -> io::Result<(NodeId, OsString)> {
+    fn vacant(&mut self, path: &Path) -> io::Result<(NodeId, OsString)> {
         let (parent, name) = self.parent(path)?;
         let entries = self.entries(parent)?;
 
@@ -407,7 +333,7 @@ impl State {
         Ok((parent, name))
     }
 
-    fn parent(&self, path: &Path) -> io::Result<(NodeId, OsString)> {
+    fn parent(&mut self, path: &Path) -> io::Result<(NodeId, OsString)> {
         let name = path
             .file_name()
             .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?
@@ -518,45 +444,59 @@ fn windows_drive_root(drive: u8) -> io::Result<PathBuf> {
     )))
 }
 
-fn decompose(path: &Path, relative: bool) -> io::Result<(Option<PathBuf>, Vec<Step>)> {
-    let mut root = PathBuf::new();
-    let mut rooted = false;
-    let mut steps = Vec::new();
-
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => root.push(prefix.as_os_str()),
-            Component::RootDir => {
-                root.push(component.as_os_str());
-                rooted = true;
-            }
-            Component::CurDir if relative => steps.push(Step::Current),
-            Component::CurDir => {}
-            Component::ParentDir => steps.push(Step::Parent),
-            Component::Normal(name) => steps.push(Step::Name(name.to_owned())),
-        }
-    }
-
-    if root.as_os_str().is_empty() && !relative {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "paths in memory have to be absolute",
-        ));
-    }
-
-    if !rooted && !root.as_os_str().is_empty() && !relative {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "drive-relative paths are not supported",
-        ));
-    }
-
-    Ok((rooted.then_some(root), steps))
-}
-
 fn names_equal(a: &OsString, b: &OsString) -> bool {
     a.eq_ignore_ascii_case(b)
         || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+impl Resolver for State {
+    type Node = NodeId;
+
+    fn start(&mut self, path: &Path) -> io::Result<(PathBuf, NodeId, Vec<Step>)> {
+        let absolute;
+        let path = if path.is_relative() {
+            absolute = self.current_root.join(path);
+            absolute.as_path()
+        } else {
+            path
+        };
+        let (root, steps) = tree::decompose(path, false)?;
+        let root = root.ok_or(ErrorKind::InvalidInput)?;
+        let root = self.qualify_root(&root).into_owned();
+        let id = self.root(&root)?;
+        Ok((root, id, steps))
+    }
+
+    fn child(
+        &mut self,
+        parent: &NodeId,
+        name: &OsString,
+        _path: &Path,
+    ) -> io::Result<Option<(OsString, NodeId)>> {
+        Ok(self
+            .lookup(self.entries(*parent)?, name)
+            .map(|(stored, id)| (stored.clone(), id)))
+    }
+
+    fn is_dir(&self, node: &NodeId) -> bool {
+        matches!(self.get(*node), Some(Node::Dir(..)))
+    }
+
+    fn is_symlink(&self, node: &NodeId) -> bool {
+        matches!(self.get(*node), Some(Node::Symlink(..)))
+    }
+
+    fn target(&mut self, node: &NodeId) -> io::Result<(Option<(PathBuf, NodeId)>, Vec<Step>)> {
+        let target = match self.find(*node)? {
+            Node::Symlink(_, target) => target.clone(),
+            _ => return error(ErrorKind::InvalidInput),
+        };
+        let root = target
+            .root
+            .map(|id| self.root_path(id).map(|path| (path.to_owned(), id)))
+            .transpose()?;
+        Ok((root, target.steps))
+    }
 }
 
 impl MemoryFs {
@@ -712,9 +652,10 @@ impl MemoryFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        let id = state.resolved(path.as_ref(), true)?.id;
 
-        match state.find(state.resolved(path.as_ref(), true)?.id)? {
+        match state.find(id)? {
             Node::File(file) => {
                 let mut file = guard(file);
                 file.executable = executable;
@@ -754,9 +695,10 @@ impl MemoryFs {
                 .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?,
         };
 
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        let id = state.resolved(path.as_ref(), true)?.id;
 
-        match state.find(state.resolved(path.as_ref(), true)?.id)? {
+        match state.find(id)? {
             Node::File(file) => {
                 let mut file = guard(file);
                 file.capabilities = capabilities;
@@ -783,7 +725,7 @@ impl MemoryFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
         let Ok(found) = state.resolved(dir.as_ref(), true) else {
             return Vec::new();
         };
@@ -1022,21 +964,22 @@ impl Filesystem for MemoryFs {
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        let id = state.resolved(path, false)?.id;
 
-        match state.find(state.resolved(path, false)?.id)? {
+        match state.find(id)? {
             Node::Symlink(_, target) => state.symlink_path(target),
             _ => error(ErrorKind::InvalidInput),
         }
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
         state.resolved(path, true).map(|found| found.path)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
         let real = state.resolved(path, true)?;
 
         if !matches!(state.find(real.id)?, Node::Dir(..)) {
@@ -1061,9 +1004,10 @@ impl Filesystem for MemoryFs {
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        let id = state.resolved(path, true)?.id;
 
-        Ok(match state.find(state.resolved(path, true)?.id)? {
+        Ok(match state.find(id)? {
             Node::File(file) => guard(file).capabilities,
             _ => Capabilities::NONE,
         })
@@ -1079,7 +1023,7 @@ impl Filesystem for MemoryFs {
         } else {
             path
         };
-        let (root, steps) = decompose(path, false)?;
+        let (root, steps) = tree::decompose(path, false)?;
         let Some(mut at) = root else {
             return error(ErrorKind::InvalidInput);
         };
@@ -1181,7 +1125,8 @@ impl Filesystem for MemoryFs {
 
         let (parent, name) = state.vacant(to)?;
 
-        let file = match state.find(state.resolved(from, true)?.id)? {
+        let id = state.resolved(from, true)?.id;
+        let file = match state.find(id)? {
             Node::File(file) => {
                 let file = guard(file);
                 MemoryFile::new(file.data.clone(), file.executable)
