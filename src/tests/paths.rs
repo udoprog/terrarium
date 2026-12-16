@@ -14,6 +14,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::filesystem::sealed::FilesystemSealed;
+use crate::metadata::Stat;
 use crate::native::Native;
 use crate::{
     DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, UnixFilesystem, WindowsFilesystem,
@@ -163,6 +164,16 @@ impl FilesystemSealed for Windows {
     }
 }
 
+/// What is known about something, as this platform says it. A filesystem
+/// that behaves like on Windows has no permission bits to give one on Unix,
+/// so it has none set there, which only these tests ever see.
+fn native<T>(metadata: io::Result<T>) -> io::Result<Metadata>
+where
+    Stat: From<T>,
+{
+    metadata.map(|metadata| Metadata::from(Stat::from(metadata)))
+}
+
 macro_rules! paths {
     ($ty:ty, $units:ident, $path:ident) => {
         impl Filesystem for $ty {
@@ -175,11 +186,11 @@ macro_rules! paths {
             }
 
             fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-                self.0.metadata(&$units(path)?)
+                native(self.0.metadata(&$units(path)?))
             }
 
             fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
-                self.0.symlink_metadata(&$units(path)?)
+                native(self.0.symlink_metadata(&$units(path)?))
             }
 
             fn read_link(&self, path: &Path) -> io::Result<PathBuf> {

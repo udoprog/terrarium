@@ -120,7 +120,7 @@ impl StagedFs {
     /// ```
     /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::{Elsewhere, Filesystem, MemoryFs, StagedFs};
+    /// use terrarium::{Elsewhere, Filesystem, MemoryFs, MetadataExt, StagedFs};
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base.clone());

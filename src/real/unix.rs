@@ -17,7 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, UnixFilesystem};
+use crate::{File, FileId, Kind, Lock, OpenOptions, UnixFilesystem, UnixMetadata};
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -139,7 +139,7 @@ fn nanos(seconds: i64, nanos: i64) -> i64 {
     clippy::useless_conversion,
     reason = "what these are differs between platforms, and this is what std does"
 )]
-fn metadata(stat: &stat) -> Metadata {
+fn metadata(stat: &stat) -> UnixMetadata {
     #[cfg(not(target_os = "netbsd"))]
     let (changed, modified) = (
         nanos(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
@@ -152,10 +152,10 @@ fn metadata(stat: &stat) -> Metadata {
         nanos(stat.st_mtime as i64, stat.st_mtimensec as i64),
     );
 
-    Metadata {
+    UnixMetadata {
         kind: kind(stat.st_mode),
-        size: stat.st_size as u64,
-        mode: Some((stat.st_mode & 0o7777) as u32),
+        len: stat.st_size as u64,
+        mode: (stat.st_mode & 0o7777) as u32,
         changed,
         modified,
         id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),
@@ -648,11 +648,11 @@ impl UnixFilesystem for UnixReal {
         })
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         Ok(metadata(&stat_path(path, true)?))
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         Ok(metadata(&stat_path(path, false)?))
     }
 

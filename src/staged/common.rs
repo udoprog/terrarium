@@ -8,8 +8,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::memory::file::{MemoryData, SharedFile};
+use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
-use crate::{File, FileId, Kind, Metadata};
+use crate::{File, FileId, Kind};
 
 pub use crate::memory::file::Elsewhere;
 
@@ -142,7 +143,7 @@ impl<P> Source<P> {
 
 /// One side of a change.
 pub(crate) struct Contents<P> {
-    pub(crate) metadata: Metadata,
+    pub(crate) metadata: Stat,
     pub(crate) source: Source<P>,
 }
 
@@ -178,13 +179,13 @@ pub(crate) fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 
 /// Whether two things that were found are the same thing, whatever has been
 /// done to it.
-pub(crate) fn is_same_thing(a: &Metadata, b: &Metadata) -> bool {
+pub(crate) fn is_same_thing(a: &Stat, b: &Stat) -> bool {
     (a.kind(), a.id()) == (b.kind(), b.id())
 }
 
 /// Whether something that was found still is as it was, where `renamed` is
 /// whether it has been given another name since, which changes it.
-pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bool) -> bool {
+pub(crate) fn is_unchanged(was: &Stat, found: Option<&Stat>, renamed: bool) -> bool {
     let Some(found) = found else {
         return false;
     };
@@ -198,7 +199,7 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
         return true;
     }
 
-    if was.mode() != found.mode() {
+    if was.mode != found.mode {
         return false;
     }
 

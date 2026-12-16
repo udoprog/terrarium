@@ -10,7 +10,8 @@ use core::convert::Infallible;
 use core::marker::PhantomData;
 
 use crate::capabilities::Capabilities;
-use crate::{File, FileId, Kind, Metadata};
+use crate::metadata::Stat;
+use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
 
@@ -85,7 +86,7 @@ pub(crate) trait Lower: Send + 'static {
     /// # Errors
     ///
     /// If the lower layer can't be looked at.
-    fn metadata(&self, node: Self::Origin) -> io::Result<Metadata>;
+    fn metadata(&self, node: Self::Origin) -> io::Result<Stat>;
 
     /// Where a symbolic link leads.
     ///
@@ -210,7 +211,7 @@ where
         }
     }
 
-    fn metadata(&self, node: Infallible) -> io::Result<Metadata> {
+    fn metadata(&self, node: Infallible) -> io::Result<Stat> {
         match node {}
     }
 

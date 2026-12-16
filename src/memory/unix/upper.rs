@@ -15,10 +15,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
+use crate::metadata::Stat;
 use crate::path::unix::{self, Step};
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, guard};
-use crate::{File, Kind, Lock, Metadata, OpenOptions};
+use crate::{File, Kind, Lock, OpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
@@ -875,7 +876,7 @@ where
         self.locks.retain(|id, _| live.contains(id));
     }
 
-    fn metadata(&self, id: NodeId) -> io::Result<Metadata> {
+    fn metadata(&self, id: NodeId) -> io::Result<Stat> {
         Ok(match self.find(id)? {
             Node::Dir(dir) => match dir.origin {
                 Some(origin) => self.lower.metadata(origin)?,
@@ -1071,7 +1072,7 @@ where
         &self.0.lower
     }
 
-    pub(crate) fn metadata(self, id: NodeId) -> io::Result<Metadata> {
+    pub(crate) fn metadata(self, id: NodeId) -> io::Result<Stat> {
         self.0.metadata(id)
     }
 
@@ -1244,14 +1245,14 @@ where
         Ok(())
     }
 
-    pub(crate) fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    pub(crate) fn metadata(&self, path: &[u8]) -> io::Result<Stat> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
         state.looked = state.looked.saturating_add(1);
         state.metadata(id)
     }
 
-    pub(crate) fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    pub(crate) fn symlink_metadata(&self, path: &[u8]) -> io::Result<Stat> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;
         state.looked = state.looked.saturating_add(1);
@@ -1480,7 +1481,7 @@ where
         let id = common::next_id();
         let copy = file::new_file(state.lower.made(id), data, Platform::Unix);
 
-        guard(&copy).mode = metadata.mode();
+        guard(&copy).mode = metadata.mode;
 
         let id = state.insert(Node::File(copy));
         state.name(dir, name.into(), id)

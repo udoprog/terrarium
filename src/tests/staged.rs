@@ -137,9 +137,13 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
     Ok((tree, names))
 }
 
+/// The permission bits of a file or a directory, which only Unix says.
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn mode(metadata: &Metadata) -> Option<u32> {
-    let mode = metadata.mode()?;
-    matches!(metadata.kind(), Kind::File | Kind::Dir).then_some(mode & !0o022)
+    #[cfg(unix)]
+    return matches!(metadata.kind(), Kind::File | Kind::Dir).then_some(metadata.mode() & !0o022);
+    #[cfg(not(unix))]
+    None
 }
 
 fn entry(contents: &Contents) -> Entry {
@@ -888,8 +892,8 @@ fn stages_modes() {
     write(&fs, "/other", "");
     fs.set_mode(p("/other"), 0o604).unwrap();
 
-    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode(), Some(0o644));
-    assert_eq!(base.metadata(p("/dir")).unwrap().mode(), Some(0o755));
+    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode(), 0o644);
+    assert_eq!(base.metadata(p("/dir")).unwrap().mode(), 0o755);
 
     assert_eq!(
         changes(&fs),
@@ -912,8 +916,7 @@ fn stages_modes() {
             .iter()
             .find(|change| change.path == p(path))
             .unwrap();
-        let mode =
-            |contents: &Option<Contents>| contents.as_ref().and_then(|c| c.metadata().mode());
+        let mode = |contents: &Option<Contents>| contents.as_ref().map(|c| c.metadata().mode());
         (mode(&change.before), mode(&change.after))
     };
 
@@ -961,7 +964,7 @@ fn stages_modes() {
         ("/secret", 0o600),
         ("/other", 0o604),
     ] {
-        assert_eq!(base.metadata(p(path)).unwrap().mode(), Some(mode), "{path}");
+        assert_eq!(base.metadata(p(path)).unwrap().mode(), mode, "{path}");
     }
 
     assert!(fs.operations().is_empty());

@@ -34,21 +34,28 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::UnixMetadata;
 use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
+use crate::metadata::Stat;
 use crate::path::unix;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, UnixFilesystem};
+use crate::{File, FileId, Kind, Lock, OpenOptions, UnixFilesystem};
 
 use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
     is_same_thing, is_unchanged,
 };
 use super::types::{self, Below};
+
+/// What the base says, the way that everything here goes by.
+fn stat(metadata: io::Result<UnixMetadata>) -> io::Result<Stat> {
+    metadata.map(Stat::from)
+}
 
 type Name = Box<[u8]>;
 /// Where something is, as the names that lead there from the root.
@@ -105,7 +112,7 @@ struct Seen {
     kind: Kind,
     /// What it was found to be, which is only looked at once something has
     /// looked it up rather than listed it.
-    metadata: Option<Metadata>,
+    metadata: Option<Stat>,
     /// Whether anything that is staged relies on it being as it was found.
     /// Until then it is whatever the filesystem below has, and is kept up to
     /// date with it.
@@ -153,7 +160,7 @@ impl Staging {
         parent: Option<Found>,
         name: Name,
         kind: Kind,
-        metadata: Option<Metadata>,
+        metadata: Option<Stat>,
     ) -> Found {
         self.seen.push(Seen {
             parent,
@@ -219,8 +226,8 @@ impl Staging {
         out
     }
 
-    fn look(&self, found: Found) -> io::Result<Option<Metadata>> {
-        absent(self.base.symlink_metadata(&self.written(found, None)))
+    fn look(&self, found: Found) -> io::Result<Option<Stat>> {
+        absent(stat(self.base.symlink_metadata(&self.written(found, None))))
     }
 
     /// Rely on something being what it was found to be.
@@ -236,7 +243,7 @@ impl Staging {
 
     /// What is known about something by now. What something relies on is
     /// what it was found to be, unless the filesystem below still has it.
-    fn current(&self, found: Found) -> io::Result<Metadata> {
+    fn current(&self, found: Found) -> io::Result<Stat> {
         let seen = self.seen(found);
 
         let mut metadata = match (seen.depended, seen.metadata) {
@@ -272,7 +279,7 @@ impl Lower for Staging {
     }
 
     fn root(&mut self, root: &[u8]) -> io::Result<Option<Found>> {
-        let metadata = self.base.symlink_metadata(root)?;
+        let metadata = stat(self.base.symlink_metadata(root))?;
 
         if metadata.kind() != Kind::Dir {
             return error(ErrorKind::NotADirectory);
@@ -289,7 +296,7 @@ impl Lower for Staging {
     fn lookup(&mut self, dir: Found, name: &[u8]) -> io::Result<Option<(Found, Kind)>> {
         let path = self.written(dir, Some(name));
 
-        let Some(metadata) = absent(self.base.symlink_metadata(&path))? else {
+        let Some(metadata) = absent(stat(self.base.symlink_metadata(&path)))? else {
             return Ok(None);
         };
 
@@ -373,7 +380,7 @@ impl Lower for Staging {
         Ok(())
     }
 
-    fn metadata(&self, node: Found) -> io::Result<Metadata> {
+    fn metadata(&self, node: Found) -> io::Result<Stat> {
         self.current(node)
     }
 
@@ -472,7 +479,7 @@ impl<'a> State<'a> {
         })
     }
 
-    fn metadata(&self, thing: Thing) -> io::Result<Metadata> {
+    fn metadata(&self, thing: Thing) -> io::Result<Stat> {
         self.overlay.metadata(thing.key)
     }
 
@@ -512,7 +519,7 @@ impl<'a> State<'a> {
     fn is_same(&self, x: &Contents<Vec<u8>>, y: &Contents<Vec<u8>>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
-        if a.kind() == b.kind() && a.mode() != b.mode() {
+        if a.kind() == b.kind() && a.mode != b.mode {
             return false;
         }
 
@@ -694,7 +701,7 @@ impl<'a> State<'a> {
                 let base = base.filter(|base| !kept.contains(base));
 
                 let before = match base {
-                    Some(base) => absent(self.base.symlink_metadata(&write(&base)))?
+                    Some(base) => absent(stat(self.base.symlink_metadata(&write(&base))))?
                         .map(|metadata| (base, metadata)),
                     None => None,
                 };
@@ -776,7 +783,7 @@ impl State<'_> {
         &self,
         loc: &[Name],
         base: &[Name],
-        before: Option<Metadata>,
+        before: Option<Stat>,
         after: Thing,
     ) -> io::Result<Option<Out>> {
         let metadata = self.metadata(after)?;
@@ -785,10 +792,10 @@ impl State<'_> {
             Some(before) => Some(before),
             // Only what has been given others can have them.
             None if !self.lower.modes.contains_key(&metadata.id()) => None,
-            None => absent(self.base.symlink_metadata(&write(base)))?,
+            None => absent(stat(self.base.symlink_metadata(&write(base))))?,
         };
 
-        let Some(before) = before.filter(|before| before.mode() != metadata.mode()) else {
+        let Some(before) = before.filter(|before| before.mode != metadata.mode) else {
             return Ok(None);
         };
 
@@ -813,7 +820,7 @@ type Out = (
 );
 
 /// What is in the base somewhere.
-fn base_contents(loc: &[Name], metadata: Metadata) -> Contents<Vec<u8>> {
+fn base_contents(loc: &[Name], metadata: Stat) -> Contents<Vec<u8>> {
     Contents {
         metadata,
         source: Source::Base(write(loc)),
@@ -954,7 +961,7 @@ impl Planner<'_> {
             return;
         };
 
-        if Some(*mode) != was.mode() && self.moded.insert(was.id()) {
+        if Some(*mode) != was.mode && self.moded.insert(was.id()) {
             self.modes.push((at.to_vec(), *mode, Some(origin)));
         }
     }
@@ -1042,7 +1049,7 @@ impl Planner<'_> {
                     .as_ref()
                     .filter(|virt| !self.origins.contains(*virt))
                     .filter(|virt| {
-                        absent(self.base.symlink_metadata(&write(virt)))
+                        absent(stat(self.base.symlink_metadata(&write(virt))))
                             .ok()
                             .flatten()
                             .is_some_and(|metadata| metadata.kind() == Kind::Dir)
@@ -1054,10 +1061,10 @@ impl Planner<'_> {
                     // It has the permission bits that it is shown with.
                     let mode = dir.mode.unwrap_or(mode::DIR);
 
-                    if absent(self.base.symlink_metadata(&write(&merge)))
+                    if absent(stat(self.base.symlink_metadata(&write(&merge))))
                         .ok()
                         .flatten()
-                        .is_some_and(|metadata| metadata.mode() != Some(mode))
+                        .is_some_and(|metadata| metadata.mode != Some(mode))
                     {
                         self.modes.push((at.clone(), mode, None));
                     }
@@ -1103,7 +1110,7 @@ impl Planner<'_> {
                                 && state
                                     .seen(*origin)
                                     .metadata
-                                    .is_none_or(|metadata| metadata.mode() != Some(mode))
+                                    .is_none_or(|metadata| metadata.mode != Some(mode))
                             {
                                 self.modes.push((at.clone(), mode, None));
                             }
@@ -1371,7 +1378,7 @@ impl Emit<'_> {
             return None;
         }
 
-        let metadata = absent(self.base.symlink_metadata(&write(&virt)))
+        let metadata = absent(stat(self.base.symlink_metadata(&write(&virt))))
             .ok()
             .flatten()?;
         Some((virt, metadata.kind() == Kind::Dir))
@@ -1572,7 +1579,7 @@ impl Emit<'_> {
 
             if !self.taken.contains(&loc)
                 && !self.placed.contains(&loc)
-                && absent(self.base.symlink_metadata(&write(&loc)))
+                && absent(stat(self.base.symlink_metadata(&write(&loc))))
                     .ok()
                     .flatten()
                     .is_none()
@@ -1677,7 +1684,7 @@ impl Emit<'_> {
             return;
         }
 
-        let Some(metadata) = absent(self.base.symlink_metadata(&write(loc)))
+        let Some(metadata) = absent(stat(self.base.symlink_metadata(&write(loc))))
             .ok()
             .flatten()
         else {
@@ -1719,7 +1726,7 @@ fn parent_of(loc: &[Name]) -> &[Name] {
 struct Apply<'a> {
     state: &'a State<'a>,
     base: &'a Paths,
-    /// What has been given other names, so that [`Metadata::changed`] no longer
+    /// What has been given other names, so that [`Stat::changed`] no longer
     /// is what it was.
     renamed: HashSet<Id>,
 }
@@ -1742,7 +1749,7 @@ impl<'a> Apply<'a> {
         };
 
         let path = write(loc);
-        let now = absent(self.base.symlink_metadata(&path)).map_err(Reason::Failed)?;
+        let now = absent(stat(self.base.symlink_metadata(&path))).map_err(Reason::Failed)?;
         let renamed = self.renamed.contains(&was.id());
 
         if !is_unchanged(was, now.as_ref(), renamed) {
@@ -1751,7 +1758,7 @@ impl<'a> Apply<'a> {
 
         // Permission bits that are set rely on what they were.
         if self.state.lower.modes.contains_key(&was.id())
-            && now.is_some_and(|now| now.mode() != was.mode())
+            && now.is_some_and(|now| now.mode != was.mode)
         {
             return Err(Reason::Changed(path));
         }
@@ -1784,7 +1791,7 @@ impl<'a> Apply<'a> {
             for name in &seen.vacant {
                 let loc = join(&loc, name);
 
-                if absent(self.base.symlink_metadata(&write(&loc)))
+                if absent(stat(self.base.symlink_metadata(&write(&loc))))
                     .is_ok_and(|found| found.is_some())
                 {
                     changed.push(loc);
@@ -1815,7 +1822,8 @@ impl<'a> Apply<'a> {
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
-                let found = absent(self.base.symlink_metadata(path)).map_err(Reason::Failed)?;
+                let found =
+                    absent(stat(self.base.symlink_metadata(path))).map_err(Reason::Failed)?;
 
                 if found.is_some() {
                     return Err(Reason::Changed(path.clone()));
@@ -1882,9 +1890,9 @@ impl<'a> Apply<'a> {
                 // Moving something over another name of it does nothing, where
                 // what is moved is to be gone afterwards.
                 if step.replaces
-                    && let Some(over) = absent(base.symlink_metadata(to))?
+                    && let Some(over) = absent(stat(base.symlink_metadata(to)))?
                     && over.kind() != Kind::Dir
-                    && base.symlink_metadata(from)?.id() == over.id()
+                    && stat(base.symlink_metadata(from))?.id() == over.id()
                 {
                     return base.remove_file(from);
                 }
@@ -2244,8 +2252,10 @@ impl UnixStaged {
     /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        self.memory.metadata(&self.absolute(path)?)
+    pub fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+        self.memory
+            .metadata(&self.absolute(path)?)
+            .map(UnixMetadata::from)
     }
 
     /// What is known about what is at a path, which is not followed if it is a
@@ -2267,8 +2277,10 @@ impl UnixStaged {
     /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        self.memory.symlink_metadata(&self.absolute(path)?)
+    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+        self.memory
+            .symlink_metadata(&self.absolute(path)?)
+            .map(UnixMetadata::from)
     }
 
     /// Where a symbolic link leads.
@@ -2387,7 +2399,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create_dir_all_with_mode(b"/private", 0o700)?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/private")?.mode(), Some(0o700));
+    /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -2413,10 +2425,10 @@ impl UnixStaged {
     /// base.put(b"/secret", b"hello")?;
     /// let staged = UnixStaged::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode(), Some(0o600));
-    /// assert_eq!(base.metadata(b"/secret")?.mode(), Some(0o644));
+    /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
+    /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o644);
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/secret")?.mode(), Some(0o600));
+    /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o600);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -2543,7 +2555,7 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.create_private(b"/secret")?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode(), Some(0o600));
+    /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_private(&self, path: &[u8]) -> io::Result<File> {

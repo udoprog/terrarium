@@ -9,9 +9,10 @@ use alloc::boxed::Box;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
-use crate::{FileId, Kind, Lock, Metadata};
+use crate::{FileId, Kind, Lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct NodeId(pub(crate) u64);
@@ -22,10 +23,10 @@ pub(super) fn next_id() -> NodeId {
 }
 
 /// What is known about a directory, which has permission bits on Unix.
-pub(super) fn dir_metadata(id: FileId, mode: Option<u32>) -> Metadata {
-    Metadata {
+pub(super) fn dir_metadata(id: FileId, mode: Option<u32>) -> Stat {
+    Stat {
         kind: Kind::Dir,
-        size: 0,
+        len: 0,
         mode,
         changed: 0,
         modified: 0,
@@ -35,10 +36,10 @@ pub(super) fn dir_metadata(id: FileId, mode: Option<u32>) -> Metadata {
 
 /// What is known about a symbolic link, which has every permission bit on
 /// Unix.
-pub(super) fn link_metadata(id: FileId, size: u64, platform: Platform) -> Metadata {
-    Metadata {
+pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform) -> Stat {
+    Stat {
         kind: Kind::Symlink,
-        size,
+        len,
         mode: match platform {
             Platform::Unix => Some(mode::LINK),
             Platform::Windows => None,

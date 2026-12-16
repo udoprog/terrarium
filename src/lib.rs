@@ -131,6 +131,8 @@ mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod metadata;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod native;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod path;
@@ -176,4 +178,8 @@ pub use self::unix::UnixFilesystem;
 pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata, OpenOptions};
+pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, OpenOptions};
+#[cfg(all(feature = "std", feature = "alloc", unix))]
+pub use self::metadata::MetadataExt;
+#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};

@@ -18,7 +18,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::path::windows::{self, Anchor, Volume};
-    use crate::{File, Kind, Lock, Metadata, OpenOptions};
+    use crate::{File, Kind, Lock, OpenOptions, WindowsMetadata};
 
     use super::Upper;
 
@@ -371,8 +371,8 @@ mod public {
         /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
-            self.inner.metadata(path)
+        pub fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
+            self.inner.metadata(path).map(WindowsMetadata::from)
         }
 
         /// What is known about what is at a path, which is not followed if it is a
@@ -395,8 +395,8 @@ mod public {
         /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
-            self.inner.symlink_metadata(path)
+        pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
+            self.inner.symlink_metadata(path).map(WindowsMetadata::from)
         }
 
         /// Where a symbolic link leads, as it was made, other than that what does not

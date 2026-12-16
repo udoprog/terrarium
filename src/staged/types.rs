@@ -17,8 +17,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Deref;
 
+use crate::metadata::Stat;
 use crate::shared::{Platform, error};
-use crate::{File, Kind, Metadata};
+use crate::{File, Kind, Metadata, UnixMetadata, WindowsMetadata};
 
 use super::common::{self, Diff, OperationKind, Source};
 
@@ -94,7 +95,7 @@ pub struct Change<P = PathBuf> {
 /// ```
 #[derive(Clone)]
 pub struct Contents<P = PathBuf> {
-    metadata: Metadata,
+    metadata: Stat,
     source: Source<P>,
     below: Arc<Below<P>>,
 }
@@ -375,7 +376,7 @@ pub enum Reason<P = PathBuf> {
     Failed(io::Error),
 }
 
-impl<P> Contents<P> {
+impl Contents<PathBuf> {
     /// What is known about it.
     ///
     /// # Examples
@@ -395,9 +396,59 @@ impl<P> Contents<P> {
     /// ```
     #[must_use]
     pub fn metadata(&self) -> Metadata {
-        self.metadata
+        Metadata::from(self.metadata)
     }
+}
 
+impl Contents<Vec<u8>> {
+    /// What is known about it, staged by a [`UnixStaged`].
+    ///
+    /// [`UnixStaged`]: crate::UnixStaged
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{Kind, UnixFilesystem, UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// drop(staged.create_executable(b"/program")?);
+    /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
+    /// assert_eq!(metadata.kind(), Kind::File);
+    /// assert!(metadata.executable());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn metadata(&self) -> UnixMetadata {
+        UnixMetadata::from(self.metadata)
+    }
+}
+
+impl Contents<Vec<u16>> {
+    /// What is known about it, staged by a [`WindowsStaged`].
+    ///
+    /// [`WindowsStaged`]: crate::WindowsStaged
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{Kind, WindowsMemory, WindowsStaged};
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    /// staged.create_dir_all(&w(r"C:\dir"))?;
+    /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
+    /// assert_eq!(metadata.kind(), Kind::Dir);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn metadata(&self) -> WindowsMetadata {
+        WindowsMetadata::from(self.metadata)
+    }
+}
+
+impl<P> Contents<P> {
     /// Open a file.
     ///
     /// # Errors

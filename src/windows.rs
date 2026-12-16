@@ -6,7 +6,7 @@ use std::io;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::{File, Kind, Lock, Metadata, OpenOptions};
+use crate::{File, Kind, Lock, OpenOptions, WindowsMetadata};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
 /// which do not have to be valid UTF-16.
@@ -57,7 +57,7 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn metadata(&self, path: &[u16]) -> io::Result<Metadata>;
+    fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata>;
 
     /// What is known about what is at a path, which is not followed if it is a
     /// symbolic link.
@@ -65,7 +65,7 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata>;
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata>;
 
     /// Where a symbolic link leads.
     ///
@@ -241,11 +241,11 @@ impl WindowsFilesystem for crate::WindowsMemory {
         crate::WindowsMemory::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         crate::WindowsMemory::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         crate::WindowsMemory::symlink_metadata(self, path)
     }
 
@@ -343,11 +343,11 @@ impl WindowsFilesystem for crate::WindowsStaged {
         crate::WindowsStaged::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         crate::WindowsStaged::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         crate::WindowsStaged::symlink_metadata(self, path)
     }
 

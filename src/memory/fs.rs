@@ -166,7 +166,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/program", b"binary")?;

@@ -23,6 +23,18 @@ mod staged;
 #[cfg(unix)]
 mod unix_real;
 
+#[cfg(unix)]
+use crate::MetadataExt;
+
+/// Whether the owner of something can execute it, which only Unix says.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn executable(metadata: &crate::Metadata) -> bool {
+    #[cfg(unix)]
+    return metadata.executable();
+    #[cfg(not(unix))]
+    false
+}
+
 struct Env<'a> {
     fs: Arc<dyn Filesystem>,
     root: &'a Path,
@@ -317,7 +329,7 @@ fn files(env: &Env) {
 
     let metadata = env.fs.metadata(&path).unwrap();
     assert_eq!(metadata.len(), 5);
-    assert!(!metadata.executable());
+    assert!(!executable(&metadata));
 
     let mut file = env.create_executable("b");
     file.write_all(b"one").unwrap();
@@ -326,7 +338,7 @@ fn files(env: &Env) {
 
     let metadata = env.fs.metadata(&env.path("b")).unwrap();
     assert_eq!(metadata.len(), 6);
-    assert_eq!(metadata.executable(), env.executables());
+    assert_eq!(executable(&metadata), env.executables());
 
     let mut file = env.fs.open(&env.path("b")).unwrap();
     let mut text = String::new();
@@ -477,8 +489,8 @@ fn copying(env: &Env) {
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
     assert_eq!(env.kind("dir/link"), Ok(Kind::File));
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
-    assert_eq!(look("dir/run").executable(), env.executables());
-    assert!(!look("dir/a").executable());
+    assert_eq!(executable(&look("dir/run")), env.executables());
+    assert!(!executable(&look("dir/a")));
     assert_ne!(look("a").id(), look("dir/a").id());
 
     // They have nothing to do with each other.
@@ -1043,25 +1055,19 @@ fn opening_with_invalid_options(env: &Env) {
 
 /// Permission bits, which only Unix has.
 fn modes(env: &Env) {
-    env.mkdir("plain").unwrap();
-    env.write("plain/file", "hello");
-    env.symlink("file", "plain/link");
-
-    for path in ["plain", "plain/file", "plain/link"] {
-        let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
-        assert_eq!(metadata.mode().is_some(), !env.windows, "{path}");
-    }
-
     #[cfg(unix)]
     if !env.windows {
         unix_modes(env);
     }
+
+    #[cfg(not(unix))]
+    let _ = env;
 }
 
 #[cfg(unix)]
 fn unix_modes(env: &Env) {
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
-    let mode = |path: &str| look(path).mode().unwrap();
+    let mode = |path: &str| look(path).mode();
     let set = |path: &str, mode: u32| env.fs.set_mode(&env.path(path), mode);
 
     env.write("file", "hello");

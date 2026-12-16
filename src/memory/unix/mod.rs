@@ -18,7 +18,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::capabilities::Capabilities;
-    use crate::{File, Kind, Lock, Metadata, OpenOptions};
+    use crate::{File, Kind, Lock, OpenOptions, UnixMetadata};
 
     use super::Upper;
 
@@ -329,8 +329,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-            self.inner.metadata(path)
+        pub fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+            self.inner.metadata(path).map(UnixMetadata::from)
         }
 
         /// What is known about what is at a path, which is not followed if it is a
@@ -352,8 +352,8 @@ mod public {
         /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-            self.inner.symlink_metadata(path)
+        pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+            self.inner.symlink_metadata(path).map(UnixMetadata::from)
         }
 
         /// Where a symbolic link leads, as it was made.
@@ -482,7 +482,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all_with_mode(b"/a/b", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), Some(0o700));
+        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -504,7 +504,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.set_mode(b"/dir", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/dir")?.mode(), Some(0o700));
+        /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -619,7 +619,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_private(b"/secret")?.write_all(b"hello")?;
-        /// assert_eq!(fs.metadata(b"/secret")?.mode(), Some(0o600));
+        /// assert_eq!(fs.metadata(b"/secret")?.mode(), 0o600);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_private(&self, path: &[u8]) -> io::Result<File> {

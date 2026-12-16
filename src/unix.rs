@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::{File, Kind, Lock, Metadata, OpenOptions};
+use crate::{File, Kind, Lock, OpenOptions, UnixMetadata};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -57,7 +57,7 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn metadata(&self, path: &[u8]) -> io::Result<Metadata>;
+    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata>;
 
     /// What is known about what is at a path, which is not followed if it is a
     /// symbolic link.
@@ -65,7 +65,7 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata>;
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata>;
 
     /// Where a symbolic link leads.
     ///
@@ -250,11 +250,11 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         crate::UnixMemory::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         crate::UnixMemory::symlink_metadata(self, path)
     }
 
@@ -360,11 +360,11 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         crate::UnixStaged::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
         crate::UnixStaged::symlink_metadata(self, path)
     }
 

@@ -8,9 +8,10 @@ use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 use crate::filesystem::Control;
+use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, FileId, Kind, Metadata};
+use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
 use super::lower::Lower;
@@ -119,12 +120,12 @@ pub(super) fn renamed<O>(file: &SharedFile<O>) {
     guard(file).changed = now();
 }
 
-pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Metadata {
+pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
     let file = guard(file);
 
-    Metadata {
+    Stat {
         kind: Kind::File,
-        size: file.len(),
+        len: file.len(),
         mode: file.mode,
         changed: file.changed,
         modified: file.modified,
@@ -266,7 +267,7 @@ pub(super) fn copy_up<L: Lower>(
     let mut file = MemoryFile::new(id, memory(data), now(), platform);
 
     if let Platform::Unix = platform {
-        file.mode = metadata.mode();
+        file.mode = metadata.mode;
         file.capabilities = lower.capabilities(origin)?;
     }
 

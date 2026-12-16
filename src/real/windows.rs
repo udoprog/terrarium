@@ -39,7 +39,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, WindowsFilesystem};
+use crate::{File, FileId, Kind, Lock, OpenOptions, WindowsFilesystem, WindowsMetadata};
 
 /// The filesystem of the operating system on Windows, which is given paths as
 /// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
@@ -266,7 +266,7 @@ fn nanos(time: i64) -> i64 {
 
 /// What is known about what a handle is, and its reparse tag if it is a
 /// reparse point.
-fn metadata_of(handle: &OwnedHandle) -> io::Result<(Metadata, Option<u32>)> {
+fn metadata_of(handle: &OwnedHandle) -> io::Result<(WindowsMetadata, Option<u32>)> {
     let handle = handle.as_raw_handle();
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
@@ -288,10 +288,9 @@ fn metadata_of(handle: &OwnedHandle) -> io::Result<(Metadata, Option<u32>)> {
     let size = u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow);
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
 
-    let metadata = Metadata {
+    let metadata = WindowsMetadata {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
-        size,
-        mode: None,
+        len: size,
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
@@ -300,7 +299,7 @@ fn metadata_of(handle: &OwnedHandle) -> io::Result<(Metadata, Option<u32>)> {
     Ok((metadata, tag))
 }
 
-fn metadata(path: &[u16], follow: bool) -> io::Result<Metadata> {
+fn metadata(path: &[u16], follow: bool) -> io::Result<WindowsMetadata> {
     let (metadata, tag) = metadata_of(&open_attributes(path, follow)?)?;
 
     // What is another name for something is what is looked at, while what is
@@ -731,11 +730,11 @@ impl WindowsFilesystem for WindowsReal {
         })
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         metadata(path, true)
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
         metadata(path, false)
     }
 
