@@ -45,39 +45,43 @@ fn steps(path: &str) -> Vec<String> {
 
 #[test]
 fn unix_paths() {
-    let parsed = unix::parse(b"/a//b/./../c/").unwrap();
-    assert!(parsed.absolute);
-    // Going up is done by what is there, not by what the path says.
-    let expected = [b"a", b"b"].map(|name| unix::Step::Name(name.as_slice().into()));
-    assert_eq!(parsed.steps[..2], expected);
-    assert_eq!(
-        parsed.steps[2..],
-        [
-            unix::Step::Current,
-            unix::Step::Parent,
-            unix::Step::Name(b"c".as_slice().into())
-        ]
-    );
-    assert!(parsed.trailing);
+    use unix::Step::{Current, Name, Parent};
 
-    assert!(!unix::parse(b"a/b").unwrap().absolute);
-    assert!(!unix::parse(b"/").unwrap().trailing);
-    assert!(unix::parse(b"/").unwrap().steps.is_empty());
+    let steps = |path: &'static [u8]| unix::steps(path).collect::<Vec<_>>();
+
+    // Going up is done by what is there, not by what the path says.
+    assert_eq!(
+        steps(b"/a//b/./../c/"),
+        [Name(b"a"), Name(b"b"), Current, Parent, Name(b"c")]
+    );
+    assert!(unix::is_absolute(b"/a"));
+    assert!(!unix::is_absolute(b"a/b"));
+    assert!(steps(b"/").is_empty());
 
     // A name is bytes, which do not have to be text.
-    let parsed = unix::parse(b"/\xff\xfe").unwrap();
-    assert_eq!(
-        parsed.steps,
-        [unix::Step::Name(b"\xff\xfe".as_slice().into())]
-    );
+    assert_eq!(steps(b"/\xff\xfe"), [Name(b"\xff\xfe")]);
 
     // Only a slash means anything.
-    let parsed = unix::parse(br"C:\a").unwrap();
-    assert!(!parsed.absolute);
-    assert_eq!(parsed.steps.len(), 1);
+    assert!(!unix::is_absolute(br"C:\a"));
+    assert_eq!(steps(br"C:\a").len(), 1);
 
-    assert!(unix::parse(b"").is_err());
-    assert!(unix::parse(b"/a\0b").is_err());
+    assert!(unix::check(b"").is_err());
+    assert!(unix::check(b"/a\0b").is_err());
+    assert!(unix::check(b"a").is_ok());
+
+    // What leads to the last name, which is borrowed from the path.
+    let split = |path: &'static [u8]| unix::split_last(path).ok();
+    assert_eq!(split(b"/a/b"), Some((b"/a/".as_slice(), b"b".as_slice())));
+    assert_eq!(
+        split(b"/a/b/./"),
+        Some((b"/a/".as_slice(), b"b".as_slice()))
+    );
+    assert_eq!(split(b"a"), Some((b"".as_slice(), b"a".as_slice())));
+    assert_eq!(split(b"/a"), Some((b"/".as_slice(), b"a".as_slice())));
+
+    for path in [b"/".as_slice(), b".", b"a/..", b"./.", b"//"] {
+        assert_eq!(split(path), None, "{path:?}");
+    }
 }
 
 #[test]

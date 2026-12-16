@@ -427,3 +427,9 @@ pub(crate) fn from_path(path: &std::path::Path) -> Vec<u16> {
             .collect()
     }
 }
+
+/// What a path is made of, which can't be borrowed, since that is not how
+/// Windows paths are kept by [`std`]. See [`from_path`].
+pub(crate) fn units(path: &std::path::Path) -> alloc::borrow::Cow<'_, [u16]> {
+    alloc::borrow::Cow::Owned(from_path(path))
+}

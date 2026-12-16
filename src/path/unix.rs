@@ -3,76 +3,106 @@
 
 use std::io::{self, ErrorKind};
 
-use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 const SEPARATOR: u8 = b'/';
 
-/// A path that has been read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Parsed {
-    /// Whether it starts from the root, rather than the current directory.
-    pub(crate) absolute: bool,
-    pub(crate) steps: Vec<Step>,
-    /// Whether it ends with a separator, which says that it is a directory.
-    pub(crate) trailing: bool,
-}
-
-impl Parsed {
-    /// The steps up to the last name, and that name.
-    ///
-    /// # Errors
-    ///
-    /// If it does not end with a name, like `/` or `a/..`.
-    pub(crate) fn split_last(mut self) -> io::Result<(Self, Box<[u8]>)> {
-        while let Some(Step::Current) = self.steps.last() {
-            self.steps.pop();
-        }
-
-        match self.steps.pop() {
-            Some(Step::Name(name)) => Ok((self, name)),
-            _ => Err(ErrorKind::InvalidInput.into()),
-        }
-    }
-}
-
-/// One part of a path. Going up is done by what is there, since a symbolic
-/// link can lead somewhere else.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    Name(Box<[u8]>),
+/// One part of a path, which borrows its name from it. Going up is done by
+/// what is there, since a symbolic link can lead somewhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step<'a> {
+    Name(&'a [u8]),
     Parent,
     Current,
 }
 
-/// Read a path.
+impl<'a> Step<'a> {
+    /// What a part of a path between separators is.
+    fn of(part: &'a [u8]) -> Self {
+        match part {
+            b"." => Self::Current,
+            b".." => Self::Parent,
+            name => Self::Name(name),
+        }
+    }
+}
+
+/// Whether something can be a path at all, which an empty one can't, nor one
+/// with a zero in it.
 ///
 /// # Errors
 ///
-/// If it is not a path at all, like an empty one.
-pub(crate) fn parse(path: &[u8]) -> io::Result<Parsed> {
+/// With [`ErrorKind::InvalidInput`] if it is not a path.
+pub(crate) fn check(path: &[u8]) -> io::Result<()> {
     if path.is_empty() || path.contains(&0) {
         return Err(ErrorKind::InvalidInput.into());
     }
 
-    let steps = path
-        .split(|unit| *unit == SEPARATOR)
-        .filter(|name| !name.is_empty())
-        .map(|name| match name {
-            b"." => Step::Current,
-            b".." => Step::Parent,
-            name => Step::Name(name.into()),
-        });
+    Ok(())
+}
 
-    let steps = steps.collect::<Vec<_>>();
-    let trailing = path.last() == Some(&SEPARATOR) && !steps.is_empty();
+/// Whether a path starts from the root, rather than the current directory.
+pub(crate) fn is_absolute(path: &[u8]) -> bool {
+    path.first() == Some(&SEPARATOR)
+}
 
-    Ok(Parsed {
-        absolute: path.first() == Some(&SEPARATOR),
-        steps,
-        trailing,
+/// Where the next part of a path is in it, if there is one.
+pub(crate) fn next(path: &[u8]) -> Option<(usize, usize)> {
+    let start = path.iter().position(|unit| *unit != SEPARATOR)?;
+    let len = path[start..]
+        .iter()
+        .position(|unit| *unit == SEPARATOR)
+        .unwrap_or(path.len() - start);
+    Some((start, start + len))
+}
+
+/// The next step of a path, and what is left of it after that.
+pub(crate) fn step(path: &[u8]) -> Option<(Step<'_>, &[u8])> {
+    let (start, end) = next(path)?;
+    Some((Step::of(&path[start..end]), &path[end..]))
+}
+
+/// The steps of a path, in order.
+#[cfg(test)]
+pub(crate) fn steps(mut path: &[u8]) -> impl Iterator<Item = Step<'_>> {
+    core::iter::from_fn(move || {
+        let (step, rest) = step(path)?;
+        path = rest;
+        Some(step)
     })
+}
+
+/// What leads to the last name of a path, and that name. What leads there is
+/// empty if it is the current directory.
+///
+/// # Errors
+///
+/// With [`ErrorKind::InvalidInput`] if it does not end with a name, like `/`
+/// or `a/..`.
+pub(crate) fn split_last(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
+    let mut rest = path;
+
+    loop {
+        while let [init @ .., SEPARATOR] = rest {
+            rest = init;
+        }
+
+        match rest {
+            [] | [b'.'] => return Err(ErrorKind::InvalidInput.into()),
+            [init @ .., SEPARATOR, b'.'] => rest = init,
+            _ => break,
+        }
+    }
+
+    let start = rest
+        .iter()
+        .rposition(|unit| *unit == SEPARATOR)
+        .map_or(0, |n| n + 1);
+
+    match &rest[start..] {
+        b".." => Err(ErrorKind::InvalidInput.into()),
+        name => Ok((&rest[..start], name)),
+    }
 }
 
 /// Write a path from the root.
@@ -101,12 +131,9 @@ pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
         return false;
     };
 
-    let lower = |text: &str| {
-        text.chars()
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    lower(a) == lower(b)
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
 }
 
 /// A path made of bytes. On Unix that is what it is made of, and elsewhere,
@@ -120,7 +147,9 @@ pub(crate) fn to_path(units: &[u8]) -> std::path::PathBuf {
 
     #[cfg(not(unix))]
     {
-        String::from_utf8_lossy(units).into_owned().into()
+        alloc::string::String::from_utf8_lossy(units)
+            .into_owned()
+            .into()
     }
 }
 
@@ -135,5 +164,33 @@ pub(crate) fn from_path(path: &std::path::Path) -> Vec<u8> {
     #[cfg(not(unix))]
     {
         path.to_string_lossy().replace('\\', "/").into_bytes()
+    }
+}
+
+/// What a path is made of, which is borrowed on Unix. See [`from_path`].
+pub(crate) fn units(path: &std::path::Path) -> alloc::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        alloc::borrow::Cow::Borrowed(path.as_os_str().as_bytes())
+    }
+
+    #[cfg(not(unix))]
+    {
+        alloc::borrow::Cow::Owned(from_path(path))
+    }
+}
+
+/// A path made of bytes, which is borrowed on Unix. See [`to_path`].
+pub(crate) fn as_path(units: &[u8]) -> alloc::borrow::Cow<'_, std::path::Path> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        alloc::borrow::Cow::Borrowed(std::path::Path::new(std::ffi::OsStr::from_bytes(units)))
+    }
+
+    #[cfg(not(unix))]
+    {
+        alloc::borrow::Cow::Owned(to_path(units))
     }
 }

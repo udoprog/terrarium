@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
@@ -40,7 +41,7 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
-use crate::path::unix::{self, from_path, to_path};
+use crate::path::unix::{self, as_path, from_path};
 use crate::shared::{error, guard, now};
 use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
 
@@ -93,15 +94,15 @@ impl Paths {
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        self.0.set_current_dir(&to_path(path))
+        self.0.set_current_dir(&as_path(path))
     }
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        self.0.symlink_metadata(&to_path(path))
+        self.0.symlink_metadata(&as_path(path))
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
-        let entries = self.0.read_dir(&to_path(path))?.into_iter();
+        let entries = self.0.read_dir(&as_path(path))?.into_iter();
 
         let entries = entries.filter_map(|entry| {
             let name = entry.path.file_name()?;
@@ -112,61 +113,61 @@ impl Paths {
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(from_path(&self.0.read_link(&to_path(path))?))
+        Ok(from_path(&self.0.read_link(&as_path(path))?))
     }
 
     #[cfg(unix)]
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        self.0.capabilities(&to_path(path))
+        self.0.capabilities(&as_path(path))
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        self.0.open(&to_path(path))
+        self.0.open(&as_path(path))
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        self.0.create(&to_path(path))
+        self.0.create(&as_path(path))
     }
 
     #[cfg(unix)]
     fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        self.0.create_executable(&to_path(path))
+        self.0.create_executable(&as_path(path))
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        self.0.create_dir_all(&to_path(path))
+        self.0.create_dir_all(&as_path(path))
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        self.0.symlink(&to_path(target), &to_path(path))
+        self.0.symlink(&as_path(target), &as_path(path))
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        self.0.hard_link(&to_path(original), &to_path(path))
+        self.0.hard_link(&as_path(original), &as_path(path))
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        self.0.copy(&to_path(from), &to_path(to))
+        self.0.copy(&as_path(from), &as_path(to))
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        self.0.rename(&to_path(from), &to_path(to))
+        self.0.rename(&as_path(from), &as_path(to))
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        self.0.remove_file(&to_path(path))
+        self.0.remove_file(&as_path(path))
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        self.0.remove_dir(&to_path(path))
+        self.0.remove_dir(&as_path(path))
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        self.0.try_lock(&to_path(path))
+        self.0.try_lock(&as_path(path))
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        self.0.lock(&to_path(path))
+        self.0.lock(&as_path(path))
     }
 }
 
@@ -263,8 +264,45 @@ impl Staging {
         names
     }
 
+    /// Where something is below, written from the root, which is written
+    /// directly rather than from its names, with nothing more allocated.
+    fn written(&self, found: Found, name: Option<&[u8]>) -> Vec<u8> {
+        let mut len = name.map_or(0, |name| name.len() + 1);
+        let mut at = self.seen(found);
+
+        while let Some(parent) = at.parent {
+            len += at.name.len() + 1;
+            at = self.seen(parent);
+        }
+
+        if len == 0 {
+            return b"/".to_vec();
+        }
+
+        let mut out = alloc::vec![b'/'; len];
+        let mut end = len;
+        let mut put = |name: &[u8]| {
+            let start = end - name.len();
+            out[start..end].copy_from_slice(name);
+            end = start - 1;
+        };
+
+        if let Some(name) = name {
+            put(name);
+        }
+
+        let mut at = self.seen(found);
+
+        while let Some(parent) = at.parent {
+            put(&at.name);
+            at = self.seen(parent);
+        }
+
+        out
+    }
+
     fn look(&self, found: Found) -> io::Result<Option<Metadata>> {
-        absent(self.base.symlink_metadata(&write(&self.base_path(found))))
+        absent(self.base.symlink_metadata(&self.written(found, None)))
     }
 
     /// Rely on something being what it was found to be.
@@ -327,7 +365,7 @@ impl Lower for Staging {
     }
 
     fn lookup(&mut self, dir: Found, name: &[u8]) -> io::Result<Option<(Found, Kind)>> {
-        let path = write(&join(&self.base_path(dir), name));
+        let path = self.written(dir, Some(name));
 
         let Some(metadata) = absent(self.base.symlink_metadata(&path))? else {
             return Ok(None);
@@ -338,7 +376,7 @@ impl Lower for Staging {
     }
 
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
-        let path = write(&self.base_path(dir));
+        let path = self.written(dir, None);
         Ok(absent(self.base.read_dir(&path))?.unwrap_or_default())
     }
 
@@ -418,7 +456,7 @@ impl Lower for Staging {
     }
 
     fn target(&self, node: Found) -> io::Result<Box<[u8]>> {
-        Ok(self.base.read_link(&write(&self.base_path(node)))?.into())
+        Ok(self.base.read_link(&self.written(node, None))?.into())
     }
 
     fn leads_to_dir(&self, _: Found) -> bool {
@@ -426,12 +464,12 @@ impl Lower for Staging {
     }
 
     fn open(&self, node: Found) -> io::Result<File> {
-        self.base.open(&write(&self.base_path(node)))
+        self.base.open(&self.written(node, None))
     }
 
     #[cfg(unix)]
     fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
-        self.base.capabilities(&write(&self.base_path(node)))
+        self.base.capabilities(&self.written(node, None))
     }
 }
 
@@ -513,11 +551,11 @@ impl<'a> State<'a> {
             | Node::Dir(Dir {
                 origin: Some(found),
                 ..
-            }) => Source::Base(write(&self.base_path(*found))),
+            }) => Source::Base(self.lower.written(*found, None)),
             Node::Symlink(_, target) => Source::Symlink(target.to_vec()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
-                MemoryData::Base(found, _) => Source::Base(write(&self.base_path(*found))),
+                MemoryData::Base(found, _) => Source::Base(self.lower.written(*found, None)),
                 MemoryData::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
             },
             Node::Dir(..) => Source::Dir,
@@ -1849,13 +1887,13 @@ impl UnixStaged {
 
     /// Where a path is from the root, which is where the filesystem below is
     /// if it is relative.
-    fn absolute(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn absolute<'p>(&self, path: &'p [u8]) -> io::Result<Cow<'p, [u8]>> {
         if path.is_empty() {
             return error(ErrorKind::NotFound);
         }
 
         if path.starts_with(b"/") {
-            return Ok(path.to_vec());
+            return Ok(Cow::Borrowed(path));
         }
 
         let mut out = self.base.current_dir()?;
@@ -1865,7 +1903,7 @@ impl UnixStaged {
         }
 
         out.extend_from_slice(path);
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 
     /// The filesystem below.
