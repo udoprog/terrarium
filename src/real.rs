@@ -1,12 +1,9 @@
-#[cfg(windows)]
-use std::borrow::ToOwned;
 use std::fs::{self, File as StdFile, FileType, TryLockError};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::time::{SystemTime as StdSystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloc::vec::Vec;
 
@@ -50,81 +47,85 @@ fn lock_file(path: &Path) -> io::Result<StdFile> {
         .open(path)
 }
 
-#[cfg(windows)]
-struct SystemTime(i64);
+fn nanos(duration: Duration) -> i64 {
+    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+}
 
-#[cfg(unix)]
-struct SystemTime(i64);
-
-impl SystemTime {
-    #[cfg(unix)]
-    fn changed(metadata: &fs::Metadata) -> Self {
-        Self::from_unix(metadata.ctime(), metadata.ctime_nsec())
-    }
-
-    #[cfg(windows)]
-    fn changed(metadata: &fs::Metadata) -> io::Result<Self> {
-        Self::from_std(metadata.created())
-    }
-
-    #[cfg(unix)]
-    fn modified(metadata: &fs::Metadata) -> Self {
-        Self::from_unix(metadata.mtime(), metadata.mtime_nsec())
-    }
-
-    #[cfg(windows)]
-    fn modified(metadata: &fs::Metadata) -> io::Result<Self> {
-        Self::from_std(metadata.modified())
-    }
-
-    #[cfg(unix)]
-    fn from_unix(seconds: i64, nanos: i64) -> Self {
-        Self(seconds.saturating_mul(1_000_000_000).saturating_add(nanos))
-    }
-
-    #[cfg(windows)]
-    fn from_std(time: io::Result<StdSystemTime>) -> io::Result<Self> {
-        let time = time?.duration_since(UNIX_EPOCH).unwrap_or_default();
-        let nanos = time.as_nanos();
-        Ok(Self(i64::try_from(nanos).unwrap_or(i64::MAX)))
-    }
-
-    const fn nanos(self) -> i64 {
-        self.0
+/// Nanoseconds since the Unix epoch, which is before it for earlier times.
+fn since_epoch(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => nanos(after),
+        Err(before) => nanos(before.duration()).saturating_neg(),
     }
 }
 
+/// What only the platform can tell about something: which one it is, and when
+/// anything about it last changed. `follow` is whether that is what a symbolic
+/// link leads to, rather than the link.
 #[cfg(unix)]
-fn metadata_id(metadata: &fs::Metadata, _: &Path) -> FileId {
-    FileId::new(metadata.dev(), metadata.ino())
+#[allow(clippy::unnecessary_wraps, reason = "it can fail on other platforms")]
+fn identity(metadata: &fs::Metadata, _: &Path, _: bool) -> io::Result<(FileId, i64)> {
+    let changed = metadata
+        .ctime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(metadata.ctime_nsec());
+
+    Ok((FileId::new(metadata.dev(), metadata.ino()), changed))
 }
 
 #[cfg(windows)]
-fn metadata_id(_: &fs::Metadata, path: &Path) -> io::Result<FileId> {
-    use std::mem::MaybeUninit;
+fn identity(_: &fs::Metadata, path: &Path, follow: bool) -> io::Result<(FileId, i64)> {
+    use std::mem::{MaybeUninit, size_of};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
     };
+
+    /// The difference between when Windows counts from, which is 1601, and the
+    /// Unix epoch, in the 100 nanoseconds that it counts in.
+    const EPOCH: i64 = 116_444_736_000_000_000;
+
+    let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+
+    if !follow {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
 
     let file = StdFile::options()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(flags)
         .open(path)?;
+
+    let handle = file.as_raw_handle();
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) } == 0 {
+    // SAFETY: The handle is open, and what is written to fits.
+    if unsafe { GetFileInformationByHandle(handle, information.as_mut_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
     }
 
+    // SAFETY: It was written to.
     let information = unsafe { information.assume_init() };
+    let mut basic = MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+
+    // SAFETY: The handle is open, and what is written to has the size given.
+    if unsafe {
+        GetFileInformationByHandleEx(handle, FileBasicInfo, basic.as_mut_ptr().cast(), size)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: It was written to.
+    let basic = unsafe { basic.assume_init() };
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
-    Ok(FileId::new(
-        u64::from(information.dwVolumeSerialNumber),
-        index,
-    ))
+    let id = FileId::new(u64::from(information.dwVolumeSerialNumber), index);
+    let changed = basic.ChangeTime.saturating_sub(EPOCH).saturating_mul(100);
+    Ok((id, changed))
 }
 
 #[cfg(unix)]
@@ -158,7 +159,7 @@ fn symlink(target: &Path, path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn symlink(target: &Path, path: &Path) -> io::Result<()> {
     let resolved = if target.is_absolute() {
-        target.to_owned()
+        target.to_path_buf()
     } else {
         path.parent().unwrap_or_else(|| Path::new(".")).join(target)
     };
@@ -211,6 +212,7 @@ fn capabilities(path: &Path) -> io::Result<Capabilities> {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::unnecessary_wraps, reason = "it can fail on other platforms")]
 fn capabilities(_: &Path) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
@@ -222,18 +224,9 @@ impl RealFs {
         } else {
             fs::metadata(path)?
         };
-        #[cfg(unix)]
-        let (changed, modified, id) = (
-            SystemTime::changed(&metadata).nanos(),
-            SystemTime::modified(&metadata).nanos(),
-            metadata_id(&metadata, path),
-        );
-        #[cfg(windows)]
-        let (changed, modified, id) = (
-            SystemTime::changed(&metadata)?.nanos(),
-            SystemTime::modified(&metadata)?.nanos(),
-            metadata_id(&metadata, path)?,
-        );
+        let (id, changed) = identity(&metadata, path, !symlink)?;
+        // This is only not there on platforms that this does not support.
+        let modified = metadata.modified().map_or(0, since_epoch);
 
         Ok(Metadata {
             kind: kind(metadata.file_type()),
