@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 use crate::Capabilities;
-use crate::{File, Kind, Lock, Metadata};
+use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
 /// which do not have to be valid UTF-16.
@@ -113,6 +113,13 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// Returns an error if the filesystem operation cannot be completed.
     fn open(&self, path: &[u16]) -> io::Result<File>;
+
+    /// Open a file as `options` say, see [`OpenOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File>;
 
     /// Create a file to write to, which nothing can be at already.
     ///
@@ -287,6 +294,10 @@ impl WindowsFilesystem for crate::WindowsMemory {
         crate::WindowsMemory::open(self, path)
     }
 
+    fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+        crate::WindowsMemory::open_with(self, path, options)
+    }
+
     fn create(&self, path: &[u16]) -> io::Result<File> {
         crate::WindowsMemory::create(self, path)
     }
@@ -393,6 +404,10 @@ impl WindowsFilesystem for crate::WindowsStaged {
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
         crate::WindowsStaged::open(self, path)
+    }
+
+    fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+        crate::WindowsStaged::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u16]) -> io::Result<File> {

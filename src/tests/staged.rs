@@ -13,8 +13,8 @@ use crate::staged::map_changes;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Operation, Reason,
-    StagedFs,
+    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, OpenOptions,
+    Operation, Reason, StagedFs,
 };
 
 use super::*;
@@ -296,9 +296,23 @@ impl<S: Staging> Stepwise<S> {
     }
 }
 
+/// A file which is open for writing, which stops what is staged from being
+/// applied until it is closed.
 struct Writing {
     file: File,
     _open: Arc<()>,
+}
+
+impl Read for Writing {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Seek for Writing {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
 }
 
 impl Write for Writing {
@@ -367,17 +381,28 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().open(path)
     }
 
+    fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        let file = self.fs().open_with(path, options)?;
+
+        if !options.writes() {
+            return Ok(file);
+        }
+
+        let _open = self.open.clone();
+        Ok(File::new(Writing { file, _open }))
+    }
+
     fn create(&self, path: &Path) -> io::Result<File> {
         let file = self.fs().create(path)?;
         let _open = self.open.clone();
-        Ok(File::from_writer(Writing { file, _open }))
+        Ok(File::new(Writing { file, _open }))
     }
 
     #[cfg(unix)]
     fn create_executable(&self, path: &Path) -> io::Result<File> {
         let file = self.fs().create_executable(path)?;
         let _open = self.open.clone();
-        Ok(File::from_writer(Writing { file, _open }))
+        Ok(File::new(Writing { file, _open }))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -679,6 +704,29 @@ fn replaces_at_once() {
     assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "onetwothree");
 }
 
+#[test]
+fn writes_to_what_is_below() {
+    let (base, fs) = with(&["/dir/a", "/dir/b"]);
+    let append = OpenOptions::new().append(true).clone();
+
+    for data in ["+", "-"] {
+        let mut file = fs.open_with(p("/dir/a"), &append).unwrap();
+        file.write_all(data.as_bytes()).unwrap();
+    }
+
+    // What is there is read once, to have something to write to.
+    assert_eq!(base.opened(), [p("/dir/a")]);
+    assert_eq!(changes(&fs), natives(["~ /dir/a"]));
+    let fs_ref: &dyn Filesystem = &fs;
+    assert_eq!(fs_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
+    let base_ref: &dyn Filesystem = &base;
+    assert_eq!(base_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a");
+
+    applies(&fs, &base, p("/"));
+    assert_eq!(base_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
+    assert_eq!(base_ref.read_to_string(p("/dir/b")).unwrap(), "/dir/b");
+}
+
 /// Stage something, let something else happen, and then try to apply it.
 #[track_caller]
 fn conflict(stage: fn(&dyn Filesystem), meanwhile: fn(&MemoryFs), changed: &str) {
@@ -730,6 +778,17 @@ fn detects_conflicts() {
     );
     conflict(
         |fs| fs.copy(p("/dir/a"), p("/copy")).unwrap(),
+        write_a,
+        "/dir/a",
+    );
+    conflict(
+        |fs| {
+            let options = OpenOptions::new().append(true).clone();
+            fs.open_with(p("/dir/a"), &options)
+                .unwrap()
+                .write_all(b"+")
+                .unwrap();
+        },
         write_a,
         "/dir/a",
     );

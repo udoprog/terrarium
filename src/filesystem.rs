@@ -109,7 +109,8 @@ impl Control for std::fs::File {
 /// An open file with erased concrete storage.
 ///
 /// Files implement [`Read`], [`Write`], and [`Seek`]. Files are obtained from
-/// [`Filesystem::open`] and [`Filesystem::create`].
+/// [`Filesystem::open`], [`Filesystem::create`], and
+/// [`Filesystem::open_with`].
 ///
 /// # Examples
 ///
@@ -189,15 +190,6 @@ impl File {
         T: Read + Seek + Send + 'static,
     {
         Self::new(Reader(reader, platform))
-    }
-
-    /// Wrap a writable value as a write-only file.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    pub(super) fn from_writer<T>(writer: T) -> Self
-    where
-        T: Write + Control + Send + 'static,
-    {
-        Self::new(Writer(writer))
     }
 
     /// Wait until the contents and metadata of the file are on disk, like
@@ -352,61 +344,6 @@ impl<T> Control for Reader<T> {
     }
 }
 
-#[cfg(any(feature = "memory", feature = "staged"))]
-struct Writer<T>(T);
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Read for Writer<T> {
-    #[inline]
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Write for Writer<T>
-where
-    T: Write,
-{
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
-    }
-
-    #[inline]
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Control for Writer<T>
-where
-    T: Control,
-{
-    #[inline]
-    fn sync_all(&self) -> io::Result<()> {
-        self.0.sync_all()
-    }
-
-    #[inline]
-    fn sync_data(&self) -> io::Result<()> {
-        self.0.sync_data()
-    }
-
-    #[inline]
-    fn set_len(&self, size: u64) -> io::Result<()> {
-        self.0.set_len(size)
-    }
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Seek for Writer<T> {
-    fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
-
 impl std::io::Read for File {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -442,6 +379,120 @@ impl Drop for File {
 
 // The erased value is required to be `Send` by every constructor.
 unsafe impl Send for File {}
+
+/// How a file is opened with [`Filesystem::open_with`], which is the same as
+/// with [`std::fs::OpenOptions`].
+///
+/// Opening fails with [`InvalidInput`] if it asks for neither reading, writing
+/// nor appending, if it asks to create or truncate without writing or
+/// appending, or if it asks to both truncate and append without `create_new`.
+///
+/// [`InvalidInput`]: io::ErrorKind::InvalidInput
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Write;
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs, OpenOptions};
+///
+/// let fs = MemoryFs::new();
+/// let path = Path::new("/log");
+///
+/// for line in ["one\n", "two\n"] {
+///     let mut file = fs.open_with(path, OpenOptions::new().append(true).create(true))?;
+///     file.write_all(line.as_bytes())?;
+/// }
+///
+/// assert_eq!((&fs as &dyn Filesystem).read(path)?, b"one\ntwo\n");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "they are the switches of std::fs::OpenOptions"
+)]
+pub struct OpenOptions {
+    pub(crate) read: bool,
+    pub(crate) write: bool,
+    pub(crate) append: bool,
+    pub(crate) truncate: bool,
+    pub(crate) create: bool,
+    pub(crate) create_new: bool,
+}
+
+impl OpenOptions {
+    /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+        }
+    }
+
+    /// Whether the file can be read from.
+    pub const fn read(&mut self, read: bool) -> &mut Self {
+        self.read = read;
+        self
+    }
+
+    /// Whether the file can be written to.
+    pub const fn write(&mut self, write: bool) -> &mut Self {
+        self.write = write;
+        self
+    }
+
+    /// Whether everything that is written goes at the end of the file, wherever
+    /// it is read from. This implies writing.
+    pub const fn append(&mut self, append: bool) -> &mut Self {
+        self.append = append;
+        self
+    }
+
+    /// Whether the file is emptied if it is there.
+    pub const fn truncate(&mut self, truncate: bool) -> &mut Self {
+        self.truncate = truncate;
+        self
+    }
+
+    /// Whether the file is created if it is not there.
+    pub const fn create(&mut self, create: bool) -> &mut Self {
+        self.create = create;
+        self
+    }
+
+    /// Whether the file is created, failing if something is there. This
+    /// overrides `create` and `truncate`.
+    pub const fn create_new(&mut self, create_new: bool) -> &mut Self {
+        self.create_new = create_new;
+        self
+    }
+
+    /// Whether the file is opened to be written to, in any way.
+    pub(crate) const fn writes(&self) -> bool {
+        self.write || self.append
+    }
+
+    /// Whether this asks for something that can be done, like std does.
+    pub(crate) fn check(&self) -> io::Result<()> {
+        let valid = if self.writes() {
+            !self.append || !self.truncate || self.create_new
+        } else {
+            self.read && !self.truncate && !self.create && !self.create_new
+        };
+
+        if valid {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
+    }
+}
 
 /// Holds a lock for as long as it is kept around.
 ///
@@ -823,6 +874,39 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// ```
     fn open(&self, path: &Path) -> io::Result<File> {
         self.native().open(&units(path))
+    }
+
+    /// Open a file to read it, write to it, or append to it, which is created
+    /// or truncated as `options` say, like [`std::fs::OpenOptions::open`].
+    /// Symbolic links are followed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or
+    /// with [`io::ErrorKind::InvalidInput`] if the options make no sense, see
+    /// [`OpenOptions`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::{Read, Seek, SeekFrom, Write};
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs, OpenOptions};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello world")?;
+    ///
+    /// let mut file = fs.open_with(Path::new("/file"), OpenOptions::new().read(true).write(true))?;
+    /// file.seek(SeekFrom::Start(6))?;
+    /// file.write_all(b"there")?;
+    /// file.rewind()?;
+    /// let mut text = String::new();
+    /// file.read_to_string(&mut text)?;
+    /// assert_eq!(text, "hello there");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        self.native().open_with(&units(path), options)
     }
 
     /// Create a file, failing if something is already at the path.

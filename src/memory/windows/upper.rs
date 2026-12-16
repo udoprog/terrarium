@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use crate::capabilities::Capabilities;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
 use crate::shared::{Platform, error, guard};
-use crate::{File, Kind, Lock, Metadata};
+use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
@@ -1098,6 +1098,69 @@ where
         self.locks.retain(|id, _| live.contains(id));
     }
 
+    /// Make a file where nothing is.
+    fn made(
+        &mut self,
+        path: &[u16],
+        data: MemoryData<L::Origin>,
+    ) -> io::Result<SharedFile<L::Origin>> {
+        let (dir, name) = self.vacant(path)?;
+        let id = common::next_id();
+        let file = file::new_file(self.lower.made(id), data);
+        let id = self.insert(Node::File(file.clone()));
+        self.name(dir, name.name().into(), id)?;
+        Ok(file)
+    }
+
+    /// A file that is to be written to, which is put in memory with what is
+    /// in it if that is to be `kept`. One in the lower layer is copied up,
+    /// which relies on it being what it was.
+    fn writable(&mut self, id: NodeId, kept: bool) -> io::Result<SharedFile<L::Origin>> {
+        let file = match self.find(id)? {
+            Node::File(file) => {
+                let file = file.clone();
+                file::own(&file, &self.lower, kept)?;
+                return Ok(file);
+            }
+            Node::Below(_, origin, Kind::File) => {
+                let origin = *origin;
+                self.lower.rely(Rely::Node(origin))?;
+                file::copy_up(self.lower.made(id), origin, &self.lower, kept)?
+            }
+            _ => return error(ErrorKind::PermissionDenied),
+        };
+
+        self.nodes.insert(id, Node::File(file.clone()));
+        Ok(file)
+    }
+
+    /// A file that is to be written to, if it is in memory.
+    fn ready(&self, id: NodeId) -> io::Result<Option<SharedFile<L::Origin>>> {
+        match self.find(id)? {
+            Node::File(file) => Ok(file::ready(file)),
+            Node::Below(_, _, Kind::File) => Ok(None),
+            _ => error(ErrorKind::PermissionDenied),
+        }
+    }
+
+    /// Read a file wherever it is.
+    fn read(&self, id: NodeId) -> io::Result<File> {
+        match self.find(id)? {
+            Node::File(file) => file::open(file, &self.lower, Platform::Windows),
+            Node::Below(_, origin, Kind::File) => self.lower.open(*origin),
+            _ => error(ErrorKind::PermissionDenied),
+        }
+    }
+
+    /// How much is in a file wherever it is.
+    fn len(&self, id: NodeId) -> io::Result<u64> {
+        match self.find(id)? {
+            Node::File(file) => Ok(guard(file).len()),
+            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size),
+            _ => error(ErrorKind::PermissionDenied),
+        }
+    }
+
     fn metadata(&self, id: NodeId) -> io::Result<Metadata> {
         Ok(match self.find(id)? {
             Node::Dir(dir) => match dir.origin {
@@ -1503,22 +1566,59 @@ where
         #[cfg(unix)] executable: bool,
     ) -> io::Result<File> {
         self.change()?;
-        let mut state = guard(&self.state);
-        let (dir, name) = state.vacant(path)?;
-
-        let id = common::next_id();
-        let file = file::new_file(state.lower.made(id), data);
+        let file = guard(&self.state).made(path, data)?;
 
         #[cfg(unix)]
         {
             guard(&file).executable = executable;
         }
 
-        let id = state.insert(Node::File(file.clone()));
-        state.name(dir, name.name().into(), id)?;
+        let id = file::file_id(&file);
+        Ok(file::handle(Some(file), false, false, self.backing(id)))
+    }
 
-        let fs = self.clone();
-        Ok(file::writer(file, move || fs.change()))
+    /// Open a file as `options` say. What is in a file is copied into memory
+    /// when it is written to, from the lower layer if that is where it is.
+    pub(crate) fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+        options.check()?;
+
+        if !options.writes() {
+            return self.open(path);
+        }
+
+        windows::read(path)?;
+        self.change()?;
+        let mut state = guard(&self.state);
+
+        let (id, file) = if options.create_new {
+            let file = state.made(path, file::memory(Vec::new()))?;
+            (file::file_id(&file), Some(file))
+        } else if let Some(id) = state.walk(path, true, &mut ())? {
+            if options.truncate {
+                let file = state.writable(id, false)?;
+                file::truncate(&file)?;
+                (id, Some(file))
+            } else {
+                (id, state.ready(id)?)
+            }
+        } else if options.create {
+            let file = state.made(path, file::memory(Vec::new()))?;
+            (file::file_id(&file), Some(file))
+        } else {
+            return error(ErrorKind::NotFound);
+        };
+
+        drop(state);
+        let backing = self.backing(id);
+        Ok(file::handle(file, options.read, options.append, backing))
+    }
+
+    /// What a file that is open to write to is in.
+    fn backing(&self, id: NodeId) -> Opened<L> {
+        Opened {
+            fs: self.clone(),
+            id,
+        }
     }
 
     pub(crate) fn create(&self, path: &[u16]) -> io::Result<File> {
@@ -1755,5 +1855,41 @@ where
         state.unname(dir, name.name())?;
         state.prune();
         Ok(())
+    }
+}
+
+/// A file that is open to write to, by what it is in a filesystem.
+struct Opened<L>
+where
+    L: Lower<Unit = u16>,
+{
+    fs: Upper<L>,
+    id: NodeId,
+}
+
+impl<L> file::Backing for Opened<L>
+where
+    L: Lower<Unit = u16>,
+{
+    type Origin = L::Origin;
+
+    fn change(&self) -> io::Result<()> {
+        self.fs.change()
+    }
+
+    fn writable(&self) -> io::Result<SharedFile<L::Origin>> {
+        guard(&self.fs.state).writable(self.id, true)
+    }
+
+    fn ready(&self) -> io::Result<Option<SharedFile<L::Origin>>> {
+        guard(&self.fs.state).ready(self.id)
+    }
+
+    fn open(&self) -> io::Result<File> {
+        guard(&self.fs.state).read(self.id)
+    }
+
+    fn len(&self) -> io::Result<u64> {
+        guard(&self.fs.state).len(self.id)
     }
 }

@@ -17,7 +17,9 @@ use alloc::vec::Vec;
 use crate::Capabilities;
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::native::Native;
-use crate::{DirEntry, File, Filesystem, Lock, Metadata, UnixFilesystem, WindowsFilesystem};
+use crate::{
+    DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, UnixFilesystem, WindowsFilesystem,
+};
 
 /// A [`UnixFilesystem`] given paths.
 pub(super) struct Unix(pub(super) Arc<dyn UnixFilesystem>);
@@ -215,6 +217,10 @@ macro_rules! paths {
 
             fn open(&self, path: &Path) -> io::Result<File> {
                 self.0.open(&$units(path)?)
+            }
+
+            fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+                self.0.open_with(&$units(path)?, options)
             }
 
             fn create(&self, path: &Path) -> io::Result<File> {

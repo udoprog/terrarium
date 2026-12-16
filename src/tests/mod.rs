@@ -11,7 +11,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{
-    Filesystem, Kind, MemoryFs, RealFs, UnixMemory, UnixStaged, WindowsMemory, WindowsStaged,
+    Filesystem, Kind, MemoryFs, OpenOptions, RealFs, UnixMemory, UnixStaged, WindowsMemory,
+    WindowsStaged,
 };
 
 #[cfg(unix)]
@@ -247,7 +248,11 @@ tests!(
     locking,
     syncing,
     resizing,
-    resizing_what_is_read
+    resizing_what_is_read,
+    appending,
+    reading_and_writing,
+    opening_to_create,
+    opening_with_invalid_options
 );
 
 fn metadata_follows_links(env: &Env<'_>) {
@@ -823,4 +828,188 @@ fn resizing_what_is_read(env: &Env) {
     }
 
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
+}
+
+fn appending(env: &Env) {
+    let path = env.path("a");
+    let append = OpenOptions::new().append(true).clone();
+    env.write("a", "one");
+    let before = env.fs.metadata(&path).unwrap().modified;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    // Opening it changes nothing by itself.
+    drop(env.fs.open_with(&path, &append).unwrap());
+    assert_eq!(env.fs.metadata(&path).unwrap().modified, before);
+
+    for data in ["two", "three"] {
+        let mut file = env.fs.open_with(&path, &append).unwrap();
+        // Where it is written does not matter.
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.write_all(data.as_bytes()).unwrap();
+    }
+
+    assert_eq!(env.read("a").as_deref(), Ok("onetwothree"));
+    assert!(env.fs.metadata(&path).unwrap().modified > before);
+
+    // What is read is where it is, and what is written goes at the end.
+    let read_append = OpenOptions::new().read(true).append(true).clone();
+    let mut file = env.fs.open_with(&path, &read_append).unwrap();
+    let mut start = [0; 3];
+    file.read_exact(&mut start).unwrap();
+    assert_eq!(&start, b"one");
+    file.write_all(b"!").unwrap();
+    file.rewind().unwrap();
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "onetwothree!");
+    drop(file);
+
+    // Only what is there unless it is created.
+    let missing = env.path("b");
+    let error = env.fs.open_with(&missing, &append).err().unwrap();
+    assert_eq!(error.kind(), NotFound);
+    let mut file = env
+        .fs
+        .open_with(&missing, append.clone().create(true))
+        .unwrap();
+    file.write_all(b"new").unwrap();
+    drop(file);
+    let mut file = env
+        .fs
+        .open_with(&missing, append.clone().create(true))
+        .unwrap();
+    file.write_all(b"er").unwrap();
+    drop(file);
+    assert_eq!(env.read("b").as_deref(), Ok("newer"));
+}
+
+fn reading_and_writing(env: &Env) {
+    let path = env.path("a");
+    let read_write = OpenOptions::new().read(true).write(true).clone();
+    let read_all = |file: &mut crate::File| {
+        let mut text = String::new();
+        file.rewind().unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    };
+
+    env.write("a", "hello world");
+    let mut file = env.fs.open_with(&path, &read_write).unwrap();
+    file.seek(std::io::SeekFrom::Start(6)).unwrap();
+    file.write_all(b"there").unwrap();
+    assert_eq!(read_all(&mut file), "hello there");
+    file.seek(std::io::SeekFrom::End(1)).unwrap();
+    file.write_all(b"!").unwrap();
+    assert_eq!(read_all(&mut file), "hello there\0!");
+    file.set_len(5).unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(read_all(&mut file), "hello");
+    drop(file);
+
+    // What is not written over stays, unless it is truncated.
+    let write = OpenOptions::new().write(true).clone();
+    let mut file = env.fs.open_with(&path, &write).unwrap();
+    file.write_all(b"J").unwrap();
+    drop(file);
+    assert_eq!(env.read("a").as_deref(), Ok("Jello"));
+    let mut file = env
+        .fs
+        .open_with(&path, write.clone().truncate(true))
+        .unwrap();
+    file.write_all(b"x").unwrap();
+    drop(file);
+    assert_eq!(env.read("a").as_deref(), Ok("x"));
+
+    // What is written through one is read through another.
+    let mut writer = env.fs.open_with(&path, &write).unwrap();
+    let mut reader = env.fs.open_with(&path, &read_write).unwrap();
+    writer.seek(std::io::SeekFrom::End(0)).unwrap();
+    writer.write_all(b"yz").unwrap();
+    assert_eq!(read_all(&mut reader), "xyz");
+    drop((reader, writer));
+
+    // What is created can be written anywhere as well.
+    let mut file = env.fs.create(&env.path("b")).unwrap();
+    file.write_all(b"hello").unwrap();
+    file.rewind().unwrap();
+    file.write_all(b"J").unwrap();
+    drop(file);
+    assert_eq!(env.read("b").as_deref(), Ok("Jello"));
+}
+
+fn opening_to_create(env: &Env) {
+    let create_new = OpenOptions::new().write(true).create_new(true).clone();
+    env.write("a", "hello");
+    env.mkdir("dir").unwrap();
+
+    let error = env.fs.open_with(&env.path("a"), &create_new).err().unwrap();
+    assert_eq!(error.kind(), AlreadyExists);
+    let error = env
+        .fs
+        .open_with(&env.path("dir"), &create_new)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), AlreadyExists);
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+
+    let mut file = env.fs.open_with(&env.path("b"), &create_new).unwrap();
+    file.write_all(b"new").unwrap();
+    drop(file);
+    assert_eq!(env.read("b").as_deref(), Ok("new"));
+
+    // Which overrides truncating and appending.
+    let options = create_new.clone().append(true).truncate(true).clone();
+    let mut file = env.fs.open_with(&env.path("c"), &options).unwrap();
+    file.write_all(b"c").unwrap();
+    drop(file);
+    assert_eq!(env.read("c").as_deref(), Ok("c"));
+
+    // Something that is there is opened as it is.
+    let create = OpenOptions::new().write(true).create(true).clone();
+    drop(env.fs.open_with(&env.path("a"), &create).unwrap());
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+    let truncate = create.clone().truncate(true).clone();
+    drop(env.fs.open_with(&env.path("a"), &truncate).unwrap());
+    assert_eq!(env.read("a").as_deref(), Ok(""));
+
+    let error = env.fs.open_with(&env.path("x/y"), &create).err().unwrap();
+    assert_eq!(error.kind(), NotFound);
+    let error = env.fs.open_with(&env.path("dir"), &create).err().unwrap();
+    assert_eq!(error.kind(), env.either(IsADirectory, PermissionDenied));
+}
+
+fn opening_with_invalid_options(env: &Env) {
+    env.write("a", "hello");
+    let new = OpenOptions::new;
+
+    let invalid = [
+        new(),
+        new().create(true).clone(),
+        new().read(true).truncate(true).clone(),
+        new().read(true).create(true).clone(),
+        new().read(true).create_new(true).clone(),
+        new().append(true).truncate(true).clone(),
+        new()
+            .write(true)
+            .append(true)
+            .truncate(true)
+            .create(true)
+            .clone(),
+    ];
+
+    for options in &invalid {
+        for path in ["a", "b"] {
+            let error = env.fs.open_with(&env.path(path), options).err().unwrap();
+            assert_eq!(error.kind(), InvalidInput, "{options:?} {path}");
+        }
+    }
+
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+    assert_eq!(env.read("b"), Err(NotFound));
+
+    // Reading alone is the same as opening.
+    let mut file = env.fs.open_with(&env.path("a"), new().read(true)).unwrap();
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "hello");
 }

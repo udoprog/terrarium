@@ -176,4 +176,4 @@ pub use self::unix::UnixFilesystem;
 pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
+pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata, OpenOptions};

@@ -42,7 +42,7 @@ use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
 use crate::path::unix;
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, FileId, Kind, Lock, Metadata, UnixFilesystem};
+use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, UnixFilesystem};
 
 use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
@@ -2247,6 +2247,34 @@ impl UnixStaged {
     /// ```
     pub fn open(&self, path: &[u8]) -> io::Result<File> {
         self.memory.open(&self.absolute(path)?)
+    }
+
+    /// Open a file as `options` say, see [`OpenOptions`]. Writing to a file
+    /// that is in the filesystem below stages a copy of it with what is
+    /// written, which is read from below when it is opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::InvalidInput`] if the options make no sense.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::{OpenOptions, UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/log", b"one\n")?;
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
+    /// assert_eq!(staged.metadata(b"/log")?.size, 8);
+    /// assert_eq!(base.metadata(b"/log")?.size, 4);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+        self.memory.open_with(&self.absolute(path)?, options)
     }
 
     /// Stage a file that is empty, to write to it. Nothing can be there already.

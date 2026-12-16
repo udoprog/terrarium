@@ -20,25 +20,26 @@ use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_NEW, CopyFileExW,
+    BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_ALWAYS, CREATE_NEW, CopyFileExW,
     CreateDirectoryW, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, DELETE, DeleteFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfoEx, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
-    FindNextFileW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
-    MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW,
-    SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY,
-    SetFileInformationByHandle, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+    FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FIND_FIRST_EX_LARGE_FETCH,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx, FindClose, FindExInfoBasic,
+    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetFullPathNameW,
+    MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS,
+    OPEN_EXISTING, RemoveDirectoryW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+    SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::{File, FileId, Kind, Lock, Metadata, WindowsFilesystem};
+use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, WindowsFilesystem};
 
 /// The filesystem of the operating system on Windows, which is given paths as
 /// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
@@ -806,6 +807,38 @@ impl WindowsFilesystem for WindowsReal {
         // Which is denied for a directory, since that needs a flag that this
         // does not give.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
+        Ok(File::from_std(StdFile::from(handle)))
+    }
+
+    fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+        options.check()?;
+
+        // Appending is writing without being allowed to write anywhere but at
+        // the end, like std does it.
+        let mut access = if options.append {
+            FILE_GENERIC_WRITE & !FILE_WRITE_DATA
+        } else if options.write {
+            GENERIC_WRITE
+        } else {
+            0
+        };
+
+        if options.read {
+            access |= GENERIC_READ;
+        }
+
+        let (disposition, flags) = match (options.create, options.truncate, options.create_new) {
+            (_, _, true) => (
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            ),
+            (false, false, false) => (OPEN_EXISTING, 0),
+            (true, false, false) => (OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL),
+            (false, true, false) => (TRUNCATE_EXISTING, 0),
+            (true, true, false) => (CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL),
+        };
+
+        let handle = open(path, access, disposition, flags)?;
         Ok(File::from_std(StdFile::from(handle)))
     }
 

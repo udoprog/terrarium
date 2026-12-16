@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 use crate::Capabilities;
-use crate::{File, Kind, Lock, Metadata};
+use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -112,6 +112,13 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// Returns an error if the filesystem operation cannot be completed.
     fn open(&self, path: &[u8]) -> io::Result<File>;
+
+    /// Open a file as `options` say, see [`OpenOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File>;
 
     /// Create a file to write to, which nothing can be at already.
     ///
@@ -264,6 +271,10 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::open(self, path)
     }
 
+    fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+        crate::UnixMemory::open_with(self, path, options)
+    }
+
     fn create(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixMemory::create(self, path)
     }
@@ -358,6 +369,10 @@ impl UnixFilesystem for crate::UnixStaged {
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixStaged::open(self, path)
+    }
+
+    fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+        crate::UnixStaged::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {

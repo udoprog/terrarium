@@ -2,7 +2,7 @@
 //! an overlay, or somewhere else.
 
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use alloc::vec::Vec;
 
@@ -180,16 +180,124 @@ fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     File::from_reader(Shared { file, position: 0 }, platform)
 }
 
-/// Write to a new file, where `change` has to come before each time.
-pub(super) fn writer<O: Send + 'static>(
-    file: SharedFile<O>,
-    change: impl Fn() -> io::Result<()> + Send + 'static,
+/// What a file that is open to write to needs from the filesystem that it is
+/// in, which is where it is until it is written to.
+pub(super) trait Backing: Send + 'static {
+    /// What something in the lower layer is.
+    type Origin: Send + 'static;
+
+    /// Has to come before anything is changed.
+    fn change(&self) -> io::Result<()>;
+
+    /// The file in memory, which is copied there if it is not.
+    fn writable(&self) -> io::Result<SharedFile<Self::Origin>>;
+
+    /// The file, if it is in memory.
+    fn ready(&self) -> io::Result<Option<SharedFile<Self::Origin>>>;
+
+    /// Read what is in it, wherever that is.
+    fn open(&self) -> io::Result<File>;
+
+    /// How much is in it, wherever that is.
+    fn len(&self) -> io::Result<u64>;
+}
+
+/// Write to a file, and read it as well if `read`. Everything that is written
+/// goes at the end if `append`. A file which is not in memory yet is when it
+/// is first written to.
+pub(super) fn handle<B: Backing>(
+    file: Option<SharedFile<B::Origin>>,
+    read: bool,
+    append: bool,
+    backing: B,
 ) -> File {
-    File::from_writer(Writer {
-        file,
+    let ready = OnceLock::new();
+
+    if let Some(file) = file {
+        _ = ready.set(file);
+    }
+
+    File::new(Handle {
+        file: ready,
+        reader: None,
         position: 0,
-        change,
+        read,
+        append,
+        backing,
     })
+}
+
+/// Make sure that what is in a file is in memory, so that it can be written
+/// to. It is read from where it is unless it is not to be `kept`.
+pub(super) fn own<L: Lower>(file: &SharedFile<L::Origin>, lower: &L, kept: bool) -> io::Result<()> {
+    let data = guard(file).data.clone();
+
+    let data = match data {
+        MemoryData::Memory(..) => return Ok(()),
+        _ if !kept => Vec::new(),
+        MemoryData::Base(origin, _) => read_all(lower.open(origin)?)?,
+        MemoryData::Elsewhere(read, _) => read()?,
+    };
+
+    guard(file).data = memory(data);
+    Ok(())
+}
+
+/// A file which is in memory, with what is in a file in the lower layer unless
+/// it is not to be `kept`.
+pub(super) fn copy_up<L: Lower>(
+    id: FileId,
+    origin: L::Origin,
+    lower: &L,
+    kept: bool,
+) -> io::Result<SharedFile<L::Origin>> {
+    let metadata = lower.metadata(origin)?;
+
+    let data = if kept {
+        read_all(lower.open(origin)?)?
+    } else {
+        Vec::new()
+    };
+
+    let mut file = MemoryFile::new(id, memory(data), now());
+
+    #[cfg(unix)]
+    {
+        file.executable = metadata.executable;
+        file.capabilities = lower.capabilities(origin)?;
+    }
+
+    file.changed = metadata.changed;
+    file.modified = metadata.modified;
+    Ok(Arc::new(Mutex::new(file)))
+}
+
+/// The file, if what is in it is in memory.
+pub(super) fn ready<O>(file: &SharedFile<O>) -> Option<SharedFile<O>> {
+    matches!(guard(file).data, MemoryData::Memory(..)).then(|| file.clone())
+}
+
+fn read_all(mut file: File) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Empty a file which is opened to write to it.
+pub(super) fn truncate<O>(file: &SharedFile<O>) -> io::Result<()> {
+    let mut file = guard(file);
+
+    if file.applied {
+        return Err(applied());
+    }
+
+    file.data = memory(Vec::new());
+    file.written(now());
+    Ok(())
+}
+
+fn applied() -> io::Error {
+    io::Error::other("the file has already been applied")
 }
 
 struct Shared<O> {
@@ -217,38 +325,53 @@ impl<O> Read for Shared<O> {
 
 impl<O> Seek for Shared<O> {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let position = match from {
-            SeekFrom::Start(position) => i128::from(position),
-            SeekFrom::Current(offset) => i128::from(self.position) + i128::from(offset),
-            SeekFrom::End(offset) => i128::from(guard(&self.file).len()) + i128::from(offset),
-        };
-
-        let position =
-            u64::try_from(position).map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
-        self.position = position;
-        Ok(position)
+        self.position = seek(self.position, from, || Ok(guard(&self.file).len()))?;
+        Ok(self.position)
     }
 }
 
-struct Writer<O, C> {
-    file: SharedFile<O>,
-    /// Where the next write happens, which can be past the end.
+struct Handle<B: Backing> {
+    /// The file once it is in memory.
+    file: OnceLock<SharedFile<B::Origin>>,
+    /// What it is read through until then.
+    reader: Option<File>,
+    /// Where the next read or write happens, which can be past the end.
     position: u64,
-    change: C,
+    read: bool,
+    append: bool,
+    backing: B,
 }
 
-impl<O, C> Writer<O, C>
-where
-    C: Fn() -> io::Result<()>,
-{
+impl<B: Backing> Handle<B> {
+    /// The file once it is in memory, which it might be by now because of
+    /// something else.
+    fn ready(&self) -> io::Result<Option<&SharedFile<B::Origin>>> {
+        if let Some(file) = self.file.get() {
+            return Ok(Some(file));
+        }
+
+        Ok(self
+            .backing
+            .ready()?
+            .map(|file| self.file.get_or_init(|| file)))
+    }
+
     /// Change what is in the file, if that can still be done.
     fn modify(&self, f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
-        (self.change)()?;
-        let mut file = guard(&self.file);
+        self.backing.change()?;
+
+        let file = if let Some(file) = self.file.get() {
+            file
+        } else {
+            let file = self.backing.writable()?;
+            self.file.get_or_init(|| file)
+        };
+
+        let mut file = guard(file);
 
         // What is staged can't be written to once it has been applied.
         if file.applied {
-            return Err(io::Error::other("the file has already been applied"));
+            return Err(applied());
         }
 
         let MemoryData::Memory(data) = &mut file.data else {
@@ -272,19 +395,58 @@ fn resize(data: &mut Vec<u8>, len: u64) -> io::Result<()> {
     Ok(())
 }
 
-impl<O, C> Write for Writer<O, C>
-where
-    C: Fn() -> io::Result<()>,
-{
+impl<B: Backing> Read for Handle<B> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.read {
+            return error(ErrorKind::Unsupported);
+        }
+
+        let count = if let Some(file) = self.ready()? {
+            let file = guard(file);
+
+            let MemoryData::Memory(data) = &file.data else {
+                return error(ErrorKind::InvalidInput);
+            };
+
+            let start = usize::try_from(self.position).unwrap_or(usize::MAX);
+            let rest = data.get(start..).unwrap_or_default();
+
+            for (to, from) in buf.iter_mut().zip(rest) {
+                *to = *from;
+            }
+
+            buf.len().min(rest.len())
+        } else {
+            let reader = match &mut self.reader {
+                Some(reader) => reader,
+                None => self.reader.insert(self.backing.open()?),
+            };
+
+            reader.seek(SeekFrom::Start(self.position))?;
+            reader.read(buf)?
+        };
+
+        self.position = self.position.saturating_add(count as u64);
+        Ok(count)
+    }
+}
+
+impl<B: Backing> Write for Handle<B> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let position = self.position;
-        let end = position.saturating_add(buf.len() as u64);
+        let append = self.append;
+        let mut position = self.position;
 
         self.modify(|data| {
+            if append {
+                position = data.len() as u64;
+            }
+
             // Writing nothing does not extend the file.
             if buf.is_empty() {
                 return Ok(());
             }
+
+            let end = position.saturating_add(buf.len() as u64);
 
             if end > data.len() as u64 {
                 resize(data, end)?;
@@ -299,7 +461,7 @@ where
             Ok(())
         })?;
 
-        self.position = end;
+        self.position = position.saturating_add(buf.len() as u64);
         Ok(buf.len())
     }
 
@@ -308,10 +470,19 @@ where
     }
 }
 
-impl<O, C> Control for Writer<O, C>
-where
-    C: Fn() -> io::Result<()>,
-{
+impl<B: Backing> Seek for Handle<B> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let len = || match self.ready()? {
+            Some(file) => Ok(guard(file).len()),
+            None => self.backing.len(),
+        };
+
+        self.position = seek(self.position, from, len)?;
+        Ok(self.position)
+    }
+}
+
+impl<B: Backing> Control for Handle<B> {
     fn sync_all(&self) -> io::Result<()> {
         Ok(())
     }
@@ -328,4 +499,15 @@ where
 
         self.modify(|data| resize(data, size))
     }
+}
+
+/// Where a seek from `position` ends up, in something that is `len` long.
+fn seek(position: u64, from: SeekFrom, len: impl FnOnce() -> io::Result<u64>) -> io::Result<u64> {
+    let position = match from {
+        SeekFrom::Start(position) => i128::from(position),
+        SeekFrom::Current(offset) => i128::from(position) + i128::from(offset),
+        SeekFrom::End(offset) => i128::from(len()?) + i128::from(offset),
+    };
+
+    u64::try_from(position).map_err(|_| io::Error::from(ErrorKind::InvalidInput))
 }

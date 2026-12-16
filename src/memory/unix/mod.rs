@@ -19,7 +19,7 @@ mod public {
 
     #[cfg(unix)]
     use crate::capabilities::Capabilities;
-    use crate::{File, Kind, Lock, Metadata};
+    use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
     use super::Upper;
 
@@ -493,6 +493,29 @@ mod public {
         /// ```
         pub fn open(&self, path: &[u8]) -> io::Result<File> {
             self.inner.open(path)
+        }
+
+        /// Open a file as `options` say, see [`OpenOptions`].
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed, or with
+        /// [`io::ErrorKind::InvalidInput`] if the options make no sense.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::{OpenOptions, UnixMemory};
+        /// use std::io::Write;
+        ///
+        /// let fs = UnixMemory::new();
+        /// fs.put(b"/log", b"one\n")?;
+        /// fs.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
+        /// assert_eq!(fs.metadata(b"/log")?.size, 8);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+            self.inner.open_with(path, options)
         }
 
         /// Create a file that is empty, to write to it. Nothing can be there already.
