@@ -221,15 +221,22 @@ pub(crate) fn open<P>(
         }
     }
 
+    // What was staged is what it is known as, whatever happens after.
+    let stat = contents.metadata;
+    let metadata = move || Ok(stat);
+
     match (&contents.source, contents.metadata.kind()) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
         (Source::Memory(data), _) => Ok(File::from_reader(
             Cursor::new(Bytes(data.clone())),
             platform,
+            metadata,
         )),
-        (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?), platform)),
-        (Source::Base(path), _) => base(path),
+        (Source::Elsewhere(read), _) => {
+            Ok(File::from_reader(Cursor::new(read()?), platform, metadata))
+        }
+        (Source::Base(path), _) => Ok(base(path)?.with_metadata(move |_| metadata())),
         _ => error(ErrorKind::InvalidInput),
     }
 }

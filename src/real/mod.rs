@@ -21,6 +21,16 @@ use self::unix::UnixReal as Native;
 use self::windows::WindowsReal as Native;
 
 use crate::Filesystem;
+use crate::metadata::Stat;
+
+/// What is known about a file of the operating system, the way that the
+/// filesystems go by, which is what [`Native`] says about its path.
+pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
+    #[cfg(unix)]
+    return self::unix::file_metadata(file).map(Stat::from);
+    #[cfg(windows)]
+    return self::windows::file_metadata(file).map(Stat::from);
+}
 
 /// The filesystem of the operating system, with paths.
 ///

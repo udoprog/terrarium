@@ -174,15 +174,27 @@ pub(super) fn open<L: Lower>(
 
     match data {
         MemoryData::Memory(..) => Ok(reader(file.clone(), platform)),
-        MemoryData::Base(origin, _) => lower.open(origin),
-        MemoryData::Elsewhere(read, _) => Ok(File::from_reader(Cursor::new(read()?), platform)),
+        MemoryData::Base(origin, _) => {
+            let file = file.clone();
+            Ok(lower
+                .open(origin)?
+                .with_metadata(move |_| Ok(file_metadata(&file))))
+        }
+        MemoryData::Elsewhere(read, _) => {
+            let file = file.clone();
+            let metadata = move || Ok(file_metadata(&file));
+            Ok(File::from_reader(Cursor::new(read()?), platform, metadata))
+        }
     }
 }
 
 /// A directory that is open, as one can be on Unix: it can be synced, but not
 /// read.
-pub(super) fn directory() -> File {
-    File::from_reader(Directory { position: 0 }, Platform::Unix)
+pub(super) fn directory<M>(metadata: M) -> File
+where
+    M: Fn() -> io::Result<Stat> + Send + 'static,
+{
+    File::from_reader(Directory { position: 0 }, Platform::Unix, metadata)
 }
 
 struct Directory {
@@ -255,11 +267,18 @@ impl<C> Control for Checked<C> {
     fn set_len(&self, size: u64) -> io::Result<()> {
         self.file.set_len(size)
     }
+
+    /// Which is not a read, like looking up a path is not.
+    fn metadata(&self) -> io::Result<Stat> {
+        self.file.stat()
+    }
 }
 
 /// Read a file from the start.
 fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
-    File::from_reader(Shared { file, position: 0 }, platform)
+    let shared = file.clone();
+    let metadata = move || Ok(file_metadata(&shared));
+    File::from_reader(Shared { file, position: 0 }, platform, metadata)
 }
 
 /// What a file that is open to write to needs from the filesystem that it is
@@ -282,6 +301,9 @@ pub(super) trait Backing: Send + 'static {
 
     /// How much is in it, wherever that is.
     fn len(&self) -> io::Result<u64>;
+
+    /// What is known about it, wherever it is.
+    fn metadata(&self) -> io::Result<Stat>;
 }
 
 /// Write to a file, and read it as well if `read`. Everything that is written
@@ -580,6 +602,13 @@ impl<B: Backing> Control for Handle<B> {
         }
 
         self.modify(|data| resize(data, size))
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        match self.ready()? {
+            Some(file) => Ok(file_metadata(file)),
+            None => self.backing.metadata(),
+        }
     }
 }
 

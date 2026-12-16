@@ -10,6 +10,7 @@ use core::ptr::NonNull;
 use crate::Metadata;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
+use crate::metadata::Stat;
 use crate::native::{self, units};
 #[cfg(any(feature = "memory", feature = "staged"))]
 use crate::shared::Platform;
@@ -79,6 +80,7 @@ struct FileVTable {
     sync_all: fn(NonNull<()>) -> io::Result<()>,
     sync_data: fn(NonNull<()>) -> io::Result<()>,
     set_len: fn(NonNull<()>, u64) -> io::Result<()>,
+    metadata: fn(NonNull<()>) -> io::Result<Stat>,
 }
 
 /// What a file does besides reading, writing, and seeking.
@@ -88,6 +90,10 @@ pub(crate) trait Control {
     fn sync_data(&self) -> io::Result<()>;
 
     fn set_len(&self, size: u64) -> io::Result<()>;
+
+    /// What is known about the file, without moving where the next read or
+    /// write happens.
+    fn metadata(&self) -> io::Result<Stat>;
 }
 
 impl Control for std::fs::File {
@@ -104,6 +110,11 @@ impl Control for std::fs::File {
     #[inline]
     fn set_len(&self, size: u64) -> io::Result<()> {
         std::fs::File::set_len(self, size)
+    }
+
+    #[inline]
+    fn metadata(&self) -> io::Result<Stat> {
+        crate::real::file_metadata(self)
     }
 }
 
@@ -174,6 +185,10 @@ impl File {
                 let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.set_len(size)
             },
+            metadata: |pointer| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.metadata()
+            },
         };
 
         Self { pointer, vtable }
@@ -184,13 +199,66 @@ impl File {
     }
 
     /// Wrap a readable and seekable value as a read-only file, which behaves
-    /// like one on `platform`.
+    /// like one on `platform`, and which `metadata` says what is known about.
     #[cfg(any(feature = "memory", feature = "staged"))]
-    pub(super) fn from_reader<T>(reader: T, platform: Platform) -> Self
+    pub(super) fn from_reader<T, M>(reader: T, platform: Platform, metadata: M) -> Self
     where
         T: Read + Seek + Send + 'static,
+        M: Fn() -> io::Result<Stat> + Send + 'static,
     {
-        Self::new(Reader(reader, platform))
+        Self::new(Reader {
+            inner: reader,
+            platform,
+            metadata,
+        })
+    }
+
+    /// The same file, but what is known about it is what `metadata` says,
+    /// which is given the file.
+    #[cfg(any(feature = "memory", feature = "staged"))]
+    pub(super) fn with_metadata<M>(self, metadata: M) -> Self
+    where
+        M: Fn(&File) -> io::Result<Stat> + Send + 'static,
+    {
+        Self::new(Described {
+            file: self,
+            metadata,
+        })
+    }
+
+    /// What is known about the file, the way that the filesystems go by.
+    pub(crate) fn stat(&self) -> io::Result<Stat> {
+        (self.vtable.metadata)(self.pointer)
+    }
+
+    /// What is known about the file, like [`std::fs::File::metadata`]. It is
+    /// what [`Filesystem::metadata`] says about the path the file was opened
+    /// at, as long as it is still there, and it is still known once it is
+    /// not. Where the next read or write happens does not change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be looked up.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::{Seek, Write};
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"))?;
+    /// file.write_all(b"hello")?;
+    /// file.seek(std::io::SeekFrom::Start(1))?;
+    /// assert_eq!(file.metadata()?.len(), 5);
+    /// assert_eq!(file.stream_position()?, 1);
+    /// assert_eq!(file.metadata()?, fs.metadata(Path::new("/file"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        self.stat().map(Metadata::from)
     }
 
     /// Wait until the contents and metadata of the file are on disk, like
@@ -277,21 +345,25 @@ impl File {
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-struct Reader<T>(T, Platform);
+struct Reader<T, M> {
+    inner: T,
+    platform: Platform,
+    metadata: M,
+}
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Read for Reader<T>
+impl<T, M> Read for Reader<T, M>
 where
     T: Read,
 {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+        self.inner.read(buf)
     }
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Write for Reader<T> {
+impl<T, M> Write for Reader<T, M> {
     #[inline]
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
         Err(io::ErrorKind::PermissionDenied.into())
@@ -304,21 +376,21 @@ impl<T> Write for Reader<T> {
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Seek for Reader<T>
+impl<T, M> Seek for Reader<T, M>
 where
     T: Seek,
 {
     #[inline]
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.0.seek(pos)
+        self.inner.seek(pos)
     }
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Reader<T> {
+impl<T, M> Reader<T, M> {
     /// Windows only flushes what can be written to.
     fn sync(&self) -> io::Result<()> {
-        match self.1 {
+        match self.platform {
             Platform::Unix => Ok(()),
             Platform::Windows => Err(io::ErrorKind::PermissionDenied.into()),
         }
@@ -326,7 +398,10 @@ impl<T> Reader<T> {
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Control for Reader<T> {
+impl<T, M> Control for Reader<T, M>
+where
+    M: Fn() -> io::Result<Stat>,
+{
     #[inline]
     fn sync_all(&self) -> io::Result<()> {
         self.sync()
@@ -338,11 +413,78 @@ impl<T> Control for Reader<T> {
     }
 
     fn set_len(&self, _: u64) -> io::Result<()> {
-        Err(match self.1 {
+        Err(match self.platform {
             Platform::Unix => io::ErrorKind::InvalidInput,
             Platform::Windows => io::ErrorKind::PermissionDenied,
         }
         .into())
+    }
+
+    #[inline]
+    fn metadata(&self) -> io::Result<Stat> {
+        (self.metadata)()
+    }
+}
+
+/// A file which something else says what is known about.
+#[cfg(any(feature = "memory", feature = "staged"))]
+struct Described<M> {
+    file: File,
+    metadata: M,
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<M> Read for Described<M> {
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<M> Write for Described<M> {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<M> Seek for Described<M> {
+    #[inline]
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<M> Control for Described<M>
+where
+    M: Fn(&File) -> io::Result<Stat>,
+{
+    #[inline]
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    #[inline]
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    #[inline]
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
+    }
+
+    #[inline]
+    fn metadata(&self) -> io::Result<Stat> {
+        (self.metadata)(&self.file)
     }
 }
 

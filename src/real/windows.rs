@@ -266,7 +266,7 @@ fn nanos(time: i64) -> i64 {
 
 /// What is known about what a handle is, and its reparse tag if it is a
 /// reparse point.
-fn metadata_of(handle: &OwnedHandle) -> io::Result<(WindowsMetadata, Option<u32>)> {
+fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(WindowsMetadata, Option<u32>)> {
     let handle = handle.as_raw_handle();
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
@@ -297,6 +297,11 @@ fn metadata_of(handle: &OwnedHandle) -> io::Result<(WindowsMetadata, Option<u32>
     };
 
     Ok((metadata, tag))
+}
+
+/// What is known about an open file.
+pub(super) fn file_metadata(file: &StdFile) -> io::Result<WindowsMetadata> {
+    Ok(metadata_of(file)?.0)
 }
 
 fn metadata(path: &[u16], follow: bool) -> io::Result<WindowsMetadata> {

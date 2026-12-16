@@ -1455,6 +1455,17 @@ where
         guard(&self.state).faults.read()
     }
 
+    /// A file in the lower layer, which is known about as what it is here
+    /// while it is still here, and as what it is there once it is not.
+    fn below(&self, file: File, id: NodeId) -> File {
+        let fs = self.clone();
+
+        file.with_metadata(move |file| match guard(&fs.state).metadata(id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => file.stat(),
+            result => result,
+        })
+    }
+
     /// A file that is read through this, which fails when reads are made to.
     fn checked(&self, file: File) -> File {
         let fs = self.clone();
@@ -1558,7 +1569,7 @@ where
 
         let file = match state.find(id)? {
             Node::File(file) => file::open(file, &state.lower, Platform::Windows)?,
-            Node::Below(_, origin, Kind::File) => state.lower.open(*origin)?,
+            Node::Below(_, origin, Kind::File) => self.below(state.lower.open(*origin)?, id),
             _ => return error(ErrorKind::PermissionDenied),
         };
 
@@ -1873,5 +1884,9 @@ where
 
     fn len(&self) -> io::Result<u64> {
         guard(&self.fs.state).len(self.id)
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        guard(&self.fs.state).metadata(self.id)
     }
 }

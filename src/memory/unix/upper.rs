@@ -1238,6 +1238,29 @@ where
         guard(&self.state).faults.read()
     }
 
+    /// A file in the lower layer, which is known about as what it is here
+    /// while it is still here, and as what it is there once it is not.
+    fn below(&self, file: File, id: NodeId) -> File {
+        let fs = self.clone();
+
+        file.with_metadata(move |file| match guard(&fs.state).metadata(id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => file.stat(),
+            result => result,
+        })
+    }
+
+    /// A directory that is open, which is known about as what it is here
+    /// while it is still here, and as what it was when it was opened once it
+    /// is not.
+    fn directory(&self, opened: Stat, id: NodeId) -> File {
+        let fs = self.clone();
+
+        file::directory(move || match guard(&fs.state).metadata(id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(opened),
+            result => result,
+        })
+    }
+
     /// A file that is read through this, which fails when reads are made to.
     fn checked(&self, file: File) -> File {
         let fs = self.clone();
@@ -1363,8 +1386,8 @@ where
 
         let file = match state.find(id)? {
             Node::File(file) => file::open(file, &state.lower, Platform::Unix)?,
-            Node::Below(_, origin, Kind::File) => state.lower.open(*origin)?,
-            Node::Dir(..) => file::directory(),
+            Node::Below(_, origin, Kind::File) => self.below(state.lower.open(*origin)?, id),
+            Node::Dir(..) => self.directory(state.metadata(id)?, id),
             _ => return error(ErrorKind::IsADirectory),
         };
 
@@ -1703,5 +1726,9 @@ where
 
     fn len(&self) -> io::Result<u64> {
         guard(&self.fs.state).len(self.id)
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        guard(&self.fs.state).metadata(self.id)
     }
 }

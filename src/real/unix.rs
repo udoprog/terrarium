@@ -185,9 +185,14 @@ fn stat_path(path: &[u8], follow: bool) -> io::Result<stat> {
     })
 }
 
-fn stat_fd(fd: &OwnedFd) -> io::Result<stat> {
+fn stat_fd(fd: &impl AsRawFd) -> io::Result<stat> {
     // SAFETY: The descriptor is open, and `out` has room for a `stat`.
     stat_with(|out| unsafe { fstat(fd.as_raw_fd(), out) })
+}
+
+/// What is known about an open file.
+pub(super) fn file_metadata(file: &StdFile) -> io::Result<UnixMetadata> {
+    Ok(metadata(&stat_fd(file)?))
 }
 
 /// Open a path with the given flags, and the mode which it is created with if

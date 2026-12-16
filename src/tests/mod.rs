@@ -285,6 +285,7 @@ tests!(
     opening_directories,
     resizing,
     resizing_what_is_read,
+    open_metadata,
     appending,
     reading_and_writing,
     opening_to_create,
@@ -845,6 +846,9 @@ fn opening_directories(env: &Env) {
     dir.sync_all().unwrap();
     dir.sync_data().unwrap();
     assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
+    let metadata = dir.metadata().unwrap();
+    assert_eq!(metadata.kind(), Kind::Dir);
+    assert_eq!(metadata, env.fs.metadata(&env.path("dir")).unwrap());
     drop(dir);
 
     let mut link = open("link").unwrap();
@@ -925,6 +929,59 @@ fn resizing_what_is_read(env: &Env) {
     }
 
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
+}
+
+/// What is known about a file that is open, which is what is known about its
+/// path, and which does not move where the next read or write happens.
+fn open_metadata(env: &Env) {
+    use std::io::SeekFrom;
+
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+
+    let mut file = env.fs.create(&env.path("a")).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    file.write_all(b"hello").unwrap();
+    file.seek(SeekFrom::Start(1)).unwrap();
+    let metadata = file.metadata().unwrap();
+    assert_eq!((metadata.kind(), metadata.len()), (Kind::File, 5));
+    assert_eq!(metadata, look("a"));
+    assert_eq!(file.stream_position().unwrap(), 1);
+
+    file.set_len(3).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 3);
+    assert_eq!(file.metadata().unwrap(), look("a"));
+    assert_eq!(file.stream_position().unwrap(), 1);
+
+    // What is written through something else is seen at once, by what is
+    // only open for reading too.
+    let read = env.fs.open(&env.path("a")).unwrap();
+    assert_eq!(read.metadata().unwrap(), look("a"));
+    let append = OpenOptions::new().append(true).clone();
+    let mut other = env.fs.open_with(&env.path("a"), &append).unwrap();
+    other.write_all(b"!!").unwrap();
+    drop(other);
+    assert_eq!(file.metadata().unwrap().len(), 5);
+    assert_eq!(read.metadata().unwrap().len(), 5);
+    assert_eq!(file.metadata().unwrap(), look("a"));
+    assert_eq!(read.metadata().unwrap(), look("a"));
+    assert_eq!(file.stream_position().unwrap(), 1);
+
+    // Which Windows can't rename or remove while it is open.
+    if env.windows {
+        return;
+    }
+
+    let id = look("a").id();
+    env.rename("a", "b").unwrap();
+    assert_eq!(file.metadata().unwrap(), look("b"));
+    assert_eq!(read.metadata().unwrap(), look("b"));
+
+    env.fs.remove_file(&env.path("b")).unwrap();
+
+    for file in [&file, &read] {
+        let metadata = file.metadata().unwrap();
+        assert_eq!((metadata.id(), metadata.len()), (id, 5));
+    }
 }
 
 fn appending(env: &Env) {

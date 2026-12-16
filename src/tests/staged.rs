@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::filesystem::Control;
+use crate::metadata::Stat;
 use crate::staged::map_changes;
 
 use crate::capabilities::Capabilities;
@@ -358,6 +359,10 @@ impl Control for Writing {
 
     fn set_len(&self, size: u64) -> io::Result<()> {
         self.file.set_len(size)
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        self.file.stat()
     }
 }
 
@@ -1734,4 +1739,43 @@ fn what_is_read_is_read_only() {
     for change in windows.changes().unwrap() {
         check(change.after.unwrap().open().unwrap(), expected[1]);
     }
+}
+
+/// What is known about a file that is open is what is staged about it,
+/// wherever what is in it is, and while it is open what it was once it is
+/// gone.
+#[test]
+fn open_files_are_known_as_staged() {
+    let base = Arc::new(UnixMemory::new());
+    base.put(b"/below", b"below").unwrap();
+    base.put(b"/moded", b"moded").unwrap();
+    base.put(b"/linked", b"linked").unwrap();
+
+    let fs = UnixStaged::new(base.clone());
+    fs.set_mode(b"/moded", 0o600).unwrap();
+    fs.hard_link(b"/linked", b"/link").unwrap();
+    let read: crate::Elsewhere = Arc::new(|| Ok(b"data".to_vec()));
+    fs.create_from(b"/elsewhere", 4, read).unwrap();
+
+    let look = |path: &[u8]| Stat::from(fs.metadata(path).unwrap());
+    let paths: [&[u8]; 5] = [b"/below", b"/moded", b"/linked", b"/link", b"/elsewhere"];
+
+    for path in paths {
+        let file = fs.open(path).unwrap();
+        assert_eq!(file.stat().unwrap(), look(path));
+    }
+
+    assert_eq!(look(b"/moded").mode, Some(0o600));
+
+    for change in fs.changes().unwrap() {
+        let after = change.after.unwrap();
+        let stat = Stat::from(after.metadata());
+        assert_eq!(after.open().unwrap().stat().unwrap(), stat);
+    }
+
+    let file = fs.open(b"/below").unwrap();
+    let before = look(b"/below");
+    fs.remove_file(b"/below").unwrap();
+    let after = file.stat().unwrap();
+    assert_eq!((after.id(), after.len()), (before.id(), before.len()));
 }
