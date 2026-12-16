@@ -560,9 +560,9 @@ fn removing_links(env: &Env) {
     env.mkdir("prefix/dosdevices").unwrap();
     env.mkdir("prefix/drive_c/users").unwrap();
     env.write("prefix/drive_c/file", "");
-    env.symlink("../drive_c", "prefix/dosdevices/c:");
-    env.symlink(&root, "prefix/dosdevices/z:");
-    env.symlink("/", "prefix/dosdevices/y:");
+    env.symlink("../drive_c", "prefix/dosdevices/c");
+    env.symlink(&root, "prefix/dosdevices/z");
+    env.symlink("/", "prefix/dosdevices/y");
     env.symlink("../../../outside/dir", "prefix/drive_c/users/Documents");
     env.symlink(
         &format!("{root}/outside/dir/file"),

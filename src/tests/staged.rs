@@ -493,7 +493,7 @@ fn does_not_read() {
     assert!(base.opened().is_empty());
 
     fs.apply().unwrap();
-    let left = ["/d", "/e/c", "/f"].map(PathBuf::from);
+    let left = ["/d", "/e/c", "/f"].map(native);
     assert_eq!(base.list("/"), left);
 }
 
