@@ -363,7 +363,9 @@ where
 
                 let id = self.below(origin, kind);
                 let name = Name::from(name);
-                self.dir_mut(dir)?.entries.insert(name.clone(), Slot::At(id));
+                self.dir_mut(dir)?
+                    .entries
+                    .insert(name.clone(), Slot::At(id));
                 Ok(Some((name, id)))
             }
         }
@@ -377,7 +379,10 @@ where
         };
 
         let listing = self.lower.list(inside)?;
-        let names = listing.iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
+        let names = listing
+            .iter()
+            .map(|(name, _)| name)
+            .collect::<BTreeSet<_>>();
 
         // What nothing relies on is whatever the lower layer has.
         let gone = self
@@ -408,9 +413,7 @@ where
                 Some(Slot::At(id)) => {
                     let node = self.find(*id)?;
                     node.kind() != kind
-                        && node
-                            .origin()
-                            .is_some_and(|origin| !self.lower.kept(origin))
+                        && node.origin().is_some_and(|origin| !self.lower.kept(origin))
                 }
             };
 
@@ -803,11 +806,6 @@ where
         self.0.metadata(id)
     }
 
-    /// Whether this is something that is removed like a directory.
-    pub(crate) fn is_dir_like(self, id: NodeId) -> bool {
-        self.0.is_dir_like(id)
-    }
-
     /// Every file that is in it.
     pub(crate) fn files(self) -> impl Iterator<Item = &'a SharedFile<L::Origin>> + use<'a, L> {
         self.0.nodes.values().filter_map(|node| match node {
@@ -1025,6 +1023,13 @@ where
         state.metadata(id)
     }
 
+    /// Whether something is a symbolic link to a directory.
+    pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
+        let mut state = guard(&self.state);
+        let (_, id) = state.resolve(path, false)?;
+        Ok(!state.is_dir(id) && state.is_dir_like(id))
+    }
+
     pub(crate) fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
         let mut state = guard(&self.state);
         let (_, id) = state.resolve(path, false)?;
@@ -1136,6 +1141,15 @@ where
     /// What is not relative is made whole, and whether it is a link to a
     /// directory is by what it leads to now.
     pub(crate) fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        self.symlink_with(target, path, None)
+    }
+
+    /// Make a link that is to a directory or not, whatever it leads to now.
+    pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+        self.symlink_with(target, path, Some(dir))
+    }
+
+    fn symlink_with(&self, target: &[u16], path: &[u16], as_dir: Option<bool>) -> io::Result<()> {
         let parsed = windows::parse_link(target)?;
         self.change()?;
         let mut state = guard(&self.state);
@@ -1146,9 +1160,11 @@ where
             _ => state.locate(parsed, None).write().into(),
         };
 
-        let leads = state.leads(&at, &target);
-        let leads = leads.and_then(|leads| state.walk(leads, true));
-        let is_dir = leads.is_ok_and(|(_, id)| id.is_some_and(|id| state.is_dir(id)));
+        let is_dir = as_dir.unwrap_or_else(|| {
+            let leads = state.leads(&at, &target);
+            let leads = leads.and_then(|leads| state.walk(leads, true));
+            leads.is_ok_and(|(_, id)| id.is_some_and(|id| state.is_dir(id)))
+        });
 
         let link = Link {
             target,

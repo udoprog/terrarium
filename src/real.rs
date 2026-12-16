@@ -237,6 +237,33 @@ impl RealFs {
     }
 }
 
+impl crate::filesystem::sealed::FilesystemSealed for RealFs {
+    #[cfg(windows)]
+    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        use std::os::windows::fs::FileTypeExt;
+        Ok(fs::symlink_metadata(path)?.file_type().is_symlink_dir())
+    }
+
+    #[cfg(not(windows))]
+    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        fs::symlink_metadata(path).map(|_| false)
+    }
+
+    #[cfg(windows)]
+    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+        if dir {
+            std::os::windows::fs::symlink_dir(target, path)
+        } else {
+            std::os::windows::fs::symlink_file(target, path)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn symlink_as(&self, target: &Path, path: &Path, _: bool) -> io::Result<()> {
+        symlink(target, path)
+    }
+}
+
 impl Filesystem for RealFs {
     fn current_dir(&self) -> io::Result<PathBuf> {
         std::env::current_dir()

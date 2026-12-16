@@ -17,7 +17,7 @@ pub(crate) mod file;
 )]
 pub(crate) mod lower;
 #[cfg_attr(
-    any(not(unix), not(feature = "staged")),
+    any(not(unix), not(all(feature = "staged", feature = "memory"))),
     allow(
         dead_code,
         reason = "only the one for this platform is used, and only staging is on top of something"
@@ -25,7 +25,7 @@ pub(crate) mod lower;
 )]
 pub(crate) mod unix;
 #[cfg_attr(
-    any(not(windows), not(feature = "staged")),
+    any(not(windows), not(all(feature = "staged", feature = "memory"))),
     allow(
         dead_code,
         reason = "only the one for this platform is used, and only staging is on top of something"

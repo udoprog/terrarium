@@ -7,6 +7,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use alloc::sync::Arc;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -15,13 +17,17 @@ use crate::Capabilities;
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::memory::unix::UnixMemory;
 use crate::memory::windows::WindowsMemory;
-use crate::{DirEntry, File, Filesystem, Lock, Metadata};
+use crate::staged;
+use crate::staged::unix::UnixStaged;
+use crate::staged::windows::WindowsStaged;
+use crate::{ApplyError, Change, DirEntry, File, Filesystem, Lock, Metadata, Operation};
 
-/// One of the filesystems in memory, with paths of this platform.
-#[derive(Default)]
+use super::staged::Staging;
+
+/// One of the filesystems in memory, or what stages changes like on one of the
+/// platforms, with paths of this platform.
+#[derive(Default, Clone)]
 pub(super) struct Foreign<T>(pub(super) T);
-
-impl<T> FilesystemSealed for Foreign<T> {}
 
 fn text(path: &Path) -> &str {
     path.to_str().expect("paths in tests are text")
@@ -44,10 +50,21 @@ fn windows_path(units: &[u16]) -> PathBuf {
 }
 
 macro_rules! foreign {
-    ($ty:ty, $units:ident, $path:ident) => {
+    ($ty:ty, $units:ident, $path:ident, $current:expr) => {
+        impl FilesystemSealed for Foreign<$ty> {
+            fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+                self.0.is_dir_link(&$units(path))
+            }
+
+            fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+                self.0.symlink_as(&$units(target), &$units(path), dir)
+            }
+        }
+
         impl Filesystem for Foreign<$ty> {
             fn current_dir(&self) -> io::Result<PathBuf> {
-                Ok($path(&self.0.current_dir()))
+                let current: fn(&$ty) -> io::Result<_> = $current;
+                Ok($path(&current(&self.0)?))
             }
 
             fn set_current_dir(&self, path: &Path) -> io::Result<()> {
@@ -146,12 +163,63 @@ macro_rules! foreign {
     };
 }
 
-foreign!(UnixMemory, unix_units, unix_path);
-foreign!(WindowsMemory, windows_units, windows_path);
+foreign!(UnixMemory, unix_units, unix_path, |fs| Ok(fs.current_dir()));
+foreign!(WindowsMemory, windows_units, windows_path, |fs| Ok(
+    fs.current_dir()
+));
+foreign!(UnixStaged, unix_units, unix_path, UnixStaged::current_dir);
+foreign!(
+    WindowsStaged,
+    windows_units,
+    windows_path,
+    WindowsStaged::current_dir
+);
+
+macro_rules! staging {
+    ($ty:ty, $path:ident, $windows:expr) => {
+        impl Staging for Foreign<$ty> {
+            const WINDOWS: bool = $windows;
+
+            fn stage(base: Arc<dyn Filesystem>) -> Self {
+                Self(<$ty>::new(base))
+            }
+
+            fn changes(&self) -> io::Result<Vec<Change>> {
+                let changes = self.0.changes()?;
+                Ok(staged::changes(changes, self.0.base(), |units| {
+                    $path(&units)
+                }))
+            }
+
+            fn operations(&self) -> Vec<Operation> {
+                let operations = self.0.operations().into_iter();
+                let operations =
+                    operations.map(|kind| staged::operation(kind, |units| $path(&units)));
+                operations.collect()
+            }
+
+            fn apply(&self) -> Result<(), ApplyError> {
+                let applied = self.0.apply();
+                applied.map_err(|failure| staged::apply_error(failure, |units| $path(&units)))
+            }
+        }
+    };
+}
+
+staging!(UnixStaged, unix_path, false);
+staging!(WindowsStaged, windows_path, true);
 
 /// The one of the other platform.
 #[cfg(unix)]
 pub(super) type Other = Foreign<WindowsMemory>;
+
+/// What stages changes like on the other platform.
+#[cfg(unix)]
+pub(super) type OtherStaged = Foreign<WindowsStaged>;
+
+/// What stages changes like on the other platform.
+#[cfg(windows)]
+pub(super) type OtherStaged = Foreign<UnixStaged>;
 
 /// The one of the other platform.
 #[cfg(windows)]

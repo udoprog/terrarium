@@ -899,14 +899,21 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 }
 
 pub(crate) mod sealed {
-    pub trait FilesystemSealed {}
-}
+    use std::io;
+    use std::path::Path;
 
-impl sealed::FilesystemSealed for super::RealFs {}
-#[cfg(feature = "memory")]
-impl sealed::FilesystemSealed for super::MemoryFs {}
-#[cfg(feature = "staged")]
-impl sealed::FilesystemSealed for super::StagedFs {}
+    /// What only this crate can implement or call.
+    pub trait FilesystemSealed {
+        /// Whether something is a symbolic link to a directory, which is
+        /// decided when it is made on Windows, and is removed like one. Other
+        /// platforms have no such thing.
+        fn is_dir_link(&self, path: &Path) -> io::Result<bool>;
+
+        /// Make a symbolic link that is to a directory or not, whatever
+        /// `target` is now, which only matters on Windows.
+        fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()>;
+    }
+}
 
 impl dyn Filesystem {
     /// Read an entire file.

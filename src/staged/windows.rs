@@ -1,1 +1,2072 @@
-//! Placeholder, written next.
+//! Changes that are staged on top of a filesystem that behaves like on
+//! Windows, where paths are 16-bit units that do not have to be valid UTF-16.
+//!
+//! This works like the one for Unix, see [`super::unix`], with a
+//! [`WindowsMemory`] as the upper layer. What differs is what Windows does:
+//! there is a root for each volume, which is the first name of where something
+//! is, a link to a directory is removed like a directory, and nothing is moved
+//! over a directory or a link to one.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+#[cfg(unix)]
+use crate::capabilities::Capabilities;
+use crate::memory::NodeId;
+use crate::memory::file::{MemoryData, SharedFile};
+use crate::memory::lower::{Fresh, Lower, Rely};
+use crate::memory::windows::{Dir, Node, Overlay, Slot, WindowsMemory};
+use crate::path::windows::{from_path, to_path};
+use crate::shared::{error, guard, now};
+use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
+
+use super::common::{
+    self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
+    is_same_thing, is_unchanged,
+};
+
+type Name = Box<[u16]>;
+/// Where something is, as the names that lead there from the root.
+type Loc = Vec<Name>;
+type Key = NodeId;
+type Shared = SharedFile<Found>;
+type Operation = OperationKind<Vec<u16>>;
+
+const BACKSLASH: u16 = 0x5c;
+
+/// Write where something is as a path, where the first name is the root of a
+/// volume, like `C:` or `\\server\share`.
+fn write(loc: &[Name]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut names = loc.iter();
+
+    if let Some(root) = names.next() {
+        out.extend_from_slice(root);
+    }
+
+    out.push(BACKSLASH);
+
+    for (n, name) in names.enumerate() {
+        if n > 0 {
+            out.push(BACKSLASH);
+        }
+
+        out.extend_from_slice(name);
+    }
+
+    out
+}
+
+/// Something in a directory.
+fn join(loc: &[Name], name: &[u16]) -> Loc {
+    let mut out = loc.to_vec();
+    out.push(name.into());
+    out
+}
+
+/// Where something is, and everything that it is in.
+fn ancestors(loc: &[Name]) -> impl Iterator<Item = &[Name]> {
+    (0..=loc.len()).rev().filter_map(|n| loc.get(..n))
+}
+
+/// The directory that something is in.
+fn parent(loc: &[Name]) -> Option<&[Name]> {
+    loc.split_last().map(|(_, parent)| parent)
+}
+
+fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
+    let entries = base.read_dir(&write(dir))?;
+    Ok(entries.into_iter().map(|(name, _)| name).collect())
+}
+
+/// The filesystem below, which is given paths made of bytes.
+#[derive(Clone)]
+struct Paths(Arc<dyn Filesystem>);
+
+impl Paths {
+    fn current_dir(&self) -> io::Result<Vec<u16>> {
+        Ok(from_path(&self.0.current_dir()?))
+    }
+
+    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.0.set_current_dir(&to_path(path))
+    }
+
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+        self.0.symlink_metadata(&to_path(path))
+    }
+
+    /// Whether something is removed like a directory, which a link to one
+    /// also is.
+    fn is_dir_like(&self, path: &[u16], metadata: &Metadata) -> bool {
+        match metadata.kind {
+            Kind::Dir => true,
+            Kind::Symlink => self.is_dir_link(path).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
+        self.0.is_dir_link(&to_path(path))
+    }
+
+    fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+        self.0.symlink_as(&to_path(target), &to_path(path), dir)
+    }
+
+    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
+        let entries = self.0.read_dir(&to_path(path))?.into_iter();
+
+        let entries = entries.filter_map(|entry| {
+            let name = entry.path.file_name()?;
+            Some((from_path(Path::new(name)).into(), entry.kind))
+        });
+
+        Ok(entries.collect())
+    }
+
+    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        Ok(from_path(&self.0.read_link(&to_path(path))?))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
+        self.0.capabilities(&to_path(path))
+    }
+
+    fn open(&self, path: &[u16]) -> io::Result<File> {
+        self.0.open(&to_path(path))
+    }
+
+    fn create(&self, path: &[u16]) -> io::Result<File> {
+        self.0.create(&to_path(path))
+    }
+
+    #[cfg(unix)]
+    fn create_executable(&self, path: &[u16]) -> io::Result<File> {
+        self.0.create_executable(&to_path(path))
+    }
+
+    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        self.0.create_dir_all(&to_path(path))
+    }
+
+    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+        self.0.hard_link(&to_path(original), &to_path(path))
+    }
+
+    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.0.copy(&to_path(from), &to_path(to))
+    }
+
+    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.0.rename(&to_path(from), &to_path(to))
+    }
+
+    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+        self.0.remove_file(&to_path(path))
+    }
+
+    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.0.remove_dir(&to_path(path))
+    }
+
+    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+        self.0.try_lock(&to_path(path))
+    }
+
+    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+        self.0.lock(&to_path(path))
+    }
+}
+
+/// Something that has been found below, see [`Seen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Found(usize);
+
+/// What was found below, and where. This is what the filesystem below is
+/// compared to when applying.
+///
+/// Where it is found is what it is called in the directory that it was found
+/// in, and not a path, since that is what it is called no matter where that
+/// directory has been moved to by what is staged. Where it is is only worked
+/// out when the filesystem below has to be looked at, see
+/// [`Staging::base_path`].
+struct Seen {
+    /// The directory that it was found in. Only the root is not in one.
+    parent: Option<Found>,
+    name: Name,
+    kind: Kind,
+    /// What it was found to be, which is only looked at once something has
+    /// looked it up rather than listed it.
+    metadata: Option<Metadata>,
+    /// Whether anything that is staged relies on it being as it was found.
+    /// Until then it is whatever the filesystem below has, and is kept up to
+    /// date with it.
+    depended: bool,
+    /// What was in it, if what is staged relies on that.
+    listing: Option<BTreeSet<Name>>,
+    /// What was found not to be in it, where something has been made.
+    vacant: BTreeSet<Name>,
+}
+
+/// The lower layer of what is staged, which is the filesystem below along with
+/// everything that has been found in it.
+pub(crate) struct Staging {
+    base: Paths,
+    /// Everything that has been found. What was found is kept even if it has
+    /// been found again since, since what relies on it still has to hold.
+    seen: Vec<Seen>,
+    /// When files below were given another name or lost one.
+    touched: HashMap<Id, i64>,
+}
+
+impl Staging {
+    fn new(base: Paths) -> Self {
+        Self {
+            base,
+            seen: Vec::new(),
+            touched: HashMap::new(),
+        }
+    }
+
+    fn seen(&self, found: Found) -> &Seen {
+        &self.seen[found.0]
+    }
+
+    fn seen_mut(&mut self, found: Found) -> &mut Seen {
+        &mut self.seen[found.0]
+    }
+
+    /// Remember something that was found.
+    fn remember(
+        &mut self,
+        parent: Option<Found>,
+        name: Name,
+        kind: Kind,
+        metadata: Option<Metadata>,
+    ) -> Found {
+        self.seen.push(Seen {
+            parent,
+            name,
+            kind,
+            metadata,
+            depended: false,
+            listing: None,
+            vacant: BTreeSet::new(),
+        });
+
+        Found(self.seen.len() - 1)
+    }
+
+    /// Where something that was found is below, which is where it was found,
+    /// starting with the root of its volume.
+    fn base_path(&self, found: Found) -> Loc {
+        let mut names = Vec::new();
+        let mut at = Some(found);
+
+        while let Some(found) = at {
+            let seen = self.seen(found);
+            names.push(seen.name.clone());
+            at = seen.parent;
+        }
+
+        names.reverse();
+        names
+    }
+
+    fn look(&self, found: Found) -> io::Result<Option<Metadata>> {
+        absent(self.base.symlink_metadata(&write(&self.base_path(found))))
+    }
+
+    /// Rely on something being what it was found to be.
+    fn depend(&mut self, found: Found) -> io::Result<()> {
+        if self.seen(found).metadata.is_none() {
+            let metadata = self.look(found)?.ok_or(ErrorKind::NotFound)?;
+            self.seen_mut(found).metadata = Some(metadata);
+        }
+
+        self.seen_mut(found).depended = true;
+        Ok(())
+    }
+
+    /// What is known about something by now. What something relies on is
+    /// what it was found to be, unless the filesystem below still has it.
+    fn current(&self, found: Found) -> io::Result<Metadata> {
+        let seen = self.seen(found);
+
+        let mut metadata = match (seen.depended, seen.metadata) {
+            // It was brought up to date when it was looked up.
+            (false, Some(metadata)) => metadata,
+            (true, Some(was)) => match self.look(found)? {
+                Some(now) if is_same_thing(&was, &now) => now,
+                _ => was,
+            },
+            (_, None) => self.look(found)?.ok_or(ErrorKind::NotFound)?,
+        };
+
+        if metadata.kind == Kind::File
+            && let Some(touched) = self.touched.get(&metadata.id)
+        {
+            metadata.changed = metadata.changed.max(*touched);
+        }
+
+        Ok(metadata)
+    }
+}
+
+impl Lower for Staging {
+    type Origin = Found;
+    type Unit = u16;
+
+    fn made(&self, id: NodeId) -> FileId {
+        FileId::new_staged(id.0)
+    }
+
+    fn root(&mut self, root: &[u16]) -> io::Result<Option<Found>> {
+        let metadata = self.base.symlink_metadata(root)?;
+
+        if metadata.kind != Kind::Dir {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        // Which is what it is called without the separator after it.
+        let name = root.strip_suffix(&[BACKSLASH]).unwrap_or(root);
+
+        Ok(Some(self.remember(
+            None,
+            name.into(),
+            Kind::Dir,
+            Some(metadata),
+        )))
+    }
+
+    fn lookup(&mut self, dir: Found, name: &[u16]) -> io::Result<Option<(Found, Kind)>> {
+        let path = write(&join(&self.base_path(dir), name));
+
+        let Some(metadata) = absent(self.base.symlink_metadata(&path))? else {
+            return Ok(None);
+        };
+
+        let found = self.remember(Some(dir), name.into(), metadata.kind, Some(metadata));
+        Ok(Some((found, metadata.kind)))
+    }
+
+    fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
+        let path = write(&self.base_path(dir));
+        Ok(absent(self.base.read_dir(&path))?.unwrap_or_default())
+    }
+
+    fn found(&mut self, dir: Found, name: &[u16], kind: Kind) -> Found {
+        self.remember(Some(dir), name.into(), kind, None)
+    }
+
+    fn refresh(&mut self, node: Found) -> io::Result<Fresh<Found>> {
+        if self.seen(node).depended {
+            return Ok(Fresh::Same);
+        }
+
+        let Some(now) = self.look(node)? else {
+            return Ok(Fresh::Gone);
+        };
+
+        let seen = self.seen(node);
+
+        let same = match &seen.metadata {
+            Some(was) => is_same_thing(was, &now),
+            None => seen.kind == now.kind,
+        };
+
+        if same {
+            self.seen_mut(node).metadata = Some(now);
+            return Ok(Fresh::Same);
+        }
+
+        let (parent, name) = (seen.parent, seen.name.clone());
+        let found = self.remember(parent, name, now.kind, Some(now));
+        Ok(Fresh::Other(found, now.kind))
+    }
+
+    fn kept(&self, node: Found) -> bool {
+        self.seen(node).depended
+    }
+
+    fn rely(&mut self, rely: Rely<Found, u16>) -> io::Result<()> {
+        match rely {
+            Rely::Node(found) => self.depend(found)?,
+            Rely::Touch(found) => {
+                if self.seen(found).kind == Kind::File {
+                    let id = self.current(found)?.id;
+                    self.touched.insert(id, now());
+                }
+            }
+            Rely::Listing(found) => {
+                let seen = self.seen(found);
+
+                if seen.kind == Kind::Dir && seen.listing.is_none() {
+                    let listing = absent(names(&self.base, &self.base_path(found)))?;
+                    self.seen_mut(found).listing = Some(listing.unwrap_or_default());
+                }
+            }
+            // What is staged in a directory relies on it, and on everything
+            // that it is in, being the directories that they were. Otherwise
+            // what is in it would be lost if there was something else there by
+            // now.
+            Rely::Inside(found) => {
+                let mut at = Some(found);
+
+                while let Some(found) = at {
+                    self.depend(found)?;
+                    at = self.seen(found).parent;
+                }
+            }
+            Rely::Vacant(found, name) => {
+                self.seen_mut(found).vacant.insert(name);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn metadata(&self, node: Found) -> io::Result<Metadata> {
+        self.current(node)
+    }
+
+    fn target(&self, node: Found) -> io::Result<Box<[u16]>> {
+        Ok(self.base.read_link(&write(&self.base_path(node)))?.into())
+    }
+
+    fn leads_to_dir(&self, node: Found) -> bool {
+        let path = write(&self.base_path(node));
+        self.base.is_dir_link(&path).unwrap_or(false)
+    }
+
+    fn open(&self, node: Found) -> io::Result<File> {
+        self.base.open(&write(&self.base_path(node)))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
+        self.base.capabilities(&write(&self.base_path(node)))
+    }
+}
+
+/// Something that is there.
+#[derive(Clone, Copy)]
+struct Thing {
+    key: Key,
+    kind: Kind,
+}
+
+/// Where something is going by what is staged.
+enum Place {
+    Gone,
+    Node(Key),
+    /// Nothing is staged, so it is what the filesystem below has here.
+    Implicit(Loc),
+}
+
+/// What is staged, as the upper layer has it, along with what was found
+/// below.
+struct State<'a> {
+    overlay: Overlay<'a, Staging>,
+    lower: &'a Staging,
+    seen: &'a [Seen],
+    base: &'a Paths,
+    /// The root of each volume that anything has been looked up on, by its
+    /// name.
+    roots: BTreeMap<Name, Key>,
+}
+
+impl<'a> State<'a> {
+    fn new(overlay: Overlay<'a, Staging>) -> Self {
+        let lower = overlay.lower();
+        let roots = overlay
+            .roots()
+            .filter_map(|(_, key)| {
+                let origin = overlay.node(key).and_then(Node::origin)?;
+                Some((lower.seen(origin).name.clone(), key))
+            })
+            .collect();
+
+        Self {
+            overlay,
+            lower,
+            seen: &lower.seen,
+            base: &lower.base,
+            roots,
+        }
+    }
+
+    fn get(&self, key: Key) -> Option<&'a Node<Found>> {
+        self.overlay.node(key)
+    }
+
+    fn node(&self, key: Key) -> io::Result<&'a Node<Found>> {
+        self.get(key).ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn seen(&self, found: Found) -> &'a Seen {
+        &self.seen[found.0]
+    }
+
+    fn base_path(&self, found: Found) -> Loc {
+        self.lower.base_path(found)
+    }
+
+    fn origin(&self, key: Key) -> Option<Found> {
+        self.get(key)?.origin()
+    }
+
+    fn thing(&self, key: Key) -> io::Result<Thing> {
+        Ok(Thing {
+            key,
+            kind: self.node(key)?.kind(),
+        })
+    }
+
+    fn metadata(&self, thing: Thing) -> io::Result<Metadata> {
+        self.overlay.metadata(thing.key)
+    }
+
+    fn contents(&self, thing: Thing) -> io::Result<Contents<Vec<u16>>> {
+        let source = match self.node(thing.key)? {
+            Node::Below(_, found, _)
+            | Node::Dir(Dir {
+                origin: Some(found),
+                ..
+            }) => Source::Base(write(&self.base_path(*found))),
+            Node::Symlink(_, link) => Source::Symlink(link.target.to_vec()),
+            Node::File(file) => match &guard(file).data {
+                MemoryData::Memory(data) => Source::Memory(data.clone()),
+                MemoryData::Base(found, _) => Source::Base(write(&self.base_path(*found))),
+                MemoryData::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
+            },
+            Node::Dir(..) => Source::Dir,
+        };
+
+        Ok(Contents {
+            metadata: self.metadata(thing)?,
+            source,
+        })
+    }
+
+    /// Where a symbolic link leads.
+    fn target(&self, contents: &Contents<Vec<u16>>) -> io::Result<Vec<u16>> {
+        match &contents.source {
+            Source::Symlink(target) => Ok(target.clone()),
+            Source::Base(path) => self.base.read_link(path),
+            _ => error(ErrorKind::InvalidInput),
+        }
+    }
+
+    /// Whether two things are the same. Anything that can't be read is taken
+    /// to be different.
+    fn is_same(&self, x: &Contents<Vec<u16>>, y: &Contents<Vec<u16>>) -> bool {
+        let (a, b) = (&x.metadata, &y.metadata);
+
+        match (a.kind, b.kind) {
+            (Kind::Dir, Kind::Dir) => true,
+            (Kind::Symlink, Kind::Symlink) => {
+                matches!((self.target(x), self.target(y)), (Ok(a), Ok(b)) if a == b)
+            }
+            (Kind::File, Kind::File) => {
+                if a.id == b.id {
+                    return true;
+                }
+
+                #[cfg(unix)]
+                if a.executable != b.executable {
+                    return false;
+                }
+
+                let open = |contents: &Contents<Vec<u16>>| {
+                    common::open(contents, |path: &Vec<u16>| self.base.open(path))
+                };
+
+                a.size == b.size
+                    && open(x)
+                        .and_then(|x| common::has_same_data(x, open(y)?))
+                        .unwrap_or(false)
+            }
+            _ => a.id == b.id,
+        }
+    }
+
+    /// What is going to be somewhere, going only by what is staged. The base
+    /// does not have to have what this says that it does.
+    fn place(&self, loc: &[Name]) -> Place {
+        let Some((root, rest)) = loc.split_first() else {
+            return Place::Gone;
+        };
+
+        let mut at = match self.roots.get(root) {
+            Some(key) => Place::Node(*key),
+            None => Place::Implicit(Vec::from([root.clone()])),
+        };
+
+        for name in rest {
+            at = match at {
+                Place::Gone => return Place::Gone,
+                Place::Implicit(loc) => Place::Implicit(join(&loc, name)),
+                Place::Node(key) => match self.get(key) {
+                    Some(Node::Dir(dir)) => match dir.entries.get(name) {
+                        Some(Slot::At(key)) => Place::Node(*key),
+                        Some(Slot::Gone) => return Place::Gone,
+                        None => match dir.origin {
+                            Some(origin) => Place::Implicit(join(&self.base_path(origin), name)),
+                            None => return Place::Gone,
+                        },
+                    },
+                    _ => return Place::Gone,
+                },
+            };
+        }
+
+        at
+    }
+
+    /// Every node that is staged, in the order of where they are, with where in
+    /// the base the directory that the one that they are in was found.
+    fn explicit(&self) -> Vec<(Loc, Key, Option<Loc>)> {
+        fn visit(
+            state: &State<'_>,
+            loc: &[Name],
+            key: Key,
+            out: &mut Vec<(Loc, Key, Option<Loc>)>,
+        ) {
+            let Some(Node::Dir(dir)) = state.get(key) else {
+                return;
+            };
+
+            let inside = dir.origin.map(|origin| state.base_path(origin));
+
+            for (name, slot) in &dir.entries {
+                if let Slot::At(child) = slot {
+                    let loc = join(loc, name);
+                    out.push((loc.clone(), *child, inside.clone()));
+                    visit(state, &loc, *child, out);
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+
+        for (root, key) in &self.roots {
+            visit(self, core::slice::from_ref(root), *key, &mut out);
+        }
+
+        out
+    }
+
+    /// Tell where something was moved to, and where in the base something is
+    /// that still is somewhere.
+    fn moved(&self) -> (HashSet<Loc>, HashSet<Loc>) {
+        let mut moved = HashSet::new();
+        let mut kept = HashSet::new();
+        let mut elsewhere = Vec::new();
+
+        for (loc, key, inside) in self.explicit() {
+            let Some(origin) = self.origin(key) else {
+                continue;
+            };
+
+            let origin = self.base_path(origin);
+
+            // Where it would be if it had not been moved by itself.
+            let home = match (inside, loc.last()) {
+                (Some(inside), Some(name)) => join(&inside, name) == origin,
+                _ => false,
+            };
+
+            if home {
+                kept.insert(origin);
+            } else {
+                elsewhere.push((loc, origin));
+            }
+        }
+
+        // What has ended up where it was goes first.
+        elsewhere.sort_by_key(|(loc, base)| loc != base);
+
+        for (loc, base) in elsewhere {
+            // If there is a node there it is one of those that are looked at here.
+            let there = matches!(self.place(&base), Place::Implicit(other) if other == base);
+
+            // Only one of the names of a file is the one that was moved.
+            if !there && kept.insert(base.clone()) {
+                moved.insert(loc);
+            }
+        }
+
+        (moved, kept)
+    }
+
+    fn changes(&self) -> io::Result<Vec<Change<Vec<u16>>>> {
+        type Out = (
+            Loc,
+            Diff<Loc>,
+            Option<Contents<Vec<u16>>>,
+            Option<Contents<Vec<u16>>>,
+        );
+
+        let (moved, kept) = self.moved();
+        let mut out = Vec::<Out>::new();
+
+        // Each place along with the one in the base that has what it replaces.
+        let mut queue = Vec::new();
+
+        for (root, key) in &self.roots {
+            let loc = Vec::from([root.clone()]);
+            queue.push((loc.clone(), Some(*key), Some(loc)));
+        }
+
+        while let Some((loc, after, base)) = queue.pop() {
+            let after = match after {
+                Some(key) => Some(self.thing(key)?),
+                None => None,
+            };
+
+            let origin = after
+                .and_then(|after| self.origin(after.key))
+                .map(|origin| self.base_path(origin));
+
+            let same = match (&origin, &base) {
+                (Some(origin), Some(base)) => origin == base,
+                _ => false,
+            };
+
+            let entries = match after.map(|after| self.node(after.key)) {
+                Some(Ok(Node::Dir(dir))) => Some(&dir.entries),
+                _ => None,
+            };
+
+            let mut names = entries
+                .into_iter()
+                .flat_map(|entries| entries.keys().cloned())
+                .collect::<BTreeSet<_>>();
+
+            // What is in a directory of the base is compared to what is in the same
+            // place there, which also goes for one that has been moved.
+            let mut inside = origin.clone();
+
+            if !same {
+                let base = base.filter(|base| !kept.contains(base));
+
+                let before = match base {
+                    Some(base) => absent(self.base.symlink_metadata(&write(&base)))?
+                        .map(|metadata| (base, metadata)),
+                    None => None,
+                };
+
+                let Some(after) = after else {
+                    if let Some((base, metadata)) = before {
+                        let before = base_contents(&base, metadata);
+                        out.push((base, Diff::Removed, Some(before), None));
+                    }
+
+                    continue;
+                };
+
+                let is_new = matches!(self.node(after.key)?, Node::Dir(Dir { origin: None, .. }));
+
+                match before {
+                    // It is what is in them that matters.
+                    Some((base, metadata)) if is_new && metadata.kind == Kind::Dir => {
+                        names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
+                        inside = Some(base);
+                    }
+                    before => {
+                        let before = before.map(|(base, metadata)| base_contents(&base, metadata));
+                        let contents = self.contents(after)?;
+
+                        let change = match (origin, &before) {
+                            (Some(from), _) if moved.contains(&loc) => Some(Diff::Moved(from)),
+                            (_, Some(before)) if self.is_same(before, &contents) => None,
+                            (_, Some(..)) => Some(Diff::Changed),
+                            (_, None) => Some(Diff::Created),
+                        };
+
+                        if let Some(change) = change {
+                            out.push((loc.clone(), change, before, Some(contents)));
+                        }
+                    }
+                }
+            }
+
+            if let Some(after) = after
+                && after.kind == Kind::Dir
+            {
+                for name in names {
+                    let child = match entries.and_then(|entries| entries.get(&name)) {
+                        Some(Slot::At(key)) => Some(*key),
+                        _ => None,
+                    };
+
+                    let inside = inside.as_ref().map(|dir| join(dir, &name));
+                    queue.push((join(&loc, &name), child, inside));
+                }
+            }
+        }
+
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let out = out.into_iter().map(|(loc, change, before, after)| Change {
+            path: write(&loc),
+            diff: match change {
+                Diff::Created => Diff::Created,
+                Diff::Changed => Diff::Changed,
+                Diff::Removed => Diff::Removed,
+                Diff::Moved(from) => Diff::Moved(write(&from)),
+            },
+            before,
+            after,
+        });
+
+        Ok(out.collect())
+    }
+}
+
+/// What is in the base somewhere.
+fn base_contents(loc: &[Name], metadata: Metadata) -> Contents<Vec<u16>> {
+    Contents {
+        metadata,
+        source: Source::Base(write(loc)),
+    }
+}
+
+/// Something to do to the base.
+struct Planned {
+    operation: Operation,
+    action: Action,
+    /// What has to be as it was found before this is done, and where it is by
+    /// then.
+    watch: Vec<(Loc, Found)>,
+    /// Whether this takes the place of what is at its path, which then is in
+    /// `watch`, rather than there having to be nothing there.
+    replaces: bool,
+}
+
+enum Action {
+    CreateDir,
+    Create(Shared),
+    /// Which is to a directory or not.
+    Symlink(bool),
+    HardLink,
+    Copy,
+    Rename,
+    RemoveFile,
+    RemoveDir,
+}
+
+/// Something that is somewhere when everything is done.
+struct Placement {
+    path: Loc,
+    /// What the directory that it is in was found to be, if it was in the base.
+    parent: Option<Found>,
+    what: What,
+    /// Where in the base what it takes the place of is, if anything.
+    virt: Option<Loc>,
+}
+
+enum What {
+    Dir,
+    File(Shared),
+    /// Where it leads, and whether it is to a directory.
+    Symlink(Vec<u16>, bool),
+    /// What is here in the base, which is moved.
+    Base(Loc, Kind),
+    /// A copy of something in the base.
+    Copy(Found),
+    /// Another name for something that is made.
+    Link(Loc),
+}
+
+/// Work out what has to be done to the base to make it what is staged, which
+/// is done by comparing the two.
+///
+/// Things are done in an order where as little as possible is lost if it
+/// stops part of the way, see [`Emit`].
+fn plan(state: &State<'_>) -> Vec<Planned> {
+    let mut planner = Planner {
+        state,
+        base: state.base,
+        origins: HashSet::new(),
+        registry: HashMap::new(),
+        placements: Vec::new(),
+        occupants: Vec::new(),
+        moves: BTreeMap::new(),
+        inplace: HashSet::new(),
+        files: HashMap::new(),
+        symlinks: HashMap::new(),
+    };
+
+    for (index, seen) in state.seen.iter().enumerate() {
+        if seen.depended {
+            let found = Found(index);
+
+            planner
+                .registry
+                .entry(state.base_path(found))
+                .or_insert(found);
+        }
+    }
+
+    for (_, key, _) in state.explicit() {
+        if let Some(origin) = state.origin(key) {
+            planner.origins.insert(state.base_path(origin));
+        }
+    }
+
+    for key in state.roots.values() {
+        if let Some(origin) = state.origin(*key) {
+            let at = state.base_path(origin);
+            planner.dir(&at, *key, Some(&at));
+        }
+    }
+
+    planner.finish()
+}
+
+struct Planner<'a> {
+    state: &'a State<'a>,
+    base: &'a Paths,
+    /// Everything in the base that something that is staged refers to.
+    origins: HashSet<Loc>,
+    /// What was found in the base, for what is depended on.
+    registry: HashMap<Loc, Found>,
+    placements: Vec<Placement>,
+    /// Where something in the base is in the way of what is staged, or is not
+    /// part of it.
+    occupants: Vec<Loc>,
+    /// Where each thing in the base goes, if it is not where it is.
+    moves: BTreeMap<Loc, Vec<Loc>>,
+    /// What stays where it is.
+    inplace: HashSet<Loc>,
+    /// Where each file that is made is first.
+    files: HashMap<usize, Loc>,
+    /// Where each symbolic link that is made is first.
+    symlinks: HashMap<NodeId, Loc>,
+}
+
+impl Planner<'_> {
+    fn occupy(&mut self, virt: Option<&Loc>) {
+        self.occupants.extend(virt.cloned());
+    }
+
+    fn place(&mut self, path: Loc, parent: Option<Found>, what: What, virt: Option<Loc>) {
+        self.placements.push(Placement {
+            path,
+            parent,
+            what,
+            virt,
+        });
+    }
+
+    /// What is in a directory when everything is done. `inside` is where what is
+    /// not here is, in the base.
+    fn dir(&mut self, path: &[Name], key: Key, inside: Option<&[Name]>) {
+        let state = self.state;
+
+        let Some(Node::Dir(dir)) = state.get(key) else {
+            return;
+        };
+
+        let mut all = dir.entries.keys().cloned().collect::<BTreeSet<_>>();
+
+        // What is not staged in a directory that is made new is not there.
+        if dir.origin.is_none()
+            && let Some(inside) = inside
+        {
+            all.extend(
+                absent(names(self.base, inside))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+            );
+        }
+
+        for name in all {
+            let at = join(path, &name);
+            let virt = inside.map(|inside| join(inside, &name));
+
+            match dir.entries.get(&name) {
+                Some(Slot::At(child)) => self.node(at, *child, virt, dir.origin),
+                _ => self.occupy(virt.as_ref()),
+            }
+        }
+    }
+
+    fn relocate(&mut self, at: &[Name], origin: Found, parent: Option<Found>, virt: Option<Loc>) {
+        let from = self.state.base_path(origin);
+        let kind = self.state.seen(origin).kind;
+        self.moves
+            .entry(from.clone())
+            .or_default()
+            .push(at.to_vec());
+        self.place(at.to_vec(), parent, What::Base(from, kind), virt);
+    }
+
+    fn node(&mut self, at: Loc, key: Key, virt: Option<Loc>, parent: Option<Found>) {
+        let state = self.state;
+
+        let what = match state.get(key) {
+            Some(Node::Dir(dir)) => {
+                if let Some(origin) = dir.origin {
+                    let from = state.base_path(origin);
+
+                    if virt.as_ref() == Some(&from) {
+                        self.inplace.insert(from.clone());
+                    } else {
+                        self.occupy(virt.as_ref());
+                        self.relocate(&at, origin, parent, virt);
+                    }
+
+                    self.dir(&at, key, Some(&from));
+                    return;
+                }
+
+                // Something that is made where the base has a directory that
+                // nothing else refers to is that directory.
+                let merge = virt
+                    .as_ref()
+                    .filter(|virt| !self.origins.contains(*virt))
+                    .filter(|virt| {
+                        absent(self.base.symlink_metadata(&write(virt)))
+                            .ok()
+                            .flatten()
+                            .is_some_and(|metadata| metadata.kind == Kind::Dir)
+                    });
+
+                if let Some(merge) = merge {
+                    let merge = merge.clone();
+                    self.dir(&at, key, Some(&merge));
+                    return;
+                }
+
+                self.occupy(virt.as_ref());
+                self.place(at.clone(), parent, What::Dir, virt);
+                self.dir(&at, key, None);
+                return;
+            }
+            Some(Node::Below(_, origin, _)) => {
+                let from = state.base_path(*origin);
+
+                if virt.as_ref() == Some(&from) {
+                    self.inplace.insert(from);
+                } else {
+                    self.occupy(virt.as_ref());
+                    self.relocate(&at, *origin, parent, virt);
+                }
+
+                return;
+            }
+            Some(Node::File(file)) => {
+                let id = Arc::as_ptr(file).cast::<()>() as usize;
+
+                if let Some(first) = self.files.get(&id) {
+                    What::Link(first.clone())
+                } else {
+                    self.files.insert(id, at.clone());
+
+                    match &guard(file).data {
+                        MemoryData::Base(origin, _) => What::Copy(*origin),
+                        _ => What::File(file.clone()),
+                    }
+                }
+            }
+            Some(Node::Symlink(id, target)) => {
+                if let Some(first) = self.symlinks.get(id) {
+                    What::Link(first.clone())
+                } else {
+                    self.symlinks.insert(*id, at.clone());
+                    What::Symlink(target.target.to_vec(), target.dir)
+                }
+            }
+            None => return,
+        };
+
+        self.occupy(virt.as_ref());
+        self.place(at, parent, what, virt);
+    }
+
+    /// Whether something in the base is still where it was.
+    fn home(&self, loc: &[Name]) -> bool {
+        self.inplace.contains(loc)
+            || matches!(self.state.place(loc), Place::Implicit(other) if other == loc)
+    }
+
+    /// Whether what is somewhere in the base is removed before what is copied
+    /// from it is, which is when it, or something that it is in, is replaced
+    /// by or with a directory. What is replaced otherwise is replaced after
+    /// copies are made, and what is removed is removed last.
+    fn removed_early(&self, deletes: &BTreeSet<Loc>, loc: &[Name]) -> bool {
+        for above in ancestors(loc) {
+            if self.moves.contains_key(above) || self.inplace.contains(above) {
+                return false;
+            }
+
+            if deletes.contains(above) {
+                let in_dir = above.len() != loc.len();
+
+                return self.placements.iter().any(|placement| {
+                    placement.virt.as_deref() == Some(above)
+                        && (in_dir
+                            || matches!(placement.what, What::Dir | What::Base(_, Kind::Dir)))
+                });
+            }
+        }
+
+        false
+    }
+
+    /// What is moved out of the way before anything is put in place, which is
+    /// what is moved and has something else that is moved or removed around
+    /// it, and what something is copied from that is removed. The rest is moved
+    /// straight to where it is going, which is almost all of it.
+    fn evacuated(
+        renames: &BTreeMap<Loc, Loc>,
+        deletes: &BTreeSet<Loc>,
+        spare: &BTreeSet<Loc>,
+        placed: &BTreeSet<Loc>,
+    ) -> Vec<Loc> {
+        let related = |a: &[Name], b: &[Name]| a.starts_with(b) || b.starts_with(a);
+        let mut evacuate = Vec::new();
+
+        for (from, to) in renames {
+            let conflict = renames.iter().any(|(other_from, other_to)| {
+                other_from != from
+                    && (related(other_from, from)
+                        || related(from, other_to)
+                        || related(other_from, to))
+            }) || deletes
+                .iter()
+                .any(|delete| from.starts_with(delete) && delete != from)
+                || spare.iter().any(|spare| spare.starts_with(from))
+                // Something else is put where it is, or inside of it.
+                || ancestors(from).any(|above| above != to.as_slice() && placed.contains(above))
+                || placed
+                    .range(from.clone()..)
+                    .take_while(|loc| loc.starts_with(from))
+                    .any(|loc| loc != to);
+
+            if conflict {
+                evacuate.push(from.clone());
+            }
+        }
+
+        evacuate.extend(spare.iter().cloned());
+
+        // Those that are deepest go first, since what is in them has to be out
+        // before they are.
+        evacuate.sort_by_key(|loc| core::cmp::Reverse(loc.len()));
+        evacuate
+    }
+
+    fn finish(self) -> Vec<Planned> {
+        // The one of the names of what is moved that it is moved to.
+        let renames = self
+            .moves
+            .iter()
+            .filter(|(from, _)| !self.home(from))
+            .filter_map(|(from, to)| Some((from.clone(), to.first()?.clone())))
+            .collect::<BTreeMap<_, _>>();
+
+        let mut deletes = self
+            .occupants
+            .iter()
+            .filter(|loc| !self.moves.contains_key(*loc))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        // What is removed along with something that it is in is not removed on
+        // its own, unless something between them is moved somewhere else.
+        let all = deletes.clone();
+
+        deletes.retain(|loc| {
+            !ancestors(loc)
+                .skip(1)
+                .take_while(|above| {
+                    !self.moves.contains_key(*above) && !self.inplace.contains(*above)
+                })
+                .any(|above| all.contains(above))
+        });
+
+        // What is copied from something that is removed before it is copied is
+        // kept somewhere else until it has been. It can't be moved to where the
+        // copy goes, since there could be other names for it in the base.
+        let spare = self
+            .placements
+            .iter()
+            .filter_map(|placement| match &placement.what {
+                What::Copy(origin) => Some(self.state.base_path(*origin)),
+                _ => None,
+            })
+            .filter(|loc| self.removed_early(&deletes, loc))
+            .collect::<BTreeSet<_>>();
+
+        let placed = self
+            .placements
+            .iter()
+            .map(|placement| placement.path.clone())
+            .collect::<BTreeSet<_>>();
+
+        let evacuate = Self::evacuated(&renames, &deletes, &spare, &placed);
+
+        let mut emit = Emit {
+            state: self.state,
+            base: self.base,
+            registry: &self.registry,
+            moves: &self.moves,
+            renames: &renames,
+            deletes: &deletes,
+            spare: &spare,
+            placed,
+            located: BTreeMap::new(),
+            pending: HashMap::new(),
+            taken: HashSet::new(),
+            count: 0,
+            removed: HashSet::new(),
+            ops: Vec::new(),
+            replace: Vec::new(),
+        };
+
+        emit.evacuate(&evacuate);
+
+        let mut late = Vec::new();
+
+        for placement in self.placements {
+            late.extend(emit.place(placement));
+        }
+
+        // Copies, which need what they are copied from, and then the other names
+        // of what has been put in place.
+        late.sort_by_key(|late| late.order);
+
+        for late in late {
+            emit.late(late);
+        }
+
+        emit.finish()
+    }
+}
+
+/// Something that is put in place after everything else is, since it needs
+/// something else to be.
+struct Late {
+    order: u8,
+    what: What,
+    path: Loc,
+    parent: Option<(Loc, Found)>,
+    occupant: Option<(Loc, bool)>,
+}
+
+/// Puts what is planned in order.
+///
+/// What is moved out of the way goes first, then what is staged is put in
+/// place from the top. What is put where something else is, is made somewhere
+/// else first and then moved over it once everything else has been done, which
+/// replaces it all at once. What is removed goes last. Things that are moved
+/// and where nothing else is in the way are only moved once, which is almost
+/// all of them.
+struct Emit<'a> {
+    state: &'a State<'a>,
+    base: &'a Paths,
+    registry: &'a HashMap<Loc, Found>,
+    moves: &'a BTreeMap<Loc, Vec<Loc>>,
+    /// The one of the names of what is moved that it is moved to.
+    renames: &'a BTreeMap<Loc, Loc>,
+    /// What is removed from the base, along with what is in it.
+    deletes: &'a BTreeSet<Loc>,
+    /// What something is copied from, which is removed once it has been.
+    spare: &'a BTreeSet<Loc>,
+    /// Everywhere that something is put, which is not used for something
+    /// temporary.
+    placed: BTreeSet<Loc>,
+    /// Where things in the base are by now, if they have been moved.
+    located: BTreeMap<Loc, Loc>,
+    /// Where what is put in place is until it replaces something.
+    pending: HashMap<Loc, Loc>,
+    taken: HashSet<Loc>,
+    count: u64,
+    /// What in the base has been removed or replaced already.
+    removed: HashSet<Loc>,
+    ops: Vec<Planned>,
+    replace: Vec<Planned>,
+}
+
+impl Emit<'_> {
+    /// Move what has to be out of the way first, to somewhere that is not in
+    /// anything that is moved or removed.
+    fn evacuate(&mut self, evacuate: &[Loc]) {
+        let around = evacuate
+            .iter()
+            .chain(self.deletes.iter())
+            .cloned()
+            .collect::<HashSet<_>>();
+
+        for from in evacuate {
+            let top = ancestors(from)
+                .filter(|above| around.contains(*above))
+                .last()
+                .unwrap_or(from);
+
+            let temporary = self.temporary(parent(top).unwrap_or(top));
+            self.rename(from, temporary, None);
+        }
+    }
+
+    /// What in the base something takes the place of, if anything, and whether
+    /// that is a directory.
+    fn occupant(&self, virt: Option<Loc>) -> Option<(Loc, bool)> {
+        let virt = virt?;
+
+        if !self.deletes.contains(&virt) || self.spare.contains(&virt) {
+            return None;
+        }
+
+        let path = write(&virt);
+        let metadata = absent(self.base.symlink_metadata(&path)).ok().flatten()?;
+        let is_dir = self.base.is_dir_like(&path, &metadata);
+        Some((virt, is_dir))
+    }
+
+    /// Put something in place, or tell what has to wait until everything else
+    /// is.
+    fn place(&mut self, placement: Placement) -> Option<Late> {
+        let Placement {
+            path,
+            parent: inside,
+            what,
+            virt,
+        } = placement;
+
+        let parent = parent(&path).map(<[Name]>::to_vec).zip(inside);
+        let occupant = self.occupant(virt);
+
+        let order = match what {
+            What::Dir => {
+                self.put(&path, parent, occupant, Vec::new(), true, |path| {
+                    (OperationKind::CreateDir { path }, Action::CreateDir)
+                });
+
+                return None;
+            }
+            What::File(file) => {
+                #[cfg(unix)]
+                let executable = guard(&file).executable;
+
+                self.put(&path, parent, occupant, Vec::new(), false, |path| {
+                    let operation = OperationKind::Create {
+                        path,
+                        #[cfg(unix)]
+                        executable,
+                    };
+                    (operation, Action::Create(file))
+                });
+
+                return None;
+            }
+            What::Symlink(target, dir) => {
+                self.put(&path, parent, occupant, Vec::new(), false, |path| {
+                    (
+                        OperationKind::Symlink { target, path },
+                        Action::Symlink(dir),
+                    )
+                });
+
+                return None;
+            }
+            What::Base(ref from, kind) if self.renames.get(from) == Some(&path) => {
+                match occupant {
+                    // It is moved over what it replaces, once everything else is
+                    // in place.
+                    Some((virt, false)) if kind != Kind::Dir => {
+                        self.removed.insert(virt.clone());
+                        let mut step = self.move_step(from, &path, parent, true);
+                        self.watch(&virt, &path, &mut step.watch);
+                        self.replace.push(step);
+                    }
+                    occupant => {
+                        if let Some((virt, _)) = occupant {
+                            self.remove_tree(&virt);
+                        }
+
+                        self.rename(from, path, parent);
+                    }
+                }
+
+                return None;
+            }
+            What::Copy(..) => 0,
+            What::Base(..) => 1,
+            What::Link(..) => 2,
+        };
+
+        Some(Late {
+            order,
+            what,
+            path,
+            parent,
+            occupant,
+        })
+    }
+
+    fn late(&mut self, late: Late) {
+        let Late {
+            what,
+            path,
+            parent,
+            occupant,
+            ..
+        } = late;
+
+        let mut watch = Vec::new();
+
+        match what {
+            What::Copy(origin) => {
+                let base = self.state.base_path(origin);
+                let from = self.now(&base);
+                self.watch(&base, &from, &mut watch);
+                let from = write(&from);
+
+                self.put(&path, parent, occupant, watch, false, |to| {
+                    (OperationKind::Copy { from, to }, Action::Copy)
+                });
+            }
+            What::Base(from, _) => {
+                let original = self.now(&from);
+                self.watch(&from, &original, &mut watch);
+                let original = write(&original);
+
+                self.put(&path, parent, occupant, watch, false, |path| {
+                    (OperationKind::HardLink { original, path }, Action::HardLink)
+                });
+            }
+            What::Link(original) => {
+                let original = self.pending.get(&original).cloned().unwrap_or(original);
+                let original = write(&original);
+
+                self.put(&path, parent, occupant, watch, false, |path| {
+                    (OperationKind::HardLink { original, path }, Action::HardLink)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// What replaces something, which is not lost until now, and then what is
+    /// no longer there, which is all that is lost.
+    fn finish(mut self) -> Vec<Planned> {
+        let replace = core::mem::take(&mut self.replace);
+        self.ops.extend(replace);
+
+        for loc in self.deletes {
+            self.remove_tree(loc);
+        }
+
+        for loc in self.spare {
+            let now = self.now(loc);
+            let mut watch = Vec::new();
+            self.watch(loc, &now, &mut watch);
+            let operation = OperationKind::RemoveFile { path: write(&now) };
+            self.push(operation, Action::RemoveFile, watch);
+        }
+
+        self.ops
+    }
+
+    /// Where something in the base is by now.
+    fn now(&self, loc: &[Name]) -> Loc {
+        for above in ancestors(loc) {
+            if let Some(to) = self.located.get(above) {
+                let mut out = to.clone();
+                out.extend(loc.iter().skip(above.len()).cloned());
+                return out;
+            }
+        }
+
+        loc.to_vec()
+    }
+
+    /// Watch what was found somewhere in the base while it is at `at`.
+    fn watch(&self, loc: &[Name], at: &[Name], watch: &mut Vec<(Loc, Found)>) {
+        if let Some(found) = self.registry.get(loc) {
+            watch.push((at.to_vec(), *found));
+        }
+    }
+
+    fn push(&mut self, operation: Operation, action: Action, watch: Vec<(Loc, Found)>) {
+        self.ops.push(Planned {
+            operation,
+            action,
+            watch,
+            replaces: false,
+        });
+    }
+
+    /// Somewhere in a directory that nothing is going to be at.
+    fn temporary(&mut self, dir: &[Name]) -> Loc {
+        loop {
+            let name = alloc::format!(".terrarium-{}", self.count);
+            let name = name.encode_utf16().collect::<Vec<_>>();
+            let loc = join(dir, &name);
+            self.count = self.count.saturating_add(1);
+
+            if !self.taken.contains(&loc)
+                && !self.placed.contains(&loc)
+                && absent(self.base.symlink_metadata(&write(&loc)))
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                self.taken.insert(loc.clone());
+                return loc;
+            }
+        }
+    }
+
+    /// Move something that was found at `from` in the base, from wherever it is
+    /// by now.
+    fn rename(&mut self, from: &[Name], to: Loc, parent: Option<(Loc, Found)>) {
+        let step = self.move_step(from, &to, parent, false);
+        self.located.insert(from.to_vec(), to);
+        self.ops.push(step);
+    }
+
+    /// Move something that was found at `from` in the base, from where it is
+    /// by now, which is where it has to be when this is done.
+    fn move_step(
+        &self,
+        from: &[Name],
+        to: &[Name],
+        parent: Option<(Loc, Found)>,
+        replaces: bool,
+    ) -> Planned {
+        let source = self.now(from);
+        let mut watch = Vec::new();
+        watch.extend(parent);
+        self.watch(from, &source, &mut watch);
+
+        Planned {
+            operation: OperationKind::Rename {
+                from: write(&source),
+                to: write(to),
+            },
+            action: Action::Rename,
+            watch,
+            replaces,
+        }
+    }
+
+    /// Put something somewhere. If something in the base is there, which is
+    /// `occupant` along with whether it is a directory, it is replaced.
+    ///
+    /// Something that is not a directory is made somewhere else and moved over
+    /// what it replaces later. Otherwise there is no way to do that at once, so
+    /// what is there is removed first.
+    fn put(
+        &mut self,
+        loc: &[Name],
+        parent: Option<(Loc, Found)>,
+        occupant: Option<(Loc, bool)>,
+        mut watch: Vec<(Loc, Found)>,
+        is_dir: bool,
+        make: impl FnOnce(Vec<u16>) -> (Operation, Action),
+    ) {
+        watch.extend(parent.clone());
+
+        let Some((virt, occupant_is_dir)) = occupant else {
+            let (operation, action) = make(write(loc));
+            self.push(operation, action, watch);
+            return;
+        };
+
+        if is_dir || occupant_is_dir {
+            self.remove_tree(&virt);
+            let (operation, action) = make(write(loc));
+            self.push(operation, action, watch);
+            return;
+        }
+
+        let temporary = self.temporary(parent_of(loc));
+        let (operation, action) = make(write(&temporary));
+        self.push(operation, action, watch);
+        self.pending.insert(loc.to_vec(), temporary.clone());
+        self.removed.insert(virt.clone());
+
+        let mut watch = Vec::new();
+        watch.extend(parent);
+        self.watch(&virt, loc, &mut watch);
+
+        self.replace.push(Planned {
+            operation: OperationKind::Rename {
+                from: write(&temporary),
+                to: write(loc),
+            },
+            action: Action::Rename,
+            watch,
+            replaces: true,
+        });
+    }
+
+    /// Remove what is somewhere in the base, except what is moved somewhere.
+    fn remove_tree(&mut self, loc: &[Name]) {
+        if self.moves.contains_key(loc) || self.spare.contains(loc) {
+            return;
+        }
+
+        if !self.removed.insert(loc.to_vec()) {
+            return;
+        }
+
+        let Some(metadata) = absent(self.base.symlink_metadata(&write(loc)))
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+
+        let now = self.now(loc);
+        let mut watch = Vec::new();
+        self.watch(loc, &now, &mut watch);
+
+        if metadata.kind == Kind::Symlink && self.base.is_dir_like(&write(loc), &metadata) {
+            let path = write(&now);
+            self.push(OperationKind::RemoveDir { path }, Action::RemoveDir, watch);
+        } else if metadata.kind == Kind::Dir {
+            for name in absent(names(self.base, loc))
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+            {
+                self.remove_tree(&join(loc, &name));
+            }
+
+            let path = write(&now);
+            self.push(OperationKind::RemoveDir { path }, Action::RemoveDir, watch);
+        } else {
+            let path = write(&now);
+            self.push(
+                OperationKind::RemoveFile { path },
+                Action::RemoveFile,
+                watch,
+            );
+        }
+    }
+}
+
+/// The directory that something is in, or the root.
+fn parent_of(loc: &[Name]) -> &[Name] {
+    parent(loc).unwrap_or(loc)
+}
+
+/// Whether something in the base has changed since it was found.
+struct Apply<'a> {
+    state: &'a State<'a>,
+    base: &'a Paths,
+    /// What has been given other names, so that [`Metadata::changed`] no longer
+    /// is what it was.
+    renamed: HashSet<Id>,
+}
+
+impl<'a> Apply<'a> {
+    fn new(state: &'a State) -> Self {
+        Self {
+            state,
+            base: state.base,
+            renamed: HashSet::new(),
+        }
+    }
+
+    /// Make sure that what depends on something finds it as it was.
+    fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<Vec<u16>>> {
+        let seen = self.state.seen(found);
+
+        let (true, Some(was)) = (seen.depended, &seen.metadata) else {
+            return Ok(());
+        };
+
+        let path = write(loc);
+        let now = absent(self.base.symlink_metadata(&path)).map_err(Reason::Failed)?;
+        let renamed = self.renamed.contains(&was.id);
+
+        if !is_unchanged(was, now.as_ref(), renamed) {
+            return Err(Reason::Changed(path));
+        }
+
+        Ok(())
+    }
+
+    /// The first thing that has been changed in the base since what depends on
+    /// it found it. What can't be looked at is left for the step to fail on.
+    fn conflict(&self) -> Option<Loc> {
+        let mut changed = Vec::new();
+
+        for (index, seen) in self.state.seen.iter().enumerate() {
+            if !seen.depended {
+                continue;
+            }
+
+            let loc = self.state.base_path(Found(index));
+
+            if matches!(self.check(&loc, Found(index)), Err(Reason::Changed(..))) {
+                changed.push(loc.clone());
+            }
+
+            if let Some(had) = &seen.listing
+                && absent(names(self.base, &loc)).is_ok_and(|names| names.as_ref() != Some(had))
+            {
+                changed.push(loc.clone());
+            }
+
+            for name in &seen.vacant {
+                let loc = join(&loc, name);
+
+                if absent(self.base.symlink_metadata(&write(&loc)))
+                    .is_ok_and(|found| found.is_some())
+                {
+                    changed.push(loc);
+                }
+            }
+        }
+
+        changed.into_iter().min()
+    }
+
+    fn step(&mut self, step: &Planned) -> Result<(), Reason<Vec<u16>>> {
+        for (loc, found) in &step.watch {
+            self.check(loc, *found)?;
+        }
+
+        let path = step.operation.path();
+
+        match step.action {
+            Action::RemoveDir => {
+                // A link to a directory is removed like one, and what is in
+                // what it leads to has nothing to do with it.
+                let found = absent(self.base.symlink_metadata(path)).map_err(Reason::Failed)?;
+                let is_dir = found.is_some_and(|found| found.kind == Kind::Dir);
+
+                // What is left was not there when this was staged.
+                let left = if is_dir {
+                    absent(self.base.read_dir(path)).map_err(Reason::Failed)?
+                } else {
+                    None
+                };
+
+                if left.is_some_and(|left| !left.is_empty()) {
+                    return Err(Reason::Changed(path.clone()));
+                }
+            }
+            Action::RemoveFile => {}
+            _ if step.replaces => {}
+            _ => {
+                // Everything that was in the way has been taken care of.
+                let found = absent(self.base.symlink_metadata(path)).map_err(Reason::Failed)?;
+
+                if found.is_some() {
+                    return Err(Reason::Changed(path.clone()));
+                }
+            }
+        }
+
+        self.perform(step).map_err(Reason::Failed)?;
+
+        // Copying something does nothing to it.
+        if !matches!(step.action, Action::Copy) {
+            let touched = step
+                .watch
+                .iter()
+                .filter_map(|(_, found)| self.state.seen(*found).metadata);
+            let touched = touched.filter(|metadata| metadata.kind == Kind::File);
+            self.renamed.extend(touched.map(|metadata| metadata.id));
+        }
+
+        Ok(())
+    }
+
+    fn perform(&mut self, step: &Planned) -> io::Result<()> {
+        let base = self.base;
+
+        match (&step.action, &step.operation) {
+            (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
+            #[cfg(unix)]
+            (Action::Create(file), OperationKind::Create { path, executable }) => {
+                let mut out = match executable {
+                    true => base.create_executable(path)?,
+                    false => base.create(path)?,
+                };
+
+                common::write_out(file, &mut out)
+            }
+            #[cfg(not(unix))]
+            (Action::Create(file), OperationKind::Create { path }) => {
+                let mut out = base.create(path)?;
+                common::write_out(file, &mut out)
+            }
+            (Action::Symlink(dir), OperationKind::Symlink { target, path }) => {
+                base.symlink_as(target, path, *dir)
+            }
+            (Action::HardLink, OperationKind::HardLink { original, path }) => {
+                base.hard_link(original, path)
+            }
+            (Action::Copy, OperationKind::Copy { from, to }) => base.copy(from, to),
+            (Action::Rename, OperationKind::Rename { from, to }) => {
+                // Moving something over another name of it does nothing, where
+                // what is moved is to be gone afterwards.
+                if step.replaces
+                    && let Some(over) = absent(base.symlink_metadata(to))?
+                    && over.kind != Kind::Dir
+                    && base.symlink_metadata(from)?.id == over.id
+                {
+                    return base.remove_file(from);
+                }
+
+                base.rename(from, to)
+            }
+            (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
+            (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
+            _ => error(ErrorKind::InvalidInput),
+        }
+    }
+}
+
+/// Changes on top of a filesystem that behaves like on Windows.
+#[derive(Clone)]
+pub(crate) struct WindowsStaged {
+    memory: WindowsMemory<Staging>,
+    base: Paths,
+}
+
+impl WindowsStaged {
+    pub(crate) fn new(base: Arc<dyn Filesystem>) -> Self {
+        let base = Paths(base);
+
+        Self {
+            memory: WindowsMemory::on(Staging::new(base.clone())),
+            base,
+        }
+    }
+
+    /// Where a path is, which is where the filesystem below is if it is
+    /// relative, so that is where the upper layer goes first.
+    fn absolute(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        if path.is_empty() {
+            return error(ErrorKind::NotFound);
+        }
+
+        self.memory.follow_current_dir(&self.base.current_dir()?)?;
+        Ok(path.to_vec())
+    }
+
+    /// The filesystem below.
+    pub(crate) fn base(&self) -> &Arc<dyn Filesystem> {
+        &self.base.0
+    }
+
+    /// Stage a file that is read from somewhere else.
+    pub(crate) fn create_from(&self, path: &[u16], size: u64, read: Elsewhere) -> io::Result<()> {
+        let path = self.absolute(path)?;
+        let data = MemoryData::Elsewhere(read, size);
+
+        self.memory.create_with(
+            &path,
+            data,
+            #[cfg(unix)]
+            false,
+        )?;
+
+        Ok(())
+    }
+
+    /// Stage a file that is read from somewhere else, and is executable.
+    #[cfg(unix)]
+    pub(crate) fn create_from_executable(
+        &self,
+        path: &[u16],
+        size: u64,
+        read: Elsewhere,
+    ) -> io::Result<()> {
+        let path = self.absolute(path)?;
+        let data = MemoryData::Elsewhere(read, size);
+        self.memory.create_with(&path, data, true)?;
+        Ok(())
+    }
+
+    pub(crate) fn changes(&self) -> io::Result<Vec<Change<Vec<u16>>>> {
+        self.memory.inspect(|overlay| State::new(overlay).changes())
+    }
+
+    pub(crate) fn operations(&self) -> Vec<Operation> {
+        self.memory.inspect(|overlay| {
+            plan(&State::new(overlay))
+                .into_iter()
+                .map(|step| step.operation)
+                .collect()
+        })
+    }
+
+    pub(crate) fn apply(&self) -> Result<(), Failure<Vec<u16>>> {
+        // Held until the end, so that nobody sees half of it.
+        let fresh = Staging::new(self.base.clone());
+        self.memory.restart(fresh, apply)
+    }
+
+    pub(crate) fn current_dir(&self) -> io::Result<Vec<u16>> {
+        self.base.current_dir()
+    }
+
+    pub(crate) fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.base.set_current_dir(path)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
+        self.memory.capabilities(&self.absolute(path)?)
+    }
+
+    pub(crate) fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+        self.memory.metadata(&self.absolute(path)?)
+    }
+
+    pub(crate) fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+        self.memory.symlink_metadata(&self.absolute(path)?)
+    }
+
+    /// Whether something is a symbolic link to a directory, see
+    /// [`FilesystemSealed::is_dir_link`].
+    ///
+    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
+    pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
+        self.memory.is_dir_link(&self.absolute(path)?)
+    }
+
+    /// Make a symbolic link that is to a directory or not, see
+    /// [`FilesystemSealed::symlink_as`].
+    ///
+    /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
+    pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+        self.memory.symlink_as(target, &self.absolute(path)?, dir)
+    }
+
+    pub(crate) fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        self.memory.read_link(&self.absolute(path)?)
+    }
+
+    pub(crate) fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        self.memory.canonicalize(&self.absolute(path)?)
+    }
+
+    pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
+        self.memory.read_dir(&self.absolute(path)?)
+    }
+
+    pub(crate) fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        self.memory.create_dir_all(&self.absolute(path)?)
+    }
+
+    pub(crate) fn open(&self, path: &[u16]) -> io::Result<File> {
+        self.memory.open(&self.absolute(path)?)
+    }
+
+    pub(crate) fn create(&self, path: &[u16]) -> io::Result<File> {
+        self.memory.create(&self.absolute(path)?)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn create_executable(&self, path: &[u16]) -> io::Result<File> {
+        self.memory.create_executable(&self.absolute(path)?)
+    }
+
+    pub(crate) fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        self.memory.symlink(target, &self.absolute(path)?)
+    }
+
+    pub(crate) fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+        let original = self.absolute(original)?;
+        self.memory.hard_link(&original, &self.absolute(path)?)
+    }
+
+    pub(crate) fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
+    }
+
+    pub(crate) fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.memory
+            .rename(&self.absolute(from)?, &self.absolute(to)?)
+    }
+
+    pub(crate) fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
+        self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
+    }
+
+    pub(crate) fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+        self.memory.remove_file(&self.absolute(path)?)
+    }
+
+    pub(crate) fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.memory.remove_dir(&self.absolute(path)?)
+    }
+
+    pub(crate) fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        self.memory.remove_dir_all(&self.absolute(path)?)
+    }
+
+    pub(crate) fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+        self.base.try_lock(path)
+    }
+
+    pub(crate) fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+        self.base.lock(path)
+    }
+}
+
+/// Make the filesystem below what is staged.
+fn apply(overlay: Overlay<'_, Staging>) -> Result<(), Failure<Vec<u16>>> {
+    for file in overlay.files() {
+        guard(file).applied = true;
+    }
+
+    let staged = State::new(overlay);
+    let planned = plan(&staged);
+    let mut apply = Apply::new(&staged);
+
+    if let Some(loc) = apply.conflict() {
+        let at = planned
+            .iter()
+            .position(|step| step.watch.iter().any(|(watched, _)| *watched == loc))
+            .unwrap_or_default();
+
+        return match planned.into_iter().nth(at) {
+            Some(step) => Err(Failure {
+                operation: step.operation,
+                applied: Vec::new(),
+                reason: Reason::Changed(write(&loc)),
+            }),
+            None => Ok(()),
+        };
+    }
+
+    let mut applied = Vec::new();
+
+    for step in planned {
+        if let Err(reason) = apply.step(&step) {
+            return Err(Failure {
+                operation: step.operation,
+                applied,
+                reason,
+            });
+        }
+
+        applied.push(step.operation);
+    }
+
+    Ok(())
+}

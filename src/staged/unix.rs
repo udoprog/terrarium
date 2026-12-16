@@ -603,7 +603,12 @@ impl<'a> State<'a> {
     /// Every node that is staged, in the order of where they are, with where in
     /// the base the directory that the one that they are in was found.
     fn explicit(&self) -> Vec<(Loc, Key, Option<Loc>)> {
-        fn visit(state: &State<'_>, loc: &[Name], key: Key, out: &mut Vec<(Loc, Key, Option<Loc>)>) {
+        fn visit(
+            state: &State<'_>,
+            loc: &[Name],
+            key: Key,
+            out: &mut Vec<(Loc, Key, Option<Loc>)>,
+        ) {
             let Some(Node::Dir(dir)) = state.get(key) else {
                 return;
             };
@@ -1819,6 +1824,11 @@ impl UnixStaged {
         Ok(out)
     }
 
+    /// The filesystem below.
+    pub(crate) fn base(&self) -> &Arc<dyn Filesystem> {
+        &self.base.0
+    }
+
     /// Stage a file that is read from somewhere else.
     pub(crate) fn create_from(&self, path: &[u8], size: u64, read: Elsewhere) -> io::Result<()> {
         let path = self.absolute(path)?;
@@ -1888,6 +1898,22 @@ impl UnixStaged {
         self.memory.symlink_metadata(&self.absolute(path)?)
     }
 
+    /// Whether something is a symbolic link to a directory, see
+    /// [`FilesystemSealed::is_dir_link`].
+    ///
+    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
+    pub(crate) fn is_dir_link(&self, path: &[u8]) -> io::Result<bool> {
+        self.memory.is_dir_link(&self.absolute(path)?)
+    }
+
+    /// Make a symbolic link that is to a directory or not, see
+    /// [`FilesystemSealed::symlink_as`].
+    ///
+    /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
+    pub(crate) fn symlink_as(&self, target: &[u8], path: &[u8], dir: bool) -> io::Result<()> {
+        self.memory.symlink_as(target, &self.absolute(path)?, dir)
+    }
+
     pub(crate) fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
         self.memory.read_link(&self.absolute(path)?)
     }
@@ -1931,7 +1957,8 @@ impl UnixStaged {
     }
 
     pub(crate) fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        self.memory.rename(&self.absolute(from)?, &self.absolute(to)?)
+        self.memory
+            .rename(&self.absolute(from)?, &self.absolute(to)?)
     }
 
     pub(crate) fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {

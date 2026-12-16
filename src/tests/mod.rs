@@ -109,11 +109,13 @@ macro_rules! tests {
     ($($name:ident),* $(,)?) => {
         tests!(@ real_tests, real, plain, $($name),*);
         tests!(@ memory_tests, memory, plain, $($name),*);
-        tests!(@ staged_real_tests, real, staged::staged, $($name),*);
-        tests!(@ staged_memory_tests, memory, staged::staged, $($name),*);
-        tests!(@ stepwise_real_tests, real, staged::stepwise, $($name),*);
-        tests!(@ stepwise_memory_tests, memory, staged::stepwise, $($name),*);
+        tests!(@ staged_real_tests, real, staged::staged::<crate::StagedFs>, $($name),*);
+        tests!(@ staged_memory_tests, memory, staged::staged::<crate::StagedFs>, $($name),*);
+        tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::StagedFs>, $($name),*);
+        tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ foreign_tests, foreign, other, $($name),*);
+        tests!(@ foreign_staged_tests, foreign, staged::staged::<foreign::OtherStaged>, $($name),*);
+        tests!(@ foreign_stepwise_tests, foreign, staged::stepwise::<foreign::OtherStaged>, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -353,16 +355,18 @@ fn identity(env: &Env) {
     assert_eq!((written.id, written.size), (first.id, 6));
     assert_eq!(written.changed, written.modified);
     assert!(written.modified > linked.changed);
-    // Which Windows can't replace while it is open.
+    // Which Windows can't replace while it is open. Once it is closed, what
+    // is staged can be applied, which makes it the file below.
     let open = (!env.windows).then_some(file);
+    let written = look("b");
     wait();
 
     // Replacing one of them leaves the other as it was, other than that it has
     // one name less.
     env.rename("other", "a").unwrap();
-    assert_ne!(look("a").id, first.id);
+    assert_ne!(look("a").id, written.id);
     let left = look("b");
-    assert_eq!((left.id, left.modified), (first.id, written.modified));
+    assert_eq!((left.id, left.modified), (written.id, written.modified));
     assert!(left.changed > written.changed);
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     wait();
@@ -375,7 +379,7 @@ fn identity(env: &Env) {
     env.mkdir("dir").unwrap();
     env.rename("c", "dir/c").unwrap();
     let after = look("dir/c");
-    assert_eq!((after.id, after.modified), (first.id, written.modified));
+    assert_eq!((after.id, after.modified), (written.id, written.modified));
     assert!(after.changed > before.changed);
 
     // Along with everything else, as well.
@@ -386,7 +390,7 @@ fn identity(env: &Env) {
     wait();
     env.fs.remove_dir_all(&env.path("dir")).unwrap();
     let after = look("d");
-    assert_eq!((after.id, after.modified), (first.id, written.modified));
+    assert_eq!((after.id, after.modified), (written.id, written.modified));
     assert!(after.changed > before.changed);
     drop(open);
 }

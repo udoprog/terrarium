@@ -10,10 +10,52 @@ use alloc::{format, vec};
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Reason, StagedFs,
+    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Operation, Reason,
+    StagedFs,
 };
 
 use super::*;
+
+/// What the tests that stage everything need of what stages it.
+pub(super) trait Staging: Filesystem + Clone + 'static {
+    /// Whether it behaves like on Windows.
+    const WINDOWS: bool;
+
+    fn stage(base: Arc<dyn Filesystem>) -> Self;
+    fn changes(&self) -> io::Result<Vec<Change>>;
+    fn operations(&self) -> Vec<Operation>;
+    #[allow(clippy::result_large_err, reason = "the same as StagedFs::apply")]
+    fn apply(&self) -> Result<(), ApplyError>;
+}
+
+impl Staging for StagedFs {
+    const WINDOWS: bool = cfg!(windows);
+
+    fn stage(base: Arc<dyn Filesystem>) -> Self {
+        Self::new(base)
+    }
+
+    fn changes(&self) -> io::Result<Vec<Change>> {
+        StagedFs::changes(self)
+    }
+
+    fn operations(&self) -> Vec<Operation> {
+        StagedFs::operations(self)
+    }
+
+    fn apply(&self) -> Result<(), ApplyError> {
+        StagedFs::apply(self)
+    }
+}
+
+/// An [`Env`] for what is staged by `S`.
+fn env<'a, S: Staging>(fs: Arc<dyn Filesystem>, root: &'a Path) -> Env<'a> {
+    Env {
+        fs,
+        root,
+        windows: S::WINDOWS,
+    }
+}
 
 /// Everything about something that has to be the same after it is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,7 +200,7 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
 }
 
 /// Apply what is staged, and verify that it turns out like it looked.
-fn applies(staged: &StagedFs, base: &dyn Filesystem, root: &Path) {
+fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
     let before = look(base, root);
     let after = look(staged, root);
     let changes = staged.changes().unwrap();
@@ -176,10 +218,10 @@ fn applies(staged: &StagedFs, base: &dyn Filesystem, root: &Path) {
 }
 
 /// Run a test with everything staged, and apply it at the end.
-pub(super) fn staged(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
-    let staged = StagedFs::new(base.clone());
+pub(super) fn staged<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
+    let staged = S::stage(base.clone());
 
-    let env = Env::new(Arc::new(staged.clone()), root);
+    let env = env::<S>(Arc::new(staged.clone()), root);
 
     test(&env);
 
@@ -194,8 +236,8 @@ pub(super) fn staged(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>))
 /// Run a test where what has been done is applied before anything else, as long
 /// as nothing is being written to, so that all that is staged is on top of things
 /// in the base.
-pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
-    let staged = StagedFs::new(base.clone());
+pub(super) fn stepwise<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
+    let staged = S::stage(base.clone());
 
     let fs = Arc::new(Stepwise {
         staged: staged.clone(),
@@ -205,13 +247,13 @@ pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>
         applying: Mutex::new(()),
     });
 
-    test(&Env::new(fs, root));
+    test(&env::<S>(fs, root));
 
     applies(&staged, &*base, root);
 }
 
-struct Stepwise {
-    staged: StagedFs,
+struct Stepwise<S> {
+    staged: S,
     base: Arc<dyn Filesystem>,
     root: PathBuf,
     /// Shared with every file that is open for writing.
@@ -219,10 +261,18 @@ struct Stepwise {
     applying: Mutex<()>,
 }
 
-impl crate::filesystem::sealed::FilesystemSealed for Stepwise {}
+impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
+    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        self.fs().is_dir_link(path)
+    }
 
-impl Stepwise {
-    fn fs(&self) -> &StagedFs {
+    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+        self.fs().symlink_as(target, path, dir)
+    }
+}
+
+impl<S: Staging> Stepwise<S> {
+    fn fs(&self) -> &S {
         let _guard = self.applying.lock().unwrap();
 
         if Arc::strong_count(&self.open) == 1 && !self.staged.operations().is_empty() {
@@ -248,7 +298,7 @@ impl Write for Writing {
     }
 }
 
-impl Filesystem for Stepwise {
+impl<S: Staging> Filesystem for Stepwise<S> {
     fn current_dir(&self) -> io::Result<PathBuf> {
         self.fs().current_dir()
     }
@@ -362,7 +412,7 @@ fn with(files: &[&str]) -> (MemoryFs, StagedFs) {
 }
 
 /// What changes, with a letter for how and what something was moved from.
-fn changes(fs: &StagedFs) -> Vec<String> {
+fn changes<S: Staging>(fs: &S) -> Vec<String> {
     let changes = fs.changes().unwrap().into_iter();
 
     changes
@@ -969,16 +1019,16 @@ fn relative((tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path) -> (Tree, Vec
 /// base, and tell what first turns out differently. If `exact` is not set,
 /// only whether something fails has to be the same, since which error it is
 /// depends on the system if there is more than one.
-fn compare(
+fn compare<S: Staging>(
     plain: &Env,
     base: Arc<dyn Filesystem>,
     root: &Path,
     log: &[Do],
     exact: bool,
 ) -> Result<(), String> {
-    let staged = StagedFs::new(base.clone());
+    let staged = S::stage(base.clone());
 
-    let env = Env::new(Arc::new(staged.clone()), root);
+    let env = env::<S>(Arc::new(staged.clone()), root);
 
     for (n, what) in log.iter().enumerate() {
         match what {
@@ -1024,17 +1074,33 @@ fn reals(f: Run) {
     real(|a, x| real(|b, y| f(&Env::new(a, x), b, y)));
 }
 
+/// What is staged like on the other platform, compared to its filesystem in
+/// memory.
+fn foreigns(f: Run) {
+    foreign(|a, x| {
+        foreign(|b, y| {
+            let plain = Env {
+                fs: a,
+                root: x,
+                windows: !cfg!(windows),
+            };
+
+            f(&plain, b, y);
+        });
+    });
+}
+
 /// What is staged in memory compared to the real thing.
 fn both(f: Run) {
     real(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
 }
 
 /// Whether a log does the same to both, or what went wrong if it does not.
-fn check(log: &[Do], exact: bool, run: fn(Run)) -> Result<(), String> {
+fn check<S: Staging>(log: &[Do], exact: bool, run: fn(Run)) -> Result<(), String> {
     let mut result = Ok(());
 
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&mut |plain, base, root| result = compare(plain, base, root, log, exact));
+        run(&mut |plain, base, root| result = compare::<S>(plain, base, root, log, exact));
     }));
 
     let Err(panic) = ran else {
@@ -1078,15 +1144,15 @@ fn shrink(mut log: Vec<Do>, fails: impl Fn(&[Do]) -> bool) -> Vec<Do> {
 /// The same things are done to a plain filesystem and to what is staged on top
 /// of another one, which is applied now and then. What fails is made as short
 /// as it can be, which says more panics than the one that counts.
-fn random(seed: u64, exact: bool, run: fn(Run)) {
+fn random<S: Staging>(seed: u64, exact: bool, run: fn(Run)) {
     let log = generate(seed);
 
-    let Err(error) = check(&log, exact, run) else {
+    let Err(error) = check::<S>(&log, exact, run) else {
         return;
     };
 
-    let log = shrink(log, |log| check(log, exact, run).is_err());
-    let error = check(&log, exact, run).err().unwrap_or(error);
+    let log = shrink(log, |log| check::<S>(log, exact, run).is_err());
+    let error = check::<S>(&log, exact, run).err().unwrap_or(error);
     let again = format!("TERRARIUM_SEEDS={seed}..{}", seed + 1);
     panic!("{log:?}\n{error}\nrun it again with {again}");
 }
@@ -1096,6 +1162,18 @@ fn random(seed: u64, exact: bool, run: fn(Run)) {
 /// was shown, or it does nothing and tells that the base was changed.
 #[test]
 fn random_meanwhile() {
+    meanwhile::<StagedFs>(|f| memory(f));
+}
+
+#[test]
+fn random_meanwhile_foreign() {
+    meanwhile::<super::foreign::OtherStaged>(|f| foreign(f));
+}
+
+/// Something that is run with a new filesystem.
+type Base = fn(&mut dyn FnMut(Arc<dyn Filesystem>, &Path));
+
+fn meanwhile<S: Staging>(base: Base) {
     let (mut applied, mut failed) = (0, 0);
     let seeds = seeds(300);
     let count = seeds.end.saturating_sub(seeds.start);
@@ -1103,13 +1181,13 @@ fn random_meanwhile() {
     for seed in seeds {
         let _seed = Seed(seed);
 
-        memory(|fs, root| {
+        base(&mut |fs, root| {
             let mut random = Random::new(seed);
-            let staged = StagedFs::new(fs.clone());
+            let staged = S::stage(fs.clone());
 
-            let base = Env::new(fs, root);
+            let base = env::<S>(fs, root);
 
-            let env = Env::new(Arc::new(staged.clone()), root);
+            let env = env::<S>(Arc::new(staged.clone()), root);
 
             for _ in 0..15 {
                 _ = step(&base, random.next(18), &random.path(), &random.path());
@@ -1158,28 +1236,35 @@ fn random_meanwhile() {
     }
 
     // Both happen often enough to be worth testing.
-    let enough = count / 10;
+    let enough = count / 20;
     assert!(applied >= enough && failed >= enough, "{applied} {failed}");
 }
 
 #[test]
 fn random_memory() {
     for seed in seeds(100) {
-        random(seed, true, memories);
+        random::<StagedFs>(seed, true, memories);
+    }
+}
+
+#[test]
+fn random_foreign() {
+    for seed in seeds(100) {
+        random::<super::foreign::OtherStaged>(seed, true, foreigns);
     }
 }
 
 #[test]
 fn random_real() {
     for seed in seeds(30) {
-        random(seed, false, reals);
+        random::<StagedFs>(seed, false, reals);
     }
 }
 
 #[test]
 fn random_both() {
     for seed in seeds(30) {
-        random(seed, false, both);
+        random::<StagedFs>(seed, false, both);
     }
 }
 

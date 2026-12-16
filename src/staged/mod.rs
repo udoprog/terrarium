@@ -15,7 +15,7 @@ use core::fmt;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
-use crate::path::native::{self, Unit, units};
+use crate::path::native::{self, units};
 use crate::shared::error;
 use crate::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
@@ -63,7 +63,6 @@ use self::windows::WindowsStaged as Native;
 /// ```
 #[derive(Clone)]
 pub struct StagedFs {
-    base: Arc<dyn Filesystem>,
     inner: Native,
 }
 
@@ -373,10 +372,14 @@ impl Contents {
         }
     }
 
-    fn new(contents: common::Contents<Vec<Unit>>, base: &Arc<dyn Filesystem>) -> Self {
+    fn new<U>(
+        contents: common::Contents<Vec<U>>,
+        base: &Arc<dyn Filesystem>,
+        path: fn(Vec<U>) -> PathBuf,
+    ) -> Self {
         Self {
             metadata: contents.metadata,
-            source: contents.source.map(native::path),
+            source: contents.source.map(path),
             base: base.clone(),
         }
     }
@@ -419,8 +422,7 @@ impl StagedFs {
     /// ```
     pub fn new(base: Arc<dyn Filesystem>) -> Self {
         Self {
-            inner: Native::new(base.clone()),
-            base,
+            inner: Native::new(base),
         }
     }
 
@@ -439,7 +441,7 @@ impl StagedFs {
     /// ```
     #[must_use]
     pub fn base(&self) -> &Arc<dyn Filesystem> {
-        &self.base
+        self.inner.base()
     }
 
     /// Create a file of a known size without holding on to what is in it, which
@@ -523,21 +525,11 @@ impl StagedFs {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn changes(&self) -> io::Result<Vec<Change>> {
-        let changes = self.inner.changes()?.into_iter();
-
-        let changes = changes.map(|change| Change {
-            path: native::path(change.path),
-            change: match change.diff {
-                Diff::Created => ChangeKind::Created,
-                Diff::Changed => ChangeKind::Changed,
-                Diff::Removed => ChangeKind::Removed,
-                Diff::Moved(from) => ChangeKind::Moved(native::path(from)),
-            },
-            before: change.before.map(|c| Contents::new(c, &self.base)),
-            after: change.after.map(|c| Contents::new(c, &self.base)),
-        });
-
-        Ok(changes.collect())
+        Ok(changes(
+            self.inner.changes()?,
+            self.inner.base(),
+            native::path,
+        ))
     }
 
     /// Everything that applying what is staged would do, in order. This is worked
@@ -561,7 +553,9 @@ impl StagedFs {
     #[must_use]
     pub fn operations(&self) -> Vec<Operation> {
         let operations = self.inner.operations().into_iter();
-        operations.map(operation).collect()
+        operations
+            .map(|kind| operation(kind, native::path))
+            .collect()
     }
 
     /// Do everything that has been staged, in the order that makes it possible.
@@ -592,19 +586,65 @@ impl StagedFs {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn apply(&self) -> Result<(), ApplyError> {
-        self.inner.apply().map_err(|failure| ApplyError {
-            operation: operation(failure.operation),
-            applied: failure.applied.into_iter().map(operation).collect(),
-            reason: match failure.reason {
-                common::Reason::Changed(path) => Reason::Changed(native::path(path)),
-                common::Reason::Failed(error) => Reason::Failed(error),
-            },
-        })
+        self.inner
+            .apply()
+            .map_err(|failure| apply_error(failure, native::path))
     }
 }
 
-fn operation(kind: OperationKind<Vec<Unit>>) -> Operation {
-    Operation::new(kind.map(native::path))
+/// What is staged, with paths made of units written as paths by `path`.
+pub(crate) fn changes<U>(
+    changes: Vec<common::Change<Vec<U>>>,
+    base: &Arc<dyn Filesystem>,
+    path: fn(Vec<U>) -> PathBuf,
+) -> Vec<Change> {
+    let changes = changes.into_iter().map(|change| Change {
+        path: path(change.path),
+        change: match change.diff {
+            Diff::Created => ChangeKind::Created,
+            Diff::Changed => ChangeKind::Changed,
+            Diff::Removed => ChangeKind::Removed,
+            Diff::Moved(from) => ChangeKind::Moved(path(from)),
+        },
+        before: change.before.map(|c| Contents::new(c, base, path)),
+        after: change.after.map(|c| Contents::new(c, base, path)),
+    });
+
+    changes.collect()
+}
+
+/// Something that is done, see [`changes`].
+pub(crate) fn operation<U>(kind: OperationKind<Vec<U>>, path: fn(Vec<U>) -> PathBuf) -> Operation {
+    Operation::new(kind.map(path))
+}
+
+/// Why applying failed, see [`changes`].
+pub(crate) fn apply_error<U>(
+    failure: common::Failure<Vec<U>>,
+    path: fn(Vec<U>) -> PathBuf,
+) -> ApplyError {
+    ApplyError {
+        operation: operation(failure.operation, path),
+        applied: failure
+            .applied
+            .into_iter()
+            .map(|kind| operation(kind, path))
+            .collect(),
+        reason: match failure.reason {
+            common::Reason::Changed(changed) => Reason::Changed(path(changed)),
+            common::Reason::Failed(error) => Reason::Failed(error),
+        },
+    }
+}
+
+impl crate::filesystem::sealed::FilesystemSealed for StagedFs {
+    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        self.inner.is_dir_link(&units(path))
+    }
+
+    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+        self.inner.symlink_as(&units(target), &units(path), dir)
+    }
 }
 
 impl Filesystem for StagedFs {

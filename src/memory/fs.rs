@@ -360,6 +360,16 @@ impl MemoryFs {
     }
 }
 
+impl crate::filesystem::sealed::FilesystemSealed for MemoryFs {
+    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        self.inner.is_dir_link(&units(path))
+    }
+
+    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+        self.inner.symlink_as(&units(target), &units(path), dir)
+    }
+}
+
 impl Filesystem for MemoryFs {
     fn current_dir(&self) -> io::Result<PathBuf> {
         Ok(native::path(self.inner.current_dir()))

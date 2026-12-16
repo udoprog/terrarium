@@ -313,7 +313,9 @@ where
 
                 let id = self.below(origin, kind);
                 let name = Name::from(name);
-                self.dir_mut(dir)?.entries.insert(name.clone(), Slot::At(id));
+                self.dir_mut(dir)?
+                    .entries
+                    .insert(name.clone(), Slot::At(id));
                 Ok(Some((name, id)))
             }
         }
@@ -327,7 +329,10 @@ where
         };
 
         let listing = self.lower.list(inside)?;
-        let names = listing.iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
+        let names = listing
+            .iter()
+            .map(|(name, _)| name)
+            .collect::<BTreeSet<_>>();
 
         // What nothing relies on is whatever the lower layer has.
         let gone = self
@@ -358,9 +363,7 @@ where
                 Some(Slot::At(id)) => {
                     let node = self.find(*id)?;
                     node.kind() != kind
-                        && node
-                            .origin()
-                            .is_some_and(|origin| !self.lower.kept(origin))
+                        && node.origin().is_some_and(|origin| !self.lower.kept(origin))
                 }
             };
 
@@ -496,11 +499,7 @@ where
         self.parent_of(steps, name)
     }
 
-    fn parent_of(
-        &mut self,
-        steps: Vec<Step>,
-        name: Name,
-    ) -> io::Result<(Vec<Name>, NodeId, Name)> {
+    fn parent_of(&mut self, steps: Vec<Step>, name: Name) -> io::Result<(Vec<Name>, NodeId, Name)> {
         let (names, Some(dir)) = self.walk(steps, true)? else {
             return error(ErrorKind::NotFound);
         };
@@ -939,6 +938,20 @@ where
         let (_, id) = state.resolve(path, false)?;
         state.looked = state.looked.saturating_add(1);
         state.metadata(id)
+    }
+
+    /// Which nothing is on Unix, see [`FilesystemSealed::is_dir_link`].
+    ///
+    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
+    pub(crate) fn is_dir_link(&self, path: &[u8]) -> io::Result<bool> {
+        guard(&self.state).resolve(path, false)?;
+        Ok(false)
+    }
+
+    /// Which is the same as [`Self::symlink`], since links on Unix are to
+    /// whatever they lead to.
+    pub(crate) fn symlink_as(&self, target: &[u8], path: &[u8], _: bool) -> io::Result<()> {
+        self.symlink(target, path)
     }
 
     pub(crate) fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {

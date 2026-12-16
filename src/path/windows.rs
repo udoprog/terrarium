@@ -407,7 +407,9 @@ pub(crate) fn to_path(units: &[u16]) -> std::path::PathBuf {
 
     #[cfg(not(windows))]
     {
-        alloc::string::String::from_utf16_lossy(units).replace('\\', "/").into()
+        alloc::string::String::from_utf16_lossy(units)
+            .replace('\\', "/")
+            .into()
     }
 }
 
@@ -423,6 +425,9 @@ pub(crate) fn from_path(path: &std::path::Path) -> Vec<u16> {
 
     #[cfg(not(windows))]
     {
-        path.to_string_lossy().replace('/', "\\").encode_utf16().collect()
+        path.to_string_lossy()
+            .replace('/', "\\")
+            .encode_utf16()
+            .collect()
     }
 }
