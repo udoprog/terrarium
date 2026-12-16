@@ -1,19 +1,23 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::vec;
+#[cfg(windows)]
+use alloc::format;
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
-use super::shared::{MAX_FOLLOW, error, guard, now, parts};
+use super::shared::{MAX_FOLLOW, error, guard, now};
 use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
 /// A filesystem which only exists in memory, for use in tests.
@@ -37,12 +41,13 @@ pub struct MemoryFs {
     state: Arc<Mutex<State>>,
 }
 
-#[derive(Default)]
 struct State {
-    /// Everything by its absolute path, apart from the root which is always
-    /// there. None of the parents of what is in here are symbolic links.
-    nodes: BTreeMap<PathBuf, Node>,
-    locks: HashMap<PathBuf, Arc<Locked>>,
+    /// Every live node, including roots and nodes no longer reachable through
+    /// a directory entry until they are pruned.
+    nodes: HashMap<NodeId, Node>,
+    roots: HashMap<PathBuf, NodeId>,
+    current_root: PathBuf,
+    locks: HashMap<NodeId, Arc<Locked>>,
     /// How many more changes can be made before they start to fail, and how
     /// many are going to.
     failing: (usize, usize),
@@ -56,21 +61,41 @@ struct State {
     looked: usize,
     /// Whether hard links can't be made, and things can't be exchanged.
     basic: bool,
+    /// Whether directory entry names distinguish letter case.
+    case_sensitive: bool,
 }
 
 type Later = dyn FnOnce(&MemoryFs) + Send;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct NodeId(u64);
+
+struct Resolved {
+    id: NodeId,
+    path: PathBuf,
+}
+
+#[derive(Clone)]
+enum Step {
+    Name(OsString),
+    Parent,
+    Current,
+}
 
 #[derive(Clone)]
 enum Node {
-    /// Has an identifier, just as the others.
-    Dir(u64),
-    Symlink(u64, PathBuf),
-    /// Shared between every name that the file has.
+    Dir(NodeId, BTreeMap<OsString, NodeId>),
+    Symlink(NodeId, SymlinkTarget),
     File(Arc<Mutex<MemoryFile>>),
 }
 
+#[derive(Clone)]
+struct SymlinkTarget {
+    root: Option<NodeId>,
+    steps: Vec<Step>,
+}
+
 struct MemoryFile {
-    id: u64,
+    id: NodeId,
     data: Vec<u8>,
     executable: bool,
     capabilities: Capabilities,
@@ -139,17 +164,16 @@ impl MemoryFile {
     }
 }
 
-fn next_id() -> u64 {
+fn next_id() -> NodeId {
     static COUNT: AtomicU64 = AtomicU64::new(1);
-    COUNT.fetch_add(1, Ordering::Relaxed)
+    NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 impl Node {
-    fn is_same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::File(a), Self::File(b)) => Arc::ptr_eq(a, b),
-            (Self::Dir(a), Self::Dir(b)) | (Self::Symlink(a, _), Self::Symlink(b, _)) => a == b,
-            _ => false,
+    fn id(&self) -> NodeId {
+        match self {
+            Self::Dir(id, _) | Self::Symlink(id, _) => *id,
+            Self::File(file) => guard(file).id,
         }
     }
 
@@ -163,94 +187,375 @@ impl Node {
 }
 
 impl State {
-    fn get(&self, path: &Path) -> Option<&Node> {
-        if path.parent().is_none() {
-            return Some(&Node::Dir(0));
-        }
+    fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
 
-        self.nodes.get(path)
+    fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(&id)
     }
 
     /// Like [`Self::get`], for something that has to be there.
-    fn find(&self, path: &Path) -> io::Result<&Node> {
-        self.get(path).ok_or_else(|| ErrorKind::NotFound.into())
+    fn find(&self, id: NodeId) -> io::Result<&Node> {
+        self.get(id).ok_or_else(|| ErrorKind::NotFound.into())
     }
 
-    /// Determine the real path of something, which does not have to be there
-    /// as long as the directory that it is in is. `follow` is whether the last
-    /// component is followed if it is a symbolic link.
-    fn resolve(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
-        if !path.is_absolute() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "paths in memory have to be absolute",
-            ));
-        }
-
-        // What is left to resolve, with what comes next at the end.
-        let mut rest = parts(path).collect::<Vec<_>>();
-        let mut out = PathBuf::from("/");
-        let mut followed = 0;
-
-        while let Some(part) = rest.pop() {
-            match self.get(&out) {
-                Some(Node::Dir(..)) => {}
-                Some(..) => return error(ErrorKind::NotADirectory),
-                None => return error(ErrorKind::NotFound),
-            }
-
-            if part == ".." {
-                out.pop();
-                continue;
-            }
-
-            out.push(part);
-
-            if let Some(Node::Symlink(_, target)) = self.get(&out)
-                && (follow || !rest.is_empty())
-            {
-                followed += 1;
-
-                if followed > MAX_FOLLOW {
-                    // The kind for this can't be named in stable Rust.
-                    return Err(io::Error::other("too many levels of symbolic links"));
-                }
-
-                rest.extend(parts(target));
-
-                if target.is_absolute() {
-                    out = PathBuf::from("/");
-                } else {
-                    out.pop();
-                }
-            }
-        }
-
-        Ok(out)
+    fn find_mut(&mut self, id: NodeId) -> io::Result<&mut Node> {
+        self.get_mut(id).ok_or_else(|| ErrorKind::NotFound.into())
     }
 
-    /// Resolve where something new is to be created.
-    fn vacant(&self, path: &Path) -> io::Result<PathBuf> {
-        let path = self.resolve(path, false)?;
+    fn entries(&self, id: NodeId) -> io::Result<&BTreeMap<OsString, NodeId>> {
+        match self.find(id)? {
+            Node::Dir(_, entries) => Ok(entries),
+            _ => error(ErrorKind::NotADirectory),
+        }
+    }
 
-        if self.get(&path).is_some() {
-            return error(ErrorKind::AlreadyExists);
+    fn entries_mut(&mut self, id: NodeId) -> io::Result<&mut BTreeMap<OsString, NodeId>> {
+        match self.find_mut(id)? {
+            Node::Dir(_, entries) => Ok(entries),
+            _ => error(ErrorKind::NotADirectory),
+        }
+    }
+
+    fn insert(&mut self, node: Node) -> NodeId {
+        let id = node.id();
+        self.nodes.insert(id, node);
+        id
+    }
+
+    fn root(&self, path: &Path) -> io::Result<NodeId> {
+        let path = self.qualify_root(path);
+
+        if self.case_sensitive {
+            return self
+                .roots
+                .get(path.as_ref())
+                .copied()
+                .ok_or_else(|| ErrorKind::NotFound.into());
+        }
+
+        self.roots
+            .iter()
+            .find(|(root, _)| {
+                root.as_os_str()
+                    .eq_ignore_ascii_case(path.as_ref().as_os_str())
+            })
+            .map(|(_, id)| *id)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn ensure_root(&mut self, path: &Path) -> NodeId {
+        let path = self.qualify_root(path).into_owned();
+
+        if let Ok(id) = self.root(&path) {
+            return id;
+        }
+
+        let id = next_id();
+        self.nodes.insert(id, Node::Dir(id, BTreeMap::new()));
+        self.roots.insert(path, id);
+        id
+    }
+
+    #[cfg(windows)]
+    fn qualify_root<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        if path == Path::new(std::path::MAIN_SEPARATOR_STR) {
+            Cow::Owned(self.current_root.clone())
+        } else {
+            Cow::Borrowed(path)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn qualify_root<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        Cow::Borrowed(path)
+    }
+
+    fn root_path(&self, id: NodeId) -> io::Result<&Path> {
+        self.roots
+            .iter()
+            .find(|(_, root)| **root == id)
+            .map(|(path, _)| path.as_path())
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn symlink_target(&mut self, path: &Path) -> io::Result<SymlinkTarget> {
+        let (root, steps) = decompose(path, true)?;
+        let root = root.as_deref().map(|path| self.ensure_root(path));
+        Ok(SymlinkTarget { root, steps })
+    }
+
+    fn symlink_path(&self, target: &SymlinkTarget) -> io::Result<PathBuf> {
+        let mut path = match target.root {
+            Some(root) => self.root_path(root)?.to_owned(),
+            None => PathBuf::new(),
+        };
+
+        for step in &target.steps {
+            match step {
+                Step::Name(name) => path.push(name),
+                Step::Parent => path.push(".."),
+                Step::Current => path.push("."),
+            }
         }
 
         Ok(path)
     }
 
-    /// Everything inside of a directory.
-    fn inside<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = (&'a PathBuf, &'a Node)> {
-        self.nodes
-            .range(dir.to_owned()..)
-            .take_while(move |(path, _)| path.starts_with(dir))
-            .filter(move |(path, _)| *path != dir)
+    fn lookup<'a>(
+        &self,
+        entries: &'a BTreeMap<OsString, NodeId>,
+        name: &OsString,
+    ) -> Option<(&'a OsString, NodeId)> {
+        if self.case_sensitive {
+            return entries.get_key_value(name).map(|(name, id)| (name, *id));
+        }
+
+        entries
+            .iter()
+            .find(|(entry, _)| names_equal(entry, name))
+            .map(|(name, id)| (name, *id))
     }
 
-    fn is_empty(&self, dir: &Path) -> bool {
-        self.inside(dir).next().is_none()
+    /// Determine the real path and node of something. `follow` controls
+    /// whether the last component is followed if it is a symbolic link.
+    fn resolved(&self, path: &Path, follow: bool) -> io::Result<Resolved> {
+        let absolute;
+        let path = if path.is_relative() {
+            absolute = self.current_root.join(path);
+            absolute.as_path()
+        } else {
+            path
+        };
+        let (root, steps) = decompose(path, false)?;
+        let Some(root) = root else {
+            return error(ErrorKind::InvalidInput);
+        };
+        let mut root = self.qualify_root(&root).into_owned();
+        let mut root_id = self.root(&root)?;
+        let mut current = root_id;
+        let mut trail = Vec::<(OsString, NodeId)>::new();
+        let mut pending = steps.into_iter().rev().collect::<Vec<_>>();
+        let mut followed = 0;
+
+        while let Some(step) = pending.pop() {
+            match self.find(current)? {
+                Node::Dir(..) => {}
+                _ => return error(ErrorKind::NotADirectory),
+            }
+
+            let name = match step {
+                Step::Parent => {
+                    if trail.pop().is_some() {
+                        current = trail.last().map_or(root_id, |(_, id)| *id);
+                    }
+
+                    continue;
+                }
+                Step::Current => continue,
+                Step::Name(name) => name,
+            };
+
+            let entries = self.entries(current)?;
+            let (stored, id) = self
+                .lookup(entries, &name)
+                .ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
+
+            if matches!(self.find(id)?, Node::Symlink(..)) && (follow || !pending.is_empty()) {
+                let Node::Symlink(_, target) = self.find(id)? else {
+                    unreachable!();
+                };
+                let target = target.clone();
+
+                followed += 1;
+
+                if followed > MAX_FOLLOW {
+                    return Err(io::Error::other("too many levels of symbolic links"));
+                }
+
+                if let Some(target_root) = target.root {
+                    root = self.root_path(target_root)?.to_owned();
+                    root_id = target_root;
+                    current = root_id;
+                    trail.clear();
+                }
+
+                pending.extend(target.steps.into_iter().rev());
+                continue;
+            }
+
+            trail.push((stored.clone(), id));
+            current = id;
+        }
+
+        let mut path = root;
+        path.extend(trail.into_iter().map(|(name, _)| name));
+        Ok(Resolved { id: current, path })
     }
+
+    /// Resolve where something new is to be created.
+    fn vacant(&self, path: &Path) -> io::Result<(NodeId, OsString)> {
+        let (parent, name) = self.parent(path)?;
+        let entries = self.entries(parent)?;
+
+        if self.lookup(entries, &name).is_some() {
+            return error(ErrorKind::AlreadyExists);
+        }
+
+        Ok((parent, name))
+    }
+
+    fn parent(&self, path: &Path) -> io::Result<(NodeId, OsString)> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?
+            .to_owned();
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+        let parent = self.resolved(parent, true)?.id;
+        self.entries(parent)?;
+        Ok((parent, name))
+    }
+
+    fn is_empty(&self, id: NodeId) -> bool {
+        self.entries(id).is_ok_and(|entries| entries.is_empty())
+    }
+
+    fn paths(&self, path: PathBuf, id: NodeId, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = self.entries(id) else {
+            return;
+        };
+
+        for (name, child) in entries {
+            let path = path.join(name);
+
+            if matches!(self.get(*child), Some(Node::Dir(..))) {
+                self.paths(path, *child, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    fn touch(&self, id: NodeId) {
+        let Ok(node) = self.find(id) else {
+            return;
+        };
+        node.renamed();
+
+        if let Ok(entries) = self.entries(id) {
+            for child in entries.values() {
+                self.touch(*child);
+            }
+        }
+    }
+
+    fn prune(&mut self) {
+        let mut live = HashMap::new();
+        let mut queue = self.roots.values().copied().collect::<Vec<_>>();
+
+        while let Some(id) = queue.pop() {
+            if live.insert(id, ()).is_some() {
+                continue;
+            }
+
+            if let Ok(entries) = self.entries(id) {
+                queue.extend(entries.values().copied());
+            }
+        }
+
+        self.nodes.retain(|id, _| live.contains_key(id));
+        self.locks.retain(|id, _| live.contains_key(id));
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let current_root = default_root();
+        let mut state = Self {
+            nodes: HashMap::new(),
+            roots: HashMap::new(),
+            current_root: current_root.clone(),
+            locks: HashMap::new(),
+            failing: (0, 0),
+            failed: false,
+            later: None,
+            opened: Vec::new(),
+            looked: 0,
+            basic: false,
+            case_sensitive: !cfg!(windows),
+        };
+        state.ensure_root(&current_root);
+        state
+    }
+}
+
+#[cfg(windows)]
+fn default_root() -> PathBuf {
+    PathBuf::from(r"C:\")
+}
+
+#[cfg(not(windows))]
+fn default_root() -> PathBuf {
+    PathBuf::from(std::path::MAIN_SEPARATOR_STR)
+}
+
+#[cfg(windows)]
+fn windows_drive_root(drive: u8) -> io::Result<PathBuf> {
+    if !drive.is_ascii_alphabetic() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "a drive is an ASCII letter",
+        ));
+    }
+
+    Ok(PathBuf::from(format!(
+        r"{}:\",
+        char::from(drive.to_ascii_uppercase())
+    )))
+}
+
+fn decompose(path: &Path, relative: bool) -> io::Result<(Option<PathBuf>, Vec<Step>)> {
+    let mut root = PathBuf::new();
+    let mut rooted = false;
+    let mut steps = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => root.push(prefix.as_os_str()),
+            Component::RootDir => {
+                root.push(component.as_os_str());
+                rooted = true;
+            }
+            Component::CurDir if relative => steps.push(Step::Current),
+            Component::CurDir => {}
+            Component::ParentDir => steps.push(Step::Parent),
+            Component::Normal(name) => steps.push(Step::Name(name.to_owned())),
+        }
+    }
+
+    if root.as_os_str().is_empty() && !relative {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "paths in memory have to be absolute",
+        ));
+    }
+
+    if !rooted && !root.as_os_str().is_empty() && !relative {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "drive-relative paths are not supported",
+        ));
+    }
+
+    Ok((rooted.then_some(root), steps))
+}
+
+fn names_equal(a: &OsString, b: &OsString) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 impl MemoryFs {
@@ -266,6 +571,76 @@ impl MemoryFs {
     /// ```
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Add a Windows drive letter and make its root available.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(windows)]
+    /// # {
+    /// use terrarium::MemoryFs;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.add_drive(b'D')?;
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(windows)]
+    pub fn add_drive(&self, drive: u8) -> io::Result<()> {
+        let root = windows_drive_root(drive)?;
+        guard(&self.state).ensure_root(&root);
+        Ok(())
+    }
+
+    /// Select the current Windows drive for root-relative paths such as `\path`.
+    ///
+    /// The drive must already exist. Add it first with [`MemoryFs::add_drive`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(windows)]
+    /// # {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.add_drive(b'D')?;
+    /// fs.select_drive(b'd')?;
+    /// assert_eq!(fs.current_dir()?, Path::new(r"D:\"));
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(windows)]
+    pub fn select_drive(&self, drive: u8) -> io::Result<()> {
+        let root = windows_drive_root(drive)?;
+        let mut state = guard(&self.state);
+        state.root(&root)?;
+        state.current_root = root;
+        Ok(())
+    }
+
+    /// Configure whether directory entry names distinguish letter case.
+    ///
+    /// Matching is case-sensitive by default on non-Windows platforms and
+    /// case-insensitive by default on Windows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.case_sensitive(false);
+    /// fs.put("/File", b"hello")?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn case_sensitive(&self, yes: bool) {
+        guard(&self.state).case_sensitive = yes;
     }
 
     /// Create a file or replace its contents, along with the directories that
@@ -290,20 +665,23 @@ impl MemoryFs {
         }
 
         let mut state = guard(&self.state);
-        let path = state.resolve(path, true)?;
-
-        match state.get(&path) {
-            Some(Node::File(file)) => {
-                let mut file = guard(file);
-                file.data = data.to_owned();
-                file.written();
-            }
-            Some(..) => return error(ErrorKind::IsADirectory),
-            None => {
+        match state.resolved(path, true).map(|found| found.id) {
+            Ok(id) => match state.get(id) {
+                Some(Node::File(file)) => {
+                    let mut file = guard(file);
+                    file.data = data.to_owned();
+                    file.written();
+                }
+                Some(..) => return error(ErrorKind::IsADirectory),
+                None => unreachable!(),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let (parent, name) = state.vacant(path)?;
                 let file = MemoryFile::new(data.to_owned(), false);
-                let node = Node::File(Arc::new(Mutex::new(file)));
-                state.nodes.insert(path, node);
+                let id = state.insert(Node::File(Arc::new(Mutex::new(file))));
+                state.entries_mut(parent)?.insert(name, id);
             }
+            Err(e) => return Err(e),
         }
 
         Ok(())
@@ -326,7 +704,7 @@ impl MemoryFs {
     pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
         let state = guard(&self.state);
 
-        match state.find(&state.resolve(path.as_ref(), true)?)? {
+        match state.find(state.resolved(path.as_ref(), true)?.id)? {
             Node::File(file) => {
                 let mut file = guard(file);
                 file.executable = executable;
@@ -364,7 +742,7 @@ impl MemoryFs {
 
         let state = guard(&self.state);
 
-        match state.find(&state.resolve(path.as_ref(), true)?)? {
+        match state.find(state.resolved(path.as_ref(), true)?.id)? {
             Node::File(file) => {
                 let mut file = guard(file);
                 file.capabilities = capabilities;
@@ -391,11 +769,13 @@ impl MemoryFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-        guard(&self.state)
-            .inside(dir.as_ref())
-            .filter(|(_, node)| !matches!(node, Node::Dir(..)))
-            .map(|(path, _)| path.clone())
-            .collect()
+        let state = guard(&self.state);
+        let Ok(found) = state.resolved(dir.as_ref(), true) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        state.paths(found.path, found.id, &mut out);
+        out
     }
 
     /// Whether making hard links and exchanging things fails, like on a
@@ -542,32 +922,62 @@ impl MemoryFs {
 
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
         let mut state = guard(&self.state);
-        let path = state.resolve(path, true)?;
-        Ok(state.locks.entry(path).or_default().clone())
+        let id = match state.resolved(path, true) {
+            Ok(found) => found.id,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let (parent, name) = state.vacant(path)?;
+                let id = state.insert(Node::File(Arc::new(Mutex::new(MemoryFile::new(
+                    Vec::new(),
+                    false,
+                )))));
+                state.entries_mut(parent)?.insert(name, id);
+                id
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(state.locks.entry(id).or_default().clone())
     }
 }
 
 impl Filesystem for MemoryFs {
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        let state = guard(&self.state);
+        Ok(state.current_root.clone())
+    }
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        let mut state = guard(&self.state);
+        let found = state.resolved(path, true)?;
+
+        if !matches!(state.find(found.id)?, Node::Dir(..)) {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        state.current_root = found.path;
+        Ok(())
+    }
+
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let mut state = guard(&self.state);
         state.looked = state.looked.saturating_add(1);
+        let id = state.resolved(path, false)?.id;
 
-        Ok(match state.find(&state.resolve(path, false)?)? {
-            Node::Dir(id) => Metadata {
+        Ok(match state.find(id)? {
+            Node::Dir(id, _) => Metadata {
                 kind: Kind::Dir,
                 size: 0,
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, *id),
+                id: (0, id.0),
             },
             Node::Symlink(id, target) => Metadata {
                 kind: Kind::Symlink,
-                size: target.as_os_str().len() as u64,
+                size: state.symlink_path(target)?.as_os_str().len() as u64,
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, *id),
+                id: (0, id.0),
             },
             Node::File(file) => {
                 let file = guard(file);
@@ -578,7 +988,7 @@ impl Filesystem for MemoryFs {
                     executable: file.executable,
                     changed: file.changed,
                     modified: file.modified,
-                    id: (0, file.id),
+                    id: (0, file.id.0),
                 }
             }
         })
@@ -587,39 +997,38 @@ impl Filesystem for MemoryFs {
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         let state = guard(&self.state);
 
-        match state.find(&state.resolve(path, false)?)? {
-            Node::Symlink(_, target) => Ok(target.clone()),
+        match state.find(state.resolved(path, false)?.id)? {
+            Node::Symlink(_, target) => state.symlink_path(target),
             _ => error(ErrorKind::InvalidInput),
         }
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let state = guard(&self.state);
-        let path = state.resolve(path, true)?;
-        state.find(&path)?;
-        Ok(path)
+        state.resolved(path, true).map(|found| found.path)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
         let state = guard(&self.state);
-        let real = state.resolve(path, true)?;
+        let real = state.resolved(path, true)?;
 
-        if !matches!(state.find(&real)?, Node::Dir(..)) {
+        if !matches!(state.find(real.id)?, Node::Dir(..)) {
             return error(ErrorKind::NotADirectory);
         }
 
         Ok(state
-            .inside(&real)
-            .filter(|(found, _)| found.parent() == Some(&real))
-            .filter_map(|(found, node)| {
-                Some(DirEntry {
-                    path: path.join(found.file_name()?),
-                    kind: match node {
-                        Node::Dir(..) => Kind::Dir,
-                        Node::Symlink(..) => Kind::Symlink,
-                        Node::File(..) => Kind::File,
-                    },
-                })
+            .entries(real.id)?
+            .iter()
+            .map(|(name, id)| DirEntry {
+                path: path.join(name),
+                kind: match state
+                    .find(*id)
+                    .expect("directory entry refers to a live node")
+                {
+                    Node::Dir(..) => Kind::Dir,
+                    Node::Symlink(..) => Kind::Symlink,
+                    Node::File(..) => Kind::File,
+                },
             })
             .collect())
     }
@@ -627,7 +1036,7 @@ impl Filesystem for MemoryFs {
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         let state = guard(&self.state);
 
-        Ok(match state.find(&state.resolve(path, true)?)? {
+        Ok(match state.find(state.resolved(path, true)?.id)? {
             Node::File(file) => guard(file).capabilities,
             _ => Capabilities::NONE,
         })
@@ -636,27 +1045,45 @@ impl Filesystem for MemoryFs {
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let mut at = PathBuf::from("/");
+        let absolute;
+        let path = if path.is_relative() {
+            absolute = state.current_root.join(path);
+            absolute.as_path()
+        } else {
+            path
+        };
+        let (root, steps) = decompose(path, false)?;
+        let Some(mut at) = root else {
+            return error(ErrorKind::InvalidInput);
+        };
+        state.ensure_root(&at);
 
-        for part in path.components() {
-            at.push(part);
-
-            // Nothing is created where a link leads.
-            let real = match state.resolve(&at, true) {
-                Ok(real) if state.get(&real).is_some() => real,
-                Err(e) if e.kind() != ErrorKind::NotFound && at != path => return Err(e),
-                _ => state.resolve(&at, false)?,
-            };
-
-            match state.get(&real) {
-                Some(Node::Dir(..)) => {}
-                Some(Node::Symlink(..)) => return error(ErrorKind::AlreadyExists),
-                Some(..) if at == path => return error(ErrorKind::AlreadyExists),
-                Some(..) => return error(ErrorKind::NotADirectory),
-                None => {
-                    state.nodes.insert(real, Node::Dir(next_id()));
+        for step in steps {
+            match step {
+                Step::Parent => {
+                    at.pop();
+                    continue;
                 }
+                Step::Current => continue,
+                Step::Name(name) => at.push(name),
             }
+
+            match state.resolved(&at, true) {
+                Ok(found) if matches!(state.find(found.id)?, Node::Dir(..)) => at = found.path,
+                Ok(_) if at == path => return error(ErrorKind::AlreadyExists),
+                Ok(_) => return error(ErrorKind::NotADirectory),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    let (parent, name) = state.vacant(&at)?;
+                    let id = state.insert(Node::Dir(next_id(), BTreeMap::new()));
+                    state.entries_mut(parent)?.insert(name, id);
+                }
+                Err(e) if at == path => match state.resolved(&at, false) {
+                    Ok(_) => return error(ErrorKind::AlreadyExists),
+                    Err(no_entry) if no_entry.kind() == ErrorKind::NotFound => return Err(e),
+                    Err(_) => return Err(e),
+                },
+                Err(e) => return Err(e),
+            };
         }
 
         Ok(())
@@ -664,24 +1091,25 @@ impl Filesystem for MemoryFs {
 
     fn open(&self, path: &Path) -> io::Result<File> {
         let mut state = guard(&self.state);
-        let path = state.resolve(path, true)?;
+        let found = state.resolved(path, true)?;
 
-        let file = match state.find(&path)? {
+        let file = match state.find(found.id)? {
             Node::File(file) => file.clone(),
             _ => return error(ErrorKind::IsADirectory),
         };
 
-        state.opened.push(path);
+        state.opened.push(found.path);
         Ok(File::from_reader(Shared { file, position: 0 }))
     }
 
     fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
         self.change()?;
         let mut state = guard(&self.state);
-        let path = state.vacant(path)?;
+        let (parent, name) = state.vacant(path)?;
 
         let file = Arc::new(Mutex::new(MemoryFile::new(Vec::new(), executable)));
-        state.nodes.insert(path, Node::File(file.clone()));
+        let id = state.insert(Node::File(file.clone()));
+        state.entries_mut(parent)?.insert(name, id);
 
         Ok(File::from_writer(Writer {
             fs: self.clone(),
@@ -692,10 +1120,10 @@ impl Filesystem for MemoryFs {
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let path = state.vacant(path)?;
-        state
-            .nodes
-            .insert(path, Node::Symlink(next_id(), target.to_owned()));
+        let (parent, name) = state.vacant(path)?;
+        let target = state.symlink_target(target)?;
+        let id = state.insert(Node::Symlink(next_id(), target));
+        state.entries_mut(parent)?.insert(name, id);
         Ok(())
     }
 
@@ -707,16 +1135,16 @@ impl Filesystem for MemoryFs {
             return error(ErrorKind::Unsupported);
         }
 
-        let node = state.find(&state.resolve(original, false)?)?.clone();
+        let id = state.resolved(original, false)?.id;
 
-        if matches!(node, Node::Dir(..)) {
+        if matches!(state.find(id)?, Node::Dir(..)) {
             return error(ErrorKind::PermissionDenied);
         }
 
-        let path = state.vacant(path)?;
+        let (parent, name) = state.vacant(path)?;
 
-        node.renamed();
-        state.nodes.insert(path, node);
+        state.find(id)?.renamed();
+        state.entries_mut(parent)?.insert(name, id);
         Ok(())
     }
 
@@ -724,14 +1152,9 @@ impl Filesystem for MemoryFs {
         self.change()?;
         let mut state = guard(&self.state);
 
-        // In the same order as it is looked at by the other one.
-        let to = state.resolve(to, false)?;
+        let (parent, name) = state.vacant(to)?;
 
-        if state.get(&to).is_some() {
-            return error(ErrorKind::AlreadyExists);
-        }
-
-        let file = match state.find(&state.resolve(from, true)?)? {
+        let file = match state.find(state.resolved(from, true)?.id)? {
             Node::File(file) => {
                 let file = guard(file);
                 MemoryFile::new(file.data.clone(), file.executable)
@@ -739,61 +1162,76 @@ impl Filesystem for MemoryFs {
             _ => return error(ErrorKind::IsADirectory),
         };
 
-        state
-            .nodes
-            .insert(to, Node::File(Arc::new(Mutex::new(file))));
+        let id = state.insert(Node::File(Arc::new(Mutex::new(file))));
+        state.entries_mut(parent)?.insert(name, id);
         Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let from = state.resolve(from, false)?;
-        let to = state.resolve(to, false)?;
+        let (from_parent, from_name) = state.parent(from)?;
+        let from_entry = state
+            .lookup(state.entries(from_parent)?, &from_name)
+            .map(|(name, id)| (name.clone(), id));
+        let (to_parent, to_name) = state.parent(to)?;
+        let existing = state
+            .lookup(state.entries(to_parent)?, &to_name)
+            .map(|(name, id)| (name.clone(), id));
+        let Some((from_name, from_id)) = from_entry else {
+            return error(ErrorKind::NotFound);
+        };
+        let dir = matches!(state.find(from_id)?, Node::Dir(..));
 
-        let dir = matches!(state.find(&from)?, Node::Dir(..));
-
-        if from == to {
+        if existing.as_ref().is_some_and(|(name, id)| {
+            from_parent == to_parent && from_id == *id && from_name == *name
+        }) {
             return Ok(());
         }
 
-        if dir && to.starts_with(&from) {
+        let from_path = state.resolved(from, false)?.path;
+        let to_path = match state.resolved(to, false) {
+            Ok(found) => found.path,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let path = state.resolved(to.parent().unwrap(), true)?.path;
+                path.join(&to_name)
+            }
+            Err(e) => return Err(e),
+        };
+
+        if dir && to_path.starts_with(&from_path) {
             return error(ErrorKind::InvalidInput);
         }
 
-        match (dir, state.get(&to)) {
+        match (dir, existing.as_ref().map(|(_, id)| *id)) {
             (_, None) => {}
             // Both are names of the same file, which then keeps them.
-            (false, Some(there)) if state.get(&from).is_some_and(|n| n.is_same(there)) => {
+            (false, Some(there)) if from_id == there => {
                 return Ok(());
             }
-            (false, Some(Node::Dir(..))) => return error(ErrorKind::IsADirectory),
-            (true, Some(Node::Dir(..))) if !state.is_empty(&to) => {
+            (false, Some(id)) if matches!(state.find(id)?, Node::Dir(..)) => {
+                return error(ErrorKind::IsADirectory);
+            }
+            (true, Some(id)) if matches!(state.find(id)?, Node::Dir(..)) && !state.is_empty(id) => {
                 return error(ErrorKind::DirectoryNotEmpty);
             }
-            (true, Some(Node::File(..) | Node::Symlink(..))) => {
+            (true, Some(id)) if matches!(state.find(id)?, Node::File(..) | Node::Symlink(..)) => {
                 return error(ErrorKind::NotADirectory);
             }
             _ => {}
         }
 
-        for node in [state.get(&from), state.get(&to)].into_iter().flatten() {
-            node.renamed();
+        state.find(from_id)?.renamed();
+        if let Some((_, id)) = existing.as_ref() {
+            state.find(*id)?.renamed();
         }
 
-        let mut moved = vec![(from.clone(), to.clone())];
-
-        for (path, _) in state.inside(&from) {
-            if let Ok(rest) = path.strip_prefix(&from) {
-                moved.push((path.clone(), to.join(rest)));
-            }
+        state.entries_mut(from_parent)?.remove(&from_name);
+        if let Some((name, _)) = existing {
+            state.entries_mut(to_parent)?.remove(&name);
         }
-
-        for (from, to) in moved {
-            if let Some(node) = state.nodes.remove(&from) {
-                state.nodes.insert(to, node);
-            }
-        }
+        state.entries_mut(to_parent)?.insert(to_name, from_id);
+        state.prune();
 
         Ok(())
     }
@@ -801,97 +1239,93 @@ impl Filesystem for MemoryFs {
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let a = state.resolve(a, false)?;
-        let b = state.resolve(b, false)?;
-        state.find(&a)?.renamed();
-        state.find(&b)?.renamed();
 
         if state.basic {
             return error(ErrorKind::Unsupported);
         }
 
-        if a == b {
+        let (a_parent, a_name) = state.parent(a)?;
+        let a_entry = state
+            .lookup(state.entries(a_parent)?, &a_name)
+            .map(|(name, id)| (name.clone(), id));
+        let (b_parent, b_name) = state.parent(b)?;
+        let b_entry = state
+            .lookup(state.entries(b_parent)?, &b_name)
+            .map(|(name, id)| (name.clone(), id));
+        let Some((a_name, a_id)) = a_entry else {
+            return error(ErrorKind::NotFound);
+        };
+        let Some((b_name, b_id)) = b_entry else {
+            return error(ErrorKind::NotFound);
+        };
+        let a_path = state.resolved(a, false)?.path;
+        let b_path = state.resolved(b, false)?.path;
+
+        if a_id == b_id && a_parent == b_parent && a_name == b_name {
             return Ok(());
         }
 
-        if a.starts_with(&b) || b.starts_with(&a) {
+        if a_path.starts_with(&b_path) || b_path.starts_with(&a_path) {
             return error(ErrorKind::InvalidInput);
         }
 
-        let mut moved = Vec::new();
-
-        for (from, to) in [(&a, &b), (&b, &a)] {
-            let inside = state.inside(from).map(|(path, _)| path);
-
-            for path in inside.chain([from]) {
-                if let (Some(node), Ok(rest)) = (state.get(path), path.strip_prefix(from)) {
-                    // Joining nothing would add a separator.
-                    let to = to.components().chain(rest.components()).collect();
-                    moved.push((path.clone(), to, node.clone()));
-                }
-            }
-        }
-
-        for (from, _, _) in &moved {
-            state.nodes.remove(from);
-        }
-
-        let moved = moved.into_iter().map(|(_, to, node)| (to, node));
-        state.nodes.extend::<Vec<(PathBuf, Node)>>(moved.collect());
+        state.find(a_id)?.renamed();
+        state.find(b_id)?.renamed();
+        state.entries_mut(a_parent)?.insert(a_name, b_id);
+        state.entries_mut(b_parent)?.insert(b_name, a_id);
         Ok(())
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let path = state.resolve(path, false)?;
+        let found = state.resolved(path, false)?;
+        let (parent, name) = state.parent(&found.path)?;
 
-        match state.find(&path)? {
+        match state.find(found.id)? {
             Node::Dir(..) => return error(ErrorKind::IsADirectory),
             node => node.renamed(),
         }
 
-        state.nodes.remove(&path);
+        state.entries_mut(parent)?.remove(&name);
+        state.prune();
         Ok(())
     }
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let path = state.resolve(path, false)?;
+        let found = state.resolved(path, false)?;
+        let (parent, name) = state.parent(&found.path)?;
 
-        if !matches!(state.find(&path)?, Node::Dir(..)) {
+        if !matches!(state.find(found.id)?, Node::Dir(..)) {
             return error(ErrorKind::NotADirectory);
         }
 
-        if !state.is_empty(&path) {
+        if !state.is_empty(found.id) {
             return error(ErrorKind::DirectoryNotEmpty);
         }
 
-        state.nodes.remove(&path);
+        state.entries_mut(parent)?.remove(&name);
+        state.prune();
         Ok(())
     }
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let path = state.resolve(path, false)?;
+        let found = state.resolved(path, false)?;
+        let (parent, name) = state.parent(&found.path)?;
 
         // A symbolic link is removed rather than what it leads to.
-        match state.find(&path)? {
+        match state.find(found.id)? {
             Node::File(..) => return error(ErrorKind::NotADirectory),
             Node::Dir(..) | Node::Symlink(..) => {}
         }
 
-        state.nodes.retain(|other, node| {
-            let inside = other.starts_with(&path);
-
-            if inside {
-                node.renamed();
-            }
-
-            !inside
-        });
+        state.touch(found.id);
+        state.entries_mut(parent)?.remove(&name);
+        state.prune();
         Ok(())
     }
 

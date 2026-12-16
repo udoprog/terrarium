@@ -248,6 +248,14 @@ impl Write for Writing {
 }
 
 impl Filesystem for Stepwise {
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        self.fs().current_dir()
+    }
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        self.fs().set_current_dir(path)
+    }
+
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         self.fs().capabilities(path)
     }

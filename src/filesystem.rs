@@ -352,6 +352,33 @@ pub struct DirEntry {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub trait Filesystem: Send + Sync + 'static {
+    /// Get the process-style current directory used to resolve relative paths.
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// assert!(fs.current_dir()?.is_absolute());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn current_dir(&self) -> io::Result<PathBuf>;
+
+    /// Set the process-style current directory used to resolve relative paths.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/work"))?;
+    /// fs.set_current_dir(Path::new("/work"))?;
+    /// assert_eq!(fs.current_dir()?, Path::new("/work"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn set_current_dir(&self, path: &Path) -> io::Result<()>;
+
     /// Look up what is at a path without following the final symbolic link.
     ///
     /// # Examples

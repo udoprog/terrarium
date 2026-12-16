@@ -1890,6 +1890,14 @@ impl<'a> Apply<'a> {
 }
 
 impl Filesystem for StagedFs {
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        self.base.current_dir()
+    }
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        self.base.set_current_dir(path)
+    }
+
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         let thing = guard(&self.state).find(path, true)?.1;
 

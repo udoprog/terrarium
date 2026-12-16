@@ -12,6 +12,8 @@ use alloc::vec::Vec;
 
 use super::{Filesystem, Kind, MemoryFs, RealFs};
 
+#[path = "tests/memory.rs"]
+mod memory_specific;
 mod staged;
 
 struct Env {

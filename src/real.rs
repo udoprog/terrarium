@@ -1,7 +1,12 @@
+#[cfg(windows)]
+use std::borrow::ToOwned;
 use std::fs::{self, File as StdFile, FileType, TryLockError};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloc::vec::Vec;
 
@@ -43,6 +48,112 @@ fn lock_file(path: &Path) -> io::Result<StdFile> {
         .truncate(false)
         .write(true)
         .open(path)
+}
+
+#[cfg(windows)]
+fn system_time_nanos(time: io::Result<SystemTime>) -> io::Result<i64> {
+    let time = time?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    Ok(i64::try_from(time).unwrap_or(i64::MAX))
+}
+
+#[cfg(unix)]
+fn metadata_changed(metadata: &fs::Metadata) -> io::Result<i64> {
+    let nanos =
+        |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
+    Ok(nanos(metadata.ctime(), metadata.ctime_nsec()))
+}
+
+#[cfg(windows)]
+fn metadata_changed(metadata: &fs::Metadata) -> io::Result<i64> {
+    system_time_nanos(metadata.created())
+}
+
+#[cfg(unix)]
+fn metadata_modified(metadata: &fs::Metadata) -> io::Result<i64> {
+    let nanos =
+        |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
+    Ok(nanos(metadata.mtime(), metadata.mtime_nsec()))
+}
+
+#[cfg(not(unix))]
+fn metadata_modified(metadata: &fs::Metadata) -> io::Result<i64> {
+    system_time_nanos(metadata.modified())
+}
+
+#[cfg(unix)]
+fn metadata_id(metadata: &fs::Metadata, _: &Path) -> io::Result<(u64, u64)> {
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn metadata_id(_: &fs::Metadata, path: &Path) -> io::Result<(u64, u64)> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    let file = StdFile::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let information = unsafe { information.assume_init() };
+    let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
+    Ok((u64::from(information.dwVolumeSerialNumber), index))
+}
+
+#[cfg(unix)]
+fn executable(metadata: &fs::Metadata) -> bool {
+    metadata.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_: &fs::Metadata) -> bool {
+    true
+}
+
+fn create_options(path: &Path, mode: u32) -> io::Result<StdFile> {
+    let mut options = StdFile::options();
+    options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    options.mode(mode);
+
+    #[cfg(not(unix))]
+    let _ = mode;
+
+    options.open(path)
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, path: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, path: &Path) -> io::Result<()> {
+    let resolved = if target.is_absolute() {
+        target.to_owned()
+    } else {
+        path.parent().unwrap_or_else(|| Path::new(".")).join(target)
+    };
+
+    if fs::metadata(resolved).is_ok_and(|metadata| metadata.is_dir()) {
+        std::os::windows::fs::symlink_dir(target, path)
+    } else {
+        std::os::windows::fs::symlink_file(target, path)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
@@ -91,6 +202,14 @@ fn capabilities(_: &Path) -> io::Result<Capabilities> {
 }
 
 impl Filesystem for RealFs {
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        std::env::current_dir()
+    }
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        std::env::set_current_dir(path)
+    }
+
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         capabilities(path)
     }
@@ -98,16 +217,13 @@ impl Filesystem for RealFs {
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let metadata = fs::symlink_metadata(path)?;
 
-        let nanos =
-            |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-
         Ok(Metadata {
             kind: kind(metadata.file_type()),
             size: metadata.len(),
-            executable: metadata.permissions().mode() & 0o100 != 0,
-            changed: nanos(metadata.ctime(), metadata.ctime_nsec()),
-            modified: nanos(metadata.mtime(), metadata.mtime_nsec()),
-            id: (metadata.dev(), metadata.ino()),
+            executable: executable(&metadata),
+            changed: metadata_changed(&metadata)?,
+            modified: metadata_modified(&metadata)?,
+            id: metadata_id(&metadata, path)?,
         })
     }
 
@@ -152,27 +268,19 @@ impl Filesystem for RealFs {
     }
 
     fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
-        let file = StdFile::options()
-            .write(true)
-            .create_new(true)
-            .mode(if executable { 0o755 } else { 0o644 })
-            .open(path)?;
+        let file = create_options(path, if executable { 0o755 } else { 0o644 })?;
 
         Ok(File::from_std(file))
     }
 
     fn create_private(&self, path: &Path) -> io::Result<File> {
-        let file = StdFile::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
+        let file = create_options(path, 0o600)?;
 
         Ok(File::from_std(file))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-        std::os::unix::fs::symlink(target, path)
+        symlink(target, path)
     }
 
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
