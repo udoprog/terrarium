@@ -1103,7 +1103,18 @@ where
         path: &[u16],
         data: MemoryData<L::Origin>,
     ) -> io::Result<SharedFile<L::Origin>> {
-        let (dir, name) = self.vacant(path)?;
+        let (dir, name) = self.parent(path)?;
+
+        // Windows does not let a directory be opened to make a file where it
+        // is, which is what it does to see whether anything is there.
+        match self.lookup(dir, name.name(), true)? {
+            Some(id) if matches!(self.find(id)?, Node::Dir(..) | Node::Below(_, _, Kind::Dir)) => {
+                return error(ErrorKind::PermissionDenied);
+            }
+            Some(..) => return error(ErrorKind::AlreadyExists),
+            None => {}
+        }
+
         let id = common::next_id();
         let file = file::new_file(self.lower.made(id), data, Platform::Windows);
         let id = self.insert(Node::File(file.clone()));

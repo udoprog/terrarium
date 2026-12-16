@@ -983,12 +983,16 @@ fn opening_to_create(env: &Env) {
 
     let error = env.fs.open_with(&env.path("a"), &create_new).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
+    // Windows does not let a directory be opened to make a file where it is.
+    let in_the_way = env.either(AlreadyExists, PermissionDenied);
     let error = env
         .fs
         .open_with(&env.path("dir"), &create_new)
         .err()
         .unwrap();
-    assert_eq!(error.kind(), AlreadyExists);
+    assert_eq!(error.kind(), in_the_way);
+    let error = env.fs.create(&env.path("dir")).err().unwrap();
+    assert_eq!(error.kind(), in_the_way);
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
 
     let mut file = env.fs.open_with(&env.path("b"), &create_new).unwrap();
