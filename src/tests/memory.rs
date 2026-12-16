@@ -84,6 +84,37 @@ fn clock_moves_forward() {
 }
 
 #[test]
+fn directory_times_move_with_entries() {
+    let fs = MemoryFs::new();
+    let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified();
+    fs.create_dir_all(Path::new("/a")).unwrap();
+    fs.create_dir_all(Path::new("/b")).unwrap();
+
+    let made = modified("/a");
+    fs.put("/a/file", b"file").unwrap();
+    let added = modified("/a");
+    assert!(added > made);
+
+    // Writing to what is in it is not a change to it.
+    fs.put("/a/file", b"other").unwrap();
+    assert_eq!(modified("/a"), added);
+
+    let into = modified("/b");
+    fs.rename(Path::new("/a/file"), Path::new("/b/file"))
+        .unwrap();
+    assert!(modified("/a") > added);
+    assert!(modified("/b") > into);
+
+    let before = modified("/b");
+    fs.remove_file(Path::new("/b/file")).unwrap();
+    assert!(modified("/b") > before);
+    assert_eq!(
+        fs.metadata(Path::new("/b")).unwrap().changed(),
+        modified("/b")
+    );
+}
+
+#[test]
 fn case_sensitivity_is_configurable() {
     let fs = MemoryFs::new();
     fs.case_sensitive(false);

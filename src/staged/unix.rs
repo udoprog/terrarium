@@ -490,7 +490,7 @@ impl<'a> State<'a> {
                 origin: Some(found),
                 ..
             }) => Source::Base(self.lower.written(*found, None)),
-            Node::Symlink(_, target) => Source::Symlink(target.to_vec()),
+            Node::Symlink(_, _, target) => Source::Symlink(target.to_vec()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(self.lower.written(*found, None)),
@@ -1121,7 +1121,7 @@ impl Planner<'_> {
                     }
                 }
             }
-            Some(Node::Symlink(id, target)) => {
+            Some(Node::Symlink(id, _, target)) => {
                 if let Some(first) = self.symlinks.get(id) {
                     What::Link(first.clone())
                 } else {

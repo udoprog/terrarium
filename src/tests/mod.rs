@@ -277,6 +277,7 @@ tests!(
     directories,
     links,
     renaming,
+    directory_times,
     exchanging,
     removing,
     removing_links,
@@ -616,6 +617,39 @@ fn links(env: &Env) {
     env.fs.remove_file(&from).unwrap();
     assert_eq!(env.read("hard").as_deref(), Ok("hello"));
     assert_eq!(env.kind("hard"), Ok(Kind::File));
+}
+
+/// A directory's time moves as its entries do, which is only checked not to go
+/// backward, since a real filesystem's clock can be too coarse to see it move.
+fn directory_times(env: &Env) {
+    let times = |path: &str| {
+        let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
+        (metadata.modified(), metadata.changed())
+    };
+
+    env.mkdir("a").unwrap();
+    env.mkdir("b").unwrap();
+    let made = times("a");
+    assert!(made.0 > 0 && made.1 > 0, "{made:?}");
+
+    env.write("a/file", "file");
+    let added = times("a");
+    assert!(added >= made, "{added:?} < {made:?}");
+
+    let before = times("b");
+    env.rename("a/file", "b/file").unwrap();
+    let moved = times("a");
+    assert!(moved >= added, "{moved:?} < {added:?}");
+    let into = times("b");
+    assert!(into >= before, "{into:?} < {before:?}");
+
+    env.fs.remove_file(&env.path("b/file")).unwrap();
+    let removed = times("b");
+    assert!(removed >= into, "{removed:?} < {into:?}");
+
+    env.symlink("a", "link");
+    let link = times("link");
+    assert!(link.0 > 0 && link.1 > 0, "{link:?}");
 }
 
 fn renaming(env: &Env) {

@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use crate::metadata::Stat;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
-use crate::shared::{Platform, error, guard};
+use crate::shared::{Platform, error, guard, now};
 use crate::{File, Kind, Lock, OpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
@@ -126,6 +126,9 @@ pub(crate) struct Dir<O> {
     /// The directory in the lower layer that what is not here is looked up in.
     pub(crate) origin: Option<O>,
     pub(crate) entries: BTreeMap<Name, Slot>,
+    /// When something was last given or lost a name in it, unless it is in
+    /// the lower layer and nothing has been since, when it is the time there.
+    pub(crate) time: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -141,6 +144,8 @@ pub(crate) struct Link {
     pub(crate) target: Arc<[u16]>,
     /// Whether it is a link to a directory.
     pub(crate) dir: bool,
+    /// When it was made.
+    pub(crate) made: i64,
 }
 
 impl<O> Node<O>
@@ -178,6 +183,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
+        time: origin.is_none().then(now),
         origin,
         entries: BTreeMap::new(),
     })
@@ -459,6 +465,7 @@ where
         }
 
         self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+        self.touched(dir)?;
 
         if let Some(Node::Dir(named)) = self.nodes.get_mut(&id) {
             named.parent = dir;
@@ -479,6 +486,13 @@ where
             None => self.forget(dir, name)?,
         }
 
+        self.touched(dir)
+    }
+
+    /// Has to come after something has been given or lost a name in a
+    /// directory.
+    fn touched(&mut self, dir: NodeId) -> io::Result<()> {
+        self.dir_mut(dir)?.time = Some(now());
         Ok(())
     }
 
@@ -1179,12 +1193,23 @@ where
 
     fn metadata(&self, id: NodeId) -> io::Result<Stat> {
         Ok(match self.find(id)? {
-            Node::Dir(dir) => match dir.origin {
-                Some(origin) => self.lower.metadata(origin)?,
-                None => common::dir_metadata(self.lower.made(dir.id), None),
+            Node::Dir(dir) => match (dir.origin, dir.time) {
+                (Some(origin), time) => {
+                    let mut metadata = self.lower.metadata(origin)?;
+
+                    if let Some(time) = time {
+                        metadata.changed = time;
+                        metadata.modified = time;
+                    }
+
+                    metadata
+                }
+                (None, time) => {
+                    common::dir_metadata(self.lower.made(dir.id), None, time.unwrap_or_default())
+                }
             },
-            Node::Symlink(id, _) => {
-                common::link_metadata(self.lower.made(*id), 0, Platform::Windows)
+            Node::Symlink(id, link) => {
+                common::link_metadata(self.lower.made(*id), 0, Platform::Windows, link.made)
             }
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
@@ -1688,6 +1713,7 @@ where
         let link = Link {
             target,
             dir: is_dir,
+            made: now(),
         };
 
         let id = state.insert(Node::Symlink(common::next_id(), link));

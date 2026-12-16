@@ -22,21 +22,22 @@ pub(super) fn next_id() -> NodeId {
     NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// What is known about a directory, which has permission bits on Unix.
-pub(super) fn dir_metadata(id: FileId, mode: Option<u32>) -> Stat {
+/// What is known about a directory, which has permission bits on Unix, and
+/// which was last changed at `time`.
+pub(super) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64) -> Stat {
     Stat {
         kind: Kind::Dir,
         len: 0,
         mode,
-        changed: 0,
-        modified: 0,
+        changed: time,
+        modified: time,
         id,
     }
 }
 
 /// What is known about a symbolic link, which has every permission bit on
-/// Unix.
-pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform) -> Stat {
+/// Unix, and which was made at `time`.
+pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64) -> Stat {
     Stat {
         kind: Kind::Symlink,
         len,
@@ -44,8 +45,8 @@ pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform) -> Stat {
             Platform::Unix => Some(mode::LINK),
             Platform::Windows => None,
         },
-        changed: 0,
-        modified: 0,
+        changed: time,
+        modified: time,
         id,
     }
 }

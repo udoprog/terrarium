@@ -1053,6 +1053,20 @@ fn looks_up_directories_once() {
 }
 
 #[test]
+fn directories_keep_their_time_from_below_until_changed() {
+    let (base, fs) = with(&["/d/a"]);
+    let below = base.metadata(p("/d")).unwrap();
+    let modified = |fs: &dyn Filesystem| fs.metadata(p("/d")).unwrap().modified();
+
+    fs.read_dir(p("/d")).unwrap();
+    assert_eq!(modified(&fs), below.modified());
+
+    write(&fs, "/d/b", "");
+    assert!(modified(&fs) > below.modified());
+    assert_eq!(base.metadata(p("/d")).unwrap(), below);
+}
+
+#[test]
 fn identifies_names_in_base() {
     let (base, _) = with(&["/a", "/other"]);
     base.hard_link(p("/a"), p("/b")).unwrap();

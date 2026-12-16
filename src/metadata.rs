@@ -159,8 +159,9 @@ impl UnixMetadata {
 
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so
-    /// it can't be set to something else. Means nothing for anything but a
-    /// file.
+    /// it can't be set to something else. A directory's moves forward whenever
+    /// something in it is given or loses a name, as does its
+    /// [`modified`](Self::modified).
     ///
     /// # Examples
     ///
@@ -321,8 +322,9 @@ impl WindowsMetadata {
 
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so
-    /// it can't be set to something else. Means nothing for anything but a
-    /// file.
+    /// it can't be set to something else. A directory's moves forward whenever
+    /// something in it is given or loses a name, as does its
+    /// [`modified`](Self::modified).
     ///
     /// # Examples
     ///
@@ -479,8 +481,9 @@ impl Metadata {
 
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so
-    /// it can't be set to something else. Means nothing for anything but a
-    /// file.
+    /// it can't be set to something else. A directory's moves forward whenever
+    /// something in it is given or loses a name, as does its
+    /// [`modified`](Self::modified).
     ///
     /// # Examples
     ///

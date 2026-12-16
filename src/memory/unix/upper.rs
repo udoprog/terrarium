@@ -18,7 +18,7 @@ use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 use crate::path::unix::{self, Step};
 use crate::shared::mode;
-use crate::shared::{MAX_FOLLOW, Platform, error, guard};
+use crate::shared::{MAX_FOLLOW, Platform, error, guard, now};
 use crate::{File, Kind, Lock, OpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
@@ -81,8 +81,8 @@ where
 /// is.
 pub(crate) enum Node<O> {
     Dir(Dir<O>),
-    /// What it leads to, which is what it reads as.
-    Symlink(NodeId, Arc<[u8]>),
+    /// When it was made, and what it leads to, which is what it reads as.
+    Symlink(NodeId, i64, Arc<[u8]>),
     File(SharedFile<O>),
     /// A file or symbolic link in the lower layer, which is whatever it is
     /// there.
@@ -100,6 +100,9 @@ pub(crate) struct Dir<O> {
     /// Its permission bits, unless it is in the lower layer, if it was given
     /// them rather than those that a directory gets.
     pub(crate) mode: Option<u32>,
+    /// When something was last given or lost a name in it, unless it is in
+    /// the lower layer and nothing has been since, when it is the time there.
+    pub(crate) time: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -117,7 +120,7 @@ where
     fn id(&self) -> NodeId {
         match self {
             Self::Dir(dir) => dir.id,
-            Self::Symlink(id, _) | Self::Below(id, ..) => *id,
+            Self::Symlink(id, ..) | Self::Below(id, ..) => *id,
             Self::File(file) => file::file_id(file),
         }
     }
@@ -145,6 +148,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
+        time: origin.is_none().then(now),
         origin,
         entries: BTreeMap::new(),
         mode: None,
@@ -396,6 +400,7 @@ where
         }
 
         self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+        self.touched(dir)?;
 
         if let Some(Node::Dir(named)) = self.nodes.get_mut(&id) {
             named.parent = dir;
@@ -416,6 +421,13 @@ where
             None => self.forget(dir, name)?,
         }
 
+        self.touched(dir)
+    }
+
+    /// Has to come after something has been given or lost a name in a
+    /// directory.
+    fn touched(&mut self, dir: NodeId) -> io::Result<()> {
+        self.dir_mut(dir)?.time = Some(now());
         Ok(())
     }
 
@@ -600,7 +612,7 @@ where
     /// Where a symbolic link leads, if it is one.
     fn target(&self, id: NodeId) -> io::Result<Option<Arc<[u8]>>> {
         Ok(match self.find(id)? {
-            Node::Symlink(_, target) => Some(target.clone()),
+            Node::Symlink(_, _, target) => Some(target.clone()),
             Node::Below(_, origin, Kind::Symlink) => Some(self.lower.target(*origin)?.into()),
             _ => None,
         })
@@ -878,16 +890,29 @@ where
 
     fn metadata(&self, id: NodeId) -> io::Result<Stat> {
         Ok(match self.find(id)? {
-            Node::Dir(dir) => match dir.origin {
-                Some(origin) => self.lower.metadata(origin)?,
-                None => common::dir_metadata(
+            Node::Dir(dir) => match (dir.origin, dir.time) {
+                (Some(origin), time) => {
+                    let mut metadata = self.lower.metadata(origin)?;
+
+                    if let Some(time) = time {
+                        metadata.changed = time;
+                        metadata.modified = time;
+                    }
+
+                    metadata
+                }
+                (None, time) => common::dir_metadata(
                     self.lower.made(dir.id),
                     Some(dir.mode.unwrap_or(mode::DIR)),
+                    time.unwrap_or_default(),
                 ),
             },
-            Node::Symlink(id, target) => {
-                common::link_metadata(self.lower.made(*id), target.len() as u64, Platform::Unix)
-            }
+            Node::Symlink(id, made, target) => common::link_metadata(
+                self.lower.made(*id),
+                target.len() as u64,
+                Platform::Unix,
+                *made,
+            ),
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })
@@ -1481,7 +1506,7 @@ where
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant(path)?;
-        let id = state.insert(Node::Symlink(common::next_id(), target.into()));
+        let id = state.insert(Node::Symlink(common::next_id(), now(), target.into()));
         state.name(dir, name.into(), id)
     }
 
