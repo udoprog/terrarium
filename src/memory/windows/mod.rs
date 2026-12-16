@@ -90,7 +90,7 @@ mod public {
         /// assert!(fs.put(&w(r"D:\file"), b"on d").is_err());
         /// fs.add_drive(b'd')?;
         /// fs.put(&w(r"D:\file"), b"on d")?;
-        /// assert_eq!(fs.metadata(&w(r"d:\FILE"))?.size, 4);
+        /// assert_eq!(fs.metadata(&w(r"d:\FILE"))?.size(), 4);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn add_drive(&self, drive: u8) -> io::Result<()> {
@@ -127,7 +127,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.add_root(&w(r"\\server\share\"))?;
         /// fs.put(&w(r"\\server\share\file"), b"shared")?;
-        /// assert_eq!(fs.metadata(&w(r"\\?\UNC\SERVER\share\file"))?.size, 6);
+        /// assert_eq!(fs.metadata(&w(r"\\?\UNC\SERVER\share\file"))?.size(), 6);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn add_root(&self, path: &[u16]) -> io::Result<()> {
@@ -156,7 +156,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.case_sensitive(false);
         /// fs.put(&w(r"C:\File"), b"hello")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn case_sensitive(&self, yes: bool) {
@@ -178,7 +178,7 @@ mod public {
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\nested\file"), b"hello")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\nested\file"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"C:\nested\file"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn put(&self, path: &[u16], data: &[u8]) -> io::Result<()> {
@@ -258,7 +258,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.later(0, |fs| fs.put(&w(r"C:\meanwhile"), b"hello").unwrap());
         /// fs.create_dir_all(&w(r"C:\dir"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\meanwhile"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"C:\meanwhile"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn later(&self, after: usize, f: impl FnOnce(&Self) + Send + 'static) {
@@ -345,7 +345,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\dir\file"), b"hello")?;
         /// fs.set_current_dir(&w(r"C:\dir"))?;
-        /// assert_eq!(fs.metadata(&w(r"file"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"file"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
@@ -368,7 +368,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind, Kind::File);
+        /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
@@ -392,7 +392,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-        /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind, Kind::Symlink);
+        /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
@@ -489,7 +489,7 @@ mod public {
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = WindowsMemory::new();
         /// fs.create_dir_all(&w(r"C:\a\b"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind, Kind::Dir);
+        /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
@@ -538,7 +538,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\log"), b"one\n")?;
         /// fs.open_with(&w(r"C:\log"), OpenOptions::new().append(true))?.write_all(b"two\n")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\log"))?.size, 8);
+        /// assert_eq!(fs.metadata(&w(r"C:\log"))?.size(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
@@ -561,7 +561,7 @@ mod public {
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = WindowsMemory::new();
         /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.size(), 5);
         /// assert!(fs.create(&w(r"C:\file")).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -587,7 +587,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\link"))?.size, 5);
+        /// assert_eq!(fs.metadata(&w(r"C:\link"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
@@ -611,7 +611,7 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id, fs.metadata(&w(r"C:\other"))?.id);
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\other"))?.id());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
@@ -634,8 +634,8 @@ mod public {
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
-        /// assert_ne!(fs.metadata(&w(r"C:\file"))?.id, fs.metadata(&w(r"C:\copy"))?.id);
-        /// assert_eq!(fs.metadata(&w(r"C:\copy"))?.size, 5);
+        /// assert_ne!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\copy"))?.id());
+        /// assert_eq!(fs.metadata(&w(r"C:\copy"))?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
@@ -660,7 +660,7 @@ mod public {
         /// fs.put(&w(r"C:\b"), b"two")?;
         /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
         /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\b")]);
-        /// assert_eq!(fs.metadata(&w(r"C:\b"))?.size, 3);
+        /// assert_eq!(fs.metadata(&w(r"C:\b"))?.size(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {

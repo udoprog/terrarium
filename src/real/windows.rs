@@ -59,7 +59,7 @@ use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, WindowsFilesystem};
 ///
 /// let fs = WindowsReal;
 /// fs.create_dir_all(&path)?;
-/// assert_eq!(fs.metadata(&path)?.kind, Kind::Dir);
+/// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]

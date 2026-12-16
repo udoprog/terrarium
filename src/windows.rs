@@ -28,7 +28,7 @@ use crate::{File, Kind, Lock, Metadata, OpenOptions};
 /// # fn units(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
 /// fn make(fs: &dyn WindowsFilesystem) -> std::io::Result<Kind> {
 ///     fs.create_dir_all(&units(r"C:\dir"))?;
-///     Ok(fs.metadata(&units(r"C:\dir"))?.kind)
+///     Ok(fs.metadata(&units(r"C:\dir"))?.kind())
 /// }
 ///
 /// let base = Arc::new(WindowsMemory::new());

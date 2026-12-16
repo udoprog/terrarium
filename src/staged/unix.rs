@@ -249,13 +249,13 @@ impl Staging {
             (_, None) => self.look(found)?.ok_or(ErrorKind::NotFound)?,
         };
 
-        if metadata.kind == Kind::File
-            && let Some(touched) = self.touched.get(&metadata.id)
+        if metadata.kind() == Kind::File
+            && let Some(touched) = self.touched.get(&metadata.id())
         {
-            metadata.changed = metadata.changed.max(*touched);
+            metadata.changed = metadata.changed().max(*touched);
         }
 
-        if let Some(mode) = self.modes.get(&metadata.id) {
+        if let Some(mode) = self.modes.get(&metadata.id()) {
             metadata.mode = Some(*mode);
         }
 
@@ -274,7 +274,7 @@ impl Lower for Staging {
     fn root(&mut self, root: &[u8]) -> io::Result<Option<Found>> {
         let metadata = self.base.symlink_metadata(root)?;
 
-        if metadata.kind != Kind::Dir {
+        if metadata.kind() != Kind::Dir {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -293,8 +293,8 @@ impl Lower for Staging {
             return Ok(None);
         };
 
-        let found = self.remember(Some(dir), name.into(), metadata.kind, Some(metadata));
-        Ok(Some((found, metadata.kind)))
+        let found = self.remember(Some(dir), name.into(), metadata.kind(), Some(metadata));
+        Ok(Some((found, metadata.kind())))
     }
 
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
@@ -319,7 +319,7 @@ impl Lower for Staging {
 
         let same = match &seen.metadata {
             Some(was) => is_same_thing(was, &now),
-            None => seen.kind == now.kind,
+            None => seen.kind == now.kind(),
         };
 
         if same {
@@ -328,8 +328,8 @@ impl Lower for Staging {
         }
 
         let (parent, name) = (seen.parent, seen.name.clone());
-        let found = self.remember(parent, name, now.kind, Some(now));
-        Ok(Fresh::Other(found, now.kind))
+        let found = self.remember(parent, name, now.kind(), Some(now));
+        Ok(Fresh::Other(found, now.kind()))
     }
 
     fn kept(&self, node: Found) -> bool {
@@ -341,7 +341,7 @@ impl Lower for Staging {
             Rely::Node(found) => self.depend(found)?,
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
-                    let id = self.current(found)?.id;
+                    let id = self.current(found)?.id();
                     self.touched.insert(id, now());
                 }
             }
@@ -397,7 +397,7 @@ impl Lower for Staging {
     /// set.
     fn set_mode(&mut self, node: Found, mode: u32) -> io::Result<()> {
         self.depend(node)?;
-        let id = self.current(node)?.id;
+        let id = self.current(node)?.id();
         self.touched.insert(id, now());
         self.modes.insert(id, mode);
         Ok(())
@@ -512,17 +512,17 @@ impl<'a> State<'a> {
     fn is_same(&self, x: &Contents<Vec<u8>>, y: &Contents<Vec<u8>>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
-        if a.kind == b.kind && a.mode != b.mode {
+        if a.kind() == b.kind() && a.mode() != b.mode() {
             return false;
         }
 
-        match (a.kind, b.kind) {
+        match (a.kind(), b.kind()) {
             (Kind::Dir, Kind::Dir) => true,
             (Kind::Symlink, Kind::Symlink) => {
                 matches!((self.target(x), self.target(y)), (Ok(a), Ok(b)) if a == b)
             }
             (Kind::File, Kind::File) => {
-                if a.id == b.id {
+                if a.id() == b.id() {
                     return true;
                 }
 
@@ -532,12 +532,12 @@ impl<'a> State<'a> {
                     })
                 };
 
-                a.size == b.size
+                a.size() == b.size()
                     && open(x)
                         .and_then(|x| common::has_same_data(x, open(y)?))
                         .unwrap_or(false)
             }
-            _ => a.id == b.id,
+            _ => a.id() == b.id(),
         }
     }
 
@@ -712,7 +712,7 @@ impl<'a> State<'a> {
 
                 match before {
                     // It is what is in them that matters.
-                    Some((base, metadata)) if is_new && metadata.kind == Kind::Dir => {
+                    Some((base, metadata)) if is_new && metadata.kind() == Kind::Dir => {
                         out.extend(self.mode_change(&loc, &base, Some(metadata), after)?);
 
                         names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
@@ -784,11 +784,11 @@ impl State<'_> {
         let before = match before {
             Some(before) => Some(before),
             // Only what has been given others can have them.
-            None if !self.lower.modes.contains_key(&metadata.id) => None,
+            None if !self.lower.modes.contains_key(&metadata.id()) => None,
             None => absent(self.base.symlink_metadata(&write(base)))?,
         };
 
-        let Some(before) = before.filter(|before| before.mode != metadata.mode) else {
+        let Some(before) = before.filter(|before| before.mode() != metadata.mode()) else {
             return Ok(None);
         };
 
@@ -950,11 +950,11 @@ impl Planner<'_> {
             return;
         };
 
-        let Some(mode) = self.state.lower.modes.get(&was.id) else {
+        let Some(mode) = self.state.lower.modes.get(&was.id()) else {
             return;
         };
 
-        if Some(*mode) != was.mode && self.moded.insert(was.id) {
+        if Some(*mode) != was.mode() && self.moded.insert(was.id()) {
             self.modes.push((at.to_vec(), *mode, Some(origin)));
         }
     }
@@ -1045,7 +1045,7 @@ impl Planner<'_> {
                         absent(self.base.symlink_metadata(&write(virt)))
                             .ok()
                             .flatten()
-                            .is_some_and(|metadata| metadata.kind == Kind::Dir)
+                            .is_some_and(|metadata| metadata.kind() == Kind::Dir)
                     });
 
                 if let Some(merge) = merge {
@@ -1057,7 +1057,7 @@ impl Planner<'_> {
                     if absent(self.base.symlink_metadata(&write(&merge)))
                         .ok()
                         .flatten()
-                        .is_some_and(|metadata| metadata.mode != Some(mode))
+                        .is_some_and(|metadata| metadata.mode() != Some(mode))
                     {
                         self.modes.push((at.clone(), mode, None));
                     }
@@ -1103,7 +1103,7 @@ impl Planner<'_> {
                                 && state
                                     .seen(*origin)
                                     .metadata
-                                    .is_none_or(|metadata| metadata.mode != Some(mode))
+                                    .is_none_or(|metadata| metadata.mode() != Some(mode))
                             {
                                 self.modes.push((at.clone(), mode, None));
                             }
@@ -1374,7 +1374,7 @@ impl Emit<'_> {
         let metadata = absent(self.base.symlink_metadata(&write(&virt)))
             .ok()
             .flatten()?;
-        Some((virt, metadata.kind == Kind::Dir))
+        Some((virt, metadata.kind() == Kind::Dir))
     }
 
     /// Put something in place, or tell what has to wait until everything else
@@ -1688,7 +1688,7 @@ impl Emit<'_> {
         let mut watch = Vec::new();
         self.watch(loc, &now, &mut watch);
 
-        if metadata.kind == Kind::Dir {
+        if metadata.kind() == Kind::Dir {
             for name in absent(names(self.base, loc))
                 .ok()
                 .flatten()
@@ -1743,15 +1743,15 @@ impl<'a> Apply<'a> {
 
         let path = write(loc);
         let now = absent(self.base.symlink_metadata(&path)).map_err(Reason::Failed)?;
-        let renamed = self.renamed.contains(&was.id);
+        let renamed = self.renamed.contains(&was.id());
 
         if !is_unchanged(was, now.as_ref(), renamed) {
             return Err(Reason::Changed(path));
         }
 
         // Permission bits that are set rely on what they were.
-        if self.state.lower.modes.contains_key(&was.id)
-            && now.is_some_and(|now| now.mode != was.mode)
+        if self.state.lower.modes.contains_key(&was.id())
+            && now.is_some_and(|now| now.mode() != was.mode())
         {
             return Err(Reason::Changed(path));
         }
@@ -1831,8 +1831,8 @@ impl<'a> Apply<'a> {
                 .watch
                 .iter()
                 .filter_map(|(_, found)| self.state.seen(*found).metadata);
-            let touched = touched.filter(|metadata| metadata.kind == Kind::File);
-            self.renamed.extend(touched.map(|metadata| metadata.id));
+            let touched = touched.filter(|metadata| metadata.kind() == Kind::File);
+            self.renamed.extend(touched.map(|metadata| metadata.id()));
         }
 
         Ok(())
@@ -1883,8 +1883,8 @@ impl<'a> Apply<'a> {
                 // what is moved is to be gone afterwards.
                 if step.replaces
                     && let Some(over) = absent(base.symlink_metadata(to))?
-                    && over.kind != Kind::Dir
-                    && base.symlink_metadata(from)?.id == over.id
+                    && over.kind() != Kind::Dir
+                    && base.symlink_metadata(from)?.id() == over.id()
                 {
                     return base.remove_file(from);
                 }
@@ -1920,7 +1920,7 @@ impl<'a> Apply<'a> {
 /// staged.create(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
 /// staged.apply()?;
-/// assert_eq!(base.metadata(b"/file")?.size, 5);
+/// assert_eq!(base.metadata(b"/file")?.size(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
@@ -2142,7 +2142,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/file")?.size, 5);
+    /// assert_eq!(base.metadata(b"/file")?.size(), 5);
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -2241,7 +2241,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.symlink(b"file", b"/link")?;
-    /// assert_eq!(staged.metadata(b"/link")?.kind, Kind::File);
+    /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
@@ -2264,7 +2264,7 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.symlink(b"file", b"/link")?;
-    /// assert_eq!(staged.symlink_metadata(b"/link")?.kind, Kind::Symlink);
+    /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
@@ -2387,7 +2387,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create_dir_all_with_mode(b"/private", 0o700)?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/private")?.mode, Some(0o700));
+    /// assert_eq!(base.metadata(b"/private")?.mode(), Some(0o700));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -2413,10 +2413,10 @@ impl UnixStaged {
     /// base.put(b"/secret", b"hello")?;
     /// let staged = UnixStaged::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode, Some(0o600));
-    /// assert_eq!(base.metadata(b"/secret")?.mode, Some(0o644));
+    /// assert_eq!(staged.metadata(b"/secret")?.mode(), Some(0o600));
+    /// assert_eq!(base.metadata(b"/secret")?.mode(), Some(0o644));
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/secret")?.mode, Some(0o600));
+    /// assert_eq!(base.metadata(b"/secret")?.mode(), Some(0o600));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -2469,8 +2469,8 @@ impl UnixStaged {
     /// base.put(b"/log", b"one\n")?;
     /// let staged = UnixStaged::new(base.clone());
     /// staged.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
-    /// assert_eq!(staged.metadata(b"/log")?.size, 8);
-    /// assert_eq!(base.metadata(b"/log")?.size, 4);
+    /// assert_eq!(staged.metadata(b"/log")?.size(), 8);
+    /// assert_eq!(base.metadata(b"/log")?.size(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
@@ -2495,7 +2495,7 @@ impl UnixStaged {
     /// let base = Arc::new(UnixMemory::new());
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(b"/file")?.size, 5);
+    /// assert_eq!(staged.metadata(b"/file")?.size(), 5);
     /// assert!(base.metadata(b"/file").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2543,7 +2543,7 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.create_private(b"/secret")?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode, Some(0o600));
+    /// assert_eq!(staged.metadata(b"/secret")?.mode(), Some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
@@ -2568,7 +2568,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.symlink(b"file", b"/link")?;
-    /// assert_eq!(staged.metadata(b"/link")?.size, 5);
+    /// assert_eq!(staged.metadata(b"/link")?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
@@ -2593,7 +2593,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.hard_link(b"/file", b"/other")?;
-    /// assert_eq!(staged.metadata(b"/file")?.id, staged.metadata(b"/other")?.id);
+    /// assert_eq!(staged.metadata(b"/file")?.id(), staged.metadata(b"/other")?.id());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
@@ -2619,7 +2619,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.copy(b"/file", b"/copy")?;
-    /// assert_eq!(staged.metadata(b"/copy")?.size, 5);
+    /// assert_eq!(staged.metadata(b"/copy")?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -2670,7 +2670,7 @@ impl UnixStaged {
     /// base.put(b"/b", b"bb")?;
     /// let staged = UnixStaged::new(base);
     /// staged.exchange(b"/a", b"/b")?;
-    /// assert_eq!(staged.metadata(b"/a")?.size, 2);
+    /// assert_eq!(staged.metadata(b"/a")?.size(), 2);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
@@ -2744,7 +2744,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.remove_dir_all(b"/dir")?;
     /// assert!(staged.metadata(b"/dir").is_err());
-    /// assert_eq!(base.metadata(b"/dir/sub/file")?.size, 5);
+    /// assert_eq!(base.metadata(b"/dir/sub/file")?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {

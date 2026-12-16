@@ -774,7 +774,7 @@ where
 
         Ok(match (self.find(a)?, self.find(b)?) {
             (Node::Below(_, a, _), Node::Below(_, b, _)) => {
-                self.lower.metadata(*a)?.id == self.lower.metadata(*b)?.id
+                self.lower.metadata(*a)?.id() == self.lower.metadata(*b)?.id()
             }
             _ => false,
         })
@@ -963,7 +963,7 @@ where
     fn len(&self, id: NodeId) -> io::Result<u64> {
         match self.find(id)? {
             Node::File(file) => Ok(guard(file).len()),
-            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size),
+            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size()),
             _ => error(ErrorKind::IsADirectory),
         }
     }
@@ -1465,7 +1465,7 @@ where
             }
             Node::Below(_, origin, Kind::File) => {
                 let metadata = state.lower.metadata(*origin)?;
-                (MemoryData::Base(*origin, metadata.size), metadata)
+                (MemoryData::Base(*origin, metadata.size()), metadata)
             }
             Node::Below(..) => return error(ErrorKind::InvalidInput),
             _ => return error(ErrorKind::IsADirectory),
@@ -1480,7 +1480,7 @@ where
         let id = common::next_id();
         let copy = file::new_file(state.lower.made(id), data, Platform::Unix);
 
-        guard(&copy).mode = metadata.mode;
+        guard(&copy).mode = metadata.mode();
 
         let id = state.insert(Node::File(copy));
         state.name(dir, name.into(), id)

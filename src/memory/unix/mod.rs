@@ -83,7 +83,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.case_sensitive(false);
         /// fs.put(b"/File", b"hello")?;
-        /// assert_eq!(fs.metadata(b"/file")?.size, 5);
+        /// assert_eq!(fs.metadata(b"/file")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn case_sensitive(&self, yes: bool) {
@@ -104,7 +104,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.put(b"/nested/file", b"hello")?;
-        /// assert_eq!(fs.metadata(b"/nested/file")?.size, 5);
+        /// assert_eq!(fs.metadata(b"/nested/file")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn put(&self, path: &[u8], data: &[u8]) -> io::Result<()> {
@@ -224,7 +224,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.later(0, |fs| fs.put(b"/meanwhile", b"hello").unwrap());
         /// fs.create_dir_all(b"/dir")?;
-        /// assert_eq!(fs.metadata(b"/meanwhile")?.size, 5);
+        /// assert_eq!(fs.metadata(b"/meanwhile")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn later(&self, after: usize, f: impl FnOnce(&Self) + Send + 'static) {
@@ -304,7 +304,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.set_current_dir(b"/dir")?;
-        /// assert_eq!(fs.metadata(b"file")?.size, 5);
+        /// assert_eq!(fs.metadata(b"file")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
@@ -326,7 +326,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// assert_eq!(fs.metadata(b"/link")?.kind, Kind::File);
+        /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
@@ -349,7 +349,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// assert_eq!(fs.symlink_metadata(b"/link")?.kind, Kind::Symlink);
+        /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
@@ -460,7 +460,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all(b"/a/b")?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.kind, Kind::Dir);
+        /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
@@ -482,7 +482,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all_with_mode(b"/a/b", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.mode, Some(0o700));
+        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), Some(0o700));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -504,7 +504,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.set_mode(b"/dir", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/dir")?.mode, Some(0o700));
+        /// assert_eq!(fs.metadata(b"/dir")?.mode(), Some(0o700));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -551,7 +551,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/log", b"one\n")?;
         /// fs.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
-        /// assert_eq!(fs.metadata(b"/log")?.size, 8);
+        /// assert_eq!(fs.metadata(b"/log")?.size(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
@@ -573,7 +573,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create(b"/file")?.write_all(b"hello")?;
-        /// assert_eq!(fs.metadata(b"/file")?.size, 5);
+        /// assert_eq!(fs.metadata(b"/file")?.size(), 5);
         /// assert!(fs.create(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -619,7 +619,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_private(b"/secret")?.write_all(b"hello")?;
-        /// assert_eq!(fs.metadata(b"/secret")?.mode, Some(0o600));
+        /// assert_eq!(fs.metadata(b"/secret")?.mode(), Some(0o600));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
@@ -642,7 +642,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// assert_eq!(fs.metadata(b"/link")?.size, 5);
+        /// assert_eq!(fs.metadata(b"/link")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
@@ -665,7 +665,7 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.hard_link(b"/file", b"/other")?;
-        /// assert_eq!(fs.metadata(b"/file")?.id, fs.metadata(b"/other")?.id);
+        /// assert_eq!(fs.metadata(b"/file")?.id(), fs.metadata(b"/other")?.id());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
@@ -687,8 +687,8 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.copy(b"/file", b"/copy")?;
-        /// assert_ne!(fs.metadata(b"/file")?.id, fs.metadata(b"/copy")?.id);
-        /// assert_eq!(fs.metadata(b"/copy")?.size, 5);
+        /// assert_ne!(fs.metadata(b"/file")?.id(), fs.metadata(b"/copy")?.id());
+        /// assert_eq!(fs.metadata(b"/copy")?.size(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -713,7 +713,7 @@ mod public {
         /// fs.put(b"/b", b"two")?;
         /// fs.rename(b"/a", b"/b")?;
         /// assert_eq!(fs.list(b"/"), [b"/b".to_vec()]);
-        /// assert_eq!(fs.metadata(b"/b")?.size, 3);
+        /// assert_eq!(fs.metadata(b"/b")?.size(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -736,7 +736,7 @@ mod public {
         /// fs.put(b"/a", b"a")?;
         /// fs.put(b"/b", b"bb")?;
         /// fs.exchange(b"/a", b"/b")?;
-        /// assert_eq!(fs.metadata(b"/a")?.size, 2);
+        /// assert_eq!(fs.metadata(b"/a")?.size(), 2);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {

@@ -28,7 +28,7 @@ use crate::{File, Kind, Lock, Metadata, OpenOptions};
 /// # fn units(path: &str) -> Vec<u8> { path.as_bytes().to_vec() }
 /// fn make(fs: &dyn UnixFilesystem) -> std::io::Result<Kind> {
 ///     fs.create_dir_all(&units("/dir"))?;
-///     Ok(fs.metadata(&units("/dir"))?.kind)
+///     Ok(fs.metadata(&units("/dir"))?.kind())
 /// }
 ///
 /// let base = Arc::new(UnixMemory::new());

@@ -1160,7 +1160,7 @@ where
     fn len(&self, id: NodeId) -> io::Result<u64> {
         match self.find(id)? {
             Node::File(file) => Ok(guard(file).len()),
-            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size),
+            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size()),
             _ => error(ErrorKind::PermissionDenied),
         }
     }
@@ -1666,7 +1666,7 @@ where
         let data = match state.find(id)? {
             Node::File(file) => guard(file).data.clone(),
             Node::Below(_, origin, Kind::File) => {
-                MemoryData::Base(*origin, state.lower.metadata(*origin)?.size)
+                MemoryData::Base(*origin, state.lower.metadata(*origin)?.size())
             }
             Node::Below(..) => return error(ErrorKind::InvalidInput),
             _ => return error(ErrorKind::IsADirectory),

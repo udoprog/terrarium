@@ -46,7 +46,7 @@ use libc::{
 ///
 /// let fs = UnixReal;
 /// fs.create_dir_all(&path)?;
-/// assert_eq!(fs.metadata(&path)?.kind, Kind::Dir);
+/// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]

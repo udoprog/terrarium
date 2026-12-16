@@ -87,7 +87,7 @@ type Paths = Arc<dyn WindowsFilesystem>;
 /// Whether something below is removed like a directory, which a link to one
 /// also is.
 fn is_dir_like(base: &Paths, path: &[u16], metadata: &Metadata) -> bool {
-    match metadata.kind {
+    match metadata.kind() {
         Kind::Dir => true,
         Kind::Symlink => base.is_symlink_dir(path).unwrap_or(false),
         _ => false,
@@ -219,10 +219,10 @@ impl Staging {
             (_, None) => self.look(found)?.ok_or(ErrorKind::NotFound)?,
         };
 
-        if metadata.kind == Kind::File
-            && let Some(touched) = self.touched.get(&metadata.id)
+        if metadata.kind() == Kind::File
+            && let Some(touched) = self.touched.get(&metadata.id())
         {
-            metadata.changed = metadata.changed.max(*touched);
+            metadata.changed = metadata.changed().max(*touched);
         }
 
         Ok(metadata)
@@ -240,7 +240,7 @@ impl Lower for Staging {
     fn root(&mut self, root: &[u16]) -> io::Result<Option<Found>> {
         let metadata = self.base.symlink_metadata(root)?;
 
-        if metadata.kind != Kind::Dir {
+        if metadata.kind() != Kind::Dir {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -262,8 +262,8 @@ impl Lower for Staging {
             return Ok(None);
         };
 
-        let found = self.remember(Some(dir), name.into(), metadata.kind, Some(metadata));
-        Ok(Some((found, metadata.kind)))
+        let found = self.remember(Some(dir), name.into(), metadata.kind(), Some(metadata));
+        Ok(Some((found, metadata.kind())))
     }
 
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
@@ -288,7 +288,7 @@ impl Lower for Staging {
 
         let same = match &seen.metadata {
             Some(was) => is_same_thing(was, &now),
-            None => seen.kind == now.kind,
+            None => seen.kind == now.kind(),
         };
 
         if same {
@@ -297,8 +297,8 @@ impl Lower for Staging {
         }
 
         let (parent, name) = (seen.parent, seen.name.clone());
-        let found = self.remember(parent, name, now.kind, Some(now));
-        Ok(Fresh::Other(found, now.kind))
+        let found = self.remember(parent, name, now.kind(), Some(now));
+        Ok(Fresh::Other(found, now.kind()))
     }
 
     fn kept(&self, node: Found) -> bool {
@@ -310,7 +310,7 @@ impl Lower for Staging {
             Rely::Node(found) => self.depend(found)?,
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
-                    let id = self.current(found)?.id;
+                    let id = self.current(found)?.id();
                     self.touched.insert(id, now());
                 }
             }
@@ -474,13 +474,13 @@ impl<'a> State<'a> {
     fn is_same(&self, x: &Contents<Vec<u16>>, y: &Contents<Vec<u16>>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
-        match (a.kind, b.kind) {
+        match (a.kind(), b.kind()) {
             (Kind::Dir, Kind::Dir) => true,
             (Kind::Symlink, Kind::Symlink) => {
                 matches!((self.target(x), self.target(y)), (Ok(a), Ok(b)) if a == b)
             }
             (Kind::File, Kind::File) => {
-                if a.id == b.id {
+                if a.id() == b.id() {
                     return true;
                 }
 
@@ -490,12 +490,12 @@ impl<'a> State<'a> {
                     })
                 };
 
-                a.size == b.size
+                a.size() == b.size()
                     && open(x)
                         .and_then(|x| common::has_same_data(x, open(y)?))
                         .unwrap_or(false)
             }
-            _ => a.id == b.id,
+            _ => a.id() == b.id(),
         }
     }
 
@@ -678,7 +678,7 @@ impl<'a> State<'a> {
 
                 match before {
                     // It is what is in them that matters.
-                    Some((base, metadata)) if is_new && metadata.kind == Kind::Dir => {
+                    Some((base, metadata)) if is_new && metadata.kind() == Kind::Dir => {
                         names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
                         inside = Some(base);
                     }
@@ -941,7 +941,7 @@ impl Planner<'_> {
                         absent(self.base.symlink_metadata(&write(virt)))
                             .ok()
                             .flatten()
-                            .is_some_and(|metadata| metadata.kind == Kind::Dir)
+                            .is_some_and(|metadata| metadata.kind() == Kind::Dir)
                     });
 
                 if let Some(merge) = merge {
@@ -1536,10 +1536,10 @@ impl Emit<'_> {
         let mut watch = Vec::new();
         self.watch(loc, &now, &mut watch);
 
-        if metadata.kind == Kind::Symlink && is_dir_like(self.base, &write(loc), &metadata) {
+        if metadata.kind() == Kind::Symlink && is_dir_like(self.base, &write(loc), &metadata) {
             let path = write(&now);
             self.push(OperationKind::RemoveDir { path }, Action::RemoveDir, watch);
-        } else if metadata.kind == Kind::Dir {
+        } else if metadata.kind() == Kind::Dir {
             for name in absent(names(self.base, loc))
                 .ok()
                 .flatten()
@@ -1594,7 +1594,7 @@ impl<'a> Apply<'a> {
 
         let path = write(loc);
         let now = absent(self.base.symlink_metadata(&path)).map_err(Reason::Failed)?;
-        let renamed = self.renamed.contains(&was.id);
+        let renamed = self.renamed.contains(&was.id());
 
         if !is_unchanged(was, now.as_ref(), renamed) {
             return Err(Reason::Changed(path));
@@ -1651,7 +1651,7 @@ impl<'a> Apply<'a> {
                 // A link to a directory is removed like one, and what is in
                 // what it leads to has nothing to do with it.
                 let found = absent(self.base.symlink_metadata(path)).map_err(Reason::Failed)?;
-                let is_dir = found.is_some_and(|found| found.kind == Kind::Dir);
+                let is_dir = found.is_some_and(|found| found.kind() == Kind::Dir);
 
                 // What is left was not there when this was staged.
                 let left = if is_dir {
@@ -1684,8 +1684,8 @@ impl<'a> Apply<'a> {
                 .watch
                 .iter()
                 .filter_map(|(_, found)| self.state.seen(*found).metadata);
-            let touched = touched.filter(|metadata| metadata.kind == Kind::File);
-            self.renamed.extend(touched.map(|metadata| metadata.id));
+            let touched = touched.filter(|metadata| metadata.kind() == Kind::File);
+            self.renamed.extend(touched.map(|metadata| metadata.id()));
         }
 
         Ok(())
@@ -1713,8 +1713,8 @@ impl<'a> Apply<'a> {
                 // what is moved is to be gone afterwards.
                 if step.replaces
                     && let Some(over) = absent(base.symlink_metadata(to))?
-                    && over.kind != Kind::Dir
-                    && base.symlink_metadata(from)?.id == over.id
+                    && over.kind() != Kind::Dir
+                    && base.symlink_metadata(from)?.id() == over.id()
                 {
                     return base.remove_file(from);
                 }
@@ -1752,7 +1752,7 @@ impl<'a> Apply<'a> {
 /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
 /// assert!(base.metadata(&w(r"C:\file")).is_err());
 /// staged.apply()?;
-/// assert_eq!(base.metadata(&w(r"C:\file"))?.size, 5);
+/// assert_eq!(base.metadata(&w(r"C:\file"))?.size(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
@@ -1940,7 +1940,7 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(&w(r"C:\file"))?.size, 5);
+    /// assert_eq!(base.metadata(&w(r"C:\file"))?.size(), 5);
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -2018,7 +2018,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.kind, Kind::File);
+    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
@@ -2042,7 +2042,7 @@ impl WindowsStaged {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.symlink_metadata(&w(r"C:\link"))?.kind, Kind::Symlink);
+    /// assert_eq!(staged.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
@@ -2211,8 +2211,8 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\log"), b"one\n")?;
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.open_with(&w(r"C:\log"), OpenOptions::new().append(true))?.write_all(b"two\n")?;
-    /// assert_eq!(staged.metadata(&w(r"C:\log"))?.size, 8);
-    /// assert_eq!(base.metadata(&w(r"C:\log"))?.size, 4);
+    /// assert_eq!(staged.metadata(&w(r"C:\log"))?.size(), 8);
+    /// assert_eq!(base.metadata(&w(r"C:\log"))?.size(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
@@ -2238,7 +2238,7 @@ impl WindowsStaged {
     /// let base = Arc::new(WindowsMemory::new());
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.size, 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.size(), 5);
     /// assert!(base.metadata(&w(r"C:\file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2266,7 +2266,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.size, 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
@@ -2292,7 +2292,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.id, staged.metadata(&w(r"C:\other"))?.id);
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.id(), staged.metadata(&w(r"C:\other"))?.id());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
@@ -2319,7 +2319,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.size, 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
@@ -2444,7 +2444,7 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.remove_dir_all(&w(r"C:\dir"))?;
     /// assert!(staged.metadata(&w(r"C:\dir")).is_err());
-    /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.size, 5);
+    /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.size(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {

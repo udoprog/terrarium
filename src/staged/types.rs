@@ -89,7 +89,7 @@ pub struct Change<P = PathBuf> {
 /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
 /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
 /// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
-/// assert_eq!(contents.metadata().size, 5);
+/// assert_eq!(contents.metadata().size(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
@@ -389,8 +389,8 @@ impl<P> Contents<P> {
     /// let staged = StagedFs::new(base);
     /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
-    /// assert_eq!(metadata.kind, Kind::File);
-    /// assert_eq!(metadata.size, 5);
+    /// assert_eq!(metadata.kind(), Kind::File);
+    /// assert_eq!(metadata.size(), 5);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -538,7 +538,7 @@ impl<P> Change<P> {
     #[must_use]
     pub fn kind(&self) -> Option<Kind> {
         let contents = self.after.as_ref().or(self.before.as_ref())?;
-        Some(contents.metadata.kind)
+        Some(contents.metadata.kind())
     }
 }
 

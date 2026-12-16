@@ -266,12 +266,12 @@ pub(super) fn copy_up<L: Lower>(
     let mut file = MemoryFile::new(id, memory(data), now(), platform);
 
     if let Platform::Unix = platform {
-        file.mode = metadata.mode;
+        file.mode = metadata.mode();
         file.capabilities = lower.capabilities(origin)?;
     }
 
-    file.changed = metadata.changed;
-    file.modified = metadata.modified;
+    file.changed = metadata.changed();
+    file.modified = metadata.modified();
     Ok(Arc::new(Mutex::new(file)))
 }
 

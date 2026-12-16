@@ -29,10 +29,10 @@ use crate::shared::Platform;
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
 /// fs.put("/other", b"hello")?;
-/// let first = fs.metadata(Path::new("/file"))?.id;
+/// let first = fs.metadata(Path::new("/file"))?.id();
 /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
-/// assert_eq!(fs.metadata(Path::new("/link"))?.id, first);
-/// assert_ne!(fs.metadata(Path::new("/other"))?.id, first);
+/// assert_eq!(fs.metadata(Path::new("/link"))?.id(), first);
+/// assert_ne!(fs.metadata(Path::new("/other"))?.id(), first);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -578,38 +578,83 @@ pub enum Kind {
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
 /// let metadata = fs.metadata(Path::new("/file"))?;
-/// assert_eq!(metadata.kind, Kind::File);
-/// assert_eq!(metadata.size, 5);
+/// assert_eq!(metadata.kind(), Kind::File);
+/// assert_eq!(metadata.size(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
-    /// The kind of filesystem entry.
-    pub kind: Kind,
-    /// The size of a file in bytes, which means nothing for anything else.
-    pub size: u64,
-    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] on Unix
-    /// without the kind. They are
-    /// kept in memory, but nothing is denied by them there. Filesystems that
-    /// behave like Windows have none.
-    ///
-    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
-    pub mode: Option<u32>,
-    /// When anything about a file was last changed, in nanoseconds since the
-    /// Unix epoch. This goes by the clock and not by what programs claim, so it
-    /// can't be set to something else. Means nothing for anything but a file.
-    pub changed: i64,
-    /// When the contents of a file were last changed, like `changed`. Giving it
-    /// another name or taking one away does not count, but programs can set it
-    /// to anything.
-    pub modified: i64,
-    /// The same for every hard link to an entry while that entry is live.
-    ///
-    /// This identity is scoped to the filesystem that produced the metadata.
-    pub id: FileId,
+    pub(crate) kind: Kind,
+    pub(crate) size: u64,
+    pub(crate) mode: Option<u32>,
+    pub(crate) changed: i64,
+    pub(crate) modified: i64,
+    pub(crate) id: FileId,
 }
 
 impl Metadata {
+    /// What it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Kind, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/dir"))?;
+    /// assert_eq!(fs.metadata(Path::new("/dir"))?.kind(), Kind::Dir);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The size of a file in bytes, which means nothing for anything else.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.size(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] on Unix
+    /// without the kind. They are kept in memory, but nothing is denied by
+    /// them there. Filesystems that behave like Windows have none.
+    ///
+    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{UnixMemory, WindowsMemory};
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let unix = UnixMemory::new();
+    /// unix.put(b"/file", b"hello")?;
+    /// assert_eq!(unix.metadata(b"/file")?.mode(), Some(0o644));
+    ///
+    /// let windows = WindowsMemory::new();
+    /// windows.put(&w(r"C:\file"), b"hello")?;
+    /// assert_eq!(windows.metadata(&w(r"C:\file"))?.mode(), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn mode(&self) -> Option<u32> {
+        self.mode
+    }
+
     /// Whether the owner of a file is allowed to execute it, which is the
     /// owner's execute bit of [`Self::mode`]. Filesystems that behave like
     /// Windows have no such thing, so it is never so there.
@@ -635,6 +680,73 @@ impl Metadata {
             Some(mode) => mode & 0o100 != 0,
             None => false,
         }
+    }
+
+    /// When anything about a file was last changed, in nanoseconds since the
+    /// Unix epoch. This goes by the clock and not by what programs claim, so
+    /// it can't be set to something else. Means nothing for anything but a
+    /// file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let before = fs.metadata(Path::new("/file"))?.changed();
+    /// fs.put("/file", b"there")?;
+    /// assert!(fs.metadata(Path::new("/file"))?.changed() > before);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn changed(&self) -> i64 {
+        self.changed
+    }
+
+    /// When the contents of a file were last changed, like
+    /// [`Self::changed`]. Giving it another name or taking one away does not
+    /// count, but programs can set it to anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let before = fs.metadata(Path::new("/file"))?.modified();
+    /// fs.rename(Path::new("/file"), Path::new("/other"))?;
+    /// assert_eq!(fs.metadata(Path::new("/other"))?.modified(), before);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn modified(&self) -> i64 {
+        self.modified
+    }
+
+    /// The same for every hard link to an entry while that entry is live.
+    /// This identity is scoped to the filesystem that produced the metadata,
+    /// see [`FileId`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
+    /// let id = |path| Ok::<_, std::io::Error>(fs.metadata(Path::new(path))?.id());
+    /// assert_eq!(id("/file")?, id("/link")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn id(&self) -> FileId {
+        self.id
     }
 }
 
@@ -736,7 +848,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.kind, Kind::File);
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
@@ -758,8 +870,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
-    /// assert_eq!(fs.metadata(Path::new("/link"))?.kind, Kind::File);
-    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind, Kind::Symlink);
+    /// assert_eq!(fs.metadata(Path::new("/link"))?.kind(), Kind::File);
+    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
@@ -902,8 +1014,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// let fs = MemoryFs::new();
     /// fs.create_dir_all_with_mode(Path::new("/private/dir"), 0o700)?;
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, Some(0o700));
-    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode, Some(0o700));
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), Some(0o700));
+    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode(), Some(0o700));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
@@ -927,7 +1039,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// fs.put("/secret", b"hello")?;
     /// fs.set_mode(Path::new("/secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode, Some(0o600));
+    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), Some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
@@ -1059,7 +1171,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// let mut file = fs.create_private(Path::new("/private"))?;
     /// file.write_all(b"secret")?;
-    /// let mode = fs.metadata(Path::new("/private"))?.mode;
+    /// let mode = fs.metadata(Path::new("/private"))?.mode();
     /// assert_eq!(mode, cfg!(unix).then_some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```

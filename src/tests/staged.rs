@@ -96,7 +96,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
     while let Some(dir) = queue.pop() {
         for entry in fs.read_dir(&dir)? {
             let metadata = fs.symlink_metadata(&entry.path)?;
-            assert_eq!(metadata.kind, entry.kind);
+            assert_eq!(metadata.kind(), entry.kind);
 
             let data = match entry.kind {
                 Kind::Dir => {
@@ -107,12 +107,12 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 _ => {
                     let data = fs.read(&entry.path)?;
 
-                    if metadata.size != data.len() as u64 {
+                    if metadata.size() != data.len() as u64 {
                         return Err(io::Error::other("not the size it should be"));
                     }
 
                     names
-                        .entry(metadata.id)
+                        .entry(metadata.id())
                         .or_default()
                         .push(entry.path.clone());
                     data
@@ -138,15 +138,15 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
 }
 
 fn mode(metadata: &Metadata) -> Option<u32> {
-    let mode = metadata.mode?;
-    matches!(metadata.kind, Kind::File | Kind::Dir).then_some(mode & !0o022)
+    let mode = metadata.mode()?;
+    matches!(metadata.kind(), Kind::File | Kind::Dir).then_some(mode & !0o022)
 }
 
 fn entry(contents: &Contents) -> Entry {
     let metadata = contents.metadata();
     let mut data = Vec::new();
 
-    match metadata.kind {
+    match metadata.kind() {
         Kind::Dir => {}
         Kind::Symlink => data = link(contents.target().unwrap()),
         _ => {
@@ -155,7 +155,7 @@ fn entry(contents: &Contents) -> Entry {
     }
 
     Entry {
-        kind: metadata.kind,
+        kind: metadata.kind(),
         mode: mode(&metadata),
         data,
     }
@@ -193,8 +193,8 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
         // A directory that is still one keeps what is in it, which has
         // changes of its own.
         let kept = change.change == ChangeKind::Changed
-            && change.before.as_ref().map(|c| c.metadata().kind) == Some(Kind::Dir)
-            && after.metadata().kind == Kind::Dir;
+            && change.before.as_ref().map(|c| c.metadata().kind()) == Some(Kind::Dir)
+            && after.metadata().kind() == Kind::Dir;
 
         if !kept {
             out.retain(|path, _| !path.starts_with(&change.path));
@@ -642,7 +642,7 @@ fn reads_from_elsewhere() {
     let metadata = fs.metadata(p("/a")).unwrap();
     #[cfg(unix)]
     assert!(metadata.executable());
-    assert_eq!(metadata.size, 4);
+    assert_eq!(metadata.size(), 4);
 
     fs.rename(p("/a"), p("/b")).unwrap();
     fs.copy(p("/b"), p("/c")).unwrap();
@@ -888,8 +888,8 @@ fn stages_modes() {
     write(&fs, "/other", "");
     fs.set_mode(p("/other"), 0o604).unwrap();
 
-    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode, Some(0o644));
-    assert_eq!(base.metadata(p("/dir")).unwrap().mode, Some(0o755));
+    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode(), Some(0o644));
+    assert_eq!(base.metadata(p("/dir")).unwrap().mode(), Some(0o755));
 
     assert_eq!(
         changes(&fs),
@@ -912,7 +912,8 @@ fn stages_modes() {
             .iter()
             .find(|change| change.path == p(path))
             .unwrap();
-        let mode = |contents: &Option<Contents>| contents.as_ref().and_then(|c| c.metadata().mode);
+        let mode =
+            |contents: &Option<Contents>| contents.as_ref().and_then(|c| c.metadata().mode());
         (mode(&change.before), mode(&change.after))
     };
 
@@ -960,7 +961,7 @@ fn stages_modes() {
         ("/secret", 0o600),
         ("/other", 0o604),
     ] {
-        assert_eq!(base.metadata(p(path)).unwrap().mode, Some(mode), "{path}");
+        assert_eq!(base.metadata(p(path)).unwrap().mode(), Some(mode), "{path}");
     }
 
     assert!(fs.operations().is_empty());
@@ -1055,15 +1056,18 @@ fn identifies_names_in_base() {
     std::thread::sleep(std::time::Duration::from_millis(2));
     fs.hard_link(p("/a"), p("/c")).unwrap();
     let after = fs.metadata(p("/b")).unwrap();
-    assert_eq!((after.id, after.modified), (before.id, before.modified));
-    assert!(after.changed > before.changed);
+    assert_eq!(
+        (after.id(), after.modified()),
+        (before.id(), before.modified())
+    );
+    assert!(after.changed() > before.changed());
     assert_eq!(after, fs.metadata(p("/c")).unwrap());
     assert_eq!(base.metadata(p("/b")).unwrap(), before);
 
     // None of those that are created are mistaken for another one.
     write(&fs, "/d", "");
     fs.copy(p("/a"), p("/e")).unwrap();
-    let ids = ["/a", "/other", "/d", "/e"].map(|path| fs.metadata(p(path)).unwrap().id);
+    let ids = ["/a", "/other", "/d", "/e"].map(|path| fs.metadata(p(path)).unwrap().id());
     assert!((1..ids.len()).all(|n| !ids[..n].contains(&ids[n])));
 }
 
@@ -1179,7 +1183,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
 fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     let path = env.path(path);
     let real = env.fs.canonicalize(&path).ok()?;
-    let kind = env.fs.metadata(&path).unwrap().kind;
+    let kind = env.fs.metadata(&path).unwrap().kind();
     // Which can be written differently, like `\\?\C:\` on Windows.
     let root = env.fs.canonicalize(env.root).unwrap();
 
@@ -1617,7 +1621,7 @@ fn links_staged_symbolic_links() {
     let (base, fs) = with(&[]);
     fs.symlink(p("c"), p("/a")).unwrap();
     fs.hard_link(p("/a"), p("/b")).unwrap();
-    let id = |fs: &dyn Filesystem, path| fs.symlink_metadata(p(path)).unwrap().id;
+    let id = |fs: &dyn Filesystem, path| fs.symlink_metadata(p(path)).unwrap().id();
     assert_eq!(id(&fs, "/a"), id(&fs, "/b"));
     applies(&fs, &base, p("/"));
     assert_eq!(id(&base, "/a"), id(&base, "/b"));

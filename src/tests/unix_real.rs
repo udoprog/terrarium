@@ -37,7 +37,7 @@ fn long_paths() {
 
     assert!(path.len() > 512);
     fs.create_dir_all(&path).unwrap();
-    assert_eq!(fs.metadata(&path).unwrap().kind, Kind::Dir);
+    assert_eq!(fs.metadata(&path).unwrap().kind(), Kind::Dir);
 
     let file = join(&path, b"file");
     fs.create(&file).unwrap().write_all(b"hello").unwrap();
@@ -69,7 +69,7 @@ fn nul_in_path() {
     let file = join(&root, b"file");
     fs.create(&file).unwrap();
     assert_eq!(fs.rename(&file, &short).unwrap_err().kind(), InvalidInput);
-    assert_eq!(fs.metadata(&file).unwrap().kind, Kind::File);
+    assert_eq!(fs.metadata(&file).unwrap().kind(), Kind::File);
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn create_dir_all() {
     }
 
     for path in [&b"a/b/c"[..], b"d", b"e", b"f"] {
-        assert_eq!(fs.metadata(&join(&root, path)).unwrap().kind, Kind::Dir);
+        assert_eq!(fs.metadata(&join(&root, path)).unwrap().kind(), Kind::Dir);
     }
 
     // A file is not a directory which is already there.
@@ -106,7 +106,7 @@ fn read_link_grows() {
         let link = join(&root, alloc::format!("link{len}").as_bytes());
         fs.symlink(&target, &link).unwrap();
         assert_eq!(fs.read_link(&link).unwrap(), target);
-        assert_eq!(fs.symlink_metadata(&link).unwrap().kind, Kind::Symlink);
+        assert_eq!(fs.symlink_metadata(&link).unwrap().kind(), Kind::Symlink);
     }
 }
 
@@ -193,7 +193,7 @@ fn remove_dir_all_does_not_follow_links() {
     fs.remove_dir_all(&tree).unwrap();
     assert_eq!(fs.symlink_metadata(&tree).unwrap_err().kind(), NotFound);
     assert_eq!(
-        fs.metadata(&join(&outside, b"keep")).unwrap().kind,
+        fs.metadata(&join(&outside, b"keep")).unwrap().kind(),
         Kind::File
     );
 
@@ -258,8 +258,8 @@ fn exchange() {
 
     match fs.exchange(&a, &b) {
         Ok(()) => {
-            assert_eq!(fs.metadata(&a).unwrap().kind, Kind::File);
-            assert_eq!(fs.metadata(&b).unwrap().kind, Kind::Dir);
+            assert_eq!(fs.metadata(&a).unwrap().kind(), Kind::File);
+            assert_eq!(fs.metadata(&b).unwrap().kind(), Kind::Dir);
         }
         Err(e) => assert_eq!(e.kind(), Unsupported),
     }

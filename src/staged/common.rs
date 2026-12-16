@@ -179,7 +179,7 @@ pub(crate) fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// Whether two things that were found are the same thing, whatever has been
 /// done to it.
 pub(crate) fn is_same_thing(a: &Metadata, b: &Metadata) -> bool {
-    (a.kind, a.id) == (b.kind, b.id)
+    (a.kind(), a.id()) == (b.kind(), b.id())
 }
 
 /// Whether something that was found still is as it was, where `renamed` is
@@ -194,16 +194,16 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
     }
 
     // What is in a directory is not a part of it.
-    if was.kind != Kind::File {
+    if was.kind() != Kind::File {
         return true;
     }
 
-    if was.mode != found.mode {
+    if was.mode() != found.mode() {
         return false;
     }
 
-    (was.size, was.modified) == (found.size, found.modified)
-        && (renamed || was.changed == found.changed)
+    (was.size(), was.modified()) == (found.size(), found.modified())
+        && (renamed || was.changed() == found.changed())
 }
 
 /// Open what something is, where `base` opens what is in the base.
@@ -220,7 +220,7 @@ pub(crate) fn open<P>(
         }
     }
 
-    match (&contents.source, contents.metadata.kind) {
+    match (&contents.source, contents.metadata.kind()) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
         (Source::Memory(data), _) => Ok(File::from_reader(
