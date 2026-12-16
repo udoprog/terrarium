@@ -198,7 +198,10 @@ fn windows_compares_names_without_case() {
 
     assert_eq!(share("SERVER", "Share"), share("server", "share"));
     assert_eq!(device("PIPE"), device("pipe"));
-    assert_ne!(Volume::Drive(b'C'), Volume::Drive(b'D'));
+    assert_ne!(
+        Volume::<Vec<u16>>::Drive(b'C'),
+        Volume::<Vec<u16>>::Drive(b'D')
+    );
 }
 
 #[test]

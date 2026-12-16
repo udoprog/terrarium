@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
 const COLON: u16 = b':' as u16;
+const DOT: u16 = b'.' as u16;
 
 fn is_separator(unit: u16) -> bool {
     unit == BACKSLASH || unit == SLASH
@@ -26,67 +27,146 @@ fn ascii(text: &str) -> impl Iterator<Item = u16> + '_ {
     text.bytes().map(u16::from)
 }
 
-/// What a path starts from.
+/// What a path starts from, where `S` is what the names in it are kept in.
 #[derive(Debug, Clone)]
-pub(crate) enum Volume {
+pub(crate) enum Volume<S = Vec<u16>> {
     /// A drive, by its letter in upper case.
     Drive(u8),
     /// A share on a server, like `\\server\share`.
-    Share { server: Vec<u16>, share: Vec<u16> },
+    Share { server: S, share: S },
     /// Something else, like `\\.\pipe` or `\\?\Volume{...}`.
-    Device(Vec<u16>),
+    Device(S),
 }
 
-impl Volume {
-    /// What it is compared by, where case does not matter.
-    fn key(&self) -> (u8, Vec<u16>, Vec<u16>) {
-        let fold = |name: &[u16]| name.iter().map(|unit| fold(*unit)).collect();
-
+impl<S> Volume<S>
+where
+    S: AsRef<[u16]>,
+{
+    fn tag(&self) -> u8 {
         match self {
-            Self::Drive(letter) => (0, Vec::from([u16::from(*letter)]), Vec::new()),
-            Self::Share { server, share } => (1, fold(server), fold(share)),
-            Self::Device(name) => (2, fold(name), Vec::new()),
+            Self::Drive(..) => 0,
+            Self::Share { .. } => 1,
+            Self::Device(..) => 2,
+        }
+    }
+
+    /// How it compares to another, where case does not matter, which is done
+    /// a unit at a time.
+    fn compare<T>(&self, other: &Volume<T>) -> Ordering
+    where
+        T: AsRef<[u16]>,
+    {
+        fn folded(name: &[u16]) -> impl Iterator<Item = u16> + '_ {
+            name.iter().map(|unit| fold(*unit))
+        }
+
+        match (self, other) {
+            (Self::Drive(a), Volume::Drive(b)) => a.cmp(b),
+            (
+                Self::Share { server, share },
+                Volume::Share {
+                    server: s,
+                    share: t,
+                },
+            ) => folded(server.as_ref())
+                .cmp(folded(s.as_ref()))
+                .then_with(|| folded(share.as_ref()).cmp(folded(t.as_ref()))),
+            (Self::Device(a), Volume::Device(b)) => folded(a.as_ref()).cmp(folded(b.as_ref())),
+            _ => self.tag().cmp(&other.tag()),
+        }
+    }
+
+    /// One that keeps its names.
+    pub(crate) fn owned(&self) -> Volume {
+        match self {
+            Self::Drive(letter) => Volume::Drive(*letter),
+            Self::Share { server, share } => Volume::Share {
+                server: server.as_ref().to_vec(),
+                share: share.as_ref().to_vec(),
+            },
+            Self::Device(name) => Volume::Device(name.as_ref().to_vec()),
         }
     }
 }
 
-impl PartialEq for Volume {
-    fn eq(&self, other: &Self) -> bool {
-        self.key() == other.key()
+impl<S, T> PartialEq<Volume<T>> for Volume<S>
+where
+    S: AsRef<[u16]>,
+    T: AsRef<[u16]>,
+{
+    fn eq(&self, other: &Volume<T>) -> bool {
+        self.compare(other) == Ordering::Equal
     }
 }
 
-impl Eq for Volume {}
+impl<S> Eq for Volume<S> where S: AsRef<[u16]> {}
 
-impl PartialOrd for Volume {
+impl<S> PartialOrd for Volume<S>
+where
+    S: AsRef<[u16]>,
+{
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Volume {
+impl<S> Ord for Volume<S>
+where
+    S: AsRef<[u16]>,
+{
     fn cmp(&self, other: &Self) -> Ordering {
-        self.key().cmp(&other.key())
+        self.compare(other)
     }
 }
 
-impl Hash for Volume {
+impl<S> Hash for Volume<S>
+where
+    S: AsRef<[u16]>,
+{
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.key().hash(state);
+        let mut name = |name: &[u16]| {
+            state.write_usize(name.len());
+            name.iter().for_each(|unit| state.write_u16(fold(*unit)));
+        };
+
+        match self {
+            Self::Drive(letter) => name(&[u16::from(*letter)]),
+            Self::Share { server, share } => {
+                name(server.as_ref());
+                name(share.as_ref());
+            }
+            Self::Device(device) => name(device.as_ref()),
+        }
+
+        state.write_u8(self.tag());
     }
 }
 
 /// Where a path starts from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Anchor {
+pub(crate) enum Anchor<S = Vec<u16>>
+where
+    S: AsRef<[u16]>,
+{
     /// The current directory.
     Relative,
     /// The root of the volume that the current directory is on.
     Root,
     /// The current directory of a drive, like `C:a`.
-    Current(Volume),
+    Current(Volume<S>),
     /// The root of a volume.
-    Absolute(Volume),
+    Absolute(Volume<S>),
+}
+
+impl Anchor<&[u16]> {
+    fn owned(&self) -> Anchor {
+        match self {
+            Self::Relative => Anchor::Relative,
+            Self::Root => Anchor::Root,
+            Self::Current(volume) => Anchor::Current(volume.owned()),
+            Self::Absolute(volume) => Anchor::Absolute(volume.owned()),
+        }
+    }
 }
 
 /// One part of a path. Going up only remains where there is nothing before
@@ -106,43 +186,148 @@ pub(crate) struct Parsed {
     pub(crate) trailing: bool,
 }
 
-/// Read a path, which is made whole first.
+/// How the names of a path are read.
+#[derive(Debug, Clone, Copy)]
+struct Form {
+    /// Whether `/` separates names as well as `\`.
+    slash: bool,
+    /// Whether `.` and `..` are names, which they are after `\\?\`.
+    literal: bool,
+    /// Whether dots and spaces at the end of the last name are taken away.
+    trim: bool,
+    /// Whether going up from the start is dropped, which it is from a root.
+    rooted: bool,
+}
+
+/// One step of a path, by where it is in the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum At {
+    Name(usize, usize),
+    Parent,
+}
+
+/// Where the next step of a path is, and how it is read. The path is kept
+/// apart from it, so that it can be shared rather than borrowed.
+///
+/// The steps are those of the path made whole, without anything being kept of
+/// it: a name is left out if going up later takes it away, which is found by
+/// reading ahead.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cursor {
+    at: usize,
+    form: Form,
+    /// How many names have been left out that are yet to be gone up from.
+    skipped: usize,
+}
+
+impl Cursor {
+    /// The next part between separators, which is where it is in the path.
+    fn part(&mut self, path: &[u16]) -> Option<(usize, usize)> {
+        let separator = |unit: &u16| *unit == BACKSLASH || (self.form.slash && *unit == SLASH);
+        let rest = path.get(self.at..)?;
+        let start = self.at + rest.iter().position(|unit| !separator(unit))?;
+        let len = path[start..].iter().position(separator);
+        let end = len.map_or(path.len(), |len| start + len);
+        self.at = end;
+        Some((start, end))
+    }
+
+    /// Whether a name that has just been read stays, and if it is the last
+    /// that does.
+    fn stays(mut self, path: &[u16]) -> Option<bool> {
+        let mut names = 0usize;
+
+        while let Some((start, end)) = self.part(path) {
+            match &path[start..end] {
+                [dot] if *dot == DOT => {}
+                [a, b] if *a == DOT && *b == DOT => match names.checked_sub(1) {
+                    Some(left) => names = left,
+                    None => return None,
+                },
+                _ => names += 1,
+            }
+        }
+
+        Some(names == 0)
+    }
+
+    /// The next step of a path.
+    pub(crate) fn next(&mut self, path: &[u16]) -> Option<At> {
+        loop {
+            let (start, end) = self.part(path)?;
+
+            if self.form.literal {
+                return Some(At::Name(start, end));
+            }
+
+            match &path[start..end] {
+                [dot] if *dot == DOT => {}
+                [a, b] if *a == DOT && *b == DOT => {
+                    if let Some(left) = self.skipped.checked_sub(1) {
+                        self.skipped = left;
+                    } else if !self.form.rooted {
+                        return Some(At::Parent);
+                    }
+                }
+                name => match self.stays(path) {
+                    None => self.skipped += 1,
+                    // The last name does not end with dots or spaces, which
+                    // are taken away, and it is left out if it is nothing
+                    // but those.
+                    Some(true) if self.form.trim => {
+                        let kept = name
+                            .iter()
+                            .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
+                            .map_or(0, |at| at + 1);
+
+                        if kept > 0 {
+                            return Some(At::Name(start, start + kept));
+                        }
+                    }
+                    Some(..) => return Some(At::Name(start, end)),
+                },
+            }
+        }
+    }
+
+    /// How many times what is left of a path goes up before any name.
+    pub(crate) fn parents(mut self, path: &[u16]) -> usize {
+        let mut count = 0;
+
+        while let Some(At::Parent) = self.next(path) {
+            count += 1;
+        }
+
+        count
+    }
+}
+
+/// Read where a path starts, and where its steps start after that, which is
+/// made whole first.
 ///
 /// # Errors
 ///
 /// If it is not a path at all, like an empty one.
-pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
+pub(crate) fn read(path: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> {
     if path.is_empty() || path.contains(&0) {
         return Err(ErrorKind::InvalidInput.into());
     }
 
     if let Some(rest) = strip(path, r"\\?\") {
-        return verbatim(rest);
+        return verbatim(path, rest);
     }
 
     let (anchor, rest) = anchor(path)?;
-    let mut steps = steps(rest, is_separator, &anchor);
-    let trailing = path.last().is_some_and(|unit| is_separator(*unit)) && !steps.is_empty();
+    let trailing = path.last().is_some_and(|unit| is_separator(*unit));
 
-    // The last name does not end with dots or spaces, which are taken away.
-    if !trailing && let Some(Step::Name(name)) = steps.last_mut() {
-        let kept = name
-            .iter()
-            .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
-            .map_or(0, |at| at + 1);
+    let form = Form {
+        slash: true,
+        literal: false,
+        trim: !trailing,
+        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
+    };
 
-        if kept == 0 {
-            steps.pop();
-        } else if kept < name.len() {
-            *name = name[..kept].into();
-        }
-    }
-
-    Ok(Parsed {
-        anchor,
-        steps,
-        trailing,
-    })
+    Ok((anchor, cursor(path, rest, form)))
 }
 
 /// Read what a symbolic link leads to. Only a backslash separates names in
@@ -151,33 +336,85 @@ pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
 /// # Errors
 ///
 /// If it is not a path at all, like an empty one.
-pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
+pub(crate) fn read_link(target: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> {
     if target.is_empty() || target.contains(&0) {
         return Err(ErrorKind::InvalidInput.into());
     }
 
     if let Some(rest) = strip(target, r"\\?\") {
-        return verbatim(rest);
+        return verbatim(target, rest);
     }
 
     let (anchor, rest) = anchor(target)?;
 
-    let steps = match anchor {
-        Anchor::Relative => steps(rest, |unit| unit == BACKSLASH, &anchor),
-        _ => steps(rest, is_separator, &anchor),
+    let form = Form {
+        slash: anchor != Anchor::Relative,
+        literal: false,
+        trim: false,
+        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
     };
 
-    let trailing = target.last() == Some(&BACKSLASH) && !steps.is_empty();
+    Ok((anchor, cursor(target, rest, form)))
+}
 
-    Ok(Parsed {
-        anchor,
+/// Where the steps that are `rest` of a path start in it.
+fn cursor(path: &[u16], rest: &[u16], form: Form) -> Cursor {
+    Cursor {
+        at: path.len() - rest.len(),
+        form,
+        skipped: 0,
+    }
+}
+
+/// The steps of a path that has been read, which are kept.
+fn parsed(path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
+    let mut steps = Vec::new();
+
+    while let Some(at) = cursor.next(path) {
+        steps.push(match at {
+            At::Name(start, end) => Step::Name(path[start..end].into()),
+            At::Parent => Step::Parent,
+        });
+    }
+
+    let separator = if cursor.form.slash {
+        is_separator
+    } else {
+        |unit| unit == BACKSLASH
+    };
+
+    let trailing = path.last().is_some_and(|unit| separator(*unit)) && !steps.is_empty();
+
+    Parsed {
+        anchor: anchor.owned(),
         steps,
         trailing,
-    })
+    }
+}
+
+/// Read a path, which is made whole first. See [`read`].
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
+    let (anchor, cursor) = read(path)?;
+    Ok(parsed(path, &anchor, cursor))
+}
+
+/// Read what a symbolic link leads to. See [`read_link`].
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+#[cfg(test)]
+pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
+    let (anchor, cursor) = read_link(target)?;
+    Ok(parsed(target, &anchor, cursor))
 }
 
 /// Write a path from the root of a volume.
-pub(crate) fn write<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
+pub(crate) fn write<S: AsRef<[u16]>, N: AsRef<[u16]>>(volume: &Volume<S>, names: &[N]) -> Vec<u16> {
     let mut out = Vec::new();
 
     match volume {
@@ -186,13 +423,13 @@ pub(crate) fn write<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
         }
         Volume::Share { server, share } => {
             out.extend([BACKSLASH, BACKSLASH]);
-            out.extend_from_slice(server);
+            out.extend_from_slice(server.as_ref());
             out.push(BACKSLASH);
-            out.extend_from_slice(share);
+            out.extend_from_slice(share.as_ref());
         }
         Volume::Device(name) => {
             out.extend(ascii(r"\\.\"));
-            out.extend_from_slice(name);
+            out.extend_from_slice(name.as_ref());
         }
     }
 
@@ -202,7 +439,10 @@ pub(crate) fn write<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
 
 /// Write a path from the root of a volume the way that a canonical one is,
 /// which is the same except that it starts with `\\?\`.
-pub(crate) fn canonical<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
+pub(crate) fn canonical<S: AsRef<[u16]>, N: AsRef<[u16]>>(
+    volume: &Volume<S>,
+    names: &[N],
+) -> Vec<u16> {
     let mut out = Vec::from_iter(ascii(r"\\?\"));
 
     match volume {
@@ -211,12 +451,12 @@ pub(crate) fn canonical<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u1
         }
         Volume::Share { server, share } => {
             out.extend(ascii(r"UNC\"));
-            out.extend_from_slice(server);
+            out.extend_from_slice(server.as_ref());
             out.push(BACKSLASH);
-            out.extend_from_slice(share);
+            out.extend_from_slice(share.as_ref());
         }
         Volume::Device(name) => {
-            out.extend_from_slice(name);
+            out.extend_from_slice(name.as_ref());
         }
     }
 
@@ -263,29 +503,6 @@ fn push_names<N: AsRef<[u16]>>(out: &mut Vec<u16>, names: &[N]) {
     }
 }
 
-/// The steps of a path that is not taken as it is, where going up takes away
-/// the name before.
-fn steps(rest: &[u16], separator: impl Fn(u16) -> bool, anchor: &Anchor) -> Vec<Step> {
-    let rooted = matches!(anchor, Anchor::Absolute(..) | Anchor::Root);
-    let mut steps = Vec::new();
-
-    for name in rest.split(|unit| separator(*unit)) {
-        match name {
-            [] => {}
-            [dot] if *dot == u16::from(b'.') => {}
-            [a, b] if *a == u16::from(b'.') && *b == u16::from(b'.') => match steps.last() {
-                Some(Step::Name(..)) => drop(steps.pop()),
-                // There is nothing above the root.
-                _ if rooted => {}
-                _ => steps.push(Step::Parent),
-            },
-            name => steps.push(Step::Name(name.into())),
-        }
-    }
-
-    steps
-}
-
 /// What is after something that is written in ASCII, where case does not
 /// matter.
 fn strip<'a>(path: &'a [u16], prefix: &str) -> Option<&'a [u16]> {
@@ -317,16 +534,16 @@ fn drive(name: &[u16]) -> Option<u8> {
 }
 
 /// A volume in the namespace of devices, like `C:` or `pipe`.
-fn device(name: &[u16]) -> io::Result<Volume> {
+fn device(name: &[u16]) -> io::Result<Volume<&[u16]>> {
     match drive(name) {
         Some(letter) => Ok(Volume::Drive(letter)),
         None if name.is_empty() => Err(ErrorKind::InvalidInput.into()),
-        None => Ok(Volume::Device(name.to_vec())),
+        None => Ok(Volume::Device(name)),
     }
 }
 
 /// A path that starts with `\\?\`, of which nothing is changed.
-fn verbatim(rest: &[u16]) -> io::Result<Parsed> {
+fn verbatim<'a>(path: &'a [u16], rest: &'a [u16]) -> io::Result<(Anchor<&'a [u16]>, Cursor)> {
     let is_backslash = |unit| unit == BACKSLASH;
 
     let (volume, rest) = if let Some(rest) = strip(rest, r"UNC\") {
@@ -338,34 +555,26 @@ fn verbatim(rest: &[u16]) -> io::Result<Parsed> {
         (device(name)?, rest)
     };
 
-    let steps = rest
-        .split(|unit| *unit == BACKSLASH)
-        .filter(|name| !name.is_empty())
-        .map(|name| Step::Name(name.into()))
-        .collect::<Vec<_>>();
+    let form = Form {
+        slash: false,
+        literal: true,
+        trim: false,
+        rooted: true,
+    };
 
-    let trailing = rest.last() == Some(&BACKSLASH) && !steps.is_empty();
-
-    Ok(Parsed {
-        anchor: Anchor::Absolute(volume),
-        steps,
-        trailing,
-    })
+    Ok((Anchor::Absolute(volume), cursor(path, rest, form)))
 }
 
-fn share_volume(server: &[u16], share: &[u16]) -> io::Result<Volume> {
+fn share_volume<'a>(server: &'a [u16], share: &'a [u16]) -> io::Result<Volume<&'a [u16]>> {
     if server.is_empty() || share.is_empty() {
         return Err(ErrorKind::InvalidInput.into());
     }
 
-    Ok(Volume::Share {
-        server: server.to_vec(),
-        share: share.to_vec(),
-    })
+    Ok(Volume::Share { server, share })
 }
 
 /// Where a path that is not taken as it is starts from, and the rest of it.
-fn anchor(path: &[u16]) -> io::Result<(Anchor, &[u16])> {
+fn anchor(path: &[u16]) -> io::Result<(Anchor<&[u16]>, &[u16])> {
     match path {
         [a, b, rest @ ..] if is_separator(*a) && is_separator(*b) => {
             // A device, like `\\.\pipe`, which `?` also is when it is not
