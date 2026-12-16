@@ -10,11 +10,12 @@ use core::ptr::NonNull;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 
-/// Identifies an entry within a particular [`Filesystem`].
+/// What something is, no matter what it is called. Two names that have the
+/// same are names of the same file.
 ///
-/// The identity is stable while the entry is live. It is not unique across
-/// different filesystem instances, and it may be reused after an entry is
-/// removed.
+/// This only tells things apart. It is not unique across different
+/// filesystems, it can be used again once nothing has it, and what it is made
+/// of is up to the filesystem.
 ///
 /// # Examples
 ///
@@ -24,10 +25,11 @@ use crate::capabilities::Capabilities;
 ///
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
+/// fs.put("/other", b"hello")?;
 /// let first = fs.metadata(Path::new("/file"))?.id;
 /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
-/// let second = fs.metadata(Path::new("/link"))?.id;
-/// assert_eq!(first, second);
+/// assert_eq!(fs.metadata(Path::new("/link"))?.id, first);
+/// assert_ne!(fs.metadata(Path::new("/other"))?.id, first);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,6 +48,8 @@ impl FileId {
         }
     }
 
+    /// One for something that is staged, which is never one that a
+    /// filesystem has.
     #[cfg(feature = "staged")]
     pub(crate) const fn new_staged(device: u64, file: u64) -> Self {
         Self {
@@ -55,61 +59,15 @@ impl FileId {
         }
     }
 
-    /// Whether this identity was created for a staged entry.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
-    ///
-    /// let base = Arc::new(MemoryFs::new());
-    /// let staged = StagedFs::new(base);
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"x")?;
-    /// assert!(staged.metadata(Path::new("/file"))?.id.staged());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub const fn staged(self) -> bool {
-        self.staged
-    }
-
-    /// The filesystem-specific device identifier.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/file", b"hello")?;
-    /// let id = fs.metadata(Path::new("/file"))?.id;
-    /// assert_eq!(id.device(), 0);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub const fn device(self) -> u64 {
+    /// What device it is on, which only staging looks at.
+    #[cfg(feature = "staged")]
+    pub(crate) const fn device(self) -> u64 {
         self.device
     }
 
-    /// The identifier of the entry within its device.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/file", b"hello")?;
-    /// let id = fs.metadata(Path::new("/file"))?.id;
-    /// assert!(id.file() > 0);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub const fn file(self) -> u64 {
+    /// What it is on its device.
+    #[cfg(feature = "memory")]
+    pub(crate) const fn file(self) -> u64 {
         self.file
     }
 }
