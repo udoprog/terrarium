@@ -220,6 +220,10 @@ impl StagedFs {
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[allow(
+        clippy::result_large_err,
+        reason = "it is only over the limit on Windows, where paths are larger, and applying is not done often"
+    )]
     pub fn apply(&self) -> Result<(), ApplyError> {
         self.inner.apply().map_err(|error| error.map(native::path))
     }

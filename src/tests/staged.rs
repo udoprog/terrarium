@@ -513,6 +513,8 @@ fn shows_moves_to_the_same_path() {
 }
 
 #[test]
+// Windows can not exchange.
+#[cfg(unix)]
 fn shows_replaced_directories() {
     let (base, fs) = with(&["/current/a", "/current/b", "/current/same", "/staging/x"]);
 
@@ -539,6 +541,8 @@ fn shows_replaced_directories() {
 }
 
 #[test]
+// Windows can not exchange.
+#[cfg(unix)]
 fn does_not_read() {
     let (base, fs) = with(&["/a/b/c", "/a/d", "/e"]);
 
@@ -772,6 +776,8 @@ fn moves_what_is_there() {
 /// A directory that is replaced by an empty one is made empty rather than
 /// replaced, so something that is saved in it while applying is kept.
 #[test]
+// Windows can not exchange.
+#[cfg(unix)]
 fn keeps_what_is_saved_while_applying() {
     let (base, fs) = with(&["/current/a"]);
     fs.create_dir_all(p("/new")).unwrap();
@@ -1370,7 +1376,7 @@ fn capabilities_go_with_the_file() {
 fn replaces_another_name_of_the_same_file() {
     type Stage = fn(&StagedFs);
 
-    let stages: [Stage; 3] = [
+    let stages: &[Stage] = &[
         |fs| {
             fs.remove_file(p("/b")).unwrap();
             fs.rename(p("/a"), p("/b")).unwrap();
@@ -1379,6 +1385,8 @@ fn replaces_another_name_of_the_same_file() {
             fs.remove_file(p("/b")).unwrap();
             fs.hard_link(p("/a"), p("/b")).unwrap();
         },
+        // Windows can not exchange.
+        #[cfg(unix)]
         |fs| {
             fs.exchange(p("/a"), p("/b")).unwrap();
             fs.remove_file(p("/a")).unwrap();
@@ -1393,6 +1401,7 @@ fn replaces_another_name_of_the_same_file() {
         applies(&fs, &base, p("/"));
     }
 }
+
 /// A symbolic link that is staged and given another name is one thing, and
 /// stays that after it is applied.
 #[test]
@@ -1409,6 +1418,8 @@ fn links_staged_symbolic_links() {
 /// What is removed in a directory that is moved out of something that is
 /// removed is still removed, and before something else is put where it is.
 #[test]
+// Windows can not exchange.
+#[cfg(unix)]
 fn removes_what_is_in_a_directory_that_is_moved_out() {
     let (base, fs) = with(&["/d/b"]);
     base.create_dir_all(p("/d/c/a")).unwrap();

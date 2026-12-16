@@ -579,7 +579,7 @@ fn renaming(env: &Env) {
     let error = |unix| env.either(unix, PermissionDenied);
     assert_eq!(env.rename("x", "y"), Err(error(DirectoryNotEmpty)));
     assert_eq!(env.rename("a.txt", "y"), Err(error(IsADirectory)));
-    assert_eq!(env.rename("x", "x/b/x"), Err(InvalidInput));
+    assert_eq!(env.rename("x", "x/b/x"), Err(error(InvalidInput)));
     assert_eq!(env.rename("nope", "y"), Err(NotFound));
     assert_eq!(env.rename("a.txt", "nope/a"), Err(NotFound));
 

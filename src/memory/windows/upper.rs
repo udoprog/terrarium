@@ -1671,9 +1671,9 @@ where
             return Ok(());
         }
 
-        // Into itself.
+        // Into itself, which Windows denies.
         if state.is_dir(from_id) && state.within(to_dir, from_id)? {
-            return error(ErrorKind::InvalidInput);
+            return error(ErrorKind::PermissionDenied);
         }
 
         if let Some((_, id)) = &existing
