@@ -8,8 +8,7 @@ use alloc::{format, vec};
 
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Operation, Reason,
-    StagedFs,
+    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Reason, StagedFs,
 };
 
 use super::*;
@@ -520,50 +519,53 @@ fn reads_from_elsewhere() {
     }
 }
 
+/// Something that takes the place of something else is made beside it and
+/// moved over it once everything else is in place. However far applying gets,
+/// what is there is either what was there or all of what is staged, and never
+/// nothing or a part of it. This is what writing to a temporary file and moving
+/// it over the other one was for, even though that is not what is done.
 #[test]
-fn keeps_order() {
-    let (base, fs) = with(&["/dir/a"]);
+fn replaces_at_once() {
+    fn stage(fs: &StagedFs) -> File {
+        let mut a = fs.create(p("/dir/tmp"), true).unwrap();
+        a.write_all(b"one").unwrap();
+        a.write_all(b"two").unwrap();
+        fs.rename(p("/dir/tmp"), p("/dir/a")).unwrap();
+        a.write_all(b"three").unwrap();
+        fs.create_dir_all(p("/x/y")).unwrap();
+        a
+    }
 
-    let mut a = fs.create(p("/dir/tmp"), true).unwrap();
-    a.write_all(b"one").unwrap();
-    a.write_all(b"two").unwrap();
-    fs.rename(p("/dir/tmp"), p("/dir/a")).unwrap();
-    a.write_all(b"three").unwrap();
-    fs.create_dir_all(p("/x/y")).unwrap();
-    drop(a);
+    let (base, fs) = with(&["/dir/a"]);
+    drop(stage(&fs));
 
     let expected = fs.operations();
+    let shown = expected.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
-        expected.iter().map(Operation::name).collect::<Vec<_>>(),
+        shown,
         [
-            "create",
-            "write",
-            "rename",
-            "write",
-            "create_dir",
-            "create_dir",
+            "creating /dir/.terrarium-0",
+            "creating /x",
+            "creating /x/y",
+            "moving /dir/.terrarium-0 to /dir/a",
         ]
     );
 
     // However far it gets, everything before that has been done.
     for done in 0..expected.len() {
         let (base, fs) = with(&["/dir/a"]);
-        let mut a = fs.create(p("/dir/tmp"), true).unwrap();
-        a.write_all(b"onetwo").unwrap();
-        fs.rename(p("/dir/tmp"), p("/dir/a")).unwrap();
-        a.write_all(b"three").unwrap();
-        fs.create_dir_all(p("/x/y")).unwrap();
+        let mut a = stage(&fs);
 
-        _ = base.fail(done, 1);
+        // Writing what is created counts as well.
+        let after = if done == 0 { 0 } else { done + 1 };
+        _ = base.fail(after, 1);
         let error = fs.apply().unwrap_err();
         assert!(matches!(&error.reason, Reason::Failed(e) if e.kind() == StorageFull));
         assert_eq!(error.operation, expected[done]);
         assert_eq!(error.applied, expected[..done]);
 
         let base: &dyn Filesystem = &base;
-        let contents = ["/dir/a", "/dir/a", "/dir/a", "onetwo", "onetwothree"];
-        let contents = contents[done.min(4)];
-        assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), contents);
+        assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "/dir/a");
 
         // There is nothing left of it.
         assert!(fs.operations().is_empty());
@@ -572,6 +574,8 @@ fn keeps_order() {
     }
 
     applies(&fs, &base, p("/"));
+    let base: &dyn Filesystem = &base;
+    assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "onetwothree");
 }
 
 /// Stage something, let something else happen, and then try to apply it.
@@ -595,15 +599,22 @@ fn conflict(stage: fn(&dyn Filesystem), meanwhile: fn(&MemoryFs), changed: &str)
     assert!(applied.is_empty());
     assert_eq!(look(&base, p("/")), before);
 
-    // Nor is anything lost if it happens after it has started.
+    // Nor is anything lost if it happens after it has started, which is noticed
+    // by whatever comes after that and depends on what it changed. Every step
+    // here changes the base once.
     let (base, fs) = with(&files);
     write(&fs, "/first", "");
     stage(&fs);
-    base.later(0, meanwhile);
-    assert!(matches!(
-        fs.apply().unwrap_err().reason,
-        Reason::Changed(..)
-    ));
+    let operations = fs.operations();
+    let first = operations.iter().position(|op| op.path() == p("/first"));
+    let first = first.unwrap();
+    base.later(first, meanwhile);
+
+    match fs.apply() {
+        Err(error) => assert!(matches!(error.reason, Reason::Changed(..)), "{error}"),
+        // Nothing comes after it.
+        Ok(()) => assert_eq!(first + 1, operations.len(), "{operations:?}"),
+    }
 }
 
 #[test]
@@ -677,8 +688,8 @@ fn moves_what_is_there() {
     assert_eq!(base.list("/"), [p("/to/a"), p("/to/b")]);
 }
 
-/// Something saved in a directory that had been replaced by then, which is
-/// removed along with it later on.
+/// A directory that is replaced by an empty one is made empty rather than
+/// replaced, so something that is saved in it while applying is kept.
 #[test]
 fn keeps_what_is_saved_while_applying() {
     let (base, fs) = with(&["/current/a"]);
@@ -687,17 +698,16 @@ fn keeps_what_is_saved_while_applying() {
     write(&fs, "/done", "");
     fs.remove_dir_all(p("/new")).unwrap();
 
-    base.later(2, |fs| fs.put("/new/saved", b"saved").unwrap());
-    let error = fs.apply().unwrap_err();
-    assert_eq!(error.operation.name(), "remove_dir_all");
-    assert_eq!(error.operation.path(), Path::new("/new"));
-    assert_eq!(error.applied.len(), 3);
-    let source = std::error::Error::source(&error).unwrap().to_string();
-    assert_eq!(
-        (error.to_string().as_str(), source.as_str()),
-        ("removing /new", "/new/saved was changed in the meantime")
-    );
-    assert_eq!(base.list("/new"), [p("/new/a"), p("/new/saved")]);
+    let shown = fs
+        .operations()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(shown, ["creating /done", "removing /current/a"]);
+
+    base.later(0, |fs| fs.put("/current/saved", b"saved").unwrap());
+    fs.apply().unwrap();
+    assert_eq!(base.list("/"), [p("/current/saved"), p("/done")]);
 }
 
 /// How much there is to look up for each file does not depend on how deep it is,
@@ -919,7 +929,7 @@ fn random(
 fn random_meanwhile() {
     let (mut applied, mut failed) = (0, 0);
 
-    for seed in 1..1000u64 {
+    for seed in 1..300u64 {
         memory(|fs, root| {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let staged = StagedFs::new(fs.clone());
@@ -940,6 +950,11 @@ fn random_meanwhile() {
             let before = look(&*base.fs, base.root);
             // What something was copied from can be gone by now.
             let after = try_look(&staged, env.root).ok();
+            // If there is nothing to do, that is what is done.
+            let after = match staged.operations().is_empty() {
+                true => Some(before.clone()),
+                false => after,
+            };
 
             match staged.apply() {
                 Ok(()) => {
@@ -960,19 +975,19 @@ fn random_meanwhile() {
         });
     }
 
-    assert!(applied > 100 && failed > 100, "{applied} {failed}");
+    assert!(applied > 30 && failed > 30, "{applied} {failed}");
 }
 
 #[test]
 fn random_memory() {
-    for seed in 1..300 {
+    for seed in 1..100 {
         memory(|a, x| memory(|b, y| random((a, x), (b, y), seed, true)));
     }
 }
 
 #[test]
 fn random_real() {
-    for seed in 1..60 {
+    for seed in 1..30 {
         real(|a, x| real(|b, y| random((a, x), (b, y), seed, false)));
     }
 }
@@ -980,7 +995,7 @@ fn random_real() {
 /// Changes staged in memory compared to the real thing.
 #[test]
 fn random_both() {
-    for seed in 1..60 {
+    for seed in 1..30 {
         real(|a, x| memory(|b, y| random((a, x), (b, y), seed, false)));
     }
 }

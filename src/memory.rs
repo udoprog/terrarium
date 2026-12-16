@@ -435,7 +435,7 @@ impl Resolver for State {
         &mut self,
         parent: &NodeId,
         name: &OsString,
-        _path: &Path,
+        _last: bool,
     ) -> io::Result<Option<(OsString, NodeId)>> {
         Ok(self
             .lookup(self.entries(*parent)?, name)

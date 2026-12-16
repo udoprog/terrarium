@@ -3,11 +3,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use alloc::borrow::ToOwned;
-#[cfg(feature = "staged")]
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-#[cfg(feature = "staged")]
-use std::collections::HashMap;
 
 use super::shared::{MAX_FOLLOW, error};
 
@@ -54,11 +50,13 @@ pub(crate) trait Resolver {
     type Node: Clone;
 
     fn start(&mut self, path: &Path) -> io::Result<(PathBuf, Self::Node, Vec<Step>)>;
+    /// What is called `name` in `parent`. `last` is whether this is what was
+    /// asked for, rather than something on the way there.
     fn child(
         &mut self,
         parent: &Self::Node,
         name: &OsString,
-        path: &Path,
+        last: bool,
     ) -> io::Result<Option<(OsString, Self::Node)>>;
     fn is_dir(&self, node: &Self::Node) -> bool;
     fn is_symlink(&self, node: &Self::Node) -> bool;
@@ -94,7 +92,7 @@ pub(crate) fn resolve<R: Resolver>(
             }
             Step::Name(name) => {
                 out.push(&name);
-                let Some((stored, next)) = graph.child(&current, &name, &out)? else {
+                let Some((stored, next)) = graph.child(&current, &name, pending.is_empty())? else {
                     if pending.is_empty() {
                         return Ok((out, None));
                     }
@@ -132,114 +130,4 @@ pub(crate) fn resolve<R: Resolver>(
     }
 
     Ok((out, Some(current)))
-}
-
-/// The part of a filesystem graph which is addressed by paths.
-///
-/// `MemoryFs` addresses its graph by node ids, while overlays also need to
-/// remember sparse path entries. Keeping that path layer here lets the two
-/// filesystem implementations share the mechanics for moving subtrees.
-#[cfg(feature = "staged")]
-pub(crate) struct PathTree<T, D> {
-    nodes: BTreeMap<PathBuf, T>,
-    dirs: HashMap<PathBuf, (PathBuf, D)>,
-}
-
-#[cfg(feature = "staged")]
-pub(crate) struct Detached<T> {
-    pub(crate) root: Option<T>,
-    pub(crate) inside: Vec<(PathBuf, T)>,
-}
-
-#[cfg(feature = "staged")]
-impl<T, D> Default for PathTree<T, D> {
-    fn default() -> Self {
-        Self {
-            nodes: BTreeMap::new(),
-            dirs: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(feature = "staged")]
-impl<T, D> PathTree<T, D> {
-    pub(crate) fn node(&self, path: &Path) -> Option<&T> {
-        self.nodes.get(path)
-    }
-
-    pub(crate) fn nodes(&self) -> impl Iterator<Item = (&PathBuf, &T)> {
-        self.nodes.iter()
-    }
-
-    pub(crate) fn contains(&self, path: &Path) -> bool {
-        self.nodes.contains_key(path)
-    }
-
-    pub(crate) fn insert(&mut self, path: PathBuf, node: T) {
-        self.nodes.insert(path, node);
-    }
-
-    pub(crate) fn remove(&mut self, path: &Path) -> Option<T> {
-        self.nodes.remove(path)
-    }
-
-    pub(crate) fn dir(&self, path: &Path) -> Option<&(PathBuf, D)> {
-        self.dirs.get(path)
-    }
-
-    pub(crate) fn insert_dir(&mut self, path: PathBuf, value: (PathBuf, D)) {
-        self.dirs.insert(path, value);
-    }
-
-    pub(crate) fn clear_dirs(&mut self) {
-        self.dirs.clear();
-    }
-
-    /// Every explicitly represented node inside `dir`.
-    pub(crate) fn inside<'a>(
-        &'a self,
-        dir: &'a Path,
-    ) -> impl Iterator<Item = (&'a PathBuf, &'a T)> {
-        self.nodes
-            .range(dir.to_owned()..)
-            .take_while(move |(path, _)| path.starts_with(dir))
-            .filter(move |(path, _)| *path != dir)
-    }
-
-    /// Detach a node and every explicitly represented descendant.
-    pub(crate) fn detach(&mut self, dir: &Path) -> Detached<T> {
-        let paths = self
-            .inside(dir)
-            .map(|(path, _)| path.clone())
-            .collect::<Vec<_>>();
-
-        let inside = paths
-            .into_iter()
-            .filter_map(|path| {
-                let node = self.nodes.remove(&path)?;
-                Some((path.strip_prefix(dir).ok()?.to_owned(), node))
-            })
-            .collect();
-        let root = self.nodes.remove(dir);
-        Detached { root, inside }
-    }
-
-    /// Detach only descendants, preserving the compatibility shape needed by
-    /// path overlays that replace a root node separately.
-    pub(crate) fn take(&mut self, dir: &Path) -> Vec<(PathBuf, T)> {
-        self.detach(dir).inside
-    }
-
-    /// Attach a detached node tree at `path`, replacing anything there.
-    pub(crate) fn attach(&mut self, path: &Path, detached: Detached<T>) {
-        self.detach(path);
-
-        if let Some(root) = detached.root {
-            self.nodes.insert(path.to_owned(), root);
-        }
-
-        for (rest, node) in detached.inside {
-            self.nodes.insert(path.join(rest), node);
-        }
-    }
 }
