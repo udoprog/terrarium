@@ -56,7 +56,7 @@ mod tests;
 pub use self::capabilities::Capabilities;
 #[cfg(feature = "memory")]
 #[doc(inline)]
-pub use self::memory::MemoryFs;
+pub use self::memory::{MemoryFs, UnixMemory, WindowsMemory};
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use self::real::RealFs;

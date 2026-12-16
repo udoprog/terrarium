@@ -80,16 +80,7 @@ impl MemoryFs {
     /// ```
     #[cfg(windows)]
     pub fn add_drive(&self, drive: u8) -> io::Result<()> {
-        if !drive.is_ascii_alphabetic() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a drive is an ASCII letter",
-            ));
-        }
-
-        let volume = crate::path::windows::Volume::Drive(drive.to_ascii_uppercase());
-        self.inner.add_volume(volume);
-        Ok(())
+        self.inner.add_drive(drive)
     }
 
     /// Add the volume that a path starts from, which is empty.
@@ -120,17 +111,7 @@ impl MemoryFs {
     /// ```
     #[cfg(windows)]
     pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        use crate::path::windows::{self, Anchor};
-
-        let Anchor::Absolute(volume) = windows::parse(&units(path.as_ref()))?.anchor else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the path does not start from a volume",
-            ));
-        };
-
-        self.inner.add_volume(volume);
-        Ok(())
+        self.inner.add_root(&units(path.as_ref()))
     }
 
     /// Configure whether names that differ only by case are different ones.

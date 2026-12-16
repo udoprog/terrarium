@@ -179,7 +179,6 @@ mod windows {
     use alloc::vec::Vec;
 
     use crate::memory::windows::WindowsMemory;
-    use crate::path::windows::Volume;
 
     fn w(path: &str) -> Vec<u16> {
         path.encode_utf16().collect()
@@ -212,7 +211,7 @@ mod windows {
         let error = fs.set_current_dir(&w(r"D:\")).unwrap_err();
         assert_eq!(error.kind(), NotFound);
 
-        fs.add_volume(Volume::Drive(b'D'));
+        fs.add_drive(b'd').unwrap();
         put(&fs, r"C:\dir\file", b"c");
         put(&fs, r"d:\dir\file", b"d");
 
@@ -243,13 +242,8 @@ mod windows {
         let error = fs.put(&w(r"\\server\share\file"), b"").unwrap_err();
         assert_eq!(error.kind(), NotFound);
 
-        let share = Volume::Share {
-            server: w("server"),
-            share: w("share"),
-        };
-
-        fs.add_volume(share);
-        fs.add_volume(Volume::Device(w("Volume{1}")));
+        fs.add_root(&w(r"\\server\share\")).unwrap();
+        fs.add_root(&w(r"\\?\Volume{1}\")).unwrap();
         put(&fs, r"\\server\share\file", b"share");
         put(&fs, r"\\.\Volume{1}\file", b"volume");
 

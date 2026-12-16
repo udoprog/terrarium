@@ -1,7 +1,7 @@
 //! Changes that are staged on top of a filesystem that behaves like on Unix,
 //! where paths are bytes.
 //!
-//! What is staged is the upper layer of an overlay, which is a [`UnixMemory`]
+//! What is staged is the upper layer of an overlay, which is a [`Upper`]
 //! on top of the filesystem below, see [`Staging`]. That is what everything
 //! that looks at the filesystem goes by, and it is how things are now. Nothing
 //! is recorded about how it got there.
@@ -39,7 +39,7 @@ use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
-use crate::memory::unix::{Dir, Node, Overlay, Slot, UnixMemory};
+use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
 use crate::path::unix::{self, from_path, to_path};
 use crate::shared::{error, guard, now};
 use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
@@ -1789,7 +1789,7 @@ impl<'a> Apply<'a> {
 /// Changes on top of a filesystem that behaves like on Unix.
 #[derive(Clone)]
 pub(crate) struct UnixStaged {
-    memory: UnixMemory<Staging>,
+    memory: Upper<Staging>,
     base: Paths,
 }
 
@@ -1798,7 +1798,7 @@ impl UnixStaged {
         let base = Paths(base);
 
         Self {
-            memory: UnixMemory::on(Staging::new(base.clone())),
+            memory: Upper::on(Staging::new(base.clone())),
             base,
         }
     }

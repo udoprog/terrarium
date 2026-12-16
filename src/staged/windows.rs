@@ -2,7 +2,7 @@
 //! Windows, where paths are 16-bit units that do not have to be valid UTF-16.
 //!
 //! This works like the one for Unix, see [`super::unix`], with a
-//! [`WindowsMemory`] as the upper layer. What differs is what Windows does:
+//! [`Upper`] as the upper layer. What differs is what Windows does:
 //! there is a root for each volume, which is the first name of where something
 //! is, a link to a directory is removed like a directory, and nothing is moved
 //! over a directory or a link to one.
@@ -21,7 +21,7 @@ use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
-use crate::memory::windows::{Dir, Node, Overlay, Slot, WindowsMemory};
+use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
 use crate::path::windows::{from_path, to_path};
 use crate::shared::{error, guard, now};
 use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
@@ -1841,7 +1841,7 @@ impl<'a> Apply<'a> {
 /// Changes on top of a filesystem that behaves like on Windows.
 #[derive(Clone)]
 pub(crate) struct WindowsStaged {
-    memory: WindowsMemory<Staging>,
+    memory: Upper<Staging>,
     base: Paths,
 }
 
@@ -1850,7 +1850,7 @@ impl WindowsStaged {
         let base = Paths(base);
 
         Self {
-            memory: WindowsMemory::on(Staging::new(base.clone())),
+            memory: Upper::on(Staging::new(base.clone())),
             base,
         }
     }
