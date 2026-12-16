@@ -7,6 +7,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use crate::path::{unix, windows};
+use crate::staged::Units;
+
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{
@@ -1074,15 +1077,29 @@ fn reals(f: Run) {
     real(|a, x| real(|b, y| f(&Env::new(a, x), b, y)));
 }
 
-/// What is staged like on the other platform, compared to its filesystem in
-/// memory.
-fn foreigns(f: Run) {
-    foreign(|a, x| {
-        foreign(|b, y| {
+/// What is staged like on Unix, compared to its filesystem in memory.
+fn unix_memories(f: Run) {
+    unix_memory(|a, x| {
+        unix_memory(|b, y| {
             let plain = Env {
                 fs: a,
                 root: x,
-                windows: !cfg!(windows),
+                windows: false,
+            };
+
+            f(&plain, b, y);
+        });
+    });
+}
+
+/// What is staged like on Windows, compared to its filesystem in memory.
+fn windows_memories(f: Run) {
+    windows_memory(|a, x| {
+        windows_memory(|b, y| {
+            let plain = Env {
+                fs: a,
+                root: x,
+                windows: true,
             };
 
             f(&plain, b, y);
@@ -1166,8 +1183,13 @@ fn random_meanwhile() {
 }
 
 #[test]
-fn random_meanwhile_foreign() {
-    meanwhile::<super::foreign::OtherStaged>(|f| foreign(f));
+fn random_meanwhile_unix() {
+    meanwhile::<UnixStaged>(|f| unix_memory(f));
+}
+
+#[test]
+fn random_meanwhile_windows() {
+    meanwhile::<WindowsStaged>(|f| windows_memory(f));
 }
 
 /// Something that is run with a new filesystem.
@@ -1248,11 +1270,54 @@ fn random_memory() {
 }
 
 #[test]
-fn random_foreign() {
+fn random_unix() {
     for seed in seeds(100) {
-        random::<super::foreign::OtherStaged>(seed, true, foreigns);
+        random::<UnixStaged>(seed, true, unix_memories);
     }
 }
+
+#[test]
+fn random_windows() {
+    for seed in seeds(100) {
+        random::<WindowsStaged>(seed, true, windows_memories);
+    }
+}
+
+/// What is staged like on a platform, with paths written as described in
+/// [`crate::units`].
+macro_rules! staging {
+    ($ty:ty, $path:ident, $windows:expr) => {
+        impl Staging for $ty {
+            const WINDOWS: bool = $windows;
+
+            fn stage(base: alloc::sync::Arc<dyn crate::Filesystem>) -> Self {
+                <$ty>::new(base)
+            }
+
+            fn changes(&self) -> io::Result<Vec<Change>> {
+                let changes = <$ty>::changes(self)?.into_iter();
+                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
+                Ok(changes
+                    .map(|change| change.map(path, Units::PATHS))
+                    .collect())
+            }
+
+            fn operations(&self) -> Vec<Operation> {
+                let operations = <$ty>::operations(self).into_iter();
+                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
+                operations.map(|operation| operation.map(path)).collect()
+            }
+
+            fn apply(&self) -> Result<(), ApplyError> {
+                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
+                <$ty>::apply(self).map_err(|error| error.map(path))
+            }
+        }
+    };
+}
+
+staging!(UnixStaged, unix, false);
+staging!(WindowsStaged, windows, true);
 
 #[test]
 fn random_real() {
