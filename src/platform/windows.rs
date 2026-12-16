@@ -10,9 +10,8 @@ use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
 use std::io::{self, ErrorKind};
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
-
-use super::{Anchor, Parsed, Platform, Step};
 
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
@@ -41,7 +40,7 @@ pub(crate) enum Volume {
 impl Volume {
     /// What it is compared by, where case does not matter.
     fn key(&self) -> (u8, Vec<u16>, Vec<u16>) {
-        let fold = |name: &[u16]| name.iter().map(|unit| Windows::fold(*unit)).collect();
+        let fold = |name: &[u16]| name.iter().map(|unit| fold(*unit)).collect();
 
         match self {
             Self::Drive(letter) => (0, Vec::from([u16::from(*letter)]), Vec::new()),
@@ -77,101 +76,214 @@ impl Hash for Volume {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Windows;
+/// Where a path starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Anchor {
+    /// The current directory.
+    Relative,
+    /// The root of the volume that the current directory is on.
+    Root,
+    /// The current directory of a drive, like `C:a`.
+    Current(Volume),
+    /// The root of a volume.
+    Absolute(Volume),
+}
 
-impl Platform for Windows {
-    type Unit = u16;
-    type Volume = Volume;
+/// One part of a path. Going up only remains where there is nothing before
+/// it to take away, at the start of a relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    Name(Box<[u16]>),
+    Parent,
+}
 
-    fn parse(path: &[u16]) -> io::Result<Parsed<Self>> {
-        if path.is_empty() || path.contains(&0) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
+/// A path that has been read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parsed {
+    pub(crate) anchor: Anchor,
+    pub(crate) steps: Vec<Step>,
+    /// Whether it ends with a separator, which says that it is a directory.
+    pub(crate) trailing: bool,
+}
 
-        if let Some(rest) = strip(path, r"\\?\") {
-            return verbatim(rest);
-        }
-
-        let (anchor, rest) = anchor(path)?;
-        let rooted = matches!(anchor, Anchor::Absolute(..) | Anchor::Root);
-        let mut steps = Vec::new();
-
-        for name in rest.split(|unit| is_separator(*unit)) {
-            match name {
-                [] => {}
-                [dot] if *dot == u16::from(b'.') => {}
-                [a, b] if *a == u16::from(b'.') && *b == u16::from(b'.') => match steps.last() {
-                    Some(Step::Name(..)) => drop(steps.pop()),
-                    // There is nothing above the root.
-                    _ if rooted => {}
-                    _ => steps.push(Step::Parent),
-                },
-                name => steps.push(Step::Name(name.to_vec())),
-            }
-        }
-
-        let trailing = path.last().is_some_and(|unit| is_separator(*unit)) && !steps.is_empty();
-
-        Ok(Parsed {
-            anchor,
-            steps,
-            trailing,
-        })
+/// Read a path, which is made whole first.
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
+    if path.is_empty() || path.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
     }
 
-    fn write(volume: &Volume, names: &[&[u16]]) -> Vec<u16> {
-        let mut out = Vec::new();
+    if let Some(rest) = strip(path, r"\\?\") {
+        return verbatim(rest);
+    }
 
-        match volume {
-            Volume::Drive(letter) => {
-                out.extend([u16::from(*letter), COLON]);
-            }
-            Volume::Share { server, share } => {
-                out.extend([BACKSLASH, BACKSLASH]);
-                out.extend_from_slice(server);
-                out.push(BACKSLASH);
-                out.extend_from_slice(share);
-            }
-            Volume::Device(name) => {
-                out.extend(ascii(r"\\.\"));
-                out.extend_from_slice(name);
-            }
+    let (anchor, rest) = anchor(path)?;
+    let mut steps = steps(rest, is_separator, &anchor);
+    let trailing = path.last().is_some_and(|unit| is_separator(*unit)) && !steps.is_empty();
+
+    // The last name does not end with dots or spaces, which are taken away.
+    if !trailing && let Some(Step::Name(name)) = steps.last_mut() {
+        let kept = name
+            .iter()
+            .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
+            .map_or(0, |at| at + 1);
+
+        if kept == 0 {
+            steps.pop();
+        } else if kept < name.len() {
+            *name = name[..kept].into();
         }
+    }
 
-        out.push(BACKSLASH);
+    Ok(Parsed {
+        anchor,
+        steps,
+        trailing,
+    })
+}
 
-        for (n, name) in names.iter().enumerate() {
-            if n > 0 {
-                out.push(BACKSLASH);
-            }
+/// Read what a symbolic link leads to. Only a backslash separates names in
+/// one that is relative, and nothing else is changed in it but going up.
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
+    if target.is_empty() || target.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
 
+    if let Some(rest) = strip(target, r"\\?\") {
+        return verbatim(rest);
+    }
+
+    let (anchor, rest) = anchor(target)?;
+
+    let steps = match anchor {
+        Anchor::Relative => steps(rest, |unit| unit == BACKSLASH, &anchor),
+        _ => steps(rest, is_separator, &anchor),
+    };
+
+    let trailing = target.last() == Some(&BACKSLASH) && !steps.is_empty();
+
+    Ok(Parsed {
+        anchor,
+        steps,
+        trailing,
+    })
+}
+
+/// Write a path from the root of a volume.
+pub(crate) fn write<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
+    let mut out = Vec::new();
+
+    match volume {
+        Volume::Drive(letter) => {
+            out.extend([u16::from(*letter), COLON]);
+        }
+        Volume::Share { server, share } => {
+            out.extend([BACKSLASH, BACKSLASH]);
+            out.extend_from_slice(server);
+            out.push(BACKSLASH);
+            out.extend_from_slice(share);
+        }
+        Volume::Device(name) => {
+            out.extend(ascii(r"\\.\"));
             out.extend_from_slice(name);
         }
-
-        out
     }
 
-    /// Like the table that NTFS compares names by, which makes each unit upper
-    /// case on its own.
-    fn fold(unit: u16) -> u16 {
-        if let Ok(byte) = u8::try_from(unit)
-            && byte.is_ascii()
-        {
-            return u16::from(byte.to_ascii_uppercase());
+    push_names(&mut out, names);
+    out
+}
+
+/// Write a path from the root of a volume the way that a canonical one is,
+/// which is the same except that it starts with `\\?\`.
+pub(crate) fn canonical<N: AsRef<[u16]>>(volume: &Volume, names: &[N]) -> Vec<u16> {
+    let mut out = Vec::from_iter(ascii(r"\\?\"));
+
+    match volume {
+        Volume::Drive(letter) => {
+            out.extend([u16::from(*letter), COLON]);
         }
-
-        let Some(char) = char::from_u32(u32::from(unit)) else {
-            return unit;
-        };
-
-        let mut upper = char.to_uppercase();
-
-        match (upper.next(), upper.next()) {
-            (Some(upper), None) => u16::try_from(u32::from(upper)).unwrap_or(unit),
-            _ => unit,
+        Volume::Share { server, share } => {
+            out.extend(ascii(r"UNC\"));
+            out.extend_from_slice(server);
+            out.push(BACKSLASH);
+            out.extend_from_slice(share);
+        }
+        Volume::Device(name) => {
+            out.extend_from_slice(name);
         }
     }
+
+    push_names(&mut out, names);
+    out
+}
+
+/// What a unit is compared by, like in the table that NTFS compares names by,
+/// which makes each unit upper case on its own.
+pub(crate) fn fold(unit: u16) -> u16 {
+    if let Ok(byte) = u8::try_from(unit)
+        && byte.is_ascii()
+    {
+        return u16::from(byte.to_ascii_uppercase());
+    }
+
+    let Some(char) = char::from_u32(u32::from(unit)) else {
+        return unit;
+    };
+
+    let mut upper = char.to_uppercase();
+
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) => u16::try_from(u32::from(upper)).unwrap_or(unit),
+        _ => unit,
+    }
+}
+
+/// Whether two names are the same where case does not matter.
+pub(crate) fn same_name(a: &[u16], b: &[u16]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fold(*a) == fold(*b))
+}
+
+/// The names after the root, each after a backslash.
+fn push_names<N: AsRef<[u16]>>(out: &mut Vec<u16>, names: &[N]) {
+    out.push(BACKSLASH);
+
+    for (n, name) in names.iter().enumerate() {
+        if n > 0 {
+            out.push(BACKSLASH);
+        }
+
+        out.extend_from_slice(name.as_ref());
+    }
+}
+
+/// The steps of a path that is not taken as it is, where going up takes away
+/// the name before.
+fn steps(rest: &[u16], separator: impl Fn(u16) -> bool, anchor: &Anchor) -> Vec<Step> {
+    let rooted = matches!(anchor, Anchor::Absolute(..) | Anchor::Root);
+    let mut steps = Vec::new();
+
+    for name in rest.split(|unit| separator(*unit)) {
+        match name {
+            [] => {}
+            [dot] if *dot == u16::from(b'.') => {}
+            [a, b] if *a == u16::from(b'.') && *b == u16::from(b'.') => match steps.last() {
+                Some(Step::Name(..)) => drop(steps.pop()),
+                // There is nothing above the root.
+                _ if rooted => {}
+                _ => steps.push(Step::Parent),
+            },
+            name => steps.push(Step::Name(name.into())),
+        }
+    }
+
+    steps
 }
 
 /// What is after something that is written in ASCII, where case does not
@@ -182,7 +294,7 @@ fn strip<'a>(path: &'a [u16], prefix: &str) -> Option<&'a [u16]> {
     let same = head
         .iter()
         .zip(ascii(prefix))
-        .all(|(a, b)| Windows::fold(*a) == Windows::fold(b));
+        .all(|(a, b)| fold(*a) == fold(b));
     same.then(|| &path[len..])
 }
 
@@ -204,8 +316,17 @@ fn drive(name: &[u16]) -> Option<u8> {
     (letter.is_ascii_alphabetic() && *colon == COLON).then(|| letter.to_ascii_uppercase())
 }
 
+/// A volume in the namespace of devices, like `C:` or `pipe`.
+fn device(name: &[u16]) -> io::Result<Volume> {
+    match drive(name) {
+        Some(letter) => Ok(Volume::Drive(letter)),
+        None if name.is_empty() => Err(ErrorKind::InvalidInput.into()),
+        None => Ok(Volume::Device(name.to_vec())),
+    }
+}
+
 /// A path that starts with `\\?\`, of which nothing is changed.
-fn verbatim(rest: &[u16]) -> io::Result<Parsed<Windows>> {
+fn verbatim(rest: &[u16]) -> io::Result<Parsed> {
     let is_backslash = |unit| unit == BACKSLASH;
 
     let (volume, rest) = if let Some(rest) = strip(rest, r"UNC\") {
@@ -214,20 +335,13 @@ fn verbatim(rest: &[u16]) -> io::Result<Parsed<Windows>> {
         (share_volume(server, share)?, rest)
     } else {
         let (name, rest) = first(rest, is_backslash);
-
-        let volume = match drive(name) {
-            Some(letter) => Volume::Drive(letter),
-            None if name.is_empty() => return Err(ErrorKind::InvalidInput.into()),
-            None => Volume::Device(name.to_vec()),
-        };
-
-        (volume, rest)
+        (device(name)?, rest)
     };
 
     let steps = rest
         .split(|unit| *unit == BACKSLASH)
         .filter(|name| !name.is_empty())
-        .map(|name| Step::Name(name.to_vec()))
+        .map(|name| Step::Name(name.into()))
         .collect::<Vec<_>>();
 
     let trailing = rest.last() == Some(&BACKSLASH) && !steps.is_empty();
@@ -251,23 +365,17 @@ fn share_volume(server: &[u16], share: &[u16]) -> io::Result<Volume> {
 }
 
 /// Where a path that is not taken as it is starts from, and the rest of it.
-fn anchor(path: &[u16]) -> io::Result<(Anchor<Volume>, &[u16])> {
+fn anchor(path: &[u16]) -> io::Result<(Anchor, &[u16])> {
     match path {
         [a, b, rest @ ..] if is_separator(*a) && is_separator(*b) => {
-            // A device, like `\\.\pipe`.
+            // A device, like `\\.\pipe`, which `?` also is when it is not
+            // written exactly like `\\?\`.
             if let [dot, separator, rest @ ..] = rest
-                && *dot == u16::from(b'.')
+                && (*dot == u16::from(b'.') || *dot == u16::from(b'?'))
                 && is_separator(*separator)
             {
                 let (name, rest) = first(rest, is_separator);
-
-                let volume = match drive(name) {
-                    Some(letter) => Volume::Drive(letter),
-                    None if name.is_empty() => return Err(ErrorKind::InvalidInput.into()),
-                    None => Volume::Device(name.to_vec()),
-                };
-
-                return Ok((Anchor::Absolute(volume), rest));
+                return Ok((Anchor::Absolute(device(name)?), rest));
             }
 
             let (server, rest) = first(rest, is_separator);

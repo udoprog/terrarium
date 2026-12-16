@@ -42,7 +42,7 @@ mod filesystem;
 mod memory;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory_node;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(feature = "memory")]
 mod platform;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
@@ -52,7 +52,7 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
-#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg(feature = "staged")]
 mod tree;
 #[cfg(feature = "memory")]
 #[doc(inline)]

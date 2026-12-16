@@ -178,10 +178,7 @@ fn applies(staged: &StagedFs, base: &dyn Filesystem, root: &Path) {
 pub(super) fn staged(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
     let staged = StagedFs::new(base.clone());
 
-    let env = Env {
-        fs: Arc::new(staged.clone()),
-        root,
-    };
+    let env = Env::new(Arc::new(staged.clone()), root);
 
     test(&env);
 
@@ -207,7 +204,7 @@ pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>
         applying: Mutex::new(()),
     });
 
-    test(&Env { fs, root });
+    test(&Env::new(fs, root));
 
     applies(&staged, &*base, root);
 }
@@ -979,10 +976,7 @@ fn compare(
 ) -> Result<(), String> {
     let staged = StagedFs::new(base.clone());
 
-    let env = Env {
-        fs: Arc::new(staged.clone()),
-        root,
-    };
+    let env = Env::new(Arc::new(staged.clone()), root);
 
     for (n, what) in log.iter().enumerate() {
         match what {
@@ -1021,16 +1015,16 @@ fn compare(
 type Run<'a> = &'a mut dyn FnMut(&Env, Arc<dyn Filesystem>, &Path);
 
 fn memories(f: Run) {
-    memory(|a, x| memory(|b, y| f(&Env { fs: a, root: x }, b, y)));
+    memory(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
 }
 
 fn reals(f: Run) {
-    real(|a, x| real(|b, y| f(&Env { fs: a, root: x }, b, y)));
+    real(|a, x| real(|b, y| f(&Env::new(a, x), b, y)));
 }
 
 /// What is staged in memory compared to the real thing.
 fn both(f: Run) {
-    real(|a, x| memory(|b, y| f(&Env { fs: a, root: x }, b, y)));
+    real(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
 }
 
 /// Whether a log does the same to both, or what went wrong if it does not.
@@ -1111,12 +1105,9 @@ fn random_meanwhile() {
             let mut random = Random::new(seed);
             let staged = StagedFs::new(fs.clone());
 
-            let base = Env { fs, root };
+            let base = Env::new(fs, root);
 
-            let env = Env {
-                fs: Arc::new(staged.clone()),
-                root,
-            };
+            let env = Env::new(Arc::new(staged.clone()), root);
 
             for _ in 0..15 {
                 _ = step(&base, random.next(18), &random.path(), &random.path());

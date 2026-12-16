@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::{Filesystem, Kind, MemoryFs, RealFs};
 
 mod capabilities;
+mod foreign;
 mod memory;
 mod platform;
 mod staged;
@@ -20,9 +21,33 @@ mod staged;
 struct Env<'a> {
     fs: Arc<dyn Filesystem>,
     root: &'a Path,
+    /// Whether the filesystem behaves like on Windows rather than on Unix.
+    windows: bool,
 }
 
-impl Env<'_> {
+impl<'a> Env<'a> {
+    /// One that behaves like on this platform.
+    fn new(fs: Arc<dyn Filesystem>, root: &'a Path) -> Self {
+        Self {
+            fs,
+            root,
+            windows: cfg!(windows),
+        }
+    }
+
+    /// What is expected on Unix, or on Windows.
+    fn either<T>(&self, unix: T, windows: T) -> T {
+        if self.windows { windows } else { unix }
+    }
+
+    /// The canonical path of something, which is not the path that leads to
+    /// it on Windows.
+    fn real(&self, path: &str) -> PathBuf {
+        let mut real = self.fs.canonicalize(self.root).unwrap();
+        real.extend(path.split('/'));
+        real
+    }
+
     fn path(&self, path: &str) -> PathBuf {
         self.root.join(path)
     }
@@ -87,6 +112,7 @@ macro_rules! tests {
         tests!(@ staged_memory_tests, memory, staged::staged, $($name),*);
         tests!(@ stepwise_real_tests, real, staged::stepwise, $($name),*);
         tests!(@ stepwise_memory_tests, memory, staged::stepwise, $($name),*);
+        tests!(@ foreign_tests, foreign, other, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -113,6 +139,14 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     if let Err(error) = dir.close() {
         panic!("failed to clean up {}: {error}", root.display())
     }
+}
+
+/// The filesystem in memory of the other platform.
+fn foreign(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
+    let fs = foreign::Other::default();
+    let root = fs.current_dir().unwrap().join("tmp");
+    fs.create_dir_all(&root).unwrap();
+    f(Arc::new(fs), &root);
 }
 
 fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
@@ -159,7 +193,16 @@ fn natives<const N: usize>(lines: [&str; N]) -> [String; N] {
 }
 
 fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
-    test(&Env { fs, root });
+    test(&Env::new(fs, root));
+}
+
+/// Like [`plain`], for one which behaves like on the other platform.
+fn other(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
+    test(&Env {
+        fs,
+        root,
+        windows: !cfg!(windows),
+    });
 }
 
 tests!(
@@ -201,8 +244,11 @@ fn files(env: &Env) {
     assert_eq!(env.read("a"), Err(NotFound));
     env.write("a", "hello");
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
-    assert_eq!(env.read("a/b"), Err(NotADirectory));
-    assert_eq!(env.kind("a/b"), Err(NotADirectory));
+    // Going through a file is like going through what is not there on
+    // Windows.
+    let through = env.either(NotADirectory, NotFound);
+    assert_eq!(env.read("a/b"), Err(through));
+    assert_eq!(env.kind("a/b"), Err(through));
 
     let path = env.path("a");
     let error = env.fs.create(&path).err().unwrap();
@@ -306,6 +352,8 @@ fn identity(env: &Env) {
     assert_eq!((written.id, written.size), (first.id, 6));
     assert_eq!(written.changed, written.modified);
     assert!(written.modified > linked.changed);
+    // Which Windows can't replace while it is open.
+    let open = (!env.windows).then_some(file);
     wait();
 
     // Replacing one of them leaves the other as it was, other than that it has
@@ -339,6 +387,7 @@ fn identity(env: &Env) {
     let after = look("d");
     assert_eq!((after.id, after.modified), (first.id, written.modified));
     assert!(after.changed > before.changed);
+    drop(open);
 }
 
 fn copying(env: &Env) {
@@ -392,10 +441,15 @@ fn directories(env: &Env) {
     assert_eq!(env.list("a").unwrap(), ["b", "b.txt", "file"]);
     assert_eq!(env.list("a/file"), Err(NotADirectory));
     assert_eq!(env.list("x"), Err(NotFound));
-    assert_eq!(env.read("a"), Err(IsADirectory));
+    assert_eq!(
+        env.read("a"),
+        Err(env.either(IsADirectory, PermissionDenied))
+    );
 
+    // Windows only says that the file is there.
+    let through = env.either(NotADirectory, AlreadyExists);
     assert_eq!(env.mkdir("a/file"), Err(AlreadyExists));
-    assert_eq!(env.mkdir("a/file/b"), Err(NotADirectory));
+    assert_eq!(env.mkdir("a/file/b"), Err(through));
 
     // Neither creates what a link leads to.
     env.symlink("missing", "dangling");
@@ -408,7 +462,7 @@ fn directories(env: &Env) {
     assert_eq!(env.kind("a/new"), Ok(Kind::Dir));
     // The same as for what the link leads to.
     assert_eq!(env.mkdir("link/file"), Err(AlreadyExists));
-    assert_eq!(env.mkdir("link/file/b"), Err(NotADirectory));
+    assert_eq!(env.mkdir("link/file/b"), Err(through));
 }
 
 fn links(env: &Env) {
@@ -425,25 +479,34 @@ fn links(env: &Env) {
     // The kind of this one can't be named in stable Rust.
     assert!(!matches!(env.read("loop"), Ok(..) | Err(NotFound)));
 
-    // The parent of what the link leads to, rather than of the link.
-    assert_eq!(env.read("sub/../file").as_deref(), Ok("hello"));
+    let canonical = |path: &str| {
+        let result = env.fs.canonicalize(&env.path(path));
+        result.map_err(|e| e.kind())
+    };
 
-    let real = env.fs.canonicalize(&env.path("sub/../../link"));
-    assert_eq!(real.unwrap(), env.path("dir/file"));
     let error = env.fs.canonicalize(&env.path("dangling")).unwrap_err();
     assert_eq!(error.kind(), NotFound);
-    let error = env.fs.canonicalize(&env.path("link/../dir")).unwrap_err();
-    assert_eq!(error.kind(), NotADirectory);
-    let error = env
-        .fs
-        .canonicalize(&env.path("dir/file/../file"))
-        .unwrap_err();
-    assert_eq!(error.kind(), NotADirectory);
+
+    if env.windows {
+        // Which takes away the name before, whatever it is.
+        assert_eq!(env.read("sub/../file"), Err(NotFound));
+        assert_eq!(env.read("sub/../dir/file").as_deref(), Ok("hello"));
+        assert_eq!(canonical("sub/../link"), Ok(env.real("dir/file")));
+        assert_eq!(canonical("link/../dir"), Ok(env.real("dir")));
+        assert_eq!(canonical("dir/file/../file"), Ok(env.real("dir/file")));
+    } else {
+        // The parent of what the link leads to, rather than of the link.
+        assert_eq!(env.read("sub/../file").as_deref(), Ok("hello"));
+        assert_eq!(canonical("sub/../../link"), Ok(env.real("dir/file")));
+        assert_eq!(canonical("link/../dir"), Err(NotADirectory));
+        assert_eq!(canonical("dir/file/../file"), Err(NotADirectory));
+    }
 
     let target = env.fs.read_link(&env.path("link")).unwrap();
     assert_eq!(target, Path::new("dir/file"));
+    // Which Windows does not say in a way that can be named.
     let error = env.fs.read_link(&env.path("dir")).unwrap_err();
-    assert_eq!(error.kind(), InvalidInput);
+    assert!(env.windows || error.kind() == InvalidInput);
 
     // Neither writes through a link, nor replaces it.
     for path in ["link", "dangling"] {
@@ -474,31 +537,41 @@ fn renaming(env: &Env) {
     assert_eq!(env.kind("a"), Err(NotFound));
     assert_eq!(env.read("a.txt").as_deref(), Ok("txt"));
 
-    // Replaces files and links, but not directories with something in them.
-    env.symlink("x", "link");
+    // Replaces files and links to them.
+    env.symlink("a.txt", "link");
     env.write("new", "new");
     env.rename("new", "link").unwrap();
     assert_eq!(env.kind("link"), Ok(Kind::File));
     env.rename("link", "a.txt").unwrap();
     assert_eq!(env.read("a.txt").as_deref(), Ok("new"));
 
+    // Not directories with something in them, or on Windows any directory.
     env.mkdir("y/z").unwrap();
-    assert_eq!(env.rename("x", "y"), Err(DirectoryNotEmpty));
-    assert_eq!(env.rename("a.txt", "y"), Err(IsADirectory));
-    assert_eq!(env.rename("x", "a.txt"), Err(NotADirectory));
+    let error = |unix| env.either(unix, PermissionDenied);
+    assert_eq!(env.rename("x", "y"), Err(error(DirectoryNotEmpty)));
+    assert_eq!(env.rename("a.txt", "y"), Err(error(IsADirectory)));
     assert_eq!(env.rename("x", "x/b/x"), Err(InvalidInput));
     assert_eq!(env.rename("nope", "y"), Err(NotFound));
     assert_eq!(env.rename("a.txt", "nope/a"), Err(NotFound));
 
+    if env.windows {
+        assert_eq!(env.rename("x", "y/z"), Err(PermissionDenied));
+        env.fs.remove_dir(&env.path("y/z")).unwrap();
+    } else {
+        assert_eq!(env.rename("x", "a.txt"), Err(NotADirectory));
+    }
+
     env.rename("x", "y/z").unwrap();
     assert_eq!(env.read("y/z/b/c").as_deref(), Ok("c"));
 
-    // Nothing happens if both are names of the same file.
+    // Nothing happens on Unix if both are names of the same file, which
+    // Windows replaces like any other.
     env.fs
         .hard_link(&env.path("a.txt"), &env.path("b.txt"))
         .unwrap();
     env.rename("a.txt", "b.txt").unwrap();
-    assert_eq!(env.read("a.txt").as_deref(), Ok("new"));
+    let left = env.either(Ok(String::from("new")), Err(NotFound));
+    assert_eq!(env.read("a.txt"), left);
     assert_eq!(env.read("b.txt").as_deref(), Ok("new"));
 }
 
@@ -519,7 +592,7 @@ fn exchanging(env: &Env) {
 
     // Windows has no way to do this at once.
     match exchange("a", "x/y") {
-        Err(Unsupported) if cfg!(windows) => return,
+        Err(Unsupported) if env.windows => return,
         result => result.unwrap(),
     }
 
@@ -559,8 +632,15 @@ fn removing(env: &Env) {
     // Which error this is depends on the system.
     assert!(env.fs.remove_file(&dir).is_err());
 
-    // Not what it leads to.
-    env.fs.remove_file(&env.path("link")).unwrap();
+    // Not what it leads to, which on Windows is done like for a directory.
+    if env.windows {
+        let error = env.fs.remove_file(&env.path("link")).unwrap_err();
+        assert_eq!(error.kind(), PermissionDenied);
+        env.fs.remove_dir(&env.path("link")).unwrap();
+    } else {
+        env.fs.remove_file(&env.path("link")).unwrap();
+    }
+
     assert_eq!(env.read("a/b/c").as_deref(), Ok("c"));
 
     env.fs.remove_dir_all(&dir).unwrap();
@@ -591,15 +671,36 @@ fn removing_links(env: &Env) {
     assert_eq!(env.list("").unwrap(), ["outside"]);
     assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
 
-    // Nor is it followed if it is the directory itself.
-    for target in ["outside", "missing"] {
-        env.symlink(target, "link");
-        env.fs.remove_dir_all(&env.path("link")).unwrap();
-        assert_eq!(env.list("").unwrap(), ["outside"]);
+    // Nor is it followed if it is the directory itself, which on Windows is
+    // only what a link to a directory is removed like.
+    env.symlink("outside", "link");
+    env.fs.remove_dir_all(&env.path("link")).unwrap();
+    assert_eq!(env.list("").unwrap(), ["outside"]);
+
+    env.symlink("missing", "link");
+    let result = env.fs.remove_dir_all(&env.path("link"));
+    assert_eq!(
+        result.map_err(|e| e.kind()),
+        env.either(Ok(()), Err(NotADirectory))
+    );
+
+    if env.windows {
+        env.fs.remove_file(&env.path("link")).unwrap();
     }
 
+    assert_eq!(env.list("").unwrap(), ["outside"]);
+
     env.symlink("outside", "link");
-    env.fs.remove_file(&env.path("link")).unwrap();
+    let result = env.fs.remove_file(&env.path("link"));
+    assert_eq!(
+        result.map_err(|e| e.kind()),
+        env.either(Ok(()), Err(PermissionDenied))
+    );
+
+    if env.windows {
+        env.fs.remove_dir(&env.path("link")).unwrap();
+    }
+
     assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
 }
 

@@ -101,143 +101,285 @@ fn current_dir_resolves_relative_paths() {
     );
 }
 
-/// Only `C` is there to begin with, and other drives have to be added.
-#[test]
-fn supports_multiple_drives() {
-    let fs = MemoryFs::new();
-    let read = |path: &Path| (&fs as &dyn Filesystem).read(path);
+/// The one that behaves like on Unix, which is tested on every platform.
+mod unix {
+    use std::io::{ErrorKind::*, Read};
 
-    assert_eq!(
-        fs.select_drive(b'D').unwrap_err().kind(),
-        ErrorKind::NotFound
-    );
-    assert_eq!(
-        fs.add_drive(b'1').unwrap_err().kind(),
-        ErrorKind::InvalidInput
-    );
+    use alloc::vec::Vec;
 
-    fs.put("/file", b"c").unwrap();
-    fs.add_drive(b'd').unwrap();
-    fs.select_drive(b'D').unwrap();
-    assert!(read(Path::new("/file")).is_err());
-    fs.put("/file", b"d").unwrap();
-    let d = fs.current_dir().unwrap();
-    fs.select_drive(b'c').unwrap();
-    let c = fs.current_dir().unwrap();
-    assert_eq!(read(Path::new("/file")).unwrap(), b"c");
+    use crate::memory::unix::UnixMemory;
 
-    // Where paths can't have a prefix, nothing else can be named.
-    if c == d {
-        let error = fs.add_root(r"\\server\share\").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidInput);
-        return;
+    fn read(fs: &UnixMemory, path: &[u8]) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        fs.open(path)?.read_to_end(&mut out)?;
+        Ok(out)
     }
 
-    // Where they can, they go by it whichever one is selected, and going to a
-    // directory on another one selects that.
-    assert_eq!(read(&d.join("file")).unwrap(), b"d");
-    assert_eq!(read(&c.join("file")).unwrap(), b"c");
-    assert_eq!(read(Path::new(r"\\?\d:\file")).unwrap(), b"d");
-    assert_eq!(read(Path::new(r"\\.\D:\file")).unwrap(), b"d");
+    #[test]
+    fn names_are_bytes() {
+        let fs = UnixMemory::default();
+        fs.put(b"/\\xff\\n", b"odd").unwrap();
+        fs.put(br"/a\b", b"backslash").unwrap();
 
-    (&fs as &dyn Filesystem)
-        .create_dir_all(&d.join("dir"))
-        .unwrap();
-    fs.set_current_dir(&d.join("dir")).unwrap();
-    assert_eq!(read(Path::new("/file")).unwrap(), b"d");
+        assert_eq!(read(&fs, b"/\\xff\\n").unwrap(), b"odd");
+        assert_eq!(read(&fs, br"/a\b").unwrap(), b"backslash");
+        assert_eq!(read(&fs, b"/a").unwrap_err().kind(), NotFound);
+        assert_eq!(fs.list(b"/"), [b"/\\xff\\n".to_vec(), br"/a\b".to_vec()]);
+    }
+
+    #[test]
+    fn goes_up_from_where_links_lead() {
+        let fs = UnixMemory::default();
+        fs.put(b"/dir/sub/file", b"in dir").unwrap();
+        fs.put(b"/file", b"at root").unwrap();
+        fs.symlink(b"dir/sub", b"/link").unwrap();
+
+        assert_eq!(read(&fs, b"/link/../sub/file").unwrap(), b"in dir");
+        assert_eq!(read(&fs, b"/link/../../file").unwrap(), b"at root");
+        assert_eq!(fs.canonicalize(b"/link/..").unwrap(), b"/dir");
+        // Through a file is not a directory.
+        assert_eq!(
+            read(&fs, b"/file/../file").unwrap_err().kind(),
+            NotADirectory
+        );
+    }
+
+    #[test]
+    fn is_case_sensitive_to_begin_with() {
+        let fs = UnixMemory::default();
+        fs.put(b"/File", b"a").unwrap();
+        assert_eq!(read(&fs, b"/file").unwrap_err().kind(), NotFound);
+
+        fs.case_sensitive(false);
+        assert_eq!(read(&fs, b"/file").unwrap(), b"a");
+        // Renaming to another case changes what it is called.
+        fs.rename(b"/file", b"/FILE").unwrap();
+        assert_eq!(fs.list(b"/"), [b"/FILE".to_vec()]);
+    }
+
+    #[test]
+    fn removes_like_unix() {
+        let fs = UnixMemory::default();
+        fs.create_dir_all(b"/dir").unwrap();
+        fs.symlink(b"dir", b"/link").unwrap();
+
+        assert_eq!(fs.remove_file(b"/dir").unwrap_err().kind(), IsADirectory);
+        assert_eq!(fs.remove_dir(b"/link").unwrap_err().kind(), NotADirectory);
+        assert_eq!(fs.open(b"/dir").err().unwrap().kind(), IsADirectory);
+        fs.remove_file(b"/link").unwrap();
+        fs.exchange(b"/dir", b"/dir").unwrap();
+    }
 }
 
-/// Every prefix that a path can have names something, which has to be added
-/// before it can be used.
-#[test]
-fn supports_every_prefix() {
-    let fs = MemoryFs::new();
-    let read = |path: &str| (&fs as &dyn Filesystem).read(Path::new(path));
+/// The one that behaves like on Windows, which is tested on every platform.
+mod windows {
+    use std::io::{ErrorKind::*, Read};
 
-    // Where paths can't have a prefix, these are just names.
-    if fs.add_root(r"\\server\share\").is_err() {
-        return;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use crate::memory::windows::WindowsMemory;
+    use crate::platform::windows::Volume;
+
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
     }
 
-    assert!(read(r"\\.\Volume{1}\file").is_err());
-    fs.add_root(r"\\?\Volume{1}").unwrap();
-
-    fs.put(r"\\server\share\file", b"share").unwrap();
-    fs.put(r"\\.\Volume{1}\file", b"volume").unwrap();
-
-    for path in [r"\\server\share\file", r"\\?\UNC\SERVER\Share\file"] {
-        assert_eq!(read(path).unwrap(), b"share");
+    fn text(units: &[u16]) -> String {
+        String::from_utf16_lossy(units)
     }
 
-    for path in [r"\\.\Volume{1}\file", r"\\?\volume{1}\file"] {
-        assert_eq!(read(path).unwrap(), b"volume");
+    fn read(fs: &WindowsMemory, path: &str) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        fs.open(&w(path))?.read_to_end(&mut out)?;
+        Ok(out)
     }
 
-    // A directory on one of them is like one on any other.
-    let dir = Path::new(r"\\server\share\dir");
-    (&fs as &dyn Filesystem).create_dir_all(dir).unwrap();
-    fs.set_current_dir(dir).unwrap();
-    assert_eq!(read("/file").unwrap(), b"share");
-    assert_eq!(
-        fs.canonicalize(Path::new("..")).unwrap(),
-        Path::new(r"\\server\share\")
-    );
-}
+    fn put(fs: &WindowsMemory, path: &str, data: &[u8]) {
+        fs.put(&w(path), data).unwrap();
+    }
 
-/// Which prefixes name the same thing, which goes for every platform even if
-/// only some of them have paths with prefixes.
-#[test]
-fn prefixes_name_volumes() {
-    use crate::memory::Volume;
-    use std::ffi::OsStr;
-    use std::path::Prefix;
+    fn current(fs: &WindowsMemory) -> String {
+        text(&fs.current_dir())
+    }
 
-    let os = OsStr::new;
-    let volume = |prefix| Volume::from_prefix(prefix).unwrap();
+    /// Only `C` is there to begin with, and each drive has a current
+    /// directory, which is where a path with only a drive is from.
+    #[test]
+    fn drives() {
+        let fs = WindowsMemory::default();
+        assert_eq!(current(&fs), r"C:\");
+        let error = fs.set_current_dir(&w(r"D:\")).unwrap_err();
+        assert_eq!(error.kind(), NotFound);
 
-    let groups = [
-        (
-            r"C:\",
-            [
-                Prefix::Disk(b'C'),
-                Prefix::VerbatimDisk(b'c'),
-                Prefix::DeviceNS(os("c:")),
-                Prefix::Verbatim(os("C:")),
-            ],
-        ),
-        (
-            r"\\server\share\",
-            [
-                Prefix::UNC(os("server"), os("share")),
-                Prefix::VerbatimUNC(os("SERVER"), os("share")),
-                Prefix::UNC(os("Server"), os("SHARE")),
-                Prefix::VerbatimUNC(os("server"), os("Share")),
-            ],
-        ),
-        (
-            r"\\.\Volume{1}\",
-            [
-                Prefix::DeviceNS(os("Volume{1}")),
-                Prefix::Verbatim(os("volume{1}")),
-                Prefix::DeviceNS(os("VOLUME{1}")),
-                Prefix::Verbatim(os("Volume{1}")),
-            ],
-        ),
-    ];
+        fs.add_volume(Volume::Drive(b'D'));
+        put(&fs, r"C:\dir\file", b"c");
+        put(&fs, r"d:\dir\file", b"d");
 
-    for (n, (spelled, prefixes)) in groups.iter().enumerate() {
-        let first = volume(prefixes[0]);
-        assert_eq!(first.spelled(), Path::new(spelled));
+        // From the root of the drive that the current directory is on.
+        assert_eq!(read(&fs, r"\dir\file").unwrap(), b"c");
+        fs.set_current_dir(&w(r"C:\dir")).unwrap();
+        fs.set_current_dir(&w(r"D:\")).unwrap();
+        assert_eq!(current(&fs), r"D:\");
+        assert_eq!(read(&fs, r"\dir\file").unwrap(), b"d");
+        assert_eq!(read(&fs, r"dir\file").unwrap(), b"d");
 
-        for (m, (_, others)) in groups.iter().enumerate() {
-            for other in others {
-                assert_eq!(first.is(&volume(*other)), n == m, "{prefixes:?} {other:?}");
-            }
+        // The current directory of C is still there.
+        assert_eq!(read(&fs, "C:file").unwrap(), b"c");
+        assert_eq!(read(&fs, r"C:..\dir\file").unwrap(), b"c");
+        assert_eq!(read(&fs, r"D:dir\file").unwrap(), b"d");
+    }
+
+    /// Volumes that are written in more than one way are the same.
+    #[test]
+    fn volumes() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\file", b"c");
+
+        for path in [r"c:\file", r"\\?\C:\file", r"\\.\c:\file", "//?/C:/file"] {
+            assert_eq!(read(&fs, path).unwrap(), b"c", "{path}");
         }
+
+        let error = fs.put(&w(r"\\server\share\file"), b"").unwrap_err();
+        assert_eq!(error.kind(), NotFound);
+
+        let share = Volume::Share {
+            server: w("server"),
+            share: w("share"),
+        };
+
+        fs.add_volume(share);
+        fs.add_volume(Volume::Device(w("Volume{1}")));
+        put(&fs, r"\\server\share\file", b"share");
+        put(&fs, r"\\.\Volume{1}\file", b"volume");
+
+        for path in [r"\\SERVER\share\file", r"\\?\UNC\server\Share\file"] {
+            assert_eq!(read(&fs, path).unwrap(), b"share", "{path}");
+        }
+
+        for path in [r"\\.\volume{1}\file", r"\\?\Volume{1}\file"] {
+            assert_eq!(read(&fs, path).unwrap(), b"volume", "{path}");
+        }
+
+        let dir = w(r"\\server\share\dir");
+        fs.create_dir_all(&dir).unwrap();
+        fs.set_current_dir(&dir).unwrap();
+        assert_eq!(read(&fs, r"\file").unwrap(), b"share");
+        let canonical = fs.canonicalize(&w("..")).unwrap();
+        assert_eq!(text(&canonical), r"\\?\UNC\server\share\");
     }
 
-    for bad in [Prefix::Disk(b'1'), Prefix::DeviceNS(os("1:"))] {
-        let error = Volume::from_prefix(bad).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    /// Paths are made whole before anything looks at them.
+    #[test]
+    fn paths_are_made_whole() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\dir\sub\file", b"in sub");
+        put(&fs, r"C:\file", b"at root");
+        fs.symlink(&w(r"dir\sub"), &w(r"C:\link")).unwrap();
+
+        // Going up takes away the link, rather than going up from where it
+        // leads.
+        assert_eq!(read(&fs, r"C:\link\..\file").unwrap(), b"at root");
+        assert_eq!(read(&fs, r"C:\file\..\file").unwrap(), b"at root");
+        assert_eq!(read(&fs, r"C:\link\file").unwrap(), b"in sub");
+        assert_eq!(read(&fs, r"C:\file. ").unwrap(), b"at root");
+        assert_eq!(read(&fs, r"\\?\C:\file.").unwrap_err().kind(), NotFound);
+
+        // What a relative link leads to is made whole with where it is.
+        fs.symlink(&w(r"..\..\file"), &w(r"C:\dir\sub\up")).unwrap();
+        assert_eq!(read(&fs, r"C:\link\up").unwrap(), b"at root");
+        // Where only a backslash separates names.
+        fs.symlink(&w("dir/sub/file"), &w(r"C:\slash")).unwrap();
+        assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), NotFound);
+
+        let canonical = fs.canonicalize(&w(r"c:\LINK\file")).unwrap();
+        assert_eq!(text(&canonical), r"\\?\C:\dir\sub\file");
+    }
+
+    /// Links that are not relative are made whole when they are made, which
+    /// is what they read as.
+    #[test]
+    fn links_are_made_whole() {
+        let fs = WindowsMemory::default();
+        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+        fs.set_current_dir(&w(r"C:\dir")).unwrap();
+
+        fs.symlink(&w(r"\\?\C:\dir"), &w("verbatim")).unwrap();
+        fs.symlink(&w(r"\x\..\y"), &w("rooted")).unwrap();
+        fs.symlink(&w(r"a\..\b"), &w("relative")).unwrap();
+
+        let link = |path: &str| text(&fs.read_link(&w(path)).unwrap());
+        assert_eq!(link("verbatim"), r"C:\dir");
+        assert_eq!(link("rooted"), r"C:\y");
+        assert_eq!(link("relative"), r"a\..\b");
+        assert_eq!(fs.symlink_metadata(&w("relative")).unwrap().size, 0);
+    }
+
+    /// A link is to a file or to a directory by what it leads to when it is
+    /// made, and is removed like what it is to.
+    #[test]
+    fn links_are_to_files_or_directories() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\file", b"");
+        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
+        fs.symlink(&w("file"), &w(r"C:\to_file")).unwrap();
+
+        let error = |result: std::io::Result<()>| result.unwrap_err().kind();
+        assert_eq!(error(fs.remove_file(&w(r"C:\to_dir"))), PermissionDenied);
+        assert_eq!(error(fs.remove_dir(&w(r"C:\to_file"))), NotADirectory);
+        assert_eq!(error(fs.remove_dir_all(&w(r"C:\to_file"))), NotADirectory);
+        assert_eq!(error(fs.remove_file(&w(r"C:\dir"))), PermissionDenied);
+        assert_eq!(
+            read(&fs, r"C:\to_dir").unwrap_err().kind(),
+            PermissionDenied
+        );
+
+        // Nothing replaces a directory, or a link to one.
+        assert_eq!(
+            error(fs.rename(&w(r"C:\file"), &w(r"C:\to_dir"))),
+            PermissionDenied
+        );
+        fs.rename(&w(r"C:\file"), &w(r"C:\to_file")).unwrap();
+
+        fs.remove_dir_all(&w(r"C:\to_dir")).unwrap();
+        fs.create_dir_all(&w(r"C:\dir\inside")).unwrap();
+        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
+        fs.remove_dir(&w(r"C:\to_dir")).unwrap();
+        assert!(fs.metadata(&w(r"C:\dir\inside")).is_ok());
+    }
+
+    /// Going through a file is like going through what is not there.
+    #[test]
+    fn files_are_not_on_the_way() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\file", b"");
+
+        assert_eq!(read(&fs, r"C:\file\x").unwrap_err().kind(), NotFound);
+        let error = fs.create(&w(r"C:\file\x")).err().unwrap();
+        assert_eq!(error.kind(), NotFound);
+        let error = fs.create_dir_all(&w(r"C:\file\x")).unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+        let error = fs.read_dir(&w(r"C:\file")).unwrap_err();
+        assert_eq!(error.kind(), NotADirectory);
+        let error = fs.exchange(&w(r"C:\file"), &w(r"C:\file")).unwrap_err();
+        assert_eq!(error.kind(), Unsupported);
+    }
+
+    #[test]
+    fn is_not_case_sensitive_to_begin_with() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\File", b"a");
+        assert_eq!(read(&fs, r"C:\FILE").unwrap(), b"a");
+
+        fs.rename(&w(r"C:\file"), &w(r"C:\FILE")).unwrap();
+        let listed = fs.list(&w(r"C:\"));
+        assert_eq!(
+            listed.iter().map(|path| text(path)).collect::<Vec<_>>(),
+            [r"C:\FILE"]
+        );
+
+        fs.case_sensitive(true);
+        assert_eq!(read(&fs, r"C:\file").unwrap_err().kind(), NotFound);
     }
 }
