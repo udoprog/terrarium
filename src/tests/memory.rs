@@ -23,7 +23,7 @@ fn basic() {
     let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), Unsupported);
     fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
-    assert_eq!(fs.list("/"), [Path::new("/a"), Path::new("/b")]);
+    assert_eq!(fs.list("/"), [native("/a"), native("/b")]);
 
     let error = fs.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), Unsupported);
@@ -38,7 +38,7 @@ fn fails() {
 
     let error = fs.remove_file(Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), StorageFull);
-    assert_eq!(fs.list("/"), [Path::new("/b")]);
+    assert_eq!(fs.list("/"), [native("/b")]);
 
     fs.remove_file(Path::new("/b")).unwrap();
 }
@@ -68,7 +68,7 @@ fn case_sensitivity_is_configurable() {
         fs.create(Path::new("/FILE")).err().unwrap().kind(),
         AlreadyExists
     );
-    assert_eq!(fs.list("/"), [Path::new("/File")]);
+    assert_eq!(fs.list("/"), [native("/File")]);
 
     fs.case_sensitive(true);
     fs.put("/file", b"different").unwrap();
@@ -89,7 +89,7 @@ fn current_dir_resolves_relative_paths() {
     fs.set_current_dir(Path::new("/work")).unwrap();
     fs.put("file", b"hello").unwrap();
 
-    assert_eq!(fs.current_dir().unwrap(), Path::new("/work"));
+    assert_eq!(fs.current_dir().unwrap(), native("/work"));
     assert_eq!(
         (&fs as &dyn Filesystem).read(Path::new("file")).unwrap(),
         b"hello"

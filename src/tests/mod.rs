@@ -121,6 +121,32 @@ fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     f(Arc::new(fs), &root);
 }
 
+/// Where a path written from the root the Unix way, like `/a/b`, is in a
+/// [`MemoryFs`], which is on drive C where paths have prefixes. Anything else is
+/// left as it is.
+fn native(path: &str) -> PathBuf {
+    let Some(rest) = path.strip_prefix('/') else {
+        return PathBuf::from(path);
+    };
+
+    let mut out = MemoryFs::new().current_dir().unwrap();
+    out.extend(rest.split('/').filter(|part| !part.is_empty()));
+    out
+}
+
+/// The same as [`native`] for every path in lines of text, which is what starts
+/// with a `/`.
+fn natives<const N: usize>(lines: [&str; N]) -> [String; N] {
+    lines.map(|line| {
+        let words = line.split(' ').map(|word| match word.starts_with('/') {
+            true => native(word).display().to_string(),
+            false => word.to_owned(),
+        });
+
+        words.collect::<Vec<_>>().join(" ")
+    })
+}
+
 fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
     test(&Env { fs, root });
 }

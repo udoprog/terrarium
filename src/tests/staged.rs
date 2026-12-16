@@ -1,3 +1,4 @@
+use std::boxed::Box;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
@@ -344,8 +345,9 @@ impl Filesystem for Stepwise {
     }
 }
 
-fn p(path: &str) -> &Path {
-    Path::new(path)
+/// A path in a [`MemoryFs`], see [`native`].
+fn p(path: &str) -> &'static Path {
+    Box::leak(native(path).into_boxed_path())
 }
 
 /// A base with the given files in it, which contain their own paths.
@@ -393,7 +395,7 @@ fn shows_net_effect() {
         fs.rename(p("/dir/.tmp"), p(path)).unwrap();
     }
 
-    assert_eq!(changes(&fs), ["~ /dir/a", "+ /dir/new"]);
+    assert_eq!(changes(&fs), natives(["~ /dir/a", "+ /dir/new"]));
 
     let all = fs.changes().unwrap();
     let read = |contents: &Option<Contents>| {
@@ -415,22 +417,22 @@ fn shows_net_effect() {
 
     // Those that are in what has been moved are by themselves.
     fs.rename(p("/dir"), p("/to")).unwrap();
-    assert_eq!(changes(&fs), ["/dir > /to"]);
+    assert_eq!(changes(&fs), natives(["/dir > /to"]));
     fs.remove_file(p("/to/b")).unwrap();
     fs.rename(p("/to/c"), p("/c")).unwrap();
     write(&fs, "/to/new", "");
-    let expected = ["/dir/c > /c", "- /dir/b", "/dir > /to", "+ /to/new"];
+    let expected = natives(["/dir/c > /c", "- /dir/b", "/dir > /to", "+ /to/new"]);
     assert_eq!(changes(&fs), expected);
 
     // A file that has a new name as well was not moved.
     fs.hard_link(p("/c"), p("/link")).unwrap();
-    let expected = [
+    let expected = natives([
         "/dir/c > /c",
         "- /dir/b",
         "+ /link",
         "/dir > /to",
         "+ /to/new",
-    ];
+    ]);
     assert_eq!(changes(&fs), expected);
 
     applies(&fs, &base, p("/"));
@@ -444,7 +446,7 @@ fn shows_moves_to_the_same_path() {
     fs.rename(p("/d/c"), p("/a/c")).unwrap();
     fs.rename(p("/d"), p("/b")).unwrap();
     fs.rename(p("/a"), p("/d")).unwrap();
-    assert_eq!(changes(&fs), ["/d > /b", "/a > /d", "/d/c > /d/c"]);
+    assert_eq!(changes(&fs), natives(["/d > /b", "/a > /d", "/d/c > /d/c"]));
     applies(&fs, &base, p("/"));
     assert_eq!(base.list("/"), [p("/b/z"), p("/d/c/y"), p("/d/x")]);
 }
@@ -460,17 +462,17 @@ fn shows_replaced_directories() {
     fs.exchange(p("/staging/new"), p("/current")).unwrap();
 
     // The other one still is there.
-    let expected = [
+    let expected = natives([
         "+ /current",
         "+ /current/a",
         "+ /current/c",
         "+ /current/same",
         "/current > /staging/new",
-    ];
+    ]);
     assert_eq!(changes(&fs), expected);
 
     fs.remove_dir_all(p("/staging/new")).unwrap();
-    let expected = ["~ /current/a", "- /current/b", "+ /current/c"];
+    let expected = natives(["~ /current/a", "- /current/b", "+ /current/c"]);
     assert_eq!(changes(&fs), expected);
     applies(&fs, &base, p("/"));
 }
@@ -484,7 +486,10 @@ fn does_not_read() {
     fs.copy(p("/x/d"), p("/f")).unwrap();
     fs.exchange(p("/x/b"), p("/e")).unwrap();
     fs.remove_dir_all(p("/x")).unwrap();
-    assert_eq!(changes(&fs), ["- /a", "/a/d > /d", "/a/b > /e", "+ /f"]);
+    assert_eq!(
+        changes(&fs),
+        natives(["- /a", "/a/d > /d", "/a/b > /e", "+ /f"])
+    );
     assert!(base.opened().is_empty());
 
     fs.apply().unwrap();
@@ -558,12 +563,12 @@ fn replaces_at_once() {
     let shown = expected.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
         shown,
-        [
+        natives([
             "creating /dir/.terrarium-0",
             "creating /x",
             "creating /x/y",
             "moving /dir/.terrarium-0 to /dir/a",
-        ]
+        ])
     );
 
     // However far it gets, everything before that has been done.
@@ -718,7 +723,7 @@ fn keeps_what_is_saved_while_applying() {
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
-    assert_eq!(shown, ["creating /done", "removing /current/a"]);
+    assert_eq!(shown, natives(["creating /done", "removing /current/a"]));
 
     base.later(0, |fs| fs.put("/current/saved", b"saved").unwrap());
     fs.apply().unwrap();
