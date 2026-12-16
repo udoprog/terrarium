@@ -618,7 +618,11 @@ fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
-impl crate::unix::sealed::Sealed for UnixReal {}
+impl crate::unix::sealed::Sealed for UnixReal {
+    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
+        create(path, self::mode(permissions(mode)?))
+    }
+}
 
 impl UnixFilesystem for UnixReal {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
@@ -771,16 +775,16 @@ impl UnixFilesystem for UnixReal {
             }
         }
 
-        let fd = open_path(path, flags, 0o644)?;
+        let fd = open_path(path, flags, 0o666)?;
         Ok(File::from_std(StdFile::from(fd)))
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        create(path, 0o644)
+        create(path, 0o666)
     }
 
     fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        create(path, 0o755)
+        create(path, 0o777)
     }
 
     fn create_private(&self, path: &[u8]) -> io::Result<File> {

@@ -1861,8 +1861,10 @@ impl<'a> Apply<'a> {
             }
             (Action::Create(file), OperationKind::Create { path, mode }) => {
                 let mut out = match *mode {
-                    None | Some(mode::FILE) => base.create(path)?,
-                    Some(mode::EXECUTABLE) => base.create_executable(path)?,
+                    None => base.create(path)?,
+                    Some(mode @ (mode::FILE | mode::EXECUTABLE)) => {
+                        base.create_at_most(path, mode)?
+                    }
                     // Nobody else can open it before it has its permission
                     // bits.
                     Some(mode) => {

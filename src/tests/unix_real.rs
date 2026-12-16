@@ -202,6 +202,72 @@ fn remove_dir_all_does_not_follow_links() {
     assert_eq!(fs.remove_dir_all(&tree).unwrap_err().kind(), NotFound);
 }
 
+/// The umask of this process, which can only be read without also setting it
+/// in some places.
+#[cfg(target_os = "linux")]
+fn umask() -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let umask = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Umask:"))
+        .unwrap();
+    u32::from_str_radix(umask.trim(), 8).unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn created_modes_are_less_the_umask() {
+    use crate::OpenOptions;
+
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let paths = [b"a", b"b", b"c", b"d"].map(|name| join(&root, name));
+    let [create, open_with, create_new, executable] = &paths;
+
+    fs.create(create).unwrap();
+    fs.open_with(open_with, OpenOptions::new().write(true).create(true))
+        .unwrap();
+    fs.open_with(create_new, OpenOptions::new().write(true).create_new(true))
+        .unwrap();
+    fs.create_executable(executable).unwrap();
+
+    let umask = umask();
+
+    for path in [create, open_with, create_new] {
+        assert_eq!(fs.metadata(path).unwrap().mode(), 0o666 & !umask);
+    }
+
+    assert_eq!(fs.metadata(executable).unwrap().mode(), 0o777 & !umask);
+}
+
+/// Applying what is staged gives no more than what was shown, even where the
+/// umask would allow it.
+#[test]
+#[cfg(all(target_os = "linux", feature = "staged"))]
+fn staged_modes_are_not_widened() {
+    use std::sync::Arc;
+
+    use crate::UnixStaged;
+
+    let (_dir, root) = root();
+    let base = Arc::new(UnixReal);
+    let replaced = join(&root, b"replaced");
+    let executable = join(&root, b"executable");
+    base.create(&replaced).unwrap();
+    base.set_mode(&replaced, 0o644).unwrap();
+
+    let staged = UnixStaged::new(base.clone());
+    staged.remove_file(&replaced).unwrap();
+    staged.create(&replaced).unwrap();
+    staged.create_executable(&executable).unwrap();
+    staged.apply().unwrap();
+
+    let umask = umask();
+    assert_eq!(base.metadata(&replaced).unwrap().mode(), 0o644 & !umask);
+    assert_eq!(base.metadata(&executable).unwrap().mode(), 0o755 & !umask);
+}
+
 #[test]
 fn copy() {
     let (_dir, root) = root();

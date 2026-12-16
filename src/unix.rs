@@ -137,7 +137,8 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File>;
 
-    /// Create a file to write to, which nothing can be at already.
+    /// Create a file to write to, which nothing can be at already, with
+    /// `0o666` less what the umask takes away.
     ///
     /// # Errors
     ///
@@ -154,8 +155,8 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
         self.create(path)
     }
 
-    /// Create a file like [`Self::create`], which its owner is allowed to
-    /// execute.
+    /// Create a file like [`Self::create`], with `0o777` less what the umask
+    /// takes away.
     ///
     /// # Errors
     ///
@@ -315,12 +316,29 @@ mod ext {
 }
 
 pub(crate) mod sealed {
+    use std::io;
+
+    use crate::File;
+
     /// What only this crate can implement.
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// Create a file which gets no more than `mode`, which is one of those
+        /// that files are given in memory. This is for applying what is staged,
+        /// where the real filesystem would otherwise allow more than was shown.
+        fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File>;
+    }
 }
 
 #[cfg(feature = "memory")]
-impl sealed::Sealed for crate::UnixMemory {}
+impl sealed::Sealed for crate::UnixMemory {
+    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
+        if mode == crate::shared::mode::EXECUTABLE {
+            self.create_executable(path)
+        } else {
+            self.create(path)
+        }
+    }
+}
 
 #[cfg(feature = "memory")]
 impl UnixFilesystem for crate::UnixMemory {
@@ -430,7 +448,15 @@ impl UnixFilesystem for crate::UnixMemory {
 }
 
 #[cfg(feature = "staged")]
-impl sealed::Sealed for crate::UnixStaged {}
+impl sealed::Sealed for crate::UnixStaged {
+    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
+        if mode == crate::shared::mode::EXECUTABLE {
+            self.create_executable(path)
+        } else {
+            self.create(path)
+        }
+    }
+}
 
 #[cfg(feature = "staged")]
 impl UnixFilesystem for crate::UnixStaged {

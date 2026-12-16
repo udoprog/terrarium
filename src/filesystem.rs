@@ -388,6 +388,9 @@ unsafe impl Send for File {}
 /// nor appending, if it asks to create or truncate without writing or
 /// appending, or if it asks to both truncate and append without `create_new`.
 ///
+/// On Unix, a file which is created gets the permission bits that
+/// [`Filesystem::create`] gives it.
+///
 /// [`InvalidInput`]: io::ErrorKind::InvalidInput
 ///
 /// # Examples
@@ -964,6 +967,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 
     /// Create a file, failing if something is already at the path.
     ///
+    /// On Unix it gets `0o666` less what the umask takes away, like
+    /// [`std::fs::File::create_new`]. The umask is `0o022` in memory.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -989,6 +995,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// Create a file that its owner is allowed to execute, failing if something
     /// is already at the path. Only Unix has this, like
     /// [`std::os::unix::fs::OpenOptionsExt::mode`].
+    ///
+    /// It gets `0o777` less what the umask takes away. The umask is `0o022` in
+    /// memory.
     ///
     /// # Errors
     ///

@@ -1103,7 +1103,8 @@ fn unix_modes(env: &Env) {
     assert_eq!(env.read("secret").as_deref(), Ok("hidden"));
     let create = OpenOptions::new().write(true).create(true).clone();
     drop(env.fs.open_with(&env.path("opened"), &create).unwrap());
-    assert_eq!(mode("opened"), 0o644);
+    drop(env.fs.create(&env.path("created")).unwrap());
+    assert_eq!(mode("opened"), mode("created"));
     drop(env.fs.create_executable(&env.path("program")).unwrap());
     assert!(look("program").executable());
 
