@@ -4,10 +4,97 @@
 //!
 //! A filesystem abstraction providing in memory, real, or staged filesystems.
 //!
-//! What is used outside of tests is [`RealFs`]. [`MemoryFs`] behaves the same
-//! without touching anything, which is verified by running the same tests
-//! against both of them. [`StagedFs`] goes on top of either, and holds on to
-//! changes until they are applied.
+//! Code which works with files is written once, against [`Filesystem`], and is
+//! then given whichever filesystem fits:
+//!
+//! * [`RealFs`] is the filesystem of the operating system.
+//! * [`MemoryFs`] only exists in memory, for tests. It behaves like the real
+//!   one on the platform that it is built for, which is checked by running the
+//!   same tests against both of them. It can also be told to fail, to test
+//!   what happens when something does.
+//! * [`StagedFs`] goes on top of any other filesystem, and holds on to every
+//!   change instead of making it. What would change can be looked at with
+//!   [`StagedFs::changes`] and [`StagedFs::operations`], and is only done with
+//!   [`StagedFs::apply`]. Nothing is done at all if the filesystem below was
+//!   changed by something else in the meantime.
+//!
+//! <br>
+//!
+//! ## Examples
+//!
+//! Here something is staged on top of a filesystem in memory, and the same
+//! `install` would work just as well with `&RealFs`.
+//!
+//! ```
+//! use std::io;
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+//!
+//! /// Write a configuration, unless there already is one.
+//! fn install(fs: &dyn Filesystem, dir: &Path) -> io::Result<()> {
+//!     fs.create_dir_all(dir)?;
+//!
+//!     match fs.write_new(&dir.join("config.toml"), b"verbose = true\n") {
+//!         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+//!         result => result,
+//!     }
+//! }
+//!
+//! let base = Arc::new(MemoryFs::new());
+//! let staged = StagedFs::new(base.clone());
+//! install(&staged, Path::new("/app"))?;
+//!
+//! // Nothing has been done to the filesystem below yet, but what would be done
+//! // can be looked at.
+//! assert!(base.list("/").is_empty());
+//!
+//! let changes = staged.changes()?;
+//! assert!(changes.iter().any(|c| c.path.ends_with("app/config.toml")));
+//! assert!(changes.iter().all(|c| c.change == ChangeKind::Created));
+//!
+//! staged.apply()?;
+//!
+//! let fs: &dyn Filesystem = &*base;
+//! assert_eq!(fs.read_to_string(Path::new("/app/config.toml"))?, "verbose = true\n");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! <br>
+//!
+//! ## Paths on each platform
+//!
+//! A path is bytes on Unix and UTF-16 on Windows, where it does not have to be
+//! valid either. [`Path`] is only used by [`RealFs`], [`MemoryFs`] and
+//! [`StagedFs`], which turn it into what it is made of on the platform that this
+//! is built for, and back, without anything being lost.
+//!
+//! Below them are [`UnixFilesystem`], which is given paths as `&[u8]`, and
+//! [`WindowsFilesystem`], which is given them as `&[u16]`. Those are what the
+//! filesystems for each platform are:
+//!
+//! * [`UnixMemory`] and [`WindowsMemory`] are in memory, and [`UnixStaged`] and
+//!   [`WindowsStaged`] stage changes. These are there on every platform, so how
+//!   something behaves on Windows can be tested on Linux, and the other way
+//!   around.
+//! * `UnixReal` and `WindowsReal` are the real ones, and are only there on
+//!   their own platform. They call the C library and the Windows API directly,
+//!   so that a path does not have to be allocated to be used.
+//!
+//! <br>
+//!
+//! ## Features
+//!
+//! All of these are enabled by default.
+//!
+//! * `std` and `alloc`, which are required. [`RealFs`] and the traits are
+//!   always there.
+//! * `memory`, which enables [`MemoryFs`], [`UnixMemory`] and
+//!   [`WindowsMemory`].
+//! * `staged`, which enables [`StagedFs`], [`UnixStaged`] and [`WindowsStaged`].
+//!
+//! [`Path`]: std::path::Path
 
 #![no_std]
 #![deny(missing_docs)]
