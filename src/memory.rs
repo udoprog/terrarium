@@ -86,6 +86,8 @@ enum Node {
 /// Where a symbolic link leads, which is kept the way that it was given.
 #[derive(Clone)]
 struct SymlinkTarget {
+    /// What it was given as, which is what it reads as.
+    path: PathBuf,
     root: Option<Root>,
     steps: Vec<Step>,
 }
@@ -328,25 +330,12 @@ impl State {
     fn symlink_target(path: &Path) -> io::Result<SymlinkTarget> {
         let (root, steps) = tree::decompose(path, true)?;
         let root = root.as_deref().map(parse_root).transpose()?;
-        Ok(SymlinkTarget { root, steps })
-    }
 
-    fn symlink_path(target: &SymlinkTarget) -> PathBuf {
-        let mut path = match &target.root {
-            Some(Root::Volume(volume)) => volume.path(),
-            Some(Root::Current) => PathBuf::from(MAIN_SEPARATOR_STR),
-            None => PathBuf::new(),
-        };
-
-        for step in &target.steps {
-            match step {
-                Step::Name(name) => path.push(name),
-                Step::Parent => path.push(".."),
-                Step::Current => path.push("."),
-            }
-        }
-
-        path
+        Ok(SymlinkTarget {
+            path: path.to_owned(),
+            root,
+            steps,
+        })
     }
 
     fn lookup<'a>(
@@ -1042,7 +1031,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
         },
         Node::Symlink(id, target) => Metadata {
             kind: Kind::Symlink,
-            size: State::symlink_path(target).as_os_str().len() as u64,
+            size: target.path.as_os_str().len() as u64,
             #[cfg(unix)]
             executable: true,
             changed: 0,
@@ -1105,7 +1094,7 @@ impl Filesystem for MemoryFs {
         let id = state.resolved(path, false)?.id;
 
         match state.find(id)? {
-            Node::Symlink(_, target) => Ok(State::symlink_path(target)),
+            Node::Symlink(_, target) => Ok(target.path.clone()),
             _ => error(ErrorKind::InvalidInput),
         }
     }
