@@ -20,6 +20,8 @@ mod memory;
 mod path;
 mod paths;
 mod staged;
+#[cfg(unix)]
+mod unix_real;
 
 struct Env<'a> {
     fs: Arc<dyn Filesystem>,

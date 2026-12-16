@@ -1,21 +1,33 @@
 //! [`UnixReal`], which is given paths as the bytes that they are on Unix.
 //!
-//! These are given to [`std::fs`] as they are, which is also what it does with
-//! them: nothing is changed, and a path is only copied to the stack to end it
-//! the way the operating system wants, unless it is long.
+//! These are given to the C library as they are: a path is only copied to the
+//! stack to put the NUL after it that the C library wants, or to the heap when
+//! it is too long for that.
 
-use std::ffi::OsStr;
-use std::fs::{self, File as StdFile, FileType, TryLockError};
+use core::ffi::{CStr, c_char, c_int, c_uint};
+use core::mem::MaybeUninit;
+use core::ptr::{self, NonNull};
+
+use std::ffi::CString;
+use std::fs::File as StdFile;
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
 use crate::{File, FileId, Kind, Lock, Metadata, UnixFilesystem};
+
+// Where the C library has both, these are the ones which are not limited to
+// 32 bits, which is what std uses too.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+use libc::{fstat, fstatat, lstat, open, openat, readdir, stat};
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use libc::{
+    fstat64 as fstat, fstatat64 as fstatat, lstat64 as lstat, open64 as open, openat64 as openat,
+    readdir64 as readdir, stat64 as stat,
+};
 
 /// The filesystem of the operating system on Unix, which is given paths as
 /// bytes. [`RealFs`] is this one on Unix, with paths.
@@ -40,25 +52,77 @@ use crate::{File, FileId, Kind, Lock, Metadata, UnixFilesystem};
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnixReal;
 
-/// A path that is made of bytes, which it is on Unix.
-fn path(units: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(units))
+/// The longest path which is ended on the stack, with what ends it.
+const STACK: usize = 512;
+
+/// Call `f` with the path ended by a NUL, which is what the C library wants.
+fn with_path<T>(path: &[u8], f: impl FnOnce(*const c_char) -> io::Result<T>) -> io::Result<T> {
+    let mut buf = [0u8; STACK];
+
+    let Some(to) = buf.get_mut(..path.len()) else {
+        return with_long_path(path, f);
+    };
+
+    to.copy_from_slice(path);
+
+    let Some(ended) = buf.get(..=path.len()) else {
+        return with_long_path(path, f);
+    };
+
+    let path = CStr::from_bytes_with_nul(ended).map_err(|_| nul())?;
+    f(path.as_ptr())
 }
 
-/// What a path is made of.
-fn units(path: PathBuf) -> Vec<u8> {
-    path.into_os_string().into_vec()
+#[cold]
+fn with_long_path<T>(path: &[u8], f: impl FnOnce(*const c_char) -> io::Result<T>) -> io::Result<T> {
+    let path = CString::new(path).map_err(|_| nul())?;
+    f(path.as_ptr())
 }
 
-fn kind(ty: FileType) -> Kind {
-    if ty.is_symlink() {
-        Kind::Symlink
-    } else if ty.is_dir() {
-        Kind::Dir
-    } else if ty.is_file() {
-        Kind::File
+/// Call `f` with both paths ended.
+fn with_paths<T>(
+    a: &[u8],
+    b: &[u8],
+    f: impl FnOnce(*const c_char, *const c_char) -> io::Result<T>,
+) -> io::Result<T> {
+    with_path(a, |a| with_path(b, |b| f(a, b)))
+}
+
+fn nul() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "path has a NUL in it")
+}
+
+/// What the C library says when it returns -1.
+fn cvt<T>(result: T) -> io::Result<T>
+where
+    T: Copy + PartialEq + From<i8>,
+{
+    if result == T::from(-1) {
+        Err(io::Error::last_os_error())
     } else {
-        Kind::Other
+        Ok(result)
+    }
+}
+
+/// Like [`cvt`], but tries again when it is interrupted.
+fn cvt_r<T>(mut f: impl FnMut() -> T) -> io::Result<T>
+where
+    T: Copy + PartialEq + From<i8>,
+{
+    loop {
+        match cvt(f()) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
+fn kind(mode: libc::mode_t) -> Kind {
+    match mode & libc::S_IFMT {
+        libc::S_IFLNK => Kind::Symlink,
+        libc::S_IFDIR => Kind::Dir,
+        libc::S_IFREG => Kind::File,
+        _ => Kind::Other,
     }
 }
 
@@ -67,45 +131,422 @@ fn nanos(seconds: i64, nanos: i64) -> i64 {
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
 
-fn metadata(metadata: &fs::Metadata) -> Metadata {
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    clippy::useless_conversion,
+    reason = "what these are differs between platforms, and this is what std does"
+)]
+fn metadata(stat: &stat) -> Metadata {
+    #[cfg(not(target_os = "netbsd"))]
+    let (changed, modified) = (
+        nanos(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+        nanos(stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+    );
+
+    #[cfg(target_os = "netbsd")]
+    let (changed, modified) = (
+        nanos(stat.st_ctime as i64, stat.st_ctimensec as i64),
+        nanos(stat.st_mtime as i64, stat.st_mtimensec as i64),
+    );
+
     Metadata {
-        kind: kind(metadata.file_type()),
-        size: metadata.len(),
-        executable: metadata.permissions().mode() & 0o100 != 0,
-        changed: nanos(metadata.ctime(), metadata.ctime_nsec()),
-        modified: nanos(metadata.mtime(), metadata.mtime_nsec()),
-        id: FileId::new(metadata.dev(), metadata.ino()),
+        kind: kind(stat.st_mode),
+        size: stat.st_size as u64,
+        executable: stat.st_mode & 0o100 != 0,
+        changed,
+        modified,
+        id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),
     }
 }
 
-fn create(path: &[u8], mode: u32) -> io::Result<File> {
-    let mut options = StdFile::options();
-    options.write(true).create_new(true).mode(mode);
-    Ok(File::from_std(options.open(self::path(path))?))
+/// What a call which fills in a `stat` filled in.
+fn stat_with(f: impl FnOnce(*mut stat) -> c_int) -> io::Result<stat> {
+    let mut out = MaybeUninit::<stat>::uninit();
+    cvt(f(out.as_mut_ptr()))?;
+    // SAFETY: It succeeded, so it was written to.
+    Ok(unsafe { out.assume_init() })
 }
 
-fn lock_file(path: &[u8]) -> io::Result<StdFile> {
-    StdFile::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(self::path(path))
+fn stat_path(path: &[u8], follow: bool) -> io::Result<stat> {
+    with_path(path, |path| {
+        stat_with(|out| {
+            // SAFETY: The path is ended, and `out` has room for a `stat`.
+            unsafe {
+                if follow {
+                    stat(path, out)
+                } else {
+                    lstat(path, out)
+                }
+            }
+        })
+    })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use rustix::io::Errno;
+fn stat_fd(fd: &OwnedFd) -> io::Result<stat> {
+    // SAFETY: The descriptor is open, and `out` has room for a `stat`.
+    stat_with(|out| unsafe { fstat(fd.as_raw_fd(), out) })
+}
 
-    // Which one it is depends on if it is the kernel or the filesystem.
-    const UNSUPPORTED: &[Errno] = &[Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+/// Open a path with the given flags, and the mode which it is created with if
+/// it is.
+fn open_path(path: &[u8], flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended.
+        let fd = cvt_r(|| unsafe { open(path, flags | libc::O_CLOEXEC, mode) })?;
+        // SAFETY: It was just opened, and nothing else has it.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    })
+}
 
-    renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).map_err(|e| {
-        if UNSUPPORTED.contains(&e) {
-            io::ErrorKind::Unsupported.into()
-        } else {
-            e.into()
+fn create(path: &[u8], mode: c_uint) -> io::Result<File> {
+    let fd = open_path(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode)?;
+    Ok(File::from_std(StdFile::from(fd)))
+}
+
+fn lock_file(path: &[u8]) -> io::Result<OwnedFd> {
+    open_path(path, libc::O_WRONLY | libc::O_CREAT, 0o666)
+}
+
+/// Read what the C library writes into a buffer which it says is too small by
+/// filling it, or by failing with `ERANGE`, until it is large enough.
+fn grow(mut f: impl FnMut(&mut Vec<u8>) -> io::Result<Option<usize>>) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(256);
+
+    loop {
+        if let Some(len) = f(&mut buf)? {
+            // SAFETY: This much was written to.
+            unsafe { buf.set_len(len) };
+            buf.shrink_to_fit();
+            return Ok(buf);
         }
+
+        // Nothing is in it, so this is how large it is made.
+        let capacity = buf.capacity().saturating_mul(2);
+        buf.reserve(capacity);
+    }
+}
+
+/// A directory that is being read.
+struct Dir(NonNull<libc::DIR>);
+
+/// What is in a directory.
+struct Entry<'a> {
+    name: &'a CStr,
+    /// What it is, where the C library says.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    ))]
+    ty: u8,
+}
+
+impl Dir {
+    fn open(path: &[u8]) -> io::Result<Self> {
+        with_path(path, |path| {
+            // SAFETY: The path is ended.
+            let dir = unsafe { libc::opendir(path) };
+            NonNull::new(dir)
+                .map(Self)
+                .ok_or_else(io::Error::last_os_error)
+        })
+    }
+
+    fn from_fd(fd: OwnedFd) -> io::Result<Self> {
+        // SAFETY: The descriptor is open, and is only closed by the directory
+        // from now on if this succeeds.
+        let dir = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        let dir = NonNull::new(dir).ok_or_else(io::Error::last_os_error)?;
+        _ = fd.into_raw_fd();
+        Ok(Self(dir))
+    }
+
+    fn fd(&self) -> RawFd {
+        // SAFETY: The directory is open.
+        unsafe { libc::dirfd(self.0.as_ptr()) }
+    }
+
+    /// What is next in the directory, other than `.` and `..`.
+    fn next(&mut self) -> io::Result<Option<Entry<'_>>> {
+        loop {
+            let cleared = clear_errno();
+
+            // SAFETY: The directory is open, and only this reads from it.
+            let entry = unsafe { readdir(self.0.as_ptr()) };
+
+            let Some(entry) = NonNull::new(entry) else {
+                let e = io::Error::last_os_error();
+
+                return match e.raw_os_error() {
+                    Some(code) if cleared && code != 0 => Err(e),
+                    _ => Ok(None),
+                };
+            };
+
+            // SAFETY: The entry stays as it is until the directory is read
+            // again, which it is not for as long as `self` is borrowed. Its
+            // name is ended, and might be shorter than the field it is in, so
+            // no reference to the field is made.
+            let name = unsafe { CStr::from_ptr((&raw const (*entry.as_ptr()).d_name).cast()) };
+
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+
+            return Ok(Some(Entry {
+                name,
+                // SAFETY: As above.
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_vendor = "apple",
+                    target_os = "freebsd",
+                    target_os = "dragonfly",
+                    target_os = "netbsd",
+                    target_os = "openbsd",
+                ))]
+                ty: unsafe { (*entry.as_ptr()).d_type },
+            }));
+        }
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        // SAFETY: It is open, and is not used again.
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
+}
+
+/// Make it possible to tell if a call which only fails by setting `errno`
+/// failed, which is what `readdir` does. Returns `false` if that is not known
+/// to be possible here.
+fn clear_errno() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "dragonfly"))]
+    // SAFETY: It is where `errno` is for this thread.
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+
+    #[cfg(any(target_os = "android", target_os = "netbsd", target_os = "openbsd"))]
+    // SAFETY: It is where `errno` is for this thread.
+    unsafe {
+        *libc::__errno() = 0;
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+    // SAFETY: It is where `errno` is for this thread.
+    unsafe {
+        *libc::__error() = 0;
+    }
+
+    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+    // SAFETY: It is where `errno` is for this thread.
+    unsafe {
+        *libc::___errno() = 0;
+    }
+
+    cfg!(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "android",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "solaris",
+        target_os = "illumos",
+    ))
+}
+
+/// What is in a directory, without following it if it is a link.
+fn entry_kind(dir: RawFd, entry: &Entry<'_>) -> io::Result<Kind> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    ))]
+    match entry.ty {
+        libc::DT_UNKNOWN => {}
+        libc::DT_LNK => return Ok(Kind::Symlink),
+        libc::DT_DIR => return Ok(Kind::Dir),
+        libc::DT_REG => return Ok(Kind::File),
+        _ => return Ok(Kind::Other),
+    }
+
+    let stat = stat_with(|out| {
+        // SAFETY: The directory is open, the name is ended, and `out` has room
+        // for a `stat`.
+        unsafe { fstatat(dir, entry.name.as_ptr(), out, libc::AT_SYMLINK_NOFOLLOW) }
+    })?;
+
+    Ok(kind(stat.st_mode))
+}
+
+fn mkdir(path: &[u8]) -> io::Result<()> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended.
+        cvt(unsafe { libc::mkdir(path, 0o777) })?;
+        Ok(())
+    })
+}
+
+fn is_dir(path: &[u8]) -> bool {
+    stat_path(path, true).is_ok_and(|stat| kind(stat.st_mode) == Kind::Dir)
+}
+
+/// The directory that a path is in, which is the empty path if it is relative
+/// and has one name, and nothing for the root.
+fn parent(path: &[u8]) -> Option<&[u8]> {
+    let trimmed = trim_slashes(path);
+    let at = trimmed.iter().rposition(|&b| b == b'/');
+
+    match at {
+        Some(at) => {
+            let parent = trim_slashes(trimmed.get(..at)?);
+
+            if parent.is_empty() {
+                path.get(..1)
+            } else {
+                Some(parent)
+            }
+        }
+        None if trimmed.is_empty() => None,
+        None => Some(&[]),
+    }
+}
+
+fn trim_slashes(path: &[u8]) -> &[u8] {
+    let len = path.iter().rposition(|&b| b != b'/').map_or(0, |at| at + 1);
+    path.get(..len).unwrap_or_default()
+}
+
+fn create_dir_all(path: &[u8]) -> io::Result<()> {
+    if path.is_empty() {
+        return Ok(());
+    }
+
+    match mkdir(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) if is_dir(path) => return Ok(()),
+        Err(e) => return Err(e),
+    }
+
+    match parent(path) {
+        Some(parent) => create_dir_all(parent)?,
+        None => return Err(io::Error::other("failed to create whole tree")),
+    }
+
+    match mkdir(path) {
+        Ok(()) => Ok(()),
+        Err(_) if is_dir(path) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove everything in a directory, by what it is called in the one it is
+/// in, so that links which are put in its way are not followed.
+fn remove_contents(fd: OwnedFd) -> io::Result<()> {
+    let mut dir = Dir::from_fd(fd)?;
+    let parent = dir.fd();
+
+    while let Some(entry) = dir.next()? {
+        let result = match entry_kind(parent, &entry) {
+            Ok(Kind::Dir) => remove_child_dir(parent, entry.name),
+            Ok(..) => unlinkat(parent, entry.name, 0),
+            Err(e) => Err(e),
+        };
+
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+    }
+
+    Ok(())
+}
+
+fn remove_child_dir(parent: RawFd, name: &CStr) -> io::Result<()> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+    // SAFETY: The directory is open, and the name is ended.
+    let fd = match cvt_r(|| unsafe { openat(parent, name.as_ptr(), flags) }) {
+        // SAFETY: It was just opened, and nothing else has it.
+        Ok(fd) => unsafe { OwnedFd::from_raw_fd(fd) },
+        // It was replaced with something else after it was read.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            return unlinkat(parent, name, 0);
+        }
+        Err(e) => return Err(e),
+    };
+
+    remove_contents(fd)?;
+    unlinkat(parent, name, libc::AT_REMOVEDIR)
+}
+
+fn unlinkat(parent: RawFd, name: &CStr, flags: c_int) -> io::Result<()> {
+    // SAFETY: The directory is open, and the name is ended.
+    cvt(unsafe { libc::unlinkat(parent, name.as_ptr(), flags) })?;
+    Ok(())
+}
+
+/// Copy what is in a file, and its permissions.
+fn copy_contents(from: OwnedFd, to: OwnedFd, mode: libc::mode_t) -> io::Result<()> {
+    let mut from = StdFile::from(from);
+    let mut to = StdFile::from(to);
+    io::copy(&mut from, &mut to)?;
+    // SAFETY: The descriptor is open.
+    cvt(unsafe { libc::fchmod(to.as_raw_fd(), mode) })?;
+    Ok(())
+}
+
+#[allow(
+    clippy::useless_conversion,
+    reason = "what a mode is differs between platforms"
+)]
+fn mode(mode: libc::mode_t) -> c_uint {
+    c_uint::from(mode)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
+    with_paths(a, b, |a, b| {
+        // SAFETY: Both paths are ended. This is called directly, since what
+        // calls it in the C library is not in all versions of it.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                a,
+                libc::AT_FDCWD,
+                b,
+                libc::RENAME_EXCHANGE,
+            )
+        };
+
+        cvt(result).map_err(unsupported)?;
+        Ok(())
+    })
+}
+
+#[cfg(target_vendor = "apple")]
+fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
+    with_paths(a, b, |a, b| {
+        // SAFETY: Both paths are ended.
+        cvt(unsafe { libc::renamex_np(a, b, libc::RENAME_SWAP) }).map_err(unsupported)?;
+        Ok(())
     })
 }
 
@@ -114,21 +555,50 @@ fn exchange(_: &[u8], _: &[u8]) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Which error it is when exchanging is not supported depends on if it is the
+/// kernel or the filesystem which does not.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn unsupported(e: io::Error) -> io::Error {
+    const UNSUPPORTED: &[c_int] = &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
+
+    if e.raw_os_error()
+        .is_some_and(|code| UNSUPPORTED.contains(&code))
+    {
+        io::ErrorKind::Unsupported.into()
+    } else {
+        e
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn capabilities(path: &[u8]) -> io::Result<Capabilities> {
-    use rustix::fs::getxattr;
-    use rustix::io::Errno;
-
-    const NAME: &str = "security.capability";
     /// The size of the largest one that there is.
     const SIZE: usize = 24;
 
-    let mut data = [0; SIZE];
+    let mut data = [0u8; SIZE];
 
-    match getxattr(path, NAME, &mut data[..]) {
-        Ok(len) => Ok(Capabilities::from_file(data.get(..len).unwrap_or_default())),
-        Err(Errno::NODATA | Errno::NOTSUP) => Ok(Capabilities::NONE),
-        Err(e) => Err(e.into()),
+    let result = with_path(path, |path| {
+        // SAFETY: The path and the name are ended, and `data` has the size
+        // given.
+        cvt(unsafe {
+            libc::getxattr(
+                path,
+                c"security.capability".as_ptr(),
+                data.as_mut_ptr().cast(),
+                SIZE,
+            )
+        })
+    });
+
+    match result {
+        Ok(len) => {
+            let len = usize::try_from(len).unwrap_or_default();
+            Ok(Capabilities::from_file(data.get(..len).unwrap_or_default()))
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => {
+            Ok(Capabilities::NONE)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -142,37 +612,85 @@ impl crate::unix::sealed::Sealed for UnixReal {}
 
 impl UnixFilesystem for UnixReal {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(units(std::env::current_dir()?))
+        grow(|buf| {
+            // SAFETY: `buf` has room for as much as is given.
+            let dir = unsafe { libc::getcwd(buf.as_mut_ptr().cast(), buf.capacity()) };
+
+            if dir.is_null() {
+                let e = io::Error::last_os_error();
+
+                return match e.raw_os_error() {
+                    Some(libc::ERANGE) => Ok(None),
+                    _ => Err(e),
+                };
+            }
+
+            // SAFETY: It was written to, and ended.
+            Ok(Some(unsafe { CStr::from_ptr(dir) }.count_bytes()))
+        })
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        std::env::set_current_dir(self::path(path))
+        with_path(path, |path| {
+            // SAFETY: The path is ended.
+            cvt(unsafe { libc::chdir(path) })?;
+            Ok(())
+        })
     }
 
     fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        Ok(metadata(&fs::metadata(self::path(path))?))
+        Ok(metadata(&stat_path(path, true)?))
     }
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        Ok(metadata(&fs::symlink_metadata(self::path(path))?))
+        Ok(metadata(&stat_path(path, false)?))
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(units(fs::read_link(self::path(path))?))
+        with_path(path, |path| {
+            grow(|buf| {
+                // SAFETY: The path is ended, and `buf` has room for as much as
+                // is given.
+                let len =
+                    cvt(unsafe { libc::readlink(path, buf.as_mut_ptr().cast(), buf.capacity()) })?;
+
+                let len = usize::try_from(len).unwrap_or_default();
+
+                // If it was filled, it might not all be there.
+                Ok((len < buf.capacity()).then_some(len))
+            })
+        })
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(units(fs::canonicalize(self::path(path))?))
+        with_path(path, |path| {
+            // SAFETY: The path is ended, and what is returned is allocated
+            // for it.
+            let real = unsafe { libc::realpath(path, ptr::null_mut()) };
+
+            if real.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+
+            // SAFETY: It is ended, and freed only after it is copied.
+            let bytes = unsafe { CStr::from_ptr(real) }.to_bytes().to_vec();
+            // SAFETY: It was allocated with malloc, and is not used again.
+            unsafe { libc::free(real.cast()) };
+            Ok(bytes)
+        })
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>> {
-        fs::read_dir(self::path(path))?
-            .map(|entry| {
-                let entry = entry?;
-                let name = entry.file_name().into_vec().into_boxed_slice();
-                Ok((name, kind(entry.file_type()?)))
-            })
-            .collect()
+        let mut dir = Dir::open(path)?;
+        let fd = dir.fd();
+        let mut entries = Vec::new();
+
+        while let Some(entry) = dir.next()? {
+            let kind = entry_kind(fd, &entry)?;
+            entries.push((Box::from(entry.name.to_bytes()), kind));
+        }
+
+        Ok(entries)
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
@@ -180,18 +698,18 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        fs::create_dir_all(self::path(path))
+        create_dir_all(path)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        let file = StdFile::open(self::path(path))?;
+        let fd = open_path(path, libc::O_RDONLY, 0)?;
 
         // Opening a directory works, while reading from it does not.
-        if file.metadata()?.is_dir() {
+        if kind(stat_fd(&fd)?.st_mode) == Kind::Dir {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        Ok(File::from_std(file))
+        Ok(File::from_std(StdFile::from(fd)))
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
@@ -207,30 +725,44 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        std::os::unix::fs::symlink(self::path(target), self::path(path))
+        with_paths(target, path, |target, path| {
+            // SAFETY: Both paths are ended.
+            cvt(unsafe { libc::symlink(target, path) })?;
+            Ok(())
+        })
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        fs::hard_link(self::path(original), self::path(path))
+        with_paths(original, path, |original, path| {
+            // SAFETY: Both paths are ended.
+            cvt(unsafe { libc::linkat(libc::AT_FDCWD, original, libc::AT_FDCWD, path, 0) })?;
+            Ok(())
+        })
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        let (from, to) = (path(from), path(to));
-
-        // What this uses replaces files, and writes through links.
-        match fs::symlink_metadata(to) {
+        match stat_path(to, false) {
             Ok(..) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
 
-        if fs::metadata(from)?.is_dir() {
+        let source = open_path(from, libc::O_RDONLY, 0)?;
+        let stat = stat_fd(&source)?;
+
+        if kind(stat.st_mode) == Kind::Dir {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        if let Err(e) = fs::copy(from, to) {
+        let permissions = stat.st_mode & 0o7777;
+
+        // This does not follow a link which is put in its way.
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let target = open_path(to, flags, mode(permissions))?;
+
+        if let Err(e) = copy_contents(source, target, permissions) {
             // There is no use for only a part of it.
-            _ = fs::remove_file(to);
+            _ = self.remove_file(to);
             return Err(e);
         }
 
@@ -238,7 +770,11 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        fs::rename(path(from), path(to))
+        with_paths(from, to, |from, to| {
+            // SAFETY: Both paths are ended.
+            cvt(unsafe { libc::rename(from, to) })?;
+            Ok(())
+        })
     }
 
     fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
@@ -246,30 +782,47 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        fs::remove_file(self::path(path))
+        with_path(path, |path| {
+            // SAFETY: The path is ended.
+            cvt(unsafe { libc::unlink(path) })?;
+            Ok(())
+        })
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        fs::remove_dir(self::path(path))
+        with_path(path, |path| {
+            // SAFETY: The path is ended.
+            cvt(unsafe { libc::rmdir(path) })?;
+            Ok(())
+        })
     }
 
     fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        fs::remove_dir_all(self::path(path))
+        // A link to a directory is removed, not what is in it.
+        if kind(stat_path(path, false)?.st_mode) == Kind::Symlink {
+            return self.remove_file(path);
+        }
+
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        remove_contents(open_path(path, flags, 0)?)?;
+        self.remove_dir(path)
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        let file = lock_file(path)?;
+        let fd = lock_file(path)?;
 
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Lock::new(file))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e),
+        // SAFETY: The descriptor is open.
+        match cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) {
+            Ok(..) => Ok(Some(Lock::new(StdFile::from(fd)))),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        let file = lock_file(path)?;
-        file.lock()?;
-        Ok(Lock::new(file))
+        let fd = lock_file(path)?;
+        // SAFETY: The descriptor is open.
+        cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) })?;
+        Ok(Lock::new(StdFile::from(fd)))
     }
 }

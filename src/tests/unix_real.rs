@@ -1,0 +1,281 @@
+//! What only [`UnixReal`] does, since it calls the C library itself.
+
+use std::io::ErrorKind::*;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+
+use alloc::vec::Vec;
+
+use crate::{Kind, UnixFilesystem, UnixReal};
+
+/// A directory to work in, and the bytes of its path.
+fn root() -> (tempfile::TempDir, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().as_os_str().as_bytes().to_vec();
+    (dir, path)
+}
+
+fn join(base: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut path = base.to_vec();
+    path.push(b'/');
+    path.extend_from_slice(name);
+    path
+}
+
+#[test]
+fn long_paths() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    // Longer than what is ended on the stack, which is put on the heap.
+    let mut path = root.clone();
+
+    for _ in 0..12 {
+        path = join(&path, &[b'a'; 60]);
+    }
+
+    assert!(path.len() > 512);
+    fs.create_dir_all(&path).unwrap();
+    assert_eq!(fs.metadata(&path).unwrap().kind, Kind::Dir);
+
+    let file = join(&path, b"file");
+    fs.create(&file).unwrap().write_all(b"hello").unwrap();
+
+    let mut data = Vec::new();
+    fs.open(&file).unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data, b"hello");
+
+    let names = fs.read_dir(&path).unwrap();
+    assert_eq!(names, [(b"file"[..].into(), Kind::File)]);
+
+    let first = join(&root, &[b'a'; 60]);
+    fs.remove_dir_all(&first).unwrap();
+    assert_eq!(fs.symlink_metadata(&first).unwrap_err().kind(), NotFound);
+}
+
+#[test]
+fn nul_in_path() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let short = join(&root, b"a\0b");
+    assert_eq!(fs.metadata(&short).unwrap_err().kind(), InvalidInput);
+
+    let mut long = join(&root, &[b'a'; 600]);
+    long.push(0);
+    assert_eq!(fs.metadata(&long).unwrap_err().kind(), InvalidInput);
+
+    let file = join(&root, b"file");
+    fs.create(&file).unwrap();
+    assert_eq!(fs.rename(&file, &short).unwrap_err().kind(), InvalidInput);
+    assert_eq!(fs.metadata(&file).unwrap().kind, Kind::File);
+}
+
+#[test]
+fn create_dir_all() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    for path in [&b"a//b/"[..], b"a/b/c/.", b"d/../e", b"f///"] {
+        fs.create_dir_all(&join(&root, path)).unwrap();
+    }
+
+    for path in [&b"a/b/c"[..], b"d", b"e", b"f"] {
+        assert_eq!(fs.metadata(&join(&root, path)).unwrap().kind, Kind::Dir);
+    }
+
+    // A file is not a directory which is already there.
+    let file = join(&root, b"file");
+    fs.create(&file).unwrap();
+    assert!(fs.create_dir_all(&file).is_err());
+    assert!(fs.create_dir_all(&join(&file, b"dir")).is_err());
+
+    assert!(fs.create_dir_all(b"").is_ok());
+    assert!(fs.create_dir_all(b"/").is_ok());
+}
+
+#[test]
+fn read_link_grows() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    // Exactly as long as what is first read into, and longer.
+    for len in [255, 256, 257, 1000] {
+        let target = alloc::vec![b'x'; len];
+        let link = join(&root, alloc::format!("link{len}").as_bytes());
+        fs.symlink(&target, &link).unwrap();
+        assert_eq!(fs.read_link(&link).unwrap(), target);
+        assert_eq!(fs.symlink_metadata(&link).unwrap().kind, Kind::Symlink);
+    }
+}
+
+#[test]
+fn canonicalize_and_current_dir() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let real = fs.canonicalize(&root).unwrap();
+    fs.create_dir_all(&join(&real, b"a/b")).unwrap();
+    fs.symlink(b"a/b", &join(&real, b"link")).unwrap();
+
+    assert_eq!(
+        fs.canonicalize(&join(&root, b"link/../b/.")).unwrap(),
+        join(&real, b"a/b")
+    );
+
+    assert_eq!(
+        fs.canonicalize(&join(&root, b"missing"))
+            .unwrap_err()
+            .kind(),
+        NotFound
+    );
+
+    let current = fs.current_dir().unwrap();
+    assert_eq!(
+        current,
+        std::env::current_dir().unwrap().as_os_str().as_bytes()
+    );
+}
+
+#[test]
+fn read_dir_kinds() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    fs.create_dir_all(&join(&root, b"dir")).unwrap();
+    fs.create(&join(&root, b"file")).unwrap();
+    fs.symlink(b"dir", &join(&root, b"link")).unwrap();
+
+    let mut names = fs.read_dir(&root).unwrap();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+
+    assert_eq!(
+        names,
+        [
+            (b"dir"[..].into(), Kind::Dir),
+            (b"file"[..].into(), Kind::File),
+            (b"link"[..].into(), Kind::Symlink),
+        ]
+    );
+
+    assert_eq!(
+        fs.read_dir(&join(&root, b"file")).unwrap_err().kind(),
+        NotADirectory
+    );
+    assert_eq!(
+        fs.read_dir(&join(&root, b"missing")).unwrap_err().kind(),
+        NotFound
+    );
+}
+
+#[test]
+fn remove_dir_all_does_not_follow_links() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let outside = join(&root, b"outside");
+    fs.create_dir_all(&outside).unwrap();
+    fs.create(&join(&outside, b"keep")).unwrap();
+
+    let tree = join(&root, b"tree");
+    fs.create_dir_all(&join(&tree, b"a/b/c")).unwrap();
+    fs.create(&join(&tree, b"a/b/file")).unwrap();
+    fs.symlink(&outside, &join(&tree, b"a/link")).unwrap();
+    fs.symlink(b"missing", &join(&tree, b"dangling")).unwrap();
+
+    // A link to a directory is removed, and not what is in it.
+    let link = join(&root, b"link");
+    fs.symlink(&outside, &link).unwrap();
+    fs.remove_dir_all(&link).unwrap();
+    assert_eq!(fs.symlink_metadata(&link).unwrap_err().kind(), NotFound);
+
+    fs.remove_dir_all(&tree).unwrap();
+    assert_eq!(fs.symlink_metadata(&tree).unwrap_err().kind(), NotFound);
+    assert_eq!(
+        fs.metadata(&join(&outside, b"keep")).unwrap().kind,
+        Kind::File
+    );
+
+    let file = join(&outside, b"keep");
+    assert_eq!(fs.remove_dir_all(&file).unwrap_err().kind(), NotADirectory);
+    assert_eq!(fs.remove_dir_all(&tree).unwrap_err().kind(), NotFound);
+}
+
+#[test]
+fn copy() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let from = join(&root, b"from");
+    fs.create_executable(&from)
+        .unwrap()
+        .write_all(&[7; 100_000])
+        .unwrap();
+
+    let to = join(&root, b"to");
+    fs.copy(&from, &to).unwrap();
+
+    let mut data = Vec::new();
+    fs.open(&to).unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data, [7; 100_000]);
+    assert!(fs.metadata(&to).unwrap().executable);
+
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&to));
+    let from_path = std::path::Path::new(std::ffi::OsStr::from_bytes(&from));
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(from_path).unwrap().permissions().mode() & 0o777,
+    );
+
+    // Not over what is there, and not through a link to where nothing is.
+    assert_eq!(fs.copy(&from, &to).unwrap_err().kind(), AlreadyExists);
+
+    let dangling = join(&root, b"dangling");
+    fs.symlink(b"nowhere", &dangling).unwrap();
+    assert_eq!(fs.copy(&from, &dangling).unwrap_err().kind(), AlreadyExists);
+    assert_eq!(
+        fs.metadata(&join(&root, b"nowhere")).unwrap_err().kind(),
+        NotFound
+    );
+
+    let dir = join(&root, b"dir");
+    fs.create_dir_all(&dir).unwrap();
+    let other = join(&root, b"other");
+    assert_eq!(fs.copy(&dir, &other).unwrap_err().kind(), IsADirectory);
+    assert_eq!(fs.metadata(&other).unwrap_err().kind(), NotFound);
+}
+
+#[test]
+fn exchange() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    let a = join(&root, b"a");
+    let b = join(&root, b"b");
+    fs.create_dir_all(&a).unwrap();
+    fs.create(&b).unwrap();
+
+    match fs.exchange(&a, &b) {
+        Ok(()) => {
+            assert_eq!(fs.metadata(&a).unwrap().kind, Kind::File);
+            assert_eq!(fs.metadata(&b).unwrap().kind, Kind::Dir);
+        }
+        Err(e) => assert_eq!(e.kind(), Unsupported),
+    }
+}
+
+#[test]
+fn locks() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+    let path = join(&root, b"lock");
+
+    let lock = fs.lock(&path).unwrap();
+    assert!(fs.try_lock(&path).unwrap().is_none());
+    drop(lock);
+
+    let lock = fs.try_lock(&path).unwrap();
+    assert!(lock.is_some());
+    assert!(fs.try_lock(&path).unwrap().is_none());
+}

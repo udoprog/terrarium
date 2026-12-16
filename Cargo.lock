@@ -95,7 +95,7 @@ dependencies = [
 name = "terrarium"
 version = "0.1.0"
 dependencies = [
- "rustix",
+ "libc",
  "tempfile",
  "windows-sys",
 ]
