@@ -16,9 +16,8 @@ use core::mem::{MaybeUninit, size_of};
 use core::ptr;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND,
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
+    ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_NEW, CopyFileExW,
@@ -27,14 +26,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo,
-    FileBasicInfo, FileDispositionInfoEx, FileRenameInfoEx, FindClose, FindExInfoBasic,
-    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetFullPathNameW,
-    MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS,
-    OPEN_EXISTING, RemoveDirectoryW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
-    SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo, FileBasicInfo,
+    FileDispositionInfoEx, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW,
+    SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY,
+    SetFileInformationByHandle, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -89,11 +88,6 @@ const NAME_SURROGATE: u32 = 0x2000_0000;
 const SYMLINK_FLAG_RELATIVE: u32 = 1;
 /// What reads what a reparse point is.
 const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
-/// That renaming replaces what is there.
-const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 1;
-/// That renaming works like on Unix, even if something has what is renamed
-/// open.
-const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 2;
 
 fn last_error<T>() -> io::Result<T> {
     Err(io::Error::last_os_error())
@@ -101,22 +95,6 @@ fn last_error<T>() -> io::Result<T> {
 
 fn is_error(error: &io::Error, code: u32) -> bool {
     error.raw_os_error() == i32::try_from(code).ok()
-}
-
-/// How long a path is that is ended.
-///
-/// # Safety
-///
-/// It has to be ended.
-unsafe fn ended_len(path: *const u16) -> usize {
-    let mut len = 0;
-
-    // SAFETY: It is ended, so this does not read past it.
-    while unsafe { *path.add(len) } != 0 {
-        len += 1;
-    }
-
-    len
 }
 
 fn is_separator(unit: u16) -> bool {
@@ -556,46 +534,6 @@ fn remove_file(path: &[u16]) -> io::Result<()> {
     })
 }
 
-/// Rename something that something else has open, which is what
-/// [`MoveFileExW`] says is denied, like std does.
-fn rename_open(from: &[u16], to: *const u16) -> io::Result<()> {
-    let flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
-    let handle = open(from, DELETE, OPEN_EXISTING, flags)?;
-
-    // SAFETY: It is ended.
-    let len = unsafe { ended_len(to) };
-    let name_size = len.checked_mul(2).ok_or(io::ErrorKind::InvalidInput)?;
-    let offset = core::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let size = offset + name_size + 2;
-
-    // Which is what it has to be aligned like.
-    let mut buffer = alloc::vec![0u64; size.div_ceil(size_of::<u64>())];
-    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-
-    // SAFETY: It is large enough and aligned for what is written, and the name
-    // is ended.
-    unsafe {
-        (&raw mut (*info).Anonymous.Flags)
-            .write(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
-        (&raw mut (*info).RootDirectory).write(ptr::null_mut());
-        (&raw mut (*info).FileNameLength)
-            .write(u32::try_from(name_size).map_err(|_| io::ErrorKind::InvalidInput)?);
-        to.copy_to_nonoverlapping((&raw mut (*info).FileName).cast::<u16>(), len + 1);
-    }
-
-    let size = u32::try_from(size).map_err(|_| io::ErrorKind::InvalidInput)?;
-
-    // SAFETY: The handle is open, and what is given has the size given.
-    if unsafe {
-        SetFileInformationByHandle(handle.as_raw_handle(), FileRenameInfoEx, info.cast(), size)
-    } == 0
-    {
-        return last_error();
-    }
-
-    Ok(())
-}
-
 fn remove_dir(path: &[u16]) -> io::Result<()> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
@@ -942,24 +880,16 @@ impl WindowsFilesystem for WindowsReal {
     }
 
     fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        with_path(from, |ended_from| {
+        // Which is denied if it would replace a directory, or if something in
+        // what is renamed is open.
+        with_path(from, |from| {
             with_path(to, |to| {
                 // SAFETY: Both are ended.
-                if unsafe { MoveFileExW(ended_from, to, MOVEFILE_REPLACE_EXISTING) } != 0 {
-                    return Ok(());
+                if unsafe { MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) } == 0 {
+                    return last_error();
                 }
 
-                let error = io::Error::last_os_error();
-
-                if !is_error(&error, ERROR_ACCESS_DENIED) {
-                    return Err(error);
-                }
-
-                match rename_open(from, to) {
-                    Ok(()) => Ok(()),
-                    Err(e) if is_error(&e, ERROR_DIR_NOT_EMPTY) => Err(e),
-                    Err(..) => Err(error),
-                }
+                Ok(())
             })
         })
     }

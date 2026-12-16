@@ -335,6 +335,8 @@ fn changes(env: &Env) {
     wait();
     file.write_all(b"b").unwrap();
     file.flush().unwrap();
+    // Which Windows does not rename while something in it is open.
+    drop(file);
     let written = changed("dir/b");
     assert!(written > created);
     wait();
