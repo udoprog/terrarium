@@ -104,9 +104,9 @@ All of these are enabled by default.
 [`StagedFs::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.changes
 [`StagedFs::operations`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.operations
 [`StagedFs`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html
-[`UnixFilesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.UnixFilesystem.html
+[`UnixFilesystem`]: https://docs.rs/terrarium/latest/terrarium/unix/trait.UnixFilesystem.html
 [`UnixMemory`]: https://docs.rs/terrarium/latest/terrarium/struct.UnixMemory.html
 [`UnixStaged`]: https://docs.rs/terrarium/latest/terrarium/struct.UnixStaged.html
-[`WindowsFilesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.WindowsFilesystem.html
+[`WindowsFilesystem`]: https://docs.rs/terrarium/latest/terrarium/windows/trait.WindowsFilesystem.html
 [`WindowsMemory`]: https://docs.rs/terrarium/latest/terrarium/struct.WindowsMemory.html
 [`WindowsStaged`]: https://docs.rs/terrarium/latest/terrarium/struct.WindowsStaged.html
