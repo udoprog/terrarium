@@ -42,7 +42,11 @@ mod filesystem;
 mod memory;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory_node;
-#[cfg(feature = "memory")]
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(
+    not(feature = "memory"),
+    allow(dead_code, reason = "some of it is only for filesystems in memory")
+)]
 mod platform;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
@@ -52,8 +56,6 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "staged")]
-mod tree;
 #[cfg(feature = "memory")]
 #[doc(inline)]
 pub use self::memory::MemoryFs;
