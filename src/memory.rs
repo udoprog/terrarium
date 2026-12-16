@@ -1,14 +1,12 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-#[cfg(windows)]
 use alloc::format;
 use alloc::vec::Vec;
 
@@ -46,8 +44,11 @@ struct State {
     /// Every live node, including roots and nodes no longer reachable through
     /// a directory entry until they are pruned.
     nodes: HashMap<NodeId, Node>,
-    roots: HashMap<PathBuf, NodeId>,
-    current_root: PathBuf,
+    /// The directory that is the root of each drive, by its letter.
+    drives: BTreeMap<u8, NodeId>,
+    /// The drive that a path without one is on.
+    drive: u8,
+    current_dir: PathBuf,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many more changes can be made before they start to fail, and how
     /// many are going to.
@@ -76,7 +77,16 @@ struct Resolved {
 }
 
 type Node = MemoryNode<NodeId, core::convert::Infallible, SymlinkTarget>;
-type SymlinkTarget = MemorySymlinkTarget<NodeId>;
+type SymlinkTarget = MemorySymlinkTarget<Root>;
+
+/// What the root of a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    /// The root of whichever drive is the current one, like `/` or `\`.
+    Current,
+    /// The root of a drive, like `C:\`.
+    Drive(u8),
+}
 type PlainMemoryFile = MemoryFile<core::convert::Infallible>;
 
 struct Shared {
@@ -181,72 +191,27 @@ impl State {
         id
     }
 
-    fn root(&self, path: &Path) -> io::Result<NodeId> {
-        let path = self.qualify_root(path);
+    /// The drive and directory that the root of a path is.
+    fn root(&self, root: &Path) -> io::Result<(u8, NodeId)> {
+        let drive = match parse_root(root)? {
+            Root::Current => self.drive,
+            Root::Drive(drive) => drive,
+        };
 
-        if self.case_sensitive {
-            return self
-                .roots
-                .get(path.as_ref())
-                .copied()
-                .ok_or_else(|| ErrorKind::NotFound.into());
-        }
-
-        self.roots
-            .iter()
-            .find(|(root, _)| {
-                root.as_os_str()
-                    .eq_ignore_ascii_case(path.as_ref().as_os_str())
-            })
-            .map(|(_, id)| *id)
-            .ok_or_else(|| ErrorKind::NotFound.into())
+        let id = self.drives.get(&drive).ok_or(ErrorKind::NotFound)?;
+        Ok((drive, *id))
     }
 
-    fn ensure_root(&mut self, path: &Path) -> NodeId {
-        let path = self.qualify_root(path).into_owned();
-
-        if let Ok(id) = self.root(&path) {
-            return id;
-        }
-
-        let id = next_id();
-        self.nodes.insert(id, Node::Dir(id, BTreeMap::new()));
-        self.roots.insert(path, id);
-        id
-    }
-
-    #[cfg(windows)]
-    fn qualify_root<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
-        if path == Path::new(std::path::MAIN_SEPARATOR_STR) {
-            Cow::Owned(self.current_root.clone())
-        } else {
-            Cow::Borrowed(path)
-        }
-    }
-
-    #[cfg(not(windows))]
-    #[allow(clippy::unused_self)]
-    fn qualify_root<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
-        Cow::Borrowed(path)
-    }
-
-    fn root_path(&self, id: NodeId) -> io::Result<&Path> {
-        self.roots
-            .iter()
-            .find(|(_, root)| **root == id)
-            .map(|(path, _)| path.as_path())
-            .ok_or_else(|| ErrorKind::NotFound.into())
-    }
-
-    fn symlink_target(&mut self, path: &Path) -> io::Result<SymlinkTarget> {
+    fn symlink_target(path: &Path) -> io::Result<SymlinkTarget> {
         let (root, steps) = tree::decompose(path, true)?;
-        let root = root.as_deref().map(|path| self.ensure_root(path));
+        let root = root.as_deref().map(parse_root).transpose()?;
         Ok(SymlinkTarget { root, steps })
     }
 
-    fn symlink_path(&self, target: &SymlinkTarget) -> io::Result<PathBuf> {
+    fn symlink_path(target: &SymlinkTarget) -> PathBuf {
         let mut path = match target.root {
-            Some(root) => self.root_path(root)?.to_owned(),
+            Some(Root::Drive(drive)) => drive_root(drive),
+            Some(Root::Current) => PathBuf::from(MAIN_SEPARATOR_STR),
             None => PathBuf::new(),
         };
 
@@ -258,7 +223,7 @@ impl State {
             }
         }
 
-        Ok(path)
+        path
     }
 
     fn lookup<'a>(
@@ -345,7 +310,7 @@ impl State {
 
     fn prune(&mut self) {
         let mut live = HashSet::new();
-        let mut queue = self.roots.values().copied().collect::<Vec<_>>();
+        let mut queue = self.drives.values().copied().collect::<Vec<_>>();
 
         while let Some(id) = queue.pop() {
             if !live.insert(id) {
@@ -364,11 +329,15 @@ impl State {
 
 impl Default for State {
     fn default() -> Self {
-        let current_root = default_root();
-        let mut state = Self {
-            nodes: HashMap::new(),
-            roots: HashMap::new(),
-            current_root: current_root.clone(),
+        let id = next_id();
+        let mut nodes = HashMap::new();
+        nodes.insert(id, Node::Dir(id, BTreeMap::new()));
+
+        Self {
+            nodes,
+            drives: BTreeMap::from([(b'C', id)]),
+            drive: b'C',
+            current_dir: drive_root(b'C'),
             locks: HashMap::new(),
             failing: (0, 0),
             failed: false,
@@ -376,25 +345,13 @@ impl Default for State {
             opened: Vec::new(),
             looked: 0,
             basic: false,
-            case_sensitive: !cfg!(windows),
-        };
-        state.ensure_root(&current_root);
-        state
+            case_sensitive: true,
+        }
     }
 }
 
-#[cfg(windows)]
-fn default_root() -> PathBuf {
-    PathBuf::from(r"C:\")
-}
-
-#[cfg(not(windows))]
-fn default_root() -> PathBuf {
-    PathBuf::from(std::path::MAIN_SEPARATOR_STR)
-}
-
-#[cfg(windows)]
-fn windows_drive_root(drive: u8) -> io::Result<PathBuf> {
+/// The letter of a drive, which is what it is called whatever its case.
+fn drive_letter(drive: u8) -> io::Result<u8> {
     if !drive.is_ascii_alphabetic() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -402,10 +359,35 @@ fn windows_drive_root(drive: u8) -> io::Result<PathBuf> {
         ));
     }
 
-    Ok(PathBuf::from(format!(
-        r"{}:\",
-        char::from(drive.to_ascii_uppercase())
-    )))
+    Ok(drive.to_ascii_uppercase())
+}
+
+/// The path of the root of a drive. That has the drive in it where paths can,
+/// like `C:\`, and otherwise it is the root of whichever drive is the current
+/// one, like `/`.
+fn drive_root(drive: u8) -> PathBuf {
+    let path = PathBuf::from(format!("{}:{MAIN_SEPARATOR}", char::from(drive)));
+
+    match path.components().next() {
+        Some(Component::Prefix(..)) => path,
+        _ => PathBuf::from(MAIN_SEPARATOR_STR),
+    }
+}
+
+/// What the root of a path is, which only has a drive in it if paths can.
+fn parse_root(root: &Path) -> io::Result<Root> {
+    for component in root.components() {
+        if let Component::Prefix(prefix) = component {
+            return match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                    Ok(Root::Drive(drive_letter(drive)?))
+                }
+                _ => error(ErrorKind::Unsupported),
+            };
+        }
+    }
+
+    Ok(Root::Current)
 }
 
 fn names_equal(a: &OsString, b: &OsString) -> bool {
@@ -419,16 +401,15 @@ impl Resolver for State {
     fn start(&mut self, path: &Path) -> io::Result<(PathBuf, NodeId, Vec<Step>)> {
         let absolute;
         let path = if path.is_relative() {
-            absolute = self.current_root.join(path);
+            absolute = self.current_dir.join(path);
             absolute.as_path()
         } else {
             path
         };
         let (root, steps) = tree::decompose(path, false)?;
         let root = root.ok_or(ErrorKind::InvalidInput)?;
-        let root = self.qualify_root(&root).into_owned();
-        let id = self.root(&root)?;
-        Ok((root, id, steps))
+        let (drive, id) = self.root(&root)?;
+        Ok((drive_root(drive), id, steps))
     }
 
     fn child(
@@ -455,10 +436,17 @@ impl Resolver for State {
             Node::Symlink(_, target) => target.clone(),
             _ => return error(ErrorKind::InvalidInput),
         };
-        let root = target
-            .root
-            .map(|id| self.root_path(id).map(|path| (path.to_owned(), id)))
-            .transpose()?;
+        let root = match target.root {
+            Some(Root::Drive(drive)) => {
+                let id = self.drives.get(&drive).ok_or(ErrorKind::NotFound)?;
+                Some((drive_root(drive), *id))
+            }
+            Some(Root::Current) => {
+                let (drive, id) = self.root(Path::new(MAIN_SEPARATOR_STR))?;
+                Some((drive_root(drive), id))
+            }
+            None => None,
+        };
         Ok((root, target.steps))
     }
 }
@@ -479,59 +467,81 @@ impl MemoryFs {
         Self::default()
     }
 
-    /// Add a Windows drive letter and make its root available.
+    /// Add a drive, which is empty. Only `C` is there to begin with.
+    ///
+    /// Where paths can have a drive in them, like on Windows, it is used by
+    /// those that do. Everywhere else it is used by paths that start at the
+    /// root once it is selected with [`MemoryFs::select_drive`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `drive` is not an ASCII letter.
     ///
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(windows)]
-    /// # {
-    /// use terrarium::MemoryFs;
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.add_drive(b'D')?;
-    /// # }
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    #[cfg(windows)]
-    pub fn add_drive(&self, drive: u8) -> io::Result<()> {
-        let root = windows_drive_root(drive)?;
-        guard(&self.state).ensure_root(&root);
-        Ok(())
-    }
-
-    /// Select the current Windows drive for root-relative paths such as `\path`.
-    ///
-    /// The drive must already exist. Add it first with [`MemoryFs::add_drive`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[cfg(windows)]
-    /// # {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"on c")?;
     /// fs.add_drive(b'D')?;
     /// fs.select_drive(b'd')?;
-    /// assert_eq!(fs.current_dir()?, Path::new(r"D:\"));
-    /// # }
+    /// assert!((&fs as &dyn Filesystem).read(Path::new("/file")).is_err());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(windows)]
-    pub fn select_drive(&self, drive: u8) -> io::Result<()> {
-        let root = windows_drive_root(drive)?;
+    pub fn add_drive(&self, drive: u8) -> io::Result<()> {
+        let drive = drive_letter(drive)?;
         let mut state = guard(&self.state);
-        state.root(&root)?;
-        state.current_root = root;
+
+        if !state.drives.contains_key(&drive) {
+            let id = next_id();
+            state.nodes.insert(id, Node::Dir(id, BTreeMap::new()));
+            state.drives.insert(drive, id);
+        }
+
+        Ok(())
+    }
+
+    /// Select the drive that paths without one are on, such as `/path` or
+    /// `\path`, which also makes its root the current directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `drive` is not an ASCII letter, or if it has not
+    /// been added with [`MemoryFs::add_drive`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// assert!(fs.select_drive(b'D').is_err());
+    /// fs.add_drive(b'D')?;
+    /// fs.select_drive(b'd')?;
+    /// fs.put("/file", b"on d")?;
+    /// fs.select_drive(b'C')?;
+    /// assert!((&fs as &dyn Filesystem).read(Path::new("/file")).is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn select_drive(&self, drive: u8) -> io::Result<()> {
+        let drive = drive_letter(drive)?;
+        let mut state = guard(&self.state);
+
+        if !state.drives.contains_key(&drive) {
+            return error(ErrorKind::NotFound);
+        }
+
+        state.drive = drive;
+        state.current_dir = drive_root(drive);
         Ok(())
     }
 
     /// Configure whether directory entry names distinguish letter case.
     ///
-    /// Matching is case-sensitive by default on non-Windows platforms and
-    /// case-insensitive by default on Windows.
+    /// Matching is case-sensitive by default, wherever this is used.
     ///
     /// # Examples
     ///
@@ -879,7 +889,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
         },
         Node::Symlink(id, target) => Metadata {
             kind: Kind::Symlink,
-            size: state.symlink_path(target)?.as_os_str().len() as u64,
+            size: State::symlink_path(target).as_os_str().len() as u64,
             executable: true,
             changed: 0,
             modified: 0,
@@ -903,7 +913,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
 impl Filesystem for MemoryFs {
     fn current_dir(&self) -> io::Result<PathBuf> {
         let state = guard(&self.state);
-        Ok(state.current_root.clone())
+        Ok(state.current_dir.clone())
     }
 
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {
@@ -914,7 +924,12 @@ impl Filesystem for MemoryFs {
             return error(ErrorKind::NotADirectory);
         }
 
-        state.current_root = found.path;
+        // That is also the drive that paths without one are on.
+        if let Root::Drive(drive) = parse_root(&found.path)? {
+            state.drive = drive;
+        }
+
+        state.current_dir = found.path;
         Ok(())
     }
 
@@ -935,7 +950,7 @@ impl Filesystem for MemoryFs {
         let id = state.resolved(path, false)?.id;
 
         match state.find(id)? {
-            Node::Symlink(_, target) => state.symlink_path(target),
+            Node::Symlink(_, target) => Ok(State::symlink_path(target)),
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -985,7 +1000,7 @@ impl Filesystem for MemoryFs {
         let mut state = guard(&self.state);
         let absolute;
         let path = if path.is_relative() {
-            absolute = state.current_root.join(path);
+            absolute = state.current_dir.join(path);
             absolute.as_path()
         } else {
             path
@@ -994,7 +1009,7 @@ impl Filesystem for MemoryFs {
         let Some(mut at) = root else {
             return error(ErrorKind::InvalidInput);
         };
-        state.ensure_root(&at);
+        state.root(&at)?;
 
         for step in steps {
             match step {
@@ -1065,7 +1080,7 @@ impl Filesystem for MemoryFs {
         self.change()?;
         let mut state = guard(&self.state);
         let (parent, name) = state.vacant(path)?;
-        let target = state.symlink_target(target)?;
+        let target = State::symlink_target(target)?;
         let id = state.insert(Node::Symlink(next_id(), target));
         state.entries_mut(parent)?.insert(name, id);
         Ok(())

@@ -101,24 +101,41 @@ fn current_dir_resolves_relative_paths() {
     );
 }
 
-#[cfg(windows)]
+/// Only `C` is there to begin with, and other drives have to be added.
 #[test]
 fn supports_multiple_drives() {
     let fs = MemoryFs::new();
-    fs.add_drive(b'D').unwrap();
-    fs.put(r"C:\file", b"c").unwrap();
-    fs.put(r"D:\file", b"d").unwrap();
+    let read = |path: &Path| (&fs as &dyn Filesystem).read(path);
 
     assert_eq!(
-        (&fs as &dyn Filesystem)
-            .read(Path::new(r"C:\file"))
-            .unwrap(),
-        b"c"
+        fs.select_drive(b'D').unwrap_err().kind(),
+        ErrorKind::NotFound
     );
     assert_eq!(
-        (&fs as &dyn Filesystem)
-            .read(Path::new(r"D:\file"))
-            .unwrap(),
-        b"d"
+        fs.add_drive(b'1').unwrap_err().kind(),
+        ErrorKind::InvalidInput
     );
+
+    fs.put("/file", b"c").unwrap();
+    fs.add_drive(b'd').unwrap();
+    fs.select_drive(b'D').unwrap();
+    assert!(read(Path::new("/file")).is_err());
+    fs.put("/file", b"d").unwrap();
+    let d = fs.current_dir().unwrap();
+    fs.select_drive(b'c').unwrap();
+    let c = fs.current_dir().unwrap();
+    assert_eq!(read(Path::new("/file")).unwrap(), b"c");
+
+    // Where paths can have a drive in them, they go by it whichever one is
+    // selected, and going to a directory on another one selects that.
+    if c != d {
+        assert_eq!(read(&d.join("file")).unwrap(), b"d");
+        assert_eq!(read(&c.join("file")).unwrap(), b"c");
+
+        (&fs as &dyn Filesystem)
+            .create_dir_all(&d.join("dir"))
+            .unwrap();
+        fs.set_current_dir(&d.join("dir")).unwrap();
+        assert_eq!(read(Path::new("/file")).unwrap(), b"d");
+    }
 }

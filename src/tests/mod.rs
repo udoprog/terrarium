@@ -116,14 +116,9 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
 fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     let fs = MemoryFs::new();
 
-    let root = if cfg!(windows) {
-        Path::new("C:\\tmp")
-    } else {
-        Path::new("/tmp")
-    };
-
-    fs.create_dir_all(root).unwrap();
-    f(Arc::new(fs), root);
+    let root = fs.current_dir().unwrap().join("tmp");
+    fs.create_dir_all(&root).unwrap();
+    f(Arc::new(fs), &root);
 }
 
 fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
