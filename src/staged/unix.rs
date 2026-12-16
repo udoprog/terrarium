@@ -2437,12 +2437,12 @@ impl UnixStaged {
         self.memory.set_mode(&self.absolute(path)?, mode)
     }
 
-    /// Open a file to read it, which is what is staged or what is below.
+    /// Open a file to read it, which is what is staged or what is below. A
+    /// directory can be opened to sync it, though not read, as on Unix.
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed, or if it
-    /// is not a file.
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///

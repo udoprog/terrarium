@@ -282,6 +282,7 @@ tests!(
     removing_links,
     locking,
     syncing,
+    opening_directories,
     resizing,
     resizing_what_is_read,
     appending,
@@ -823,6 +824,56 @@ fn syncing(env: &Env) {
     let expected = env.either(Ok(()), Err(PermissionDenied));
     assert_eq!(file.sync_all().map_err(|e| e.kind()), expected);
     assert_eq!(file.sync_data().map_err(|e| e.kind()), expected);
+}
+
+fn opening_directories(env: &Env) {
+    env.mkdir("dir").unwrap();
+    env.symlink("dir", "link");
+    let open = |path: &str| env.fs.open(&env.path(path));
+
+    // Windows needs a flag to open a directory, which std does not give.
+    if env.windows {
+        assert_eq!(open("dir").err().unwrap().kind(), PermissionDenied);
+        assert_eq!(open("link").err().unwrap().kind(), PermissionDenied);
+        return;
+    }
+
+    // Which is how what is in it is made durable.
+    env.write("dir/new", "hello");
+    assert_eq!(env.rename("dir/new", "dir/file"), Ok(()));
+    let mut dir = open("dir").unwrap();
+    dir.sync_all().unwrap();
+    dir.sync_data().unwrap();
+    assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
+    drop(dir);
+
+    let mut link = open("link").unwrap();
+    link.sync_all().unwrap();
+    assert_eq!(link.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
+    drop(link);
+
+    let options = [
+        OpenOptions::new().write(true).clone(),
+        OpenOptions::new().append(true).clone(),
+        OpenOptions::new().write(true).create(true).clone(),
+        OpenOptions::new().write(true).truncate(true).clone(),
+        OpenOptions::new().read(true).write(true).clone(),
+    ];
+
+    for options in &options {
+        let error = env.fs.open_with(&env.path("dir"), options).err().unwrap();
+        assert_eq!(error.kind(), IsADirectory, "{options:?}");
+    }
+
+    let read = OpenOptions::new().read(true).clone();
+    drop(env.fs.open_with(&env.path("dir"), &read).unwrap());
+    let create_new = OpenOptions::new().write(true).create_new(true).clone();
+    let error = env
+        .fs
+        .open_with(&env.path("dir"), &create_new)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), AlreadyExists);
 }
 
 fn resizing(env: &Env) {

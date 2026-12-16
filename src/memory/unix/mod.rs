@@ -543,12 +543,12 @@ mod public {
             self.inner.set_mode(path, mode)
         }
 
-        /// Open a file to read it, which reads what is in it at the time.
+        /// Open a file to read it, which reads what is in it at the time. A
+        /// directory can be opened to sync it, though not read, as on Unix.
         ///
         /// # Errors
         ///
-        /// Returns an error if the filesystem operation cannot be completed, or if it
-        /// is not a file.
+        /// Returns an error if the filesystem operation cannot be completed.
         ///
         /// # Examples
         ///

@@ -737,12 +737,6 @@ impl UnixFilesystem for UnixReal {
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
         let fd = open_path(path, libc::O_RDONLY, 0)?;
-
-        // Opening a directory works, while reading from it does not.
-        if kind(stat_fd(&fd)?.st_mode) == Kind::Dir {
-            return Err(io::ErrorKind::IsADirectory.into());
-        }
-
         Ok(File::from_std(StdFile::from(fd)))
     }
 

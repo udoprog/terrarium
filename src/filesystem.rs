@@ -195,6 +195,7 @@ impl File {
 
     /// Wait until the contents and metadata of the file are on disk, like
     /// [`std::fs::File::sync_all`]. There is no disk to wait for in memory.
+    /// For a directory opened on Unix, that is which names are in it.
     ///
     /// # Errors
     ///
@@ -910,9 +911,16 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 
     /// Open a file for reading, following symbolic links.
     ///
+    /// Like [`std::fs::File::open`], a directory can be opened on Unix,
+    /// though not read, so that it can be synced with [`File::sync_all`] to
+    /// make the names that were created, renamed or removed in it durable.
+    /// Windows refuses to open a directory.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// Returns an error if the filesystem operation cannot be completed, or
+    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory on
+    /// Windows.
     ///
     /// # Examples
     ///
@@ -928,13 +936,29 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(text, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    ///
+    /// Making a rename durable on Unix:
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/dir/new", b"hello")?;
+    /// fs.rename(Path::new("/dir/new"), Path::new("/dir/file"))?;
+    /// fs.open(Path::new("/dir"))?.sync_all()?;
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn open(&self, path: &Path) -> io::Result<File> {
         self.native().open(&units(path))
     }
 
     /// Open a file to read it, write to it, or append to it, which is created
     /// or truncated as `options` say, like [`std::fs::OpenOptions::open`].
-    /// Symbolic links are followed.
+    /// Symbolic links are followed. A directory can only be opened to read
+    /// it, and only on Unix, as with [`Filesystem::open`].
     ///
     /// # Errors
     ///

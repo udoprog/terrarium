@@ -100,7 +100,8 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// Returns an error if the filesystem operation cannot be completed, or
+    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory.
     fn open(&self, path: &[u16]) -> io::Result<File>;
 
     /// Open a file as `options` say, see [`OpenOptions`].

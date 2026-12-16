@@ -804,8 +804,8 @@ impl WindowsFilesystem for WindowsReal {
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
-        // Which is denied for a directory, since that needs a flag that this
-        // does not give.
+        // Which is denied for a directory, since that needs a flag that std
+        // does not give either.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
         Ok(File::from_std(StdFile::from(handle)))
     }

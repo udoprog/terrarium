@@ -123,7 +123,8 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
 
-    /// Open a file to read it.
+    /// Open a file to read it. A directory can be opened too, which can be
+    /// synced but not read.
     ///
     /// # Errors
     ///

@@ -1364,6 +1364,7 @@ where
         let file = match state.find(id)? {
             Node::File(file) => file::open(file, &state.lower, Platform::Unix)?,
             Node::Below(_, origin, Kind::File) => state.lower.open(*origin)?,
+            Node::Dir(..) => file::directory(),
             _ => return error(ErrorKind::IsADirectory),
         };
 

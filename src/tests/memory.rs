@@ -195,9 +195,29 @@ mod unix {
 
         assert_eq!(fs.remove_file(b"/dir").unwrap_err().kind(), IsADirectory);
         assert_eq!(fs.remove_dir(b"/link").unwrap_err().kind(), NotADirectory);
-        assert_eq!(fs.open(b"/dir").err().unwrap().kind(), IsADirectory);
+        let mut dir = fs.open(b"/dir").unwrap();
+        assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
         fs.remove_file(b"/link").unwrap();
         fs.exchange(b"/dir", b"/dir").unwrap();
+    }
+
+    /// A directory is opened and read like a file is when they are told to
+    /// fail, and syncing it is not a change.
+    #[test]
+    fn directories_fail() {
+        let fs = UnixMemory::default();
+        fs.create_dir_all(b"/dir").unwrap();
+
+        _ = fs.fail_reads(0, 1, PermissionDenied);
+        assert_eq!(fs.open(b"/dir").err().unwrap().kind(), PermissionDenied);
+        let mut dir = fs.open(b"/dir").unwrap();
+        _ = fs.fail_reads(0, 1, InvalidData);
+        assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), InvalidData);
+        assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
+
+        _ = fs.fail(0, 1);
+        dir.sync_all().unwrap();
+        assert!(!fs.fail(0, 0));
     }
 
     /// Opening and reading fail once told to, reading from a file which is

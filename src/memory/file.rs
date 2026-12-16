@@ -179,6 +179,29 @@ pub(super) fn open<L: Lower>(
     }
 }
 
+/// A directory that is open, as one can be on Unix: it can be synced, but not
+/// read.
+pub(super) fn directory() -> File {
+    File::from_reader(Directory { position: 0 }, Platform::Unix)
+}
+
+struct Directory {
+    position: u64,
+}
+
+impl Read for Directory {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        error(ErrorKind::IsADirectory)
+    }
+}
+
+impl Seek for Directory {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.position = seek(self.position, from, || Ok(0))?;
+        Ok(self.position)
+    }
+}
+
 /// A file which asks `check` whether it can be read each time that it is,
 /// so that reads fail when the filesystem it is from has been told to make
 /// them.
