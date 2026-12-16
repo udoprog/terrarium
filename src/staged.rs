@@ -1823,8 +1823,19 @@ impl Planner<'_> {
             .cloned()
             .collect::<BTreeSet<_>>();
 
+        // What is removed along with something that it is in is not removed on
+        // its own, unless something between them is moved somewhere else.
         let all = deletes.clone();
-        deletes.retain(|path| !path.ancestors().skip(1).any(|above| all.contains(above)));
+
+        deletes.retain(|path| {
+            !path
+                .ancestors()
+                .skip(1)
+                .take_while(|above| {
+                    !self.moves.contains_key(*above) && !self.inplace.contains(*above)
+                })
+                .any(|above| all.contains(above))
+        });
 
         // What is copied from something that is removed is kept somewhere else
         // until it has been copied. It can't be moved to where the copy goes,

@@ -1227,3 +1227,15 @@ fn links_staged_symbolic_links() {
     applies(&fs, &base, p("/"));
     assert_eq!(id(&base, "/a"), id(&base, "/b"));
 }
+
+/// What is removed in a directory that is moved out of something that is
+/// removed is still removed, and before something else is put where it is.
+#[test]
+fn removes_what_is_in_a_directory_that_is_moved_out() {
+    let (base, fs) = with(&["/d/b"]);
+    base.create_dir_all(p("/d/c/a")).unwrap();
+    fs.rename(p("/d/c"), p("/a")).unwrap();
+    fs.exchange(p("/d/b"), p("/a/a")).unwrap();
+    fs.remove_dir_all(p("/d")).unwrap();
+    applies(&fs, &base, p("/"));
+}
