@@ -257,7 +257,9 @@ fn nanos(time: i64) -> i64 {
     time.saturating_sub(EPOCH).saturating_mul(100)
 }
 
-fn metadata_of(handle: &OwnedHandle) -> io::Result<Metadata> {
+/// What is known about what a handle is, and its reparse tag if it is a
+/// reparse point.
+fn metadata_of(handle: &OwnedHandle) -> io::Result<(Metadata, Option<u32>)> {
     let handle = handle.as_raw_handle();
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
@@ -271,38 +273,34 @@ fn metadata_of(handle: &OwnedHandle) -> io::Result<Metadata> {
     let basic = query::<FILE_BASIC_INFO>(handle, FileBasicInfo)?;
 
     let tag = if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        query::<FILE_ATTRIBUTE_TAG_INFO>(handle, FileAttributeTagInfo)?.ReparseTag
+        Some(query::<FILE_ATTRIBUTE_TAG_INFO>(handle, FileAttributeTagInfo)?.ReparseTag)
     } else {
-        0
+        None
     };
 
     let size = u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow);
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
 
-    Ok(Metadata {
-        kind: kind(information.dwFileAttributes, tag),
+    let metadata = Metadata {
+        kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         size,
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
-    })
+    };
+
+    Ok((metadata, tag))
 }
 
 fn metadata(path: &[u16], follow: bool) -> io::Result<Metadata> {
-    let handle = open_attributes(path, follow)?;
-    let metadata = metadata_of(&handle)?;
+    let (metadata, tag) = metadata_of(&open_attributes(path, follow)?)?;
 
     // What is another name for something is what is looked at, while what is
     // there rather than something else, like a file that is only somewhere
     // else until it is needed, is what is followed.
-    if !follow && metadata.kind != Kind::Symlink {
-        let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
-
-        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            && tag.ReparseTag & NAME_SURROGATE == 0
-        {
-            return metadata_of(&open_attributes(path, true)?);
-        }
+    if !follow && metadata.kind != Kind::Symlink && tag.is_some_and(|tag| tag & NAME_SURROGATE == 0)
+    {
+        return Ok(metadata_of(&open_attributes(path, true)?)?.0);
     }
 
     Ok(metadata)
