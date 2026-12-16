@@ -7,6 +7,7 @@ on:
       - main
   schedule:
     - cron: '17 16 * * 0'
+  workflow_dispatch: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -60,3 +61,14 @@ jobs:
       with:
         components: rustfmt
     - run: cargo fmt --check --all
+
+  fuzz:
+    # Many more of the randomized tests than usual, once a week.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      TERRARIUM_SEEDS: 20000
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo test --release --lib tests::staged::random

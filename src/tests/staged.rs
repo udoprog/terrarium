@@ -796,6 +796,46 @@ fn relative_paths() {
     assert_eq!(fs.canonicalize(path).unwrap(), real);
 }
 
+/// Which seeds the randomized tests run with, which is few unless more are
+/// asked for. `TERRARIUM_SEEDS` is either how many, like `100000`, or which
+/// ones, like `625..626` to run one again that has failed.
+fn seeds(default: u64) -> core::ops::Range<u64> {
+    let Ok(value) = std::env::var("TERRARIUM_SEEDS") else {
+        return 1..default;
+    };
+
+    let parse = |n: &str| n.trim().parse::<u64>().expect("TERRARIUM_SEEDS");
+
+    match value.split_once("..") {
+        Some((from, to)) => parse(from)..parse(to),
+        None => 1..parse(&value).saturating_add(1),
+    }
+}
+
+/// How many things are done for each seed, which is `TERRARIUM_STEPS` if it is
+/// set.
+fn steps() -> usize {
+    match std::env::var("TERRARIUM_STEPS") {
+        Ok(value) => value.trim().parse().expect("TERRARIUM_STEPS"),
+        Err(_) => 60,
+    }
+}
+
+/// Tells how to run a seed again if anything fails while it is around.
+struct Seed(u64);
+
+impl Drop for Seed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            std::eprintln!(
+                "run it again with TERRARIUM_SEEDS={}..{}",
+                self.0,
+                self.0 + 1
+            );
+        }
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -861,6 +901,7 @@ fn random(
     seed: u64,
     exact: bool,
 ) {
+    let _seed = Seed(seed);
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let staged = StagedFs::new(base.clone());
 
@@ -885,7 +926,7 @@ fn random(
 
     let mut log = Vec::new();
 
-    for _ in 0..60 {
+    for _ in 0..steps() {
         let (what, a, b) = (random.next(18), random.path(), random.path());
         log.push((what, a.clone(), b.clone()));
         let expected = step(&plain, what, &a, &b);
@@ -928,8 +969,12 @@ fn random(
 #[test]
 fn random_meanwhile() {
     let (mut applied, mut failed) = (0, 0);
+    let seeds = seeds(300);
+    let count = seeds.end.saturating_sub(seeds.start);
 
-    for seed in 1..300u64 {
+    for seed in seeds {
+        let _seed = Seed(seed);
+
         memory(|fs, root| {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let staged = StagedFs::new(fs.clone());
@@ -975,19 +1020,21 @@ fn random_meanwhile() {
         });
     }
 
-    assert!(applied > 30 && failed > 30, "{applied} {failed}");
+    // Both happen often enough to be worth testing.
+    let enough = count / 10;
+    assert!(applied >= enough && failed >= enough, "{applied} {failed}");
 }
 
 #[test]
 fn random_memory() {
-    for seed in 1..100 {
+    for seed in seeds(100) {
         memory(|a, x| memory(|b, y| random((a, x), (b, y), seed, true)));
     }
 }
 
 #[test]
 fn random_real() {
-    for seed in 1..30 {
+    for seed in seeds(30) {
         real(|a, x| real(|b, y| random((a, x), (b, y), seed, false)));
     }
 }
@@ -995,7 +1042,7 @@ fn random_real() {
 /// Changes staged in memory compared to the real thing.
 #[test]
 fn random_both() {
-    for seed in 1..30 {
+    for seed in seeds(30) {
         real(|a, x| memory(|b, y| random((a, x), (b, y), seed, false)));
     }
 }
