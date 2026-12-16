@@ -107,7 +107,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 _ => {
                     let data = fs.read(&entry.path)?;
 
-                    if metadata.size() != data.len() as u64 {
+                    if metadata.len() != data.len() as u64 {
                         return Err(io::Error::other("not the size it should be"));
                     }
 
@@ -642,7 +642,7 @@ fn reads_from_elsewhere() {
     let metadata = fs.metadata(p("/a")).unwrap();
     #[cfg(unix)]
     assert!(metadata.executable());
-    assert_eq!(metadata.size(), 4);
+    assert_eq!(metadata.len(), 4);
 
     fs.rename(p("/a"), p("/b")).unwrap();
     fs.copy(p("/b"), p("/c")).unwrap();

@@ -490,7 +490,7 @@ impl<'a> State<'a> {
                     })
                 };
 
-                a.size() == b.size()
+                a.len() == b.len()
                     && open(x)
                         .and_then(|x| common::has_same_data(x, open(y)?))
                         .unwrap_or(false)
@@ -1752,7 +1752,7 @@ impl<'a> Apply<'a> {
 /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
 /// assert!(base.metadata(&w(r"C:\file")).is_err());
 /// staged.apply()?;
-/// assert_eq!(base.metadata(&w(r"C:\file"))?.size(), 5);
+/// assert_eq!(base.metadata(&w(r"C:\file"))?.len(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
@@ -1940,7 +1940,7 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(&w(r"C:\file"))?.size(), 5);
+    /// assert_eq!(base.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -2211,8 +2211,8 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\log"), b"one\n")?;
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.open_with(&w(r"C:\log"), OpenOptions::new().append(true))?.write_all(b"two\n")?;
-    /// assert_eq!(staged.metadata(&w(r"C:\log"))?.size(), 8);
-    /// assert_eq!(base.metadata(&w(r"C:\log"))?.size(), 4);
+    /// assert_eq!(staged.metadata(&w(r"C:\log"))?.len(), 8);
+    /// assert_eq!(base.metadata(&w(r"C:\log"))?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
@@ -2238,7 +2238,7 @@ impl WindowsStaged {
     /// let base = Arc::new(WindowsMemory::new());
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.size(), 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(base.metadata(&w(r"C:\file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2266,7 +2266,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.size(), 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
@@ -2319,7 +2319,7 @@ impl WindowsStaged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = WindowsStaged::new(base);
     /// staged.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.size(), 5);
+    /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
@@ -2444,7 +2444,7 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.remove_dir_all(&w(r"C:\dir"))?;
     /// assert!(staged.metadata(&w(r"C:\dir")).is_err());
-    /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.size(), 5);
+    /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {

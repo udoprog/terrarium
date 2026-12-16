@@ -59,7 +59,7 @@ fn resizing_fails() {
     // Far more than there is memory for.
     let error = file.set_len(1 << 62).unwrap_err();
     assert_eq!(error.kind(), OutOfMemory);
-    assert_eq!(fs.metadata(Path::new("/a")).unwrap().size(), 1);
+    assert_eq!(fs.metadata(Path::new("/a")).unwrap().len(), 1);
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn current_dir_resolves_relative_paths() {
         (&fs as &dyn Filesystem).read(Path::new("file")).unwrap(),
         b"hello"
     );
-    assert_eq!(fs.metadata(Path::new("/work/file")).unwrap().size(), 5);
+    assert_eq!(fs.metadata(Path::new("/work/file")).unwrap().len(), 5);
     assert_eq!(
         fs.set_current_dir(Path::new("file")).unwrap_err().kind(),
         std::io::ErrorKind::NotADirectory
@@ -335,7 +335,7 @@ mod windows {
         assert_eq!(link("verbatim"), r"C:\dir");
         assert_eq!(link("rooted"), r"C:\y");
         assert_eq!(link("relative"), r"a\..\b");
-        assert_eq!(fs.symlink_metadata(&w("relative")).unwrap().size(), 0);
+        assert_eq!(fs.symlink_metadata(&w("relative")).unwrap().len(), 0);
     }
 
     /// A link is to a file or to a directory by what it leads to when it is

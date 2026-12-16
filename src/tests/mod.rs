@@ -316,7 +316,7 @@ fn files(env: &Env) {
     assert_eq!(error.kind(), NotFound);
 
     let metadata = env.fs.metadata(&path).unwrap();
-    assert_eq!(metadata.size(), 5);
+    assert_eq!(metadata.len(), 5);
     assert!(!metadata.executable());
 
     let mut file = env.create_executable("b");
@@ -325,7 +325,7 @@ fn files(env: &Env) {
     file.flush().unwrap();
 
     let metadata = env.fs.metadata(&env.path("b")).unwrap();
-    assert_eq!(metadata.size(), 6);
+    assert_eq!(metadata.len(), 6);
     assert_eq!(metadata.executable(), env.executables());
 
     let mut file = env.fs.open(&env.path("b")).unwrap();
@@ -407,7 +407,7 @@ fn identity(env: &Env) {
     file.flush().unwrap();
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     let written = look("b");
-    assert_eq!((written.id(), written.size()), (first.id(), 6));
+    assert_eq!((written.id(), written.len()), (first.id(), 6));
     assert_eq!(written.changed(), written.modified());
     assert!(written.modified() > linked.changed());
     // Which Windows can't replace while it is open. Once it is closed, what
@@ -821,7 +821,7 @@ fn resizing(env: &Env) {
     assert_eq!(env.read("a").as_deref(), Ok("he\0\0\0!"));
     file.set_len(0).unwrap();
     file.write_all(b"").unwrap();
-    assert_eq!(look().size(), 0);
+    assert_eq!(look().len(), 0);
     file.write_all(b"?").unwrap();
     assert_eq!(env.read("a").as_deref(), Ok("\0\0\0\0\0\0?"));
     file.set_len(20).unwrap();
@@ -833,7 +833,7 @@ fn resizing(env: &Env) {
 
     let error = file.set_len(u64::MAX).unwrap_err();
     assert_eq!(error.kind(), InvalidInput);
-    assert_eq!(look().size(), 20);
+    assert_eq!(look().len(), 20);
     drop(file);
 
     let before = look().modified();

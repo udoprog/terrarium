@@ -963,7 +963,7 @@ where
     fn len(&self, id: NodeId) -> io::Result<u64> {
         match self.find(id)? {
             Node::File(file) => Ok(guard(file).len()),
-            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.size()),
+            Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.len()),
             _ => error(ErrorKind::IsADirectory),
         }
     }
@@ -1465,7 +1465,7 @@ where
             }
             Node::Below(_, origin, Kind::File) => {
                 let metadata = state.lower.metadata(*origin)?;
-                (MemoryData::Base(*origin, metadata.size()), metadata)
+                (MemoryData::Base(*origin, metadata.len()), metadata)
             }
             Node::Below(..) => return error(ErrorKind::InvalidInput),
             _ => return error(ErrorKind::IsADirectory),

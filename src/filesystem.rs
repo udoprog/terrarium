@@ -579,7 +579,7 @@ pub enum Kind {
 /// fs.put("/file", b"hello")?;
 /// let metadata = fs.metadata(Path::new("/file"))?;
 /// assert_eq!(metadata.kind(), Kind::File);
-/// assert_eq!(metadata.size(), 5);
+/// assert_eq!(metadata.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,7 +611,8 @@ impl Metadata {
         self.kind
     }
 
-    /// The size of a file in bytes, which means nothing for anything else.
+    /// The size of a file in bytes, like [`std::fs::Metadata::len`], which
+    /// means nothing for anything else.
     ///
     /// # Examples
     ///
@@ -621,11 +622,15 @@ impl Metadata {
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.size(), 5);
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn size(&self) -> u64 {
+    #[allow(
+        clippy::len_without_is_empty,
+        reason = "like std::fs::Metadata, it is the length of what it is about"
+    )]
+    pub const fn len(&self) -> u64 {
         self.size
     }
 

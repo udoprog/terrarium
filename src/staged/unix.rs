@@ -532,7 +532,7 @@ impl<'a> State<'a> {
                     })
                 };
 
-                a.size() == b.size()
+                a.len() == b.len()
                     && open(x)
                         .and_then(|x| common::has_same_data(x, open(y)?))
                         .unwrap_or(false)
@@ -1920,7 +1920,7 @@ impl<'a> Apply<'a> {
 /// staged.create(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
 /// staged.apply()?;
-/// assert_eq!(base.metadata(b"/file")?.size(), 5);
+/// assert_eq!(base.metadata(b"/file")?.len(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
@@ -2142,7 +2142,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/file")?.size(), 5);
+    /// assert_eq!(base.metadata(b"/file")?.len(), 5);
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -2469,8 +2469,8 @@ impl UnixStaged {
     /// base.put(b"/log", b"one\n")?;
     /// let staged = UnixStaged::new(base.clone());
     /// staged.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
-    /// assert_eq!(staged.metadata(b"/log")?.size(), 8);
-    /// assert_eq!(base.metadata(b"/log")?.size(), 4);
+    /// assert_eq!(staged.metadata(b"/log")?.len(), 8);
+    /// assert_eq!(base.metadata(b"/log")?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
@@ -2495,7 +2495,7 @@ impl UnixStaged {
     /// let base = Arc::new(UnixMemory::new());
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(b"/file")?.size(), 5);
+    /// assert_eq!(staged.metadata(b"/file")?.len(), 5);
     /// assert!(base.metadata(b"/file").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2568,7 +2568,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.symlink(b"file", b"/link")?;
-    /// assert_eq!(staged.metadata(b"/link")?.size(), 5);
+    /// assert_eq!(staged.metadata(b"/link")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
@@ -2619,7 +2619,7 @@ impl UnixStaged {
     /// base.put(b"/file", b"hello")?;
     /// let staged = UnixStaged::new(base);
     /// staged.copy(b"/file", b"/copy")?;
-    /// assert_eq!(staged.metadata(b"/copy")?.size(), 5);
+    /// assert_eq!(staged.metadata(b"/copy")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -2670,7 +2670,7 @@ impl UnixStaged {
     /// base.put(b"/b", b"bb")?;
     /// let staged = UnixStaged::new(base);
     /// staged.exchange(b"/a", b"/b")?;
-    /// assert_eq!(staged.metadata(b"/a")?.size(), 2);
+    /// assert_eq!(staged.metadata(b"/a")?.len(), 2);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
@@ -2744,7 +2744,7 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.remove_dir_all(b"/dir")?;
     /// assert!(staged.metadata(b"/dir").is_err());
-    /// assert_eq!(base.metadata(b"/dir/sub/file")?.size(), 5);
+    /// assert_eq!(base.metadata(b"/dir/sub/file")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {

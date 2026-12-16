@@ -202,7 +202,7 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
         return false;
     }
 
-    (was.size(), was.modified()) == (found.size(), found.modified())
+    (was.len(), was.modified()) == (found.len(), found.modified())
         && (renamed || was.changed() == found.changed())
 }
 
