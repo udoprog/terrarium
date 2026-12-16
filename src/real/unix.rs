@@ -673,6 +673,12 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        // realpath on macOS takes away the name before `..` without looking
+        // at whether it is a directory, so `file/../other` is found there
+        // when it is not anywhere else. Looking up the path first says what
+        // the kernel says about it, which is the same everywhere.
+        stat_path(path, true)?;
+
         with_path(path, |path| {
             // SAFETY: The path is ended, and what is returned is allocated
             // for it.
