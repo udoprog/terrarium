@@ -638,7 +638,10 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// # Examples
     ///
+    /// On Unix:
+    ///
     /// ```
+    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
@@ -646,6 +649,22 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// fs.create_dir_all(Path::new("/work"))?;
     /// fs.set_current_dir(Path::new("/work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new("/work"));
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// On Windows:
+    ///
+    /// ```
+    /// # #[cfg(windows)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new(r"C:\work"))?;
+    /// fs.set_current_dir(Path::new(r"C:\work"))?;
+    /// assert_eq!(fs.current_dir()?, Path::new(r"C:\work"));
+    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {
@@ -725,7 +744,10 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// # Examples
     ///
+    /// On Unix:
+    ///
     /// ```
+    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
@@ -733,6 +755,22 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// On Windows, where the result is a verbatim path:
+    ///
+    /// ```
+    /// # #[cfg(windows)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new(r"C:\dir"))?;
+    /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
+    /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
+    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
@@ -1102,7 +1140,10 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// # Examples
     ///
+    /// On Unix:
+    ///
     /// ```
+    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
@@ -1111,6 +1152,24 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// fs.put("/b", b"b")?;
     /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/a"))?, b"b");
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// On Windows, which cannot do this:
+    ///
+    /// ```
+    /// # #[cfg(windows)] {
+    /// use std::io::ErrorKind;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put(r"C:\a", b"a")?;
+    /// fs.put(r"C:\b", b"b")?;
+    /// let error = fs.exchange(Path::new(r"C:\a"), Path::new(r"C:\b")).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::Unsupported);
+    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {

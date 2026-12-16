@@ -53,7 +53,10 @@ pub enum ChangeKind<P = PathBuf> {
 ///
 /// # Examples
 ///
+/// On Unix:
+///
 /// ```
+/// # #[cfg(unix)] {
 /// use std::path::Path;
 /// use std::sync::Arc;
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
@@ -64,6 +67,25 @@ pub enum ChangeKind<P = PathBuf> {
 /// assert_eq!(change.path, Path::new("/file"));
 /// assert!(change.before.is_none());
 /// assert!(change.after.is_some());
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// On Windows:
+///
+/// ```
+/// # #[cfg(windows)] {
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new(r"C:\file"), b"hello")?;
+/// let change = &staged.changes()?[0];
+/// assert_eq!(change.path, Path::new(r"C:\file"));
+/// assert!(change.before.is_none());
+/// assert!(change.after.is_some());
+/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Change<P = PathBuf> {
@@ -163,7 +185,10 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 ///
 /// # Examples
 ///
+/// On Unix:
+///
 /// ```
+/// # #[cfg(unix)] {
 /// use std::path::Path;
 /// use std::sync::Arc;
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
@@ -172,6 +197,23 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 /// staged.create_dir_all(Path::new("/dir"))?;
 /// assert_eq!(staged.operations()[0].name(), "create_dir");
 /// assert_eq!(staged.operations()[0].path(), Path::new("/dir"));
+/// # }
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// On Windows:
+///
+/// ```
+/// # #[cfg(windows)] {
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// staged.create_dir_all(Path::new(r"C:\dir"))?;
+/// assert_eq!(staged.operations()[0].name(), "create_dir");
+/// assert_eq!(staged.operations()[0].path(), Path::new(r"C:\dir"));
+/// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +334,10 @@ impl<P> Operation<P> {
 ///
 /// # Examples
 ///
+/// On Unix:
+///
 /// ```
+/// # #[cfg(unix)] {
 /// use std::path::Path;
 /// use std::sync::Arc;
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
@@ -305,6 +350,27 @@ impl<P> Operation<P> {
 /// let error = staged.apply().unwrap_err();
 /// assert_eq!(error.operation.name(), "remove_file");
 /// assert_eq!(error.operation.path(), Path::new("/file"));
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// On Windows:
+///
+/// ```
+/// # #[cfg(windows)] {
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put(r"C:\file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new(r"C:\file"))?;
+/// base.put(r"C:\file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert_eq!(error.operation.name(), "remove_file");
+/// assert_eq!(error.operation.path(), Path::new(r"C:\file"));
+/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
@@ -351,7 +417,10 @@ impl<P> ApplyError<P> {
 ///
 /// # Examples
 ///
+/// On Unix:
+///
 /// ```
+/// # #[cfg(unix)] {
 /// use std::path::Path;
 /// use std::sync::Arc;
 /// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
@@ -366,6 +435,29 @@ impl<P> ApplyError<P> {
 ///     error.reason,
 ///     Reason::Changed(path) if path == Path::new("/file")
 /// ));
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// On Windows:
+///
+/// ```
+/// # #[cfg(windows)] {
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put(r"C:\file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new(r"C:\file"))?;
+/// base.put(r"C:\file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert!(matches!(
+///     error.reason,
+///     Reason::Changed(path) if path == Path::new(r"C:\file")
+/// ));
+/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]

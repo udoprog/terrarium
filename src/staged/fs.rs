@@ -150,7 +150,10 @@ impl StagedFs {
     ///
     /// # Examples
     ///
+    /// On Unix:
+    ///
     /// ```
+    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
@@ -159,6 +162,23 @@ impl StagedFs {
     /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// On Windows:
+    ///
+    /// ```
+    /// # #[cfg(windows)] {
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+    /// (&staged as &dyn Filesystem).write_new(Path::new(r"C:\file"), b"hello")?;
+    /// let changes = staged.changes()?;
+    /// assert_eq!(changes[0].path, Path::new(r"C:\file"));
+    /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn changes(&self) -> io::Result<Vec<Change>> {
