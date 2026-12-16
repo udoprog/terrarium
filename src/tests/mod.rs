@@ -37,7 +37,7 @@ impl Env<'_> {
     }
 
     fn kind(&self, path: &str) -> Result<Kind, ErrorKind> {
-        let result = self.fs.metadata(&self.path(path));
+        let result = self.fs.symlink_metadata(&self.path(path));
         result.map(|m| m.kind).map_err(|e| e.kind())
     }
 
@@ -132,6 +132,7 @@ fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
 
 tests!(
     files,
+    metadata_follows_links,
     changes,
     identity,
     copying,
@@ -143,6 +144,26 @@ tests!(
     removing_links,
     locking
 );
+
+fn metadata_follows_links(env: &Env<'_>) {
+    env.write("file", "hello");
+    env.symlink("file", "link");
+    env.symlink("missing", "dangling");
+
+    assert_eq!(env.fs.metadata(&env.path("link")).unwrap().kind, Kind::File);
+    assert_eq!(
+        env.fs.symlink_metadata(&env.path("link")).unwrap().kind,
+        Kind::Symlink
+    );
+    assert_eq!(
+        env.fs.metadata(&env.path("dangling")).unwrap_err().kind(),
+        NotFound
+    );
+    assert_eq!(
+        env.fs.symlink_metadata(&env.path("dangling")).unwrap().kind,
+        Kind::Symlink
+    );
+}
 
 fn files(env: &Env) {
     assert_eq!(env.read("a"), Err(NotFound));
@@ -436,7 +457,7 @@ fn renaming(env: &Env) {
 }
 
 fn exchanging(env: &Env) {
-    let id = |path: &str| env.fs.metadata(&env.path(path)).unwrap().id;
+    let id = |path: &str| env.fs.symlink_metadata(&env.path(path)).unwrap().id;
     let exchange = |a: &str, b: &str| {
         let result = env.fs.exchange(&env.path(a), &env.path(b));
         result.map_err(|e| e.kind())

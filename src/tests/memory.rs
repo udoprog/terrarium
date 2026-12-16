@@ -33,7 +33,7 @@ fn basic() {
 fn fails() {
     let fs = MemoryFs::new();
     fs.put("/a", b"a").unwrap();
-    fs.fail(1, 1);
+    _ = fs.fail(1, 1);
     fs.rename(Path::new("/a"), Path::new("/b")).unwrap();
 
     let error = fs.remove_file(Path::new("/b")).unwrap_err();

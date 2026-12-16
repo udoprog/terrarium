@@ -172,6 +172,7 @@ impl Capabilities {
     /// assert!(Capabilities::named("CAP_NET_RAW").is_some());
     /// assert!(Capabilities::named("not_a_capability").is_none());
     /// ```
+    #[must_use]
     pub fn named(text: &str) -> Option<Self> {
         let text = text.trim().to_ascii_lowercase();
         let short = text.strip_prefix("cap_").unwrap_or(&text);
@@ -194,6 +195,9 @@ impl Capabilities {
     /// assert_eq!(capabilities.names().count(), 2);
     /// # Ok::<(), std::string::String>(())
     /// ```
+    /// # Errors
+    ///
+    /// Returns an error if a name is unknown or no names are supplied.
     pub fn parse<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
         let mut out = Self::NONE;
 
@@ -258,6 +262,7 @@ impl Capabilities {
     /// assert!(Capabilities::NONE.is_empty());
     /// assert!(!Capabilities::named("net_raw").unwrap().is_empty());
     /// ```
+    #[must_use]
     pub fn is_empty(self) -> bool {
         self == Self::NONE
     }
@@ -273,6 +278,7 @@ impl Capabilities {
     /// let admin = Capabilities::named("net_admin").unwrap();
     /// assert_eq!(raw.and(admin).names().count(), 2);
     /// ```
+    #[must_use]
     pub fn and(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -289,6 +295,7 @@ impl Capabilities {
     /// assert!(all.has(raw));
     /// assert!(!raw.has(all));
     /// ```
+    #[must_use]
     pub fn has(self, other: Self) -> bool {
         self.and(other) == self
     }
@@ -327,6 +334,7 @@ impl Capabilities {
     /// let capabilities = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
     /// assert_eq!(capabilities.argument(), "cap_net_admin,cap_net_raw");
     /// ```
+    #[must_use]
     pub fn argument(self) -> String {
         self.names().collect::<Vec<_>>().join(",")
     }

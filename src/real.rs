@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime as StdSystemTime, UNIX_EPOCH};
 
 use alloc::vec::Vec;
 
@@ -51,41 +51,52 @@ fn lock_file(path: &Path) -> io::Result<StdFile> {
 }
 
 #[cfg(windows)]
-fn system_time_nanos(time: io::Result<SystemTime>) -> io::Result<i64> {
-    let time = time?
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    Ok(i64::try_from(time).unwrap_or(i64::MAX))
+struct SystemTime(i64);
+
+#[cfg(unix)]
+struct SystemTime(i64);
+
+impl SystemTime {
+    #[cfg(unix)]
+    fn changed(metadata: &fs::Metadata) -> Self {
+        Self::from_unix(metadata.ctime(), metadata.ctime_nsec())
+    }
+
+    #[cfg(windows)]
+    fn changed(metadata: &fs::Metadata) -> io::Result<Self> {
+        Self::from_std(metadata.created())
+    }
+
+    #[cfg(unix)]
+    fn modified(metadata: &fs::Metadata) -> Self {
+        Self::from_unix(metadata.mtime(), metadata.mtime_nsec())
+    }
+
+    #[cfg(windows)]
+    fn modified(metadata: &fs::Metadata) -> io::Result<Self> {
+        Self::from_std(metadata.modified())
+    }
+
+    #[cfg(unix)]
+    fn from_unix(seconds: i64, nanos: i64) -> Self {
+        Self(seconds.saturating_mul(1_000_000_000).saturating_add(nanos))
+    }
+
+    #[cfg(windows)]
+    fn from_std(time: io::Result<StdSystemTime>) -> io::Result<Self> {
+        let time = time?.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nanos = time.as_nanos();
+        Ok(Self(i64::try_from(nanos).unwrap_or(i64::MAX)))
+    }
+
+    const fn nanos(self) -> i64 {
+        self.0
+    }
 }
 
 #[cfg(unix)]
-fn metadata_changed(metadata: &fs::Metadata) -> io::Result<i64> {
-    let nanos =
-        |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-    Ok(nanos(metadata.ctime(), metadata.ctime_nsec()))
-}
-
-#[cfg(windows)]
-fn metadata_changed(metadata: &fs::Metadata) -> io::Result<i64> {
-    system_time_nanos(metadata.created())
-}
-
-#[cfg(unix)]
-fn metadata_modified(metadata: &fs::Metadata) -> io::Result<i64> {
-    let nanos =
-        |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
-    Ok(nanos(metadata.mtime(), metadata.mtime_nsec()))
-}
-
-#[cfg(not(unix))]
-fn metadata_modified(metadata: &fs::Metadata) -> io::Result<i64> {
-    system_time_nanos(metadata.modified())
-}
-
-#[cfg(unix)]
-fn metadata_id(metadata: &fs::Metadata, _: &Path) -> io::Result<FileId> {
-    Ok(FileId::new(metadata.dev(), metadata.ino()))
+fn metadata_id(metadata: &fs::Metadata, _: &Path) -> FileId {
+    FileId::new(metadata.dev(), metadata.ino())
 }
 
 #[cfg(windows)]
@@ -204,6 +215,37 @@ fn capabilities(_: &Path) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
+impl RealFs {
+    fn metadata_from(path: &Path, symlink: bool) -> io::Result<Metadata> {
+        let metadata = if symlink {
+            fs::symlink_metadata(path)?
+        } else {
+            fs::metadata(path)?
+        };
+        #[cfg(unix)]
+        let (changed, modified, id) = (
+            SystemTime::changed(&metadata).nanos(),
+            SystemTime::modified(&metadata).nanos(),
+            metadata_id(&metadata, path),
+        );
+        #[cfg(windows)]
+        let (changed, modified, id) = (
+            SystemTime::changed(&metadata)?.nanos(),
+            SystemTime::modified(&metadata)?.nanos(),
+            metadata_id(&metadata, path)?,
+        );
+
+        Ok(Metadata {
+            kind: kind(metadata.file_type()),
+            size: metadata.len(),
+            executable: executable(&metadata),
+            changed,
+            modified,
+            id,
+        })
+    }
+}
+
 impl Filesystem for RealFs {
     fn current_dir(&self) -> io::Result<PathBuf> {
         std::env::current_dir()
@@ -218,16 +260,11 @@ impl Filesystem for RealFs {
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-        let metadata = fs::symlink_metadata(path)?;
+        Self::metadata_from(path, false)
+    }
 
-        Ok(Metadata {
-            kind: kind(metadata.file_type()),
-            size: metadata.len(),
-            executable: executable(&metadata),
-            changed: metadata_changed(&metadata)?,
-            modified: metadata_modified(&metadata)?,
-            id: metadata_id(&metadata, path)?,
-        })
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        Self::metadata_from(path, true)
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {

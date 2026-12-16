@@ -41,7 +41,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
 
     while let Some(dir) = queue.pop() {
         for entry in fs.read_dir(&dir)? {
-            let metadata = fs.metadata(&entry.path)?;
+            let metadata = fs.symlink_metadata(&entry.path)?;
             assert_eq!(metadata.kind, entry.kind);
 
             let data = match entry.kind {
@@ -183,11 +183,11 @@ pub(super) fn staged(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>))
     test(&env);
 
     // Locks are not staged.
-    let (mut tree, _) = look(&*base, &env.root);
+    let (mut tree, _) = look(&*base, env.root);
     tree.remove(&env.path("lock"));
     assert!(tree.is_empty());
 
-    applies(&staged, &*base, &env.root);
+    applies(&staged, &*base, env.root);
 }
 
 /// Run a test where what has been done is applied before anything else, as long
@@ -206,7 +206,7 @@ pub(super) fn stepwise(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>
 
     test(&Env { fs, root });
 
-    applies(&staged, &*base, &root);
+    applies(&staged, &*base, root);
 }
 
 struct Stepwise {
@@ -217,6 +217,8 @@ struct Stepwise {
     open: Arc<()>,
     applying: Mutex<()>,
 }
+
+impl crate::filesystem::sealed::FilesystemSealed for Stepwise {}
 
 impl Stepwise {
     fn fs(&self) -> &StagedFs {
@@ -260,6 +262,10 @@ impl Filesystem for Stepwise {
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         self.fs().metadata(path)
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.fs().symlink_metadata(path)
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
@@ -553,7 +559,7 @@ fn keeps_order() {
         a.write_all(b"three").unwrap();
         fs.create_dir_all(p("/x/y")).unwrap();
 
-        base.fail(done, 1);
+        _ = base.fail(done, 1);
         let error = fs.apply().unwrap_err();
         assert!(matches!(&error.reason, Reason::Failed(e) if e.kind() == StorageFull));
         assert_eq!(error.operation, expected[done]);
@@ -719,7 +725,7 @@ fn looks_up_directories_once() {
 
         let [from, to] = ["from", "to"].map(|name| p(dir).join(name));
         fs.create_dir_all(&to).unwrap();
-        base.looked();
+        _ = base.looked();
 
         for entry in fs.read_dir(&from).unwrap() {
             fs.metadata(&entry.path).unwrap();
@@ -833,11 +839,11 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     };
 
     for path in &mut inside {
-        *path = path.strip_prefix(&env.root).unwrap().to_owned();
+        *path = path.strip_prefix(env.root).unwrap().to_owned();
     }
 
     inside.sort();
-    let real = real.strip_prefix(&env.root).unwrap().to_owned();
+    let real = real.strip_prefix(env.root).unwrap().to_owned();
     Some((real, kind, inside))
 }
 
@@ -859,7 +865,7 @@ fn random(
 
     let env = Env {
         fs: Arc::new(staged.clone()),
-        root: root,
+        root,
     };
 
     let relative = |(tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path| {
@@ -886,8 +892,8 @@ fn random(
             assert_eq!(found.is_ok(), expected.is_ok(), "{seed}: {log:?}");
         }
 
-        let expected = relative(look(&*plain.fs, &plain.root), &plain.root);
-        let found = relative(look(&staged, &env.root), &env.root);
+        let expected = relative(look(&*plain.fs, plain.root), plain.root);
+        let found = relative(look(&staged, env.root), env.root);
         assert_eq!(found, expected, "{seed}: {log:?}");
 
         // These go through symbolic links and directories that something has been
@@ -903,12 +909,12 @@ fn random(
         }
 
         if random.next(12) == 0 {
-            applies(&staged, &*base, &env.root);
+            applies(&staged, &*base, env.root);
             log.push((99, String::new(), String::new()));
         }
     }
 
-    applies(&staged, &*base, &env.root);
+    applies(&staged, &*base, env.root);
 }
 
 /// Something else is done to the base in the meantime. Either that has nothing to
@@ -922,10 +928,7 @@ fn random_meanwhile() {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let staged = StagedFs::new(fs.clone());
 
-            let base = Env {
-                fs,
-                root: root.clone(),
-            };
+            let base = Env { fs, root };
 
             let env = Env {
                 fs: Arc::new(staged.clone()),
@@ -938,13 +941,13 @@ fn random_meanwhile() {
                 }
             }
 
-            let before = look(&*base.fs, &base.root);
+            let before = look(&*base.fs, base.root);
             // What something was copied from can be gone by now.
-            let after = try_look(&staged, &env.root).ok();
+            let after = try_look(&staged, env.root).ok();
 
             match staged.apply() {
                 Ok(()) => {
-                    assert_eq!(Some(look(&*base.fs, &base.root)), after, "{seed}");
+                    assert_eq!(Some(look(&*base.fs, base.root)), after, "{seed}");
                     applied += 1;
                 }
                 Err(error) => {
@@ -954,7 +957,7 @@ fn random_meanwhile() {
                         error.reason
                     );
                     assert!(error.applied.is_empty(), "{seed}: {error}");
-                    assert_eq!(look(&*base.fs, &base.root), before, "{seed}");
+                    assert_eq!(look(&*base.fs, base.root), before, "{seed}");
                     failed += 1;
                 }
             }

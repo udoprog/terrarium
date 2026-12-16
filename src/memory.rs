@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Component;
@@ -268,6 +268,7 @@ impl State {
     }
 
     #[cfg(not(windows))]
+    #[allow(clippy::unused_self)]
     fn qualify_root<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
         Cow::Borrowed(path)
     }
@@ -363,10 +364,10 @@ impl State {
                 .ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
 
             if matches!(self.find(id)?, Node::Symlink(..)) && (follow || !pending.is_empty()) {
-                let Node::Symlink(_, target) = self.find(id)? else {
-                    unreachable!();
+                let target = match self.find(id)? {
+                    Node::Symlink(_, target) => target.clone(),
+                    _ => return error(ErrorKind::InvalidInput),
                 };
-                let target = target.clone();
 
                 followed += 1;
 
@@ -375,7 +376,7 @@ impl State {
                 }
 
                 if let Some(target_root) = target.root {
-                    root = self.root_path(target_root)?.to_owned();
+                    self.root_path(target_root)?.clone_into(&mut root);
                     root_id = target_root;
                     current = root_id;
                     trail.clear();
@@ -420,10 +421,10 @@ impl State {
     }
 
     fn is_empty(&self, id: NodeId) -> bool {
-        self.entries(id).is_ok_and(|entries| entries.is_empty())
+        self.entries(id).is_ok_and(BTreeMap::is_empty)
     }
 
-    fn paths(&self, path: PathBuf, id: NodeId, out: &mut Vec<PathBuf>) {
+    fn paths(&self, path: &Path, id: NodeId, out: &mut Vec<PathBuf>) {
         let Ok(entries) = self.entries(id) else {
             return;
         };
@@ -432,7 +433,7 @@ impl State {
             let path = path.join(name);
 
             if matches!(self.get(*child), Some(Node::Dir(..))) {
-                self.paths(path, *child, out);
+                self.paths(&path, *child, out);
             } else {
                 out.push(path);
             }
@@ -453,11 +454,11 @@ impl State {
     }
 
     fn prune(&mut self) {
-        let mut live = HashMap::new();
+        let mut live = HashSet::new();
         let mut queue = self.roots.values().copied().collect::<Vec<_>>();
 
         while let Some(id) = queue.pop() {
-            if live.insert(id, ()).is_some() {
+            if !live.insert(id) {
                 continue;
             }
 
@@ -466,8 +467,8 @@ impl State {
             }
         }
 
-        self.nodes.retain(|id, _| live.contains_key(id));
-        self.locks.retain(|id, _| live.contains_key(id));
+        self.nodes.retain(|id, _| live.contains(id));
+        self.locks.retain(|id, _| live.contains(id));
     }
 }
 
@@ -569,6 +570,7 @@ impl MemoryFs {
     /// let fs = MemoryFs::new();
     /// assert!(fs.list("/").is_empty());
     /// ```
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -646,6 +648,10 @@ impl MemoryFs {
     /// Create a file or replace its contents, along with the directories that
     /// lead to it. For setting up and interfering with things in tests.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -669,11 +675,11 @@ impl MemoryFs {
             Ok(id) => match state.get(id) {
                 Some(Node::File(file)) => {
                     let mut file = guard(file);
-                    file.data = data.to_owned();
+                    data.clone_into(&mut file.data);
                     file.written();
                 }
                 Some(..) => return error(ErrorKind::IsADirectory),
-                None => unreachable!(),
+                None => return error(ErrorKind::NotFound),
             },
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let (parent, name) = state.vacant(path)?;
@@ -688,6 +694,10 @@ impl MemoryFs {
     }
 
     /// Change whether a file can be executed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -717,6 +727,10 @@ impl MemoryFs {
 
     /// Give capabilities to a file by their names, like `setcap` does. There can
     /// be none of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -774,7 +788,7 @@ impl MemoryFs {
             return Vec::new();
         };
         let mut out = Vec::new();
-        state.paths(found.path, found.id, &mut out);
+        state.paths(&found.path, found.id, &mut out);
         out
     }
 
@@ -815,6 +829,7 @@ impl MemoryFs {
     /// assert!(fs.fail(0, 0));
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub fn fail(&self, after: usize, times: usize) -> bool {
         let mut state = guard(&self.state);
         state.failing = (after, times);
@@ -860,6 +875,7 @@ impl MemoryFs {
     /// assert!(fs.opened().is_empty());
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub fn opened(&self) -> Vec<PathBuf> {
         std::mem::take(&mut guard(&self.state).opened)
     }
@@ -880,6 +896,7 @@ impl MemoryFs {
     /// assert_eq!(fs.looked(), 0);
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub fn looked(&self) -> usize {
         std::mem::take(&mut guard(&self.state).looked)
     }
@@ -939,6 +956,41 @@ impl MemoryFs {
     }
 }
 
+fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
+    state.looked = state.looked.saturating_add(1);
+
+    Ok(match state.find(id)? {
+        Node::Dir(id, _) => Metadata {
+            kind: Kind::Dir,
+            size: 0,
+            executable: true,
+            changed: 0,
+            modified: 0,
+            id: FileId::new(0, id.0),
+        },
+        Node::Symlink(id, target) => Metadata {
+            kind: Kind::Symlink,
+            size: state.symlink_path(target)?.as_os_str().len() as u64,
+            executable: true,
+            changed: 0,
+            modified: 0,
+            id: FileId::new(0, id.0),
+        },
+        Node::File(file) => {
+            let file = guard(file);
+
+            Metadata {
+                kind: Kind::File,
+                size: file.data.len() as u64,
+                executable: file.executable,
+                changed: file.changed,
+                modified: file.modified,
+                id: FileId::new(0, file.id.0),
+            }
+        }
+    })
+}
+
 impl Filesystem for MemoryFs {
     fn current_dir(&self) -> io::Result<PathBuf> {
         let state = guard(&self.state);
@@ -959,39 +1011,14 @@ impl Filesystem for MemoryFs {
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let mut state = guard(&self.state);
-        state.looked = state.looked.saturating_add(1);
-        let id = state.resolved(path, false)?.id;
+        let found = state.resolved(path, true)?.id;
+        metadata(&mut state, found)
+    }
 
-        Ok(match state.find(id)? {
-            Node::Dir(id, _) => Metadata {
-                kind: Kind::Dir,
-                size: 0,
-                executable: true,
-                changed: 0,
-                modified: 0,
-                id: FileId::new(0, id.0),
-            },
-            Node::Symlink(id, target) => Metadata {
-                kind: Kind::Symlink,
-                size: state.symlink_path(target)?.as_os_str().len() as u64,
-                executable: true,
-                changed: 0,
-                modified: 0,
-                id: FileId::new(0, id.0),
-            },
-            Node::File(file) => {
-                let file = guard(file);
-
-                Metadata {
-                    kind: Kind::File,
-                    size: file.data.len() as u64,
-                    executable: file.executable,
-                    changed: file.changed,
-                    modified: file.modified,
-                    id: FileId::new(0, file.id.0),
-                }
-            }
-        })
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let mut state = guard(&self.state);
+        let found = state.resolved(path, false)?.id;
+        metadata(&mut state, found)
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
@@ -1016,21 +1043,21 @@ impl Filesystem for MemoryFs {
             return error(ErrorKind::NotADirectory);
         }
 
-        Ok(state
+        state
             .entries(real.id)?
             .iter()
-            .map(|(name, id)| DirEntry {
-                path: path.join(name),
-                kind: match state
-                    .find(*id)
-                    .expect("directory entry refers to a live node")
-                {
+            .map(|(name, id)| {
+                let kind = match state.find(*id)? {
                     Node::Dir(..) => Kind::Dir,
                     Node::Symlink(..) => Kind::Symlink,
                     Node::File(..) => Kind::File,
-                },
+                };
+                Ok(DirEntry {
+                    path: path.join(name),
+                    kind,
+                })
             })
-            .collect())
+            .collect::<io::Result<_>>()
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
@@ -1083,7 +1110,7 @@ impl Filesystem for MemoryFs {
                     Err(_) => return Err(e),
                 },
                 Err(e) => return Err(e),
-            };
+            }
         }
 
         Ok(())
@@ -1193,7 +1220,8 @@ impl Filesystem for MemoryFs {
         let to_path = match state.resolved(to, false) {
             Ok(found) => found.path,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                let path = state.resolved(to.parent().unwrap(), true)?.path;
+                let parent = to.parent().ok_or(ErrorKind::InvalidInput)?;
+                let path = state.resolved(parent, true)?.path;
                 path.join(&to_name)
             }
             Err(e) => return Err(e),
@@ -1204,7 +1232,6 @@ impl Filesystem for MemoryFs {
         }
 
         match (dir, existing.as_ref().map(|(_, id)| *id)) {
-            (_, None) => {}
             // Both are names of the same file, which then keeps them.
             (false, Some(there)) if from_id == there => {
                 return Ok(());
@@ -1218,7 +1245,7 @@ impl Filesystem for MemoryFs {
             (true, Some(id)) if matches!(state.find(id)?, Node::File(..) | Node::Symlink(..)) => {
                 return error(ErrorKind::NotADirectory);
             }
-            _ => {}
+            (..) => {}
         }
 
         state.find(from_id)?.renamed();

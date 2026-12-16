@@ -68,6 +68,7 @@ impl FileId {
     /// assert!(staged.metadata(Path::new("/file"))?.id.staged());
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub const fn staged(self) -> bool {
         self.staged
     }
@@ -86,6 +87,7 @@ impl FileId {
     /// assert_eq!(id.device(), 0);
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub const fn device(self) -> u64 {
         self.device
     }
@@ -104,6 +106,7 @@ impl FileId {
     /// assert!(id.file() > 0);
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub const fn file(self) -> u64 {
         self.file
     }
@@ -452,7 +455,7 @@ pub struct DirEntry {
 /// assert_eq!((&fs as &dyn Filesystem).read_to_string(path)?, "hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub trait Filesystem: Send + Sync + 'static {
+pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// Get the process-style current directory used to resolve relative paths.zg
     ///
     /// ```
@@ -462,9 +465,16 @@ pub trait Filesystem: Send + Sync + 'static {
     /// assert!(fs.current_dir()?.is_absolute());
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     fn current_dir(&self) -> io::Result<PathBuf>;
 
     /// Set the process-style current directory used to resolve relative paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -482,6 +492,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Look up what is at a path without following the final symbolic link.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -495,7 +509,32 @@ pub trait Filesystem: Send + Sync + 'static {
     /// ```
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
 
+    /// Look up what is at a path without following the final symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem entry cannot be looked up.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Kind, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
+    /// assert_eq!(fs.metadata(Path::new("/link"))?.kind, Kind::File);
+    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind, Kind::Symlink);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata>;
+
     /// Read where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -512,6 +551,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Determine a path without any symbolic links in it.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -527,6 +570,10 @@ pub trait Filesystem: Send + Sync + 'static {
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
     /// List what is in a directory, in no particular order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -547,6 +594,10 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Symbolic links are followed. Filesystems without capability support
     /// return [`Capabilities::NONE`].
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -562,6 +613,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Create a directory and all missing parent directories.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -576,6 +631,10 @@ pub trait Filesystem: Send + Sync + 'static {
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
 
     /// Open a file for reading, following symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -596,6 +655,10 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Create a file, failing if something is already at the path.
     ///
     /// The executable flag controls whether the owner may execute the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -618,6 +681,10 @@ pub trait Filesystem: Send + Sync + 'static {
     /// This fails if something is already at the path. Filesystems that do not
     /// model permissions use the same behavior as [`Filesystem::create`].
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -636,6 +703,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Create a symbolic link at `path` which leads to `target`.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -650,6 +721,10 @@ pub trait Filesystem: Send + Sync + 'static {
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 
     /// Create another name at `path` for the file at `original`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -668,6 +743,10 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Copy the file at `from` to `to`, which fails if there is something at that
     /// path. The data is shared between them if the filesystem can.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -683,6 +762,10 @@ pub trait Filesystem: Send + Sync + 'static {
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// Move something, replacing a file or a symbolic link at `to`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -704,6 +787,10 @@ pub trait Filesystem: Send + Sync + 'static {
     ///
     /// [`Unsupported`]: io::ErrorKind::Unsupported
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -721,6 +808,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Remove a file or a symbolic link.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -737,6 +828,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Remove an empty directory.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -752,6 +847,10 @@ pub trait Filesystem: Send + Sync + 'static {
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
 
     /// Remove a directory and everything in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -770,6 +869,10 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Lock a file, which is created if it is missing. This is `None` if it is
     /// already locked.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -787,6 +890,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Lock a file, waiting for as long as it takes.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -802,8 +909,22 @@ pub trait Filesystem: Send + Sync + 'static {
     fn lock(&self, path: &Path) -> io::Result<Lock>;
 }
 
+pub(crate) mod sealed {
+    pub trait FilesystemSealed {}
+}
+
+impl sealed::FilesystemSealed for super::RealFs {}
+#[cfg(feature = "memory")]
+impl sealed::FilesystemSealed for super::MemoryFs {}
+#[cfg(feature = "staged")]
+impl sealed::FilesystemSealed for super::StagedFs {}
+
 impl dyn Filesystem {
     /// Read an entire file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -824,6 +945,10 @@ impl dyn Filesystem {
 
     /// Read an entire file as text.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -842,6 +967,10 @@ impl dyn Filesystem {
     }
 
     /// Create a file with the given contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///

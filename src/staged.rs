@@ -518,7 +518,7 @@ impl State {
 
         let metadata = match &node {
             Node::Gone => return Ok(None),
-            Node::Base(base) => match absent(self.base.metadata(base))? {
+            Node::Base(base) => match absent(self.base.symlink_metadata(base))? {
                 Some(metadata) => metadata,
                 None => return Ok(None),
             },
@@ -556,13 +556,12 @@ impl State {
             .skip(1)
             .find_map(|(left, at)| Some((left, self.dirs.get(at)?.clone())));
 
-        let (left, mut out, mut thing) = match known {
-            Some((left, (real, dir))) => (left, real, Some(dir)),
-            None => {
-                let root = PathBuf::from("/");
-                let thing = self.look(&root)?;
-                (usize::MAX, root, thing)
-            }
+        let (left, mut out, mut thing) = if let Some((left, (real, dir))) = known {
+            (left, real, Some(dir))
+        } else {
+            let root = PathBuf::from("/");
+            let thing = self.look(&root)?;
+            (usize::MAX, root, thing)
         };
 
         // What is left to resolve, with what comes next at the end.
@@ -787,19 +786,19 @@ impl State {
     /// its identifier.
     fn make(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         operation: Operation,
         mut deps: Vec<Dep>,
         make: impl FnOnce(Id) -> Node,
     ) -> io::Result<Node> {
-        let (dir, device) = self.dep_parent(&path)?;
+        let (dir, device) = self.dep_parent(path)?;
         deps.push(dir);
-        deps.push(self.dep(&path, None));
+        deps.push(self.dep(path, None));
 
         let id = fresh(device);
         let node = make(id);
         self.log.push(Step::new(operation, deps).making(id));
-        self.put(&path, node.clone(), Vec::new());
+        self.put(path, node.clone(), Vec::new());
         Ok(node)
     }
 
@@ -819,7 +818,7 @@ impl State {
 
             let Some(mut thing) = thing else {
                 let operation = Operation::CreateDir(real.clone());
-                self.make(real, operation, Vec::new(), Node::Dir)?;
+                self.make(&real, operation, Vec::new(), Node::Dir)?;
                 continue;
             };
 
@@ -856,7 +855,7 @@ impl State {
 
         let mut made = None;
 
-        self.make(path.clone(), operation, Vec::new(), |id| {
+        self.make(&path, operation, Vec::new(), |id| {
             let file = Arc::new(Mutex::new(StagedFile::new(id, data, executable)));
             made = Some(file.clone());
             Node::File(file)
@@ -877,7 +876,7 @@ impl State {
             path: path.clone(),
         };
 
-        self.make(path, operation, Vec::new(), |id| Node::Symlink(id, target))?;
+        self.make(&path, operation, Vec::new(), |id| Node::Symlink(id, target))?;
         Ok(())
     }
 
@@ -936,7 +935,7 @@ impl State {
             to: to.clone(),
         };
 
-        self.make(to, operation, deps, |id| {
+        self.make(&to, operation, deps, |id| {
             Node::File(Arc::new(Mutex::new(StagedFile::new(id, data, executable))))
         })?;
 
@@ -1267,7 +1266,7 @@ impl State {
                 let base = base.filter(|base| !kept.contains(base));
 
                 let before = match base {
-                    Some(base) => absent(self.base.metadata(&base))?.map(|metadata| {
+                    Some(base) => absent(self.base.symlink_metadata(&base))?.map(|metadata| {
                         let node = Node::Base(base.clone());
                         (base, Thing { node, metadata })
                     }),
@@ -1357,11 +1356,16 @@ impl Contents {
     /// assert_eq!(metadata.size, 5);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[must_use]
     pub fn metadata(&self) -> Metadata {
         self.metadata
     }
 
     /// Open a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -1392,6 +1396,10 @@ impl Contents {
     }
 
     /// Where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -1475,6 +1483,7 @@ impl Change {
     /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[must_use]
     pub fn kind(&self) -> Option<Kind> {
         let contents = self.after.as_ref().or(self.before.as_ref())?;
         Some(contents.metadata.kind)
@@ -1525,12 +1534,17 @@ impl StagedFs {
     /// let expected: Arc<dyn terrarium::Filesystem> = base.clone();
     /// assert!(Arc::ptr_eq(staged.base(), &expected));
     /// ```
+    #[must_use]
     pub fn base(&self) -> &Arc<dyn Filesystem> {
         &self.base
     }
 
     /// Create a file of a known size without holding on to what is in it, which
     /// is read from somewhere else than this filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be staged.
     ///
     /// # Examples
     ///
@@ -1563,6 +1577,10 @@ impl StagedFs {
 
     /// What applying everything that is staged would change, by path. This is how
     /// things would end up, and not what is done to get there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -1598,6 +1616,7 @@ impl StagedFs {
     /// ));
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[must_use]
     pub fn operations(&self) -> Vec<Operation> {
         let state = guard(&self.state);
         state.log.iter().map(|s| s.operation.clone()).collect()
@@ -1610,6 +1629,10 @@ impl StagedFs {
     /// unless that happens while this is running. Nothing is staged after this,
     /// whether it fails or not, and files that still are open can't be written
     /// to.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
     ///
     /// # Examples
     ///
@@ -1694,7 +1717,7 @@ impl<'a> Apply<'a> {
     /// changed. What can't be looked at is left for the step to fail on.
     fn conflict(&self, staged: &State) -> Option<(usize, PathBuf)> {
         let seen = staged.seen.iter().filter(|(path, (metadata, _))| {
-            absent(self.base.metadata(path))
+            absent(self.base.symlink_metadata(path))
                 .is_ok_and(|found| !self.is_same(metadata.as_ref(), found.as_ref()))
         });
 
@@ -1730,7 +1753,7 @@ impl<'a> Apply<'a> {
     }
 
     fn check(&self, path: &Path, was: Option<&Metadata>) -> Result<(), Reason> {
-        let found = absent(self.base.metadata(path)).map_err(Reason::Failed)?;
+        let found = absent(self.base.symlink_metadata(path)).map_err(Reason::Failed)?;
 
         if !self.is_same(was, found.as_ref()) {
             return Err(Reason::Changed(path.to_owned()));
@@ -1829,7 +1852,7 @@ impl<'a> Apply<'a> {
 
         if let Some(id) = step.made {
             let known = !self.open.contains_key(&id);
-            self.made.insert(id, (base.metadata(made)?, known));
+            self.made.insert(id, (base.symlink_metadata(made)?, known));
         }
 
         Ok(())
@@ -1878,9 +1901,10 @@ impl<'a> Apply<'a> {
         drop(out);
 
         // It can have another name by now, and then this is not it.
-        if let (Some((made, known)), Some(found)) =
-            (self.made.get_mut(id), absent(self.base.metadata(path))?)
-            && made.id == found.id
+        if let (Some((made, known)), Some(found)) = (
+            self.made.get_mut(id),
+            absent(self.base.symlink_metadata(path))?,
+        ) && made.id == found.id
         {
             (*made, *known) = (found, true);
         }
@@ -1909,6 +1933,12 @@ impl Filesystem for StagedFs {
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let mut state = guard(&self.state);
+        let (_, thing) = state.find(path, true)?;
+        Ok(state.metadata(&thing))
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
         let mut state = guard(&self.state);
         let (_, thing) = state.find(path, false)?;
         Ok(state.metadata(&thing))
@@ -2088,7 +2118,7 @@ impl std::error::Error for ApplyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.reason {
             Reason::Failed(error) => Some(error),
-            reason => Some(reason),
+            reason @ Reason::Changed(_) => Some(reason),
         }
     }
 }

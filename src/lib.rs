@@ -11,6 +11,16 @@
 
 #![no_std]
 #![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::pedantic,
+        clippy::panic,
+        clippy::expect_used,
+        clippy::unwrap_used,
+        clippy::unreachable
+    )
+)]
 
 #[cfg(feature = "std")]
 extern crate std;
