@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
-use crate::shared::{error, guard, now};
+use crate::filesystem::Control;
+use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Metadata};
 
 use super::common::NodeId;
@@ -160,27 +161,35 @@ pub(super) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
 }
 
 /// Read a file, where what is in it can be in the lower layer.
-pub(super) fn open<L: Lower>(file: &SharedFile<L::Origin>, lower: &L) -> io::Result<File> {
+pub(super) fn open<L: Lower>(
+    file: &SharedFile<L::Origin>,
+    lower: &L,
+    platform: Platform,
+) -> io::Result<File> {
     let data = guard(file).data.clone();
 
     match data {
-        MemoryData::Memory(..) => Ok(reader(file.clone())),
+        MemoryData::Memory(..) => Ok(reader(file.clone(), platform)),
         MemoryData::Base(origin, _) => lower.open(origin),
-        MemoryData::Elsewhere(read, _) => Ok(File::from_reader(Cursor::new(read()?))),
+        MemoryData::Elsewhere(read, _) => Ok(File::from_reader(Cursor::new(read()?), platform)),
     }
 }
 
 /// Read a file from the start.
-fn reader<O: Send + 'static>(file: SharedFile<O>) -> File {
-    File::from_reader(Shared { file, position: 0 })
+fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
+    File::from_reader(Shared { file, position: 0 }, platform)
 }
 
-/// Write to the end of a file, where `change` has to come before each time.
+/// Write to a new file, where `change` has to come before each time.
 pub(super) fn writer<O: Send + 'static>(
     file: SharedFile<O>,
     change: impl Fn() -> io::Result<()> + Send + 'static,
 ) -> File {
-    File::from_writer(Writer { file, change })
+    File::from_writer(Writer {
+        file,
+        position: 0,
+        change,
+    })
 }
 
 struct Shared<O> {
@@ -223,14 +232,17 @@ impl<O> Seek for Shared<O> {
 
 struct Writer<O, C> {
     file: SharedFile<O>,
+    /// Where the next write happens, which can be past the end.
+    position: u64,
     change: C,
 }
 
-impl<O, C> Write for Writer<O, C>
+impl<O, C> Writer<O, C>
 where
     C: Fn() -> io::Result<()>,
 {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    /// Change what is in the file, if that can still be done.
+    fn modify(&self, f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
         (self.change)()?;
         let mut file = guard(&self.file);
 
@@ -243,12 +255,77 @@ where
             return error(ErrorKind::InvalidInput);
         };
 
-        Arc::make_mut(data).extend_from_slice(buf);
+        f(Arc::make_mut(data))?;
         file.written(now());
+        Ok(())
+    }
+}
+
+/// Truncate or extend with zeros.
+fn resize(data: &mut Vec<u8>, len: u64) -> io::Result<()> {
+    let out_of_memory = || io::Error::from(ErrorKind::OutOfMemory);
+    let len = usize::try_from(len).map_err(|_| out_of_memory())?;
+
+    data.try_reserve(len.saturating_sub(data.len()))
+        .map_err(|_| out_of_memory())?;
+    data.resize(len, 0);
+    Ok(())
+}
+
+impl<O, C> Write for Writer<O, C>
+where
+    C: Fn() -> io::Result<()>,
+{
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let position = self.position;
+        let end = position.saturating_add(buf.len() as u64);
+
+        self.modify(|data| {
+            // Writing nothing does not extend the file.
+            if buf.is_empty() {
+                return Ok(());
+            }
+
+            if end > data.len() as u64 {
+                resize(data, end)?;
+            }
+
+            let start = usize::try_from(position).unwrap_or(usize::MAX);
+
+            for (to, from) in data.iter_mut().skip(start).zip(buf) {
+                *to = *from;
+            }
+
+            Ok(())
+        })?;
+
+        self.position = end;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl<O, C> Control for Writer<O, C>
+where
+    C: Fn() -> io::Result<()>,
+{
+    fn sync_all(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        // Sizes are signed on both platforms.
+        if i64::try_from(size).is_err() {
+            return error(ErrorKind::InvalidInput);
+        }
+
+        self.modify(|data| resize(data, size))
     }
 }

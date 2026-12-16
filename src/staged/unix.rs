@@ -41,7 +41,7 @@ use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
 use crate::path::unix;
-use crate::shared::{error, guard, now};
+use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Lock, Metadata, UnixFilesystem};
 
 use super::common::{
@@ -512,7 +512,9 @@ impl<'a> State<'a> {
                 }
 
                 let open = |contents: &Contents<Vec<u8>>| {
-                    common::open(contents, |path: &Vec<u8>| self.base.open(path))
+                    common::open(contents, Platform::Unix, |path: &Vec<u8>| {
+                        self.base.open(path)
+                    })
                 };
 
                 a.size == b.size
@@ -1934,6 +1936,7 @@ impl UnixStaged {
             .inspect(|overlay| State::new(overlay).changes())?;
         let (open, read_link) = (self.base.clone(), self.base.clone());
         let below = Below::new(
+            Platform::Unix,
             move |path: &Vec<u8>| open.open(path),
             move |path: &Vec<u8>| read_link.read_link(path),
         );

@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::memory::file::{MemoryData, SharedFile};
-use crate::shared::{error, guard};
+use crate::shared::{Platform, error, guard};
 use crate::{File, FileId, Kind, Metadata};
 
 pub use crate::memory::file::Elsewhere;
@@ -199,6 +199,7 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
 /// Open what something is, where `base` opens what is in the base.
 pub(crate) fn open<P>(
     contents: &Contents<P>,
+    platform: Platform,
     base: impl FnOnce(&P) -> io::Result<File>,
 ) -> io::Result<File> {
     struct Bytes(Arc<Vec<u8>>);
@@ -212,8 +213,11 @@ pub(crate) fn open<P>(
     match (&contents.source, contents.metadata.kind) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
-        (Source::Memory(data), _) => Ok(File::from_reader(Cursor::new(Bytes(data.clone())))),
-        (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?))),
+        (Source::Memory(data), _) => Ok(File::from_reader(
+            Cursor::new(Bytes(data.clone())),
+            platform,
+        )),
+        (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?), platform)),
         (Source::Base(path), _) => base(path),
         _ => error(ErrorKind::InvalidInput),
     }

@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::path::unix::{self, Step};
-use crate::shared::{MAX_FOLLOW, error, guard};
+use crate::shared::{MAX_FOLLOW, Platform, error, guard};
 use crate::{File, Kind, Lock, Metadata};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
@@ -1227,7 +1227,7 @@ where
         let (at, id) = state.resolve_traced(path, true)?;
 
         let file = match state.find(id)? {
-            Node::File(file) => file::open(file, &state.lower)?,
+            Node::File(file) => file::open(file, &state.lower, Platform::Unix)?,
             Node::Below(_, origin, Kind::File) => state.lower.open(*origin)?,
             _ => return error(ErrorKind::IsADirectory),
         };

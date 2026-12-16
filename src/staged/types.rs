@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Deref;
 
-use crate::shared::error;
+use crate::shared::{Platform, error};
 use crate::{File, Kind, Metadata};
 
 use super::common::{self, Diff, OperationKind, Source};
@@ -107,16 +107,19 @@ type ReadLink<P> = Box<dyn Fn(&P) -> io::Result<P> + Send + Sync>;
 
 /// What is read from the filesystem below, given paths written as `P`.
 pub(crate) struct Below<P> {
+    platform: Platform,
     open: Open<P>,
     read_link: ReadLink<P>,
 }
 
 impl<P: 'static> Below<P> {
     pub(crate) fn new(
+        platform: Platform,
         open: impl Fn(&P) -> io::Result<File> + Send + Sync + 'static,
         read_link: impl Fn(&P) -> io::Result<P> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
+            platform,
             open: Box::new(open),
             read_link: Box::new(read_link),
         })
@@ -132,6 +135,7 @@ impl<P: 'static> Below<P> {
         let other = self.clone();
 
         Below::new(
+            self.platform,
             move |path| (self.open)(&back(path)?),
             move |path| Ok(f((other.read_link)(&back(path)?)?)),
         )
@@ -396,7 +400,9 @@ impl<P> Contents<P> {
             source: self.source.clone(),
         };
 
-        common::open(&contents, |path| (self.below.open)(path))
+        common::open(&contents, self.below.platform, |path| {
+            (self.below.open)(path)
+        })
     }
 
     /// Where a symbolic link leads.

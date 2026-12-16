@@ -10,6 +10,8 @@ use core::ptr::NonNull;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::native::{self, units};
+#[cfg(any(feature = "memory", feature = "staged"))]
+use crate::shared::Platform;
 
 /// What something is, no matter what it is called. Two names that have the
 /// same are names of the same file.
@@ -73,6 +75,35 @@ struct FileVTable {
     write: fn(NonNull<()>, &[u8]) -> io::Result<usize>,
     flush: fn(NonNull<()>) -> io::Result<()>,
     seek: fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>,
+    sync_all: fn(NonNull<()>) -> io::Result<()>,
+    sync_data: fn(NonNull<()>) -> io::Result<()>,
+    set_len: fn(NonNull<()>, u64) -> io::Result<()>,
+}
+
+/// What a file does besides reading, writing, and seeking.
+pub(crate) trait Control {
+    fn sync_all(&self) -> io::Result<()>;
+
+    fn sync_data(&self) -> io::Result<()>;
+
+    fn set_len(&self, size: u64) -> io::Result<()>;
+}
+
+impl Control for std::fs::File {
+    #[inline]
+    fn sync_all(&self) -> io::Result<()> {
+        std::fs::File::sync_all(self)
+    }
+
+    #[inline]
+    fn sync_data(&self) -> io::Result<()> {
+        std::fs::File::sync_data(self)
+    }
+
+    #[inline]
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        std::fs::File::set_len(self, size)
+    }
 }
 
 /// An open file with erased concrete storage.
@@ -105,7 +136,7 @@ impl File {
     /// Wrap a readable, writable, and seekable value as a file.
     pub(super) fn new<T>(file: T) -> Self
     where
-        T: Read + Write + Seek + Send + 'static,
+        T: Read + Write + Seek + Control + Send + 'static,
     {
         let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
 
@@ -129,6 +160,18 @@ impl File {
                 let file = unsafe { pointer.cast::<T>().as_mut() };
                 file.seek(pos)
             },
+            sync_all: |pointer| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.sync_all()
+            },
+            sync_data: |pointer| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.sync_data()
+            },
+            set_len: |pointer, size| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.set_len(size)
+            },
         };
 
         Self { pointer, vtable }
@@ -138,27 +181,109 @@ impl File {
         Self::new(file)
     }
 
-    /// Wrap a readable and seekable value as a read-only file.
+    /// Wrap a readable and seekable value as a read-only file, which behaves
+    /// like one on `platform`.
     #[cfg(any(feature = "memory", feature = "staged"))]
-    pub(super) fn from_reader<T>(reader: T) -> Self
+    pub(super) fn from_reader<T>(reader: T, platform: Platform) -> Self
     where
         T: Read + Seek + Send + 'static,
     {
-        Self::new(Reader(reader))
+        Self::new(Reader(reader, platform))
     }
 
     /// Wrap a writable value as a write-only file.
     #[cfg(any(feature = "memory", feature = "staged"))]
     pub(super) fn from_writer<T>(writer: T) -> Self
     where
-        T: Write + Send + 'static,
+        T: Write + Control + Send + 'static,
     {
         Self::new(Writer(writer))
+    }
+
+    /// Wait until the contents and metadata of the file are on disk, like
+    /// [`std::fs::File::sync_all`]. There is no disk to wait for in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they can't be written, or on Windows if the file is
+    /// only open for reading.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"))?;
+    /// file.write_all(b"hello")?;
+    /// file.sync_all()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn sync_all(&self) -> io::Result<()> {
+        (self.vtable.sync_all)(self.pointer)
+    }
+
+    /// Like [`Self::sync_all`], but metadata which is not needed to read the
+    /// contents does not have to be on disk, see
+    /// [`std::fs::File::sync_data`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the contents can't be written, or on Windows if the
+    /// file is only open for reading.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"))?;
+    /// file.write_all(b"hello")?;
+    /// file.sync_data()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn sync_data(&self) -> io::Result<()> {
+        (self.vtable.sync_data)(self.pointer)
+    }
+
+    /// Truncate the file, or extend it with zeros, so that it is `size` bytes,
+    /// like [`std::fs::File::set_len`]. Where the next read or write happens
+    /// does not change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file is only open for reading, or if it can't be
+    /// that long.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"))?;
+    /// file.write_all(b"hello")?;
+    /// file.set_len(2)?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"he");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[inline]
+    pub fn set_len(&self, size: u64) -> io::Result<()> {
+        (self.vtable.set_len)(self.pointer, size)
     }
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
-struct Reader<T>(T);
+struct Reader<T>(T, Platform);
 
 #[cfg(any(feature = "memory", feature = "staged"))]
 impl<T> Read for Reader<T>
@@ -196,6 +321,38 @@ where
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
+impl<T> Reader<T> {
+    /// Windows only flushes what can be written to.
+    fn sync(&self) -> io::Result<()> {
+        match self.1 {
+            Platform::Unix => Ok(()),
+            Platform::Windows => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<T> Control for Reader<T> {
+    #[inline]
+    fn sync_all(&self) -> io::Result<()> {
+        self.sync()
+    }
+
+    #[inline]
+    fn sync_data(&self) -> io::Result<()> {
+        self.sync()
+    }
+
+    fn set_len(&self, _: u64) -> io::Result<()> {
+        Err(match self.1 {
+            Platform::Unix => io::ErrorKind::InvalidInput,
+            Platform::Windows => io::ErrorKind::PermissionDenied,
+        }
+        .into())
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
 struct Writer<T>(T);
 
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -219,6 +376,27 @@ where
     #[inline]
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<T> Control for Writer<T>
+where
+    T: Control,
+{
+    #[inline]
+    fn sync_all(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
+    #[inline]
+    fn sync_data(&self) -> io::Result<()> {
+        self.0.sync_data()
+    }
+
+    #[inline]
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.0.set_len(size)
     }
 }
 

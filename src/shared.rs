@@ -8,6 +8,14 @@ use core::sync::atomic::{AtomicI64, Ordering};
 /// circles, which is the same as on Linux.
 pub(super) const MAX_FOLLOW: usize = 40;
 
+/// Which platform a filesystem behaves like, which does not have to be the one
+/// that this is built for.
+#[derive(Clone, Copy)]
+pub(super) enum Platform {
+    Unix,
+    Windows,
+}
+
 pub(super) fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

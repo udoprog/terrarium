@@ -244,7 +244,10 @@ tests!(
     exchanging,
     removing,
     removing_links,
-    locking
+    locking,
+    syncing,
+    resizing,
+    resizing_what_is_read
 );
 
 fn metadata_follows_links(env: &Env<'_>) {
@@ -753,4 +756,71 @@ fn locking(env: &Env) {
         env.fs.try_lock(&path).unwrap().is_some()
     });
     assert!(unlocked);
+}
+
+fn syncing(env: &Env) {
+    let mut file = env.fs.create(&env.path("a")).unwrap();
+    file.write_all(b"one").unwrap();
+    file.sync_data().unwrap();
+    file.write_all(b"two").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    assert_eq!(env.read("a").as_deref(), Ok("onetwo"));
+
+    // Windows only does this for what can be written to.
+    let file = env.fs.open(&env.path("a")).unwrap();
+    let expected = env.either(Ok(()), Err(PermissionDenied));
+    assert_eq!(file.sync_all().map_err(|e| e.kind()), expected);
+    assert_eq!(file.sync_data().map_err(|e| e.kind()), expected);
+}
+
+fn resizing(env: &Env) {
+    let look = || env.fs.metadata(&env.path("a")).unwrap();
+
+    let mut file = env.fs.create(&env.path("a")).unwrap();
+    file.write_all(b"hello").unwrap();
+    file.set_len(2).unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("he"));
+    file.set_len(4).unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("he\0\0"));
+
+    // Where the next write happens stays where it was, past the end or not.
+    file.write_all(b"!").unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("he\0\0\0!"));
+    file.set_len(0).unwrap();
+    file.write_all(b"").unwrap();
+    assert_eq!(look().size, 0);
+    file.write_all(b"?").unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("\0\0\0\0\0\0?"));
+    file.set_len(20).unwrap();
+    file.write_all(b"in").unwrap();
+    assert_eq!(
+        env.read("a").as_deref(),
+        Ok("\0\0\0\0\0\0?in\0\0\0\0\0\0\0\0\0\0\0")
+    );
+
+    let error = file.set_len(u64::MAX).unwrap_err();
+    assert_eq!(error.kind(), InvalidInput);
+    assert_eq!(look().size, 20);
+    drop(file);
+
+    let before = look().modified;
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let file = env.fs.create(&env.path("b")).unwrap();
+    file.set_len(3).unwrap();
+    drop(file);
+    assert_eq!(env.read("b").as_deref(), Ok("\0\0\0"));
+    assert!(env.fs.metadata(&env.path("b")).unwrap().modified > before);
+}
+
+fn resizing_what_is_read(env: &Env) {
+    env.write("a", "hello");
+    let file = env.fs.open(&env.path("a")).unwrap();
+    let denied = env.either(InvalidInput, PermissionDenied);
+
+    for size in [0, 5, 10] {
+        assert_eq!(file.set_len(size).map_err(|e| e.kind()), Err(denied));
+    }
+
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
 }

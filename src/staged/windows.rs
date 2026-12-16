@@ -21,7 +21,7 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
-use crate::shared::{error, guard, now};
+use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Lock, Metadata, WindowsFilesystem};
 
 use super::common::{
@@ -497,7 +497,9 @@ impl<'a> State<'a> {
                 }
 
                 let open = |contents: &Contents<Vec<u16>>| {
-                    common::open(contents, |path: &Vec<u16>| self.base.open(path))
+                    common::open(contents, Platform::Windows, |path: &Vec<u16>| {
+                        self.base.open(path)
+                    })
                 };
 
                 a.size == b.size
@@ -1941,6 +1943,7 @@ impl WindowsStaged {
             .inspect(|overlay| State::new(overlay).changes())?;
         let (open, read_link) = (self.base.clone(), self.base.clone());
         let below = Below::new(
+            Platform::Windows,
             move |path: &Vec<u16>| open.open(path),
             move |path: &Vec<u16>| read_link.read_link(path),
         );

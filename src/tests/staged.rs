@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use crate::filesystem::Control;
 use crate::staged::map_changes;
 
 #[cfg(unix)]
@@ -307,6 +308,20 @@ impl Write for Writing {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+impl Control for Writing {
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
     }
 }
 
@@ -656,6 +671,7 @@ fn replaces_at_once() {
         assert!(fs.operations().is_empty());
         assert_eq!(look(&fs, p("/")), look(base, p("/")));
         assert!(a.write_all(b"more").is_err());
+        assert!(a.set_len(0).is_err());
     }
 
     applies(&fs, &base, p("/"));
@@ -1476,5 +1492,47 @@ fn replaces_what_is_copied_at_once() {
         let base: &dyn Filesystem = &base;
         assert!(result.is_err(), "{after}");
         assert!(base.read(p("/a")).is_ok(), "{after}");
+    }
+}
+
+/// What is opened to read what is staged, however it is staged, is read-only in
+/// the way of the platform that is staged for, whichever this is built for.
+#[test]
+fn what_is_read_is_read_only() {
+    let read: crate::Elsewhere = Arc::new(|| Ok(b"data".to_vec()));
+    let expected = [
+        (Ok(()), InvalidInput),
+        (Err(PermissionDenied), PermissionDenied),
+    ];
+
+    let check = |file: File, (synced, resized): (Result<(), ErrorKind>, ErrorKind)| {
+        assert_eq!(file.sync_all().map_err(|e| e.kind()), synced);
+        assert_eq!(file.sync_data().map_err(|e| e.kind()), synced);
+        assert_eq!(file.set_len(0).map_err(|e| e.kind()), Err(resized));
+    };
+
+    let unix = UnixStaged::new(Arc::new(UnixMemory::new()));
+    unix.create(b"/a").unwrap();
+    unix.create_from(b"/b", 4, read.clone()).unwrap();
+
+    let windows = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    windows.create(&w(r"C:\a")).unwrap();
+    windows.create_from(&w(r"C:\b"), 4, read).unwrap();
+
+    for file in [unix.open(b"/a"), unix.open(b"/b")] {
+        check(file.unwrap(), expected[0]);
+    }
+
+    for file in [windows.open(&w(r"C:\a")), windows.open(&w(r"C:\b"))] {
+        check(file.unwrap(), expected[1]);
+    }
+
+    for change in unix.changes().unwrap() {
+        check(change.after.unwrap().open().unwrap(), expected[0]);
+    }
+
+    for change in windows.changes().unwrap() {
+        check(change.after.unwrap().open().unwrap(), expected[1]);
     }
 }

@@ -44,6 +44,36 @@ fn fails() {
 }
 
 #[test]
+fn resizing_fails() {
+    let fs = MemoryFs::new();
+    let mut file = fs.create(Path::new("/a")).unwrap();
+    file.write_all(b"a").unwrap();
+
+    _ = fs.fail(0, 1);
+    assert_eq!(file.set_len(0).unwrap_err().kind(), StorageFull);
+    // Which there is nothing to do for.
+    _ = fs.fail(0, 1);
+    file.sync_all().unwrap();
+    _ = fs.fail(0, 0);
+
+    // Far more than there is memory for.
+    let error = file.set_len(1 << 62).unwrap_err();
+    assert_eq!(error.kind(), OutOfMemory);
+    assert_eq!(fs.metadata(Path::new("/a")).unwrap().size, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn resizing_drops_capabilities() {
+    let fs = MemoryFs::new();
+    let path = Path::new("/a");
+    let file = fs.create(path).unwrap();
+    fs.set_capabilities(path, &["cap_net_raw"]).unwrap();
+    file.set_len(0).unwrap();
+    assert_eq!(fs.capabilities(path).unwrap(), crate::Capabilities::NONE);
+}
+
+#[test]
 fn clock_moves_forward() {
     let fs = MemoryFs::new();
     fs.put("/a", b"a").unwrap();
