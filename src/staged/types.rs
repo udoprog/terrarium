@@ -1,0 +1,565 @@
+//! What is staged, and what is done when it is applied, with paths written
+//! as `P`. That is [`PathBuf`] for [`StagedFs`], bytes for [`UnixStaged`] and
+//! 16-bit units for [`WindowsStaged`].
+//!
+//! [`StagedFs`]: crate::StagedFs
+//! [`UnixStaged`]: crate::UnixStaged
+//! [`WindowsStaged`]: crate::WindowsStaged
+
+use std::io;
+use std::path::PathBuf;
+
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use core::fmt;
+use core::ops::Deref;
+
+use crate::shared::error;
+use crate::{File, Filesystem, Kind, Metadata};
+
+use super::common::{self, Diff, OperationKind, Source};
+
+/// How something came to differ from what is in the filesystem below.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+/// assert_eq!(staged.changes()?[0].change, ChangeKind::Created);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeKind<P = PathBuf> {
+    /// The path did not exist in the base filesystem.
+    Created,
+    /// The entry at the path existed and has different contents or metadata.
+    Changed,
+    /// The path no longer exists.
+    Removed,
+    /// From this path, along with everything in it if it is a directory.
+    Moved(P),
+}
+
+/// What applying everything that is staged would do to a path.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+/// let change = &staged.changes()?[0];
+/// assert_eq!(change.path, Path::new("/file"));
+/// assert!(change.before.is_none());
+/// assert!(change.after.is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct Change<P = PathBuf> {
+    /// The affected path.
+    pub path: P,
+    /// How the entry differs from the base filesystem.
+    pub change: ChangeKind<P>,
+    /// What is lost or replaced. This is not there if it is moved to somewhere
+    /// else.
+    pub before: Option<Contents<P>>,
+    /// What is staged at the path, or `None` if it is removed.
+    pub after: Option<Contents<P>>,
+}
+
+/// One side of a [`Change`], which can be used until what is staged is applied.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+/// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
+/// assert_eq!(contents.metadata().size, 5);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone)]
+pub struct Contents<P = PathBuf> {
+    metadata: Metadata,
+    source: Source<P>,
+    base: Arc<dyn Filesystem>,
+    units: Units<P>,
+}
+
+/// How paths written as `P` are given to the filesystem below, which takes
+/// paths, and how what it gives back is written.
+pub(crate) struct Units<P> {
+    path: fn(&P) -> PathBuf,
+    from: fn(PathBuf) -> P,
+}
+
+impl<P> Clone for Units<P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P> Copy for Units<P> {}
+
+impl Units<PathBuf> {
+    /// Paths, which are what the filesystem below takes.
+    pub(crate) const PATHS: Self = Self {
+        path: PathBuf::clone,
+        from: |path| path,
+    };
+}
+
+impl Units<Vec<u8>> {
+    /// Bytes, which are what paths on Unix are made of.
+    pub(crate) const UNIX: Self = Self {
+        path: |units| crate::path::unix::to_path(units),
+        from: |path| crate::path::unix::from_path(&path),
+    };
+}
+
+impl Units<Vec<u16>> {
+    /// 16-bit units, which are what paths on Windows are made of.
+    pub(crate) const WINDOWS: Self = Self {
+        path: |units| crate::path::windows::to_path(units),
+        from: |path| crate::path::windows::from_path(&path),
+    };
+}
+
+/// Something that is done when applying what is staged.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// staged.create_dir_all(Path::new("/dir"))?;
+/// assert_eq!(staged.operations()[0].name(), "create_dir");
+/// assert_eq!(staged.operations()[0].path(), Path::new("/dir"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation<P = PathBuf> {
+    kind: OperationKind<P>,
+}
+
+impl<P> Operation<P> {
+    pub(crate) fn new(kind: OperationKind<P>) -> Self {
+        Self { kind }
+    }
+
+    /// The same, with paths written another way.
+    pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> Operation<Q> {
+        Operation::new(self.kind.map(f))
+    }
+
+    /// The stable, machine-readable operation name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match &self.kind {
+            OperationKind::CreateDir { .. } => "create_dir",
+            OperationKind::Create { .. } => "create",
+            OperationKind::Symlink { .. } => "symlink",
+            OperationKind::HardLink { .. } => "hard_link",
+            OperationKind::Copy { .. } => "copy",
+            OperationKind::Rename { .. } => "rename",
+            OperationKind::RemoveFile { .. } => "remove_file",
+            OperationKind::RemoveDir { .. } => "remove_dir",
+        }
+    }
+
+    /// The primary destination path affected by this operation.
+    #[must_use]
+    pub fn path(&self) -> &P::Target
+    where
+        P: Deref,
+    {
+        match &self.kind {
+            OperationKind::CreateDir { path }
+            | OperationKind::Create { path, .. }
+            | OperationKind::Symlink { path, .. }
+            | OperationKind::HardLink { path, .. }
+            | OperationKind::Copy { to: path, .. }
+            | OperationKind::Rename { to: path, .. }
+            | OperationKind::RemoveFile { path }
+            | OperationKind::RemoveDir { path } => path,
+        }
+    }
+
+    /// The source path for operations involving two paths.
+    #[must_use]
+    pub fn source(&self) -> Option<&P::Target>
+    where
+        P: Deref,
+    {
+        match &self.kind {
+            OperationKind::HardLink { original, .. } => Some(original),
+            OperationKind::Copy { from, .. } | OperationKind::Rename { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+
+    /// The symbolic-link target, if this is a symlink operation.
+    #[must_use]
+    pub fn target(&self) -> Option<&P::Target>
+    where
+        P: Deref,
+    {
+        match &self.kind {
+            OperationKind::Symlink { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Whether a created file is executable. Only Unix has this.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn executable(&self) -> Option<bool> {
+        match &self.kind {
+            OperationKind::Create { executable, .. } => Some(*executable),
+            _ => None,
+        }
+    }
+}
+
+/// Why not everything that was staged has been applied.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put("/file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new("/file"))?;
+/// base.put("/file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert_eq!(error.operation.name(), "remove_file");
+/// assert_eq!(error.operation.path(), Path::new("/file"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct ApplyError<P = PathBuf> {
+    /// What was not done.
+    pub operation: Operation<P>,
+    /// Everything that was done before that, in order.
+    pub applied: Vec<Operation<P>>,
+    /// Why the operation failed.
+    pub reason: Reason<P>,
+}
+
+impl<P> ApplyError<P> {
+    /// Why something that was staged could not be applied.
+    pub(crate) fn new(failure: common::Failure<P>) -> Self {
+        Self {
+            operation: Operation::new(failure.operation),
+            applied: failure.applied.into_iter().map(Operation::new).collect(),
+            reason: match failure.reason {
+                common::Reason::Changed(path) => Reason::Changed(path),
+                common::Reason::Failed(error) => Reason::Failed(error),
+            },
+        }
+    }
+
+    /// The same, with paths written another way.
+    pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> ApplyError<Q> {
+        ApplyError {
+            operation: self.operation.map(f),
+            applied: self
+                .applied
+                .into_iter()
+                .map(|operation| operation.map(f))
+                .collect(),
+            reason: match self.reason {
+                Reason::Changed(path) => Reason::Changed(f(path)),
+                Reason::Failed(error) => Reason::Failed(error),
+            },
+        }
+    }
+}
+
+/// The reason an apply operation failed.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put("/file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new("/file"))?;
+/// base.put("/file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert!(matches!(
+///     error.reason,
+///     Reason::Changed(path) if path == Path::new("/file")
+/// ));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub enum Reason<P = PathBuf> {
+    /// Something else has changed what is at this path since it was staged.
+    Changed(P),
+    /// An operation on the base filesystem returned an error.
+    Failed(io::Error),
+}
+
+impl<P> Contents<P> {
+    /// What is known about it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
+    /// assert_eq!(metadata.kind, Kind::File);
+    /// assert_eq!(metadata.size, 5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn metadata(&self) -> Metadata {
+        self.metadata
+    }
+
+    /// Open a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// let mut file = staged.changes()?[0].after.as_ref().unwrap().open()?;
+    /// let mut text = String::new();
+    /// file.read_to_string(&mut text)?;
+    /// assert_eq!(text, "hello");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn open(&self) -> io::Result<File>
+    where
+        P: Clone,
+    {
+        let contents = common::Contents {
+            metadata: self.metadata,
+            source: self.source.clone(),
+        };
+
+        common::open(&contents, |path| self.base.open(&(self.units.path)(path)))
+    }
+
+    /// Where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// staged.symlink(Path::new("target"), Path::new("/link"))?;
+    /// let contents = &staged.changes()?[0].after;
+    /// assert_eq!(
+    ///     contents.as_ref().unwrap().target()?,
+    ///     Path::new("target"),
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn target(&self) -> io::Result<P>
+    where
+        P: Clone,
+    {
+        match &self.source {
+            Source::Symlink(target) => Ok(target.clone()),
+            Source::Base(path) => Ok((self.units.from)(
+                self.base.read_link(&(self.units.path)(path))?,
+            )),
+            _ => error(io::ErrorKind::InvalidInput),
+        }
+    }
+
+    pub(crate) fn new(
+        contents: common::Contents<P>,
+        base: &Arc<dyn Filesystem>,
+        units: Units<P>,
+    ) -> Self {
+        Self {
+            metadata: contents.metadata,
+            source: contents.source,
+            base: base.clone(),
+            units,
+        }
+    }
+
+    /// The same, with paths written another way.
+    pub(crate) fn map<Q>(self, f: fn(P) -> Q, units: Units<Q>) -> Contents<Q> {
+        Contents {
+            metadata: self.metadata,
+            source: self.source.map(f),
+            base: self.base,
+            units,
+        }
+    }
+}
+
+impl<P> Change<P> {
+    /// What is staged, as it is to the filesystem below.
+    pub(crate) fn new(
+        change: common::Change<P>,
+        base: &Arc<dyn Filesystem>,
+        units: Units<P>,
+    ) -> Self {
+        Self {
+            path: change.path,
+            change: match change.diff {
+                Diff::Created => ChangeKind::Created,
+                Diff::Changed => ChangeKind::Changed,
+                Diff::Removed => ChangeKind::Removed,
+                Diff::Moved(from) => ChangeKind::Moved(from),
+            },
+            before: change.before.map(|c| Contents::new(c, base, units)),
+            after: change.after.map(|c| Contents::new(c, base, units)),
+        }
+    }
+
+    /// The same, with paths written another way.
+    pub(crate) fn map<Q>(self, f: fn(P) -> Q, units: Units<Q>) -> Change<Q> {
+        Change {
+            path: f(self.path),
+            change: match self.change {
+                ChangeKind::Created => ChangeKind::Created,
+                ChangeKind::Changed => ChangeKind::Changed,
+                ChangeKind::Removed => ChangeKind::Removed,
+                ChangeKind::Moved(from) => ChangeKind::Moved(f(from)),
+            },
+            before: self.before.map(|c| c.map(f, units)),
+            after: self.after.map(|c| c.map(f, units)),
+        }
+    }
+
+    /// What it is, or was if it is removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn kind(&self) -> Option<Kind> {
+        let contents = self.after.as_ref().or(self.before.as_ref())?;
+        Some(contents.metadata.kind)
+    }
+}
+
+/// What is shown for operations and failures, with paths written as `$ty`,
+/// which are shown with `$show`.
+macro_rules! display {
+    ($ty:ty, $show:expr) => {
+        impl fmt::Display for Operation<$ty> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match &self.kind {
+                    OperationKind::CreateDir { path } | OperationKind::Create { path, .. } => {
+                        write!(f, "creating {}", ($show)(path))
+                    }
+                    OperationKind::Symlink { target, path } => {
+                        write!(f, "linking {} to {}", ($show)(path), ($show)(target))
+                    }
+                    OperationKind::HardLink { original, path } => {
+                        write!(f, "linking {} to {}", ($show)(path), ($show)(original))
+                    }
+                    OperationKind::Copy { from, to } => {
+                        write!(f, "copying {} to {}", ($show)(from), ($show)(to))
+                    }
+                    OperationKind::Rename { from, to } => {
+                        write!(f, "moving {} to {}", ($show)(from), ($show)(to))
+                    }
+                    OperationKind::RemoveFile { path } | OperationKind::RemoveDir { path } => {
+                        write!(f, "removing {}", ($show)(path))
+                    }
+                }
+            }
+        }
+
+        impl fmt::Display for ApplyError<$ty> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.operation.fmt(f)
+            }
+        }
+
+        impl std::error::Error for ApplyError<$ty> {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                match &self.reason {
+                    Reason::Failed(error) => Some(error),
+                    reason @ Reason::Changed(_) => Some(reason),
+                }
+            }
+        }
+
+        impl fmt::Display for Reason<$ty> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    Self::Changed(path) => {
+                        write!(f, "{} was changed in the meantime", ($show)(path))
+                    }
+                    Self::Failed(error) => error.fmt(f),
+                }
+            }
+        }
+
+        impl std::error::Error for Reason<$ty> {}
+    };
+}
+
+display!(PathBuf, |path: &PathBuf| path.display().to_string());
+display!(Vec<u8>, |path: &Vec<u8>| String::from_utf8_lossy(path)
+    .into_owned());
+display!(Vec<u16>, |path: &Vec<u16>| String::from_utf16_lossy(path));

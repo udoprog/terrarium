@@ -146,10 +146,10 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
 
 /// The filesystem in memory of the other platform.
 fn foreign(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    let fs = foreign::Other::default();
+    let fs: Arc<dyn Filesystem> = Arc::new(foreign::Other::default());
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
-    f(Arc::new(fs), &root);
+    f(fs, &root);
 }
 
 fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {

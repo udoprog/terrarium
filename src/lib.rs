@@ -50,6 +50,8 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
+#[cfg(any(feature = "memory", feature = "staged"))]
+mod units;
 
 #[cfg(all(feature = "std", feature = "alloc", unix))]
 #[doc(inline)]
@@ -63,7 +65,8 @@ pub use self::real::RealFs;
 #[cfg(feature = "staged")]
 #[doc(inline)]
 pub use self::staged::{
-    ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs,
+    ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs, UnixStaged,
+    WindowsStaged,
 };
 
 #[cfg(all(feature = "std", feature = "alloc"))]

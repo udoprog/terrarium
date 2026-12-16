@@ -111,7 +111,6 @@ pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
 
 /// A path made of bytes. On Unix that is what it is made of, and elsewhere,
 /// where this is only tested, it is text with `/` between names.
-#[cfg(feature = "staged")]
 pub(crate) fn to_path(units: &[u8]) -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -126,7 +125,6 @@ pub(crate) fn to_path(units: &[u8]) -> std::path::PathBuf {
 }
 
 /// What a path is made of, see [`to_path`].
-#[cfg(feature = "staged")]
 pub(crate) fn from_path(path: &std::path::Path) -> Vec<u8> {
     #[cfg(unix)]
     {

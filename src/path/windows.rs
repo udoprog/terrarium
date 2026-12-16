@@ -396,8 +396,6 @@ fn anchor(path: &[u16]) -> io::Result<(Anchor, &[u16])> {
 /// A path made of 16-bit units. On Windows that is what it is made of, and
 /// elsewhere, where this is only tested, it is text with `/` between names,
 /// which is what separates them there.
-#[cfg(feature = "staged")]
-#[allow(dead_code, reason = "the staged copy for Windows is written next")]
 pub(crate) fn to_path(units: &[u16]) -> std::path::PathBuf {
     #[cfg(windows)]
     {
@@ -414,8 +412,6 @@ pub(crate) fn to_path(units: &[u16]) -> std::path::PathBuf {
 }
 
 /// What a path is made of, see [`to_path`].
-#[cfg(feature = "staged")]
-#[allow(dead_code, reason = "the staged copy for Windows is written next")]
 pub(crate) fn from_path(path: &std::path::Path) -> Vec<u16> {
     #[cfg(windows)]
     {

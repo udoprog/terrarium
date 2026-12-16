@@ -48,13 +48,13 @@ use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
     is_same_thing, is_unchanged,
 };
+use super::types::{self, Units};
 
 type Name = Box<[u8]>;
 /// Where something is, as the names that lead there from the root.
 type Loc = Vec<Name>;
 type Key = NodeId;
 type Shared = SharedFile<Found>;
-type Operation = OperationKind<Vec<u8>>;
 
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> Vec<u8> {
@@ -810,7 +810,7 @@ fn base_contents(loc: &[Name], metadata: Metadata) -> Contents<Vec<u8>> {
 
 /// Something to do to the base.
 struct Planned {
-    operation: Operation,
+    operation: OperationKind<Vec<u8>>,
     action: Action,
     /// What has to be as it was found before this is done, and where it is by
     /// then.
@@ -1463,7 +1463,12 @@ impl Emit<'_> {
         }
     }
 
-    fn push(&mut self, operation: Operation, action: Action, watch: Vec<(Loc, Found)>) {
+    fn push(
+        &mut self,
+        operation: OperationKind<Vec<u8>>,
+        action: Action,
+        watch: Vec<(Loc, Found)>,
+    ) {
         self.ops.push(Planned {
             operation,
             action,
@@ -1538,7 +1543,7 @@ impl Emit<'_> {
         occupant: Option<(Loc, bool)>,
         mut watch: Vec<(Loc, Found)>,
         is_dir: bool,
-        make: impl FnOnce(Vec<u8>) -> (Operation, Action),
+        make: impl FnOnce(Vec<u8>) -> (OperationKind<Vec<u8>>, Action),
     ) {
         watch.extend(parent.clone());
 
@@ -1786,15 +1791,54 @@ impl<'a> Apply<'a> {
     }
 }
 
-/// Changes on top of a filesystem that behaves like on Unix.
+/// A filesystem on top of another one which behaves like on Unix, where
+/// changes are staged in memory until they are applied, the way that is done
+/// on Unix. Paths are bytes, which are given to the filesystem below
+/// as described for [`Filesystem`]. [`StagedFs`] is this one on Unix, with
+/// paths.
+///
+/// Clones refer to the same changes. Locks are not staged, they are those of
+/// the filesystem below and have to be in a directory that it has.
+///
+/// [`StagedFs`]: crate::StagedFs
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Write;
+/// use std::sync::Arc;
+/// use terrarium::{UnixMemory, UnixStaged};
+///
+/// let base = Arc::new(UnixMemory::new());
+/// let staged = UnixStaged::new(base.clone());
+/// staged.create(b"/file")?.write_all(b"hello")?;
+/// assert!(base.metadata(b"/file").is_err());
+/// staged.apply()?;
+/// assert_eq!(base.metadata(b"/file")?.size, 5);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone)]
-pub(crate) struct UnixStaged {
+pub struct UnixStaged {
     memory: Upper<Staging>,
     base: Paths,
 }
 
 impl UnixStaged {
-    pub(crate) fn new(base: Arc<dyn Filesystem>) -> Self {
+    /// Construct one with nothing staged, on top of `base`, which has to behave
+    /// like on Unix.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base);
+    /// assert!(staged.operations().is_empty());
+    /// ```
+    #[must_use]
+    pub fn new(base: Arc<dyn Filesystem>) -> Self {
         let base = Paths(base);
 
         Self {
@@ -1825,12 +1869,49 @@ impl UnixStaged {
     }
 
     /// The filesystem below.
-    pub(crate) fn base(&self) -> &Arc<dyn Filesystem> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::Filesystem;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.create_dir_all(b"/dir")?;
+    /// assert!(staged.base().metadata(Path::new("/dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn base(&self) -> &Arc<dyn Filesystem> {
         &self.base.0
     }
 
-    /// Stage a file that is read from somewhere else.
-    pub(crate) fn create_from(&self, path: &[u8], size: u64, read: Elsewhere) -> io::Result<()> {
+    /// Stage a file of `size` bytes, which `read` reads when what is in it is
+    /// needed. That is when it is applied, as well as when it is read before then.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create_from(b"/file", 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
+    /// let mut data = String::new();
+    /// staged.open(b"/file")?.read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create_from(&self, path: &[u8], size: u64, read: Elsewhere) -> io::Result<()> {
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
@@ -1844,9 +1925,26 @@ impl UnixStaged {
         Ok(())
     }
 
-    /// Stage a file that is read from somewhere else, and is executable.
+    /// Stage a file that can be executed, like [`Self::create_from`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create_from_executable(b"/program", 6, Arc::new(|| Ok::<_, std::io::Error>(b"binary".to_vec())))?;
+    /// assert!(staged.metadata(b"/program")?.executable);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg(unix)]
-    pub(crate) fn create_from_executable(
+    pub fn create_from_executable(
         &self,
         path: &[u8],
         size: u64,
@@ -1858,43 +1956,218 @@ impl UnixStaged {
         Ok(())
     }
 
-    pub(crate) fn changes(&self) -> io::Result<Vec<Change<Vec<u8>>>> {
-        self.memory.inspect(|overlay| State::new(overlay).changes())
+    /// What applying everything that is staged would do to each path, in order.
+    /// This is worked out by comparing what is staged to what is in the filesystem
+    /// below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// something that is staged can't be read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::ChangeKind;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// let changes = staged.changes()?;
+    /// assert_eq!(changes[0].path, b"/file".to_vec());
+    /// assert_eq!(changes[0].change, ChangeKind::Created);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn changes(&self) -> io::Result<Vec<types::Change<Vec<u8>>>> {
+        let changes = self
+            .memory
+            .inspect(|overlay| State::new(overlay).changes())?;
+        let base = self.base();
+        let changes = changes.into_iter();
+        Ok(changes
+            .map(|change| types::Change::new(change, base, Units::UNIX))
+            .collect())
     }
 
-    pub(crate) fn operations(&self) -> Vec<Operation> {
+    /// Everything that applying what is staged would do, in order. This is worked
+    /// out by comparing what is staged to what is in the filesystem below, and is
+    /// not what was done to get there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create_dir_all(b"/dir")?;
+    /// let operations = staged.operations();
+    /// assert_eq!(operations[0].name(), "create_dir");
+    /// assert_eq!(operations[0].path(), b"/dir".to_vec());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn operations(&self) -> Vec<types::Operation<Vec<u8>>> {
         self.memory.inspect(|overlay| {
             plan(&State::new(overlay))
                 .into_iter()
-                .map(|step| step.operation)
+                .map(|step| types::Operation::new(step.operation))
                 .collect()
         })
     }
 
-    pub(crate) fn apply(&self) -> Result<(), Failure<Vec<u8>>> {
+    /// Do everything that has been staged, in the order that makes it possible.
+    ///
+    /// This stops at the first thing that can't be done. If something that is
+    /// depended on has been changed by something else, nothing is done at all
+    /// unless that happens while this is running. Nothing is staged after this,
+    /// whether it fails or not, and files that still are open can't be written to.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error with what could not be done, what was done before it, and
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// staged.apply()?;
+    /// assert_eq!(base.metadata(b"/file")?.size, 5);
+    /// assert!(staged.operations().is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn apply(&self) -> Result<(), types::ApplyError<Vec<u8>>> {
         // Held until the end, so that nobody sees half of it.
         let fresh = Staging::new(self.base.clone());
-        self.memory.restart(fresh, apply)
+        self.memory
+            .restart(fresh, apply)
+            .map_err(types::ApplyError::new)
     }
 
-    pub(crate) fn current_dir(&self) -> io::Result<Vec<u8>> {
+    /// The current directory, which is that of the filesystem below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base.clone());
+    /// assert_eq!(staged.current_dir()?, base.current_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn current_dir(&self) -> io::Result<Vec<u8>> {
         self.base.current_dir()
     }
 
-    pub(crate) fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    /// Change the current directory, which is that of the filesystem below, so it
+    /// has to be there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// `path` is not a directory below.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.create_dir_all(b"/dir")?;
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.set_current_dir(b"/dir")?;
+    /// assert_eq!(base.current_dir(), b"/dir".to_vec());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
         self.base.set_current_dir(path)
     }
 
+    /// The capabilities that a file gives what runs it, which are those of the file
+    /// below if it is one. What is made by staging has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/program", b"binary")?;
+    /// base.set_capabilities(b"/program", &["net_raw"])?;
+    /// let staged = UnixStaged::new(base);
+    /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg(unix)]
-    pub(crate) fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    pub fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         self.memory.capabilities(&self.absolute(path)?)
     }
 
-    pub(crate) fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    /// What is known about what a path leads to, following symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::Kind;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.symlink(b"file", b"/link")?;
+    /// assert_eq!(staged.metadata(b"/link")?.kind, Kind::File);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
         self.memory.metadata(&self.absolute(path)?)
     }
 
-    pub(crate) fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+    /// What is known about what is at a path, which is not followed if it is a
+    /// symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::Kind;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.symlink(b"file", b"/link")?;
+    /// assert_eq!(staged.symlink_metadata(b"/link")?.kind, Kind::Symlink);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
         self.memory.symlink_metadata(&self.absolute(path)?)
     }
 
@@ -1914,74 +2187,425 @@ impl UnixStaged {
         self.memory.symlink_as(target, &self.absolute(path)?, dir)
     }
 
-    pub(crate) fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    /// Where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::InvalidInput`] if it is not a symbolic link.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.symlink(b"target", b"/link")?;
+    /// assert_eq!(staged.read_link(b"/link")?, b"target".to_vec());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
         self.memory.read_link(&self.absolute(path)?)
     }
 
-    pub(crate) fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    /// Where a path leads, from the root and without symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// nothing is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create_dir_all(b"/dir")?;
+    /// staged.symlink(b"dir", b"/link")?;
+    /// assert_eq!(staged.canonicalize(b"/link")?, b"/dir".to_vec());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
         self.memory.canonicalize(&self.absolute(path)?)
     }
 
-    pub(crate) fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
+    /// The name and kind of everything in a directory, in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// `path` is not a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::Kind;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/dir/below", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.create_dir_all(b"/dir/staged")?;
+    /// let entries = staged.read_dir(b"/dir")?;
+    /// let entries: Vec<_> = entries.iter().map(|(name, kind)| (name.to_vec(), *kind)).collect();
+    /// assert_eq!(entries, [(b"below".to_vec(), Kind::File), (b"staged".to_vec(), Kind::Dir)]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
         self.memory.read_dir(&self.absolute(path)?)
     }
 
-    pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    /// Stage a directory along with those that lead to it, unless it is already
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// something other than a directory is in the way.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.create_dir_all(b"/a/b")?;
+    /// assert!(staged.metadata(b"/a/b").is_ok());
+    /// assert!(base.metadata(b"/a/b").is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         self.memory.create_dir_all(&self.absolute(path)?)
     }
 
-    pub(crate) fn open(&self, path: &[u8]) -> io::Result<File> {
+    /// Open a file to read it, which is what is staged or what is below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if it
+    /// is not a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// let mut data = String::new();
+    /// staged.open(b"/file")?.read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn open(&self, path: &[u8]) -> io::Result<File> {
         self.memory.open(&self.absolute(path)?)
     }
 
-    pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
+    /// Stage a file that is empty, to write to it. Nothing can be there already.
+    /// What is written is kept in memory until it is applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// assert_eq!(staged.metadata(b"/file")?.size, 5);
+    /// assert!(base.metadata(b"/file").is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create(&self, path: &[u8]) -> io::Result<File> {
         self.memory.create(&self.absolute(path)?)
     }
 
+    /// Stage a file that can be executed, like [`Self::create`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// staged.create_executable(b"/program")?.write_all(b"binary")?;
+    /// assert!(staged.metadata(b"/program")?.executable);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[cfg(unix)]
-    pub(crate) fn create_executable(&self, path: &[u8]) -> io::Result<File> {
+    pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
         self.memory.create_executable(&self.absolute(path)?)
     }
 
-    pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    /// Stage a symbolic link at `path` that leads to `target`, which does not have
+    /// to be there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.symlink(b"file", b"/link")?;
+    /// assert_eq!(staged.metadata(b"/link")?.size, 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
         self.memory.symlink(target, &self.absolute(path)?)
     }
 
-    pub(crate) fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    /// Give what is at `original` another name, which is `path`. Nothing is read to
+    /// do that, even if it is below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// `original` can't have another name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.hard_link(b"/file", b"/other")?;
+    /// assert_eq!(staged.metadata(b"/file")?.id, staged.metadata(b"/other")?.id);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
         let original = self.absolute(original)?;
         self.memory.hard_link(&original, &self.absolute(path)?)
     }
 
-    pub(crate) fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    /// Stage a new file at `to` with what is in the file at `from`. Nothing is read
+    /// to do that, even if it is below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `to`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.copy(b"/file", b"/copy")?;
+    /// assert_eq!(staged.metadata(b"/copy")?.size, 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
     }
 
-    pub(crate) fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    /// Move what is at `from` to `to`, replacing what is there unless that is a
+    /// directory which is not empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/a", b"one")?;
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.rename(b"/a", b"/b")?;
+    /// assert!(staged.metadata(b"/a").is_err());
+    /// assert!(base.metadata(b"/a").is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         self.memory
             .rename(&self.absolute(from)?, &self.absolute(to)?)
     }
 
-    pub(crate) fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    /// Exchange what is at two paths, which is done at once when it is applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// either is not there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/a", b"a")?;
+    /// base.put(b"/b", b"bb")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.exchange(b"/a", b"/b")?;
+    /// assert_eq!(staged.metadata(b"/a")?.size, 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
         self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
     }
 
-    pub(crate) fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    /// Stage removing something that is not a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.remove_file(b"/file")?;
+    /// assert!(staged.metadata(b"/file").is_err());
+    /// assert!(base.metadata(b"/file").is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_file(&self, path: &[u8]) -> io::Result<()> {
         self.memory.remove_file(&self.absolute(path)?)
     }
 
-    pub(crate) fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    /// Stage removing a directory that is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::DirectoryNotEmpty`] if something is in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.create_dir_all(b"/dir")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.remove_dir(b"/dir")?;
+    /// assert_eq!(staged.operations()[0].name(), "remove_dir");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
         self.memory.remove_dir(&self.absolute(path)?)
     }
 
-    pub(crate) fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    /// Stage removing a directory along with everything in it, which does not
+    /// follow symbolic links in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or with
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/dir/sub/file", b"hello")?;
+    /// let staged = UnixStaged::new(base.clone());
+    /// staged.remove_dir_all(b"/dir")?;
+    /// assert!(staged.metadata(b"/dir").is_err());
+    /// assert_eq!(base.metadata(b"/dir/sub/file")?.size, 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
         self.memory.remove_dir_all(&self.absolute(path)?)
     }
 
-    pub(crate) fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    /// Lock a file below, which is made if it is not there, unless it is locked
+    /// already. Locks are not staged, so the directory that it is in has to be
+    /// there below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let lock = staged.try_lock(b"/lock")?;
+    /// assert!(lock.is_some());
+    /// assert!(staged.try_lock(b"/lock")?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
         self.base.try_lock(path)
     }
 
-    pub(crate) fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    /// Lock a file below, which is made if it is not there, waiting until nothing
+    /// else holds it. Locks are not staged, so the directory that it is in has to
+    /// be there below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{UnixMemory, UnixStaged};
+    ///
+    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let lock = staged.lock(b"/lock")?;
+    /// assert!(staged.try_lock(b"/lock")?.is_none());
+    /// drop(lock);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock(&self, path: &[u8]) -> io::Result<Lock> {
         self.base.lock(path)
     }
 }
