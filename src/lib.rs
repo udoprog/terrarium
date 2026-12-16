@@ -43,6 +43,8 @@ mod memory;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory_node;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod platform;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod shared;
