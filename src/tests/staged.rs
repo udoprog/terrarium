@@ -1,3 +1,4 @@
+use std::boxed::Box;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
@@ -1066,4 +1067,225 @@ fn capabilities_go_with_the_file() {
 
     base.put(path, b"b").unwrap();
     assert_eq!(base.capabilities(path).unwrap(), Capabilities::NONE);
+}
+
+/// Something done to the staged filesystem, as [`step`] does it, or `99` to
+/// apply what is staged.
+type Log = Vec<(usize, String, String)>;
+
+/// Every path that [`Random::path`] can come up with.
+fn every_path() -> Vec<String> {
+    let names = ["a", "b", "c", "d"];
+    let mut out = Vec::new();
+
+    for a in names {
+        out.push(a.to_string());
+
+        for b in names {
+            out.push(format!("{a}/{b}"));
+
+            for c in names {
+                out.push(format!("{a}/{b}/{c}"));
+            }
+        }
+    }
+
+    out
+}
+
+/// Do what a log says to a plain filesystem and to one that is staged, and
+/// tell what went wrong if they turn out differently.
+fn check_log(log: &Log) -> Option<String> {
+    let result = std::panic::catch_unwind(|| {
+        memory(|plain, plain_root| {
+            memory(|base, root| {
+                let staged = StagedFs::new(base.clone());
+
+                let plain = Env {
+                    fs: plain,
+                    root: plain_root,
+                };
+
+                let env = Env {
+                    fs: Arc::new(staged.clone()),
+                    root,
+                };
+
+                let relative = |(tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path| {
+                    let strip = |path: PathBuf| path.strip_prefix(root).unwrap().to_owned();
+                    let tree = tree.into_iter().map(|(path, entry)| (strip(path), entry));
+                    let names = names
+                        .into_iter()
+                        .map(|names| names.into_iter().map(strip).collect::<Vec<_>>());
+                    (tree.collect::<Tree>(), names.collect::<Vec<_>>())
+                };
+
+                let paths = every_path();
+
+                for (n, (what, a, b)) in log.iter().enumerate() {
+                    if *what == 99 {
+                        applies(&staged, &*base, root);
+                        continue;
+                    }
+
+                    let expected = step(&plain, *what, a, b);
+                    assert_eq!(step(&env, *what, a, b), expected, "result of {n}");
+
+                    let expected = relative(look(&*plain.fs, plain.root), plain.root);
+                    let found = relative(look(&staged, env.root), env.root);
+                    assert_eq!(found, expected, "after {n}");
+
+                    for path in &paths {
+                        let expected = leads(&plain, path);
+                        assert_eq!(leads(&env, path), expected, "{path} after {n}");
+                    }
+                }
+
+                applies(&staged, &*base, root);
+            })
+        })
+    });
+
+    let error = result.err()?;
+
+    let message = match error.downcast_ref::<String>() {
+        Some(message) => message.clone(),
+        None => error
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+    };
+
+    Some(message)
+}
+
+/// Leave out everything that it still fails without.
+fn minimize(mut log: Log) -> Log {
+    let mut changed = true;
+
+    while changed {
+        changed = false;
+        let mut n = 0;
+
+        while n < log.len() {
+            let mut shorter = log.clone();
+            shorter.remove(n);
+
+            if check_log(&shorter).is_some() {
+                log = shorter;
+                changed = true;
+            } else {
+                n += 1;
+            }
+        }
+    }
+
+    log
+}
+
+/// Runs random logs, which are applied now and then, and prints the shortest
+/// one that fails for each that does.
+#[test]
+#[ignore = "fuzzer, run with TERRARIUM_SEEDS"]
+fn fuzz_minimized() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut found = Vec::<(Log, String)>::new();
+
+    for seed in seeds(1000) {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut log = Log::new();
+
+        for _ in 0..steps() {
+            if random.next(10) == 0 {
+                log.push((99, String::new(), String::new()));
+            }
+
+            log.push((random.next(18), random.path(), random.path()));
+        }
+
+        if check_log(&log).is_some() {
+            let log = minimize(log);
+            let message = check_log(&log).unwrap_or_default();
+
+            if !found.iter().any(|(other, _)| *other == log) {
+                found.push((log, message));
+            }
+        }
+    }
+
+    std::panic::set_hook(hook);
+    found.sort_by_key(|(log, _)| log.len());
+
+    for (log, message) in &found {
+        std::eprintln!("{log:?}\n{message}\n");
+    }
+
+    assert!(found.is_empty(), "{} failed", found.len());
+}
+
+/// Things are done to the base and to what is staged on top of it, in turns
+/// and with what is staged being looked at in between. Either applying it does
+/// all of what the staged view says, or it does nothing and tells what changed.
+#[test]
+#[ignore = "fuzzer, run with TERRARIUM_SEEDS"]
+fn fuzz_interleaved() {
+    for seed in seeds(1000) {
+        let _seed = Seed(seed);
+
+        memory(|fs, root| {
+            let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let staged = StagedFs::new(fs.clone());
+            let base = Env { fs, root };
+
+            let env = Env {
+                fs: Arc::new(staged.clone()),
+                root,
+            };
+
+            let mut log = Vec::new();
+
+            for n in 0..15 + steps() {
+                let (what, a, b) = (random.next(18), random.path(), random.path());
+
+                let who = match random.next(4) {
+                    _ if n < 15 => "base",
+                    0 => "base",
+                    1 => "look",
+                    _ => "staged",
+                };
+
+                let ok = match who {
+                    "base" => step(&base, what, &a, &b).is_ok(),
+                    "look" => try_look(&staged, root).is_ok(),
+                    _ => step(&env, what, &a, &b).is_ok(),
+                };
+
+                log.push((who, what, a, b, ok));
+            }
+
+            let before = look(&*base.fs, base.root);
+            let after = try_look(&staged, env.root).ok();
+
+            let after = match staged.operations().is_empty() {
+                true => Some(before.clone()),
+                false => after,
+            };
+
+            let operations = staged.operations();
+
+            match staged.apply() {
+                Ok(()) => {
+                    let found = Some(look(&*base.fs, base.root));
+                    assert_eq!(found, after, "{log:?} {operations:?}");
+                }
+                Err(error) => {
+                    let reason = &error.reason;
+                    assert!(matches!(reason, Reason::Changed(..)), "{reason} {log:?}");
+                    assert!(error.applied.is_empty(), "{error} {log:?}");
+                    assert_eq!(look(&*base.fs, base.root), before, "{log:?}");
+                }
+            }
+        });
+    }
 }
