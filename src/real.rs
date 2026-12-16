@@ -80,8 +80,8 @@ fn identity(_: &fs::Metadata, path: &Path, follow: bool) -> io::Result<(FileId, 
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileBasicInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
     };
 
     /// The difference between when Windows counts from, which is 1601, and the
@@ -94,8 +94,9 @@ fn identity(_: &fs::Metadata, path: &Path, follow: bool) -> io::Result<(FileId, 
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
 
+    // Which is what both of them need, and nothing more.
     let file = StdFile::options()
-        .access_mode(0)
+        .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(flags)
         .open(path)?;
 
