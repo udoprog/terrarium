@@ -145,9 +145,9 @@ mod staged;
 #[cfg(test)]
 mod tests;
 #[cfg(all(feature = "std", feature = "alloc"))]
-mod unix;
+pub mod unix;
 #[cfg(all(feature = "std", feature = "alloc"))]
-mod windows;
+pub mod windows;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
@@ -171,15 +171,13 @@ pub use self::staged::{
     WindowsStaged,
 };
 #[cfg(all(feature = "std", feature = "alloc"))]
-#[doc(inline)]
+#[doc(no_inline)]
 pub use self::unix::UnixFilesystem;
 #[cfg(all(feature = "std", feature = "alloc"))]
-#[doc(inline)]
+#[doc(no_inline)]
 pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, OpenOptions};
-#[cfg(all(feature = "std", feature = "alloc", unix))]
-pub use self::metadata::MetadataExt;
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};

@@ -414,8 +414,8 @@ impl From<Stat> for WindowsMetadata {
 /// What is known about something in a filesystem, which is what a
 /// [`Filesystem`] says. It is what a [`UnixMetadata`] or a
 /// [`WindowsMetadata`] is, whichever this is built for. The permission bits
-/// that only Unix has are there through `MetadataExt`, which is only there on
-/// Unix.
+/// that only Unix has are there through `unix::MetadataExt`, which is only
+/// there on Unix.
 ///
 /// [`Filesystem`]: crate::Filesystem
 ///
@@ -548,78 +548,4 @@ impl From<Stat> for Metadata {
     fn from(stat: Stat) -> Self {
         Self(Native::from(stat))
     }
-}
-
-/// The permission bits of [`Metadata`], which only Unix has, like
-/// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
-/// this crate.
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs, MetadataExt};
-///
-/// let fs = MemoryFs::new();
-/// fs.put("/file", b"hello")?;
-/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(unix)]
-pub trait MetadataExt: sealed::Sealed {
-    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
-    /// the kind. They are kept in memory, but nothing is denied by them
-    /// there.
-    ///
-    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn mode(&self) -> u32;
-
-    /// Whether the owner of a file is allowed to execute it, which is the
-    /// owner's execute bit of [`Self::mode`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
-    ///
-    /// let fs = MemoryFs::new();
-    /// drop(fs.create_executable(Path::new("/program"))?);
-    /// assert!(fs.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn executable(&self) -> bool;
-}
-
-#[cfg(unix)]
-impl MetadataExt for Metadata {
-    #[inline]
-    fn mode(&self) -> u32 {
-        self.0.mode()
-    }
-
-    #[inline]
-    fn executable(&self) -> bool {
-        self.0.executable()
-    }
-}
-
-#[cfg(unix)]
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::Metadata {}
 }

@@ -1,5 +1,5 @@
-//! [`WindowsFilesystem`], which is a filesystem whose paths are made of what
-//! they are made of on Windows.
+//! What is about Windows: [`WindowsFilesystem`], which is a filesystem whose
+//! paths are made of what they are made of on Windows.
 
 use std::io;
 

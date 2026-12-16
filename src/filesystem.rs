@@ -828,7 +828,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = MemoryFs::new();
     /// fs.create_dir_all_with_mode(Path::new("/private/dir"), 0o700)?;
@@ -852,7 +853,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/secret", b"hello")?;
@@ -958,7 +960,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = MemoryFs::new();
     /// drop(fs.create_executable(Path::new("/program"))?);
@@ -990,7 +993,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let mut file = fs.create_private(Path::new("/private"))?;
     /// file.write_all(b"secret")?;
     /// # #[cfg(unix)] {
-    /// use terrarium::MetadataExt;
+    /// use terrarium::unix::MetadataExt;
     /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o600);
     /// # }
     /// # Ok::<(), std::io::Error>(())
@@ -1340,7 +1343,8 @@ impl dyn Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs, MetadataExt};
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
     ///
     /// let fs: &dyn Filesystem = &MemoryFs::new();
     /// fs.write_new_executable(Path::new("/program"), b"binary")?;

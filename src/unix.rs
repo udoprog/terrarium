@@ -1,5 +1,9 @@
-//! [`UnixFilesystem`], which is a filesystem whose paths are made of what
-//! they are made of on Unix.
+//! What is about Unix: [`UnixFilesystem`], which is a filesystem whose paths
+//! are made of what they are made of on Unix, and when this is built for
+//! Unix, `MetadataExt`, which says what only Unix has about what is in a
+//! filesystem, like [`std::os::unix::fs::MetadataExt`] does.
+//!
+//! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
 
 use std::io;
 
@@ -230,6 +234,84 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// Returns an error if the filesystem operation cannot be completed.
     fn lock(&self, path: &[u8]) -> io::Result<Lock>;
+}
+
+/// The permission bits of [`Metadata`](crate::Metadata), which only Unix has, like
+/// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
+/// this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::unix::MetadataExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait MetadataExt: ext::Sealed {
+    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
+    /// the kind. They are kept in memory, but nothing is denied by them
+    /// there.
+    ///
+    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn mode(&self) -> u32;
+
+    /// Whether the owner of a file is allowed to execute it, which is the
+    /// owner's execute bit of [`Self::mode`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// drop(fs.create_executable(Path::new("/program"))?);
+    /// assert!(fs.metadata(Path::new("/program"))?.executable());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn executable(&self) -> bool;
+}
+
+#[cfg(unix)]
+impl MetadataExt for crate::Metadata {
+    #[inline]
+    fn mode(&self) -> u32 {
+        self.0.mode()
+    }
+
+    #[inline]
+    fn executable(&self) -> bool {
+        self.0.executable()
+    }
+}
+
+#[cfg(unix)]
+mod ext {
+    /// What only this crate can implement.
+    pub trait Sealed {}
+    impl Sealed for crate::Metadata {}
 }
 
 pub(crate) mod sealed {

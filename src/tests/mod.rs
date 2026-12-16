@@ -24,7 +24,7 @@ mod staged;
 mod unix_real;
 
 #[cfg(unix)]
-use crate::MetadataExt;
+use crate::unix::MetadataExt;
 
 /// Whether the owner of something can execute it, which only Unix says.
 #[cfg_attr(not(unix), allow(unused_variables))]
