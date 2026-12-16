@@ -1552,6 +1552,7 @@ fn plan(state: &State) -> Vec<Planned> {
         moves: BTreeMap::new(),
         inplace: HashSet::new(),
         files: HashMap::new(),
+        symlinks: HashMap::new(),
     };
 
     for (index, seen) in state.seen.iter().enumerate() {
@@ -1597,6 +1598,8 @@ struct Planner<'a> {
     inplace: HashSet<PathBuf>,
     /// Where each file that is made is first.
     files: HashMap<usize, PathBuf>,
+    /// Where each symbolic link that is made is first.
+    symlinks: HashMap<Id, PathBuf>,
 }
 
 impl Planner<'_> {
@@ -1725,7 +1728,13 @@ impl Planner<'_> {
                     }
                 }
             }
-            Some(Node::Symlink(_, target)) => What::Symlink(target.clone()),
+            Some(Node::Symlink(id, target)) => match self.symlinks.get(id) {
+                Some(first) => What::Link(first.clone()),
+                None => {
+                    self.symlinks.insert(*id, at.clone());
+                    What::Symlink(target.clone())
+                }
+            },
             None => return,
         };
 

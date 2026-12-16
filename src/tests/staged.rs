@@ -1215,3 +1215,15 @@ fn replaces_another_name_of_the_same_file() {
         applies(&fs, &base, p("/"));
     }
 }
+/// A symbolic link that is staged and given another name is one thing, and
+/// stays that after it is applied.
+#[test]
+fn links_staged_symbolic_links() {
+    let (base, fs) = with(&[]);
+    fs.symlink(p("c"), p("/a")).unwrap();
+    fs.hard_link(p("/a"), p("/b")).unwrap();
+    let id = |fs: &dyn Filesystem, path| fs.symlink_metadata(p(path)).unwrap().id;
+    assert_eq!(id(&fs, "/a"), id(&fs, "/b"));
+    applies(&fs, &base, p("/"));
+    assert_eq!(id(&base, "/a"), id(&base, "/b"));
+}
