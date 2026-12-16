@@ -818,7 +818,6 @@ where
 
         let ups = cursor.parents(&target);
         let (start, names) = self.anchored(&anchor, ups, Some(*root), trail)?;
-        drop(anchor);
         *root = start;
         *current = start;
         steps

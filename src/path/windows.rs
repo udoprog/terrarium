@@ -126,7 +126,9 @@ where
     fn hash<H: Hasher>(&self, state: &mut H) {
         let mut name = |name: &[u16]| {
             state.write_usize(name.len());
-            name.iter().for_each(|unit| state.write_u16(fold(*unit)));
+            for unit in name {
+                state.write_u16(fold(*unit));
+            }
         };
 
         match self {
@@ -188,6 +190,10 @@ pub(crate) struct Parsed {
 
 /// How the names of a path are read.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is how one thing is read"
+)]
 struct Form {
     /// Whether `/` separates names as well as `\`.
     slash: bool,
@@ -240,10 +246,7 @@ impl Cursor {
         while let Some((start, end)) = self.part(path) {
             match &path[start..end] {
                 [dot] if *dot == DOT => {}
-                [a, b] if *a == DOT && *b == DOT => match names.checked_sub(1) {
-                    Some(left) => names = left,
-                    None => return None,
-                },
+                [a, b] if *a == DOT && *b == DOT => names = names.checked_sub(1)?,
                 _ => names += 1,
             }
         }
