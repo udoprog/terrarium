@@ -1728,13 +1728,14 @@ impl Planner<'_> {
                     }
                 }
             }
-            Some(Node::Symlink(id, target)) => match self.symlinks.get(id) {
-                Some(first) => What::Link(first.clone()),
-                None => {
+            Some(Node::Symlink(id, target)) => {
+                if let Some(first) = self.symlinks.get(id) {
+                    What::Link(first.clone())
+                } else {
                     self.symlinks.insert(*id, at.clone());
                     What::Symlink(target.clone())
                 }
-            },
+            }
             None => return,
         };
 
