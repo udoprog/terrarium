@@ -1,0 +1,882 @@
+//! [`WindowsReal`], which is given paths as the 16-bit units that they are on
+//! Windows, which are given to the functions of Windows that take them.
+//!
+//! A path is copied to the stack to end it the way Windows wants, unless it is
+//! long. Then it is made whole and written so that Windows does not stop at
+//! the length that paths once had, like [`std::fs`] does.
+
+use std::fs::{File as StdFile, TryLockError};
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use core::mem::{MaybeUninit, size_of};
+use core::ptr;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GENERIC_READ,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_NEW, CopyFileExW,
+    CreateDirectoryW, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, DeleteFileW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo,
+    FileBasicInfo, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW,
+    SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY, VOLUME_NAME_DOS,
+    WIN32_FIND_DATAW,
+};
+use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+
+use crate::{File, FileId, Kind, Lock, Metadata, WindowsFilesystem};
+
+/// The filesystem of the operating system on Windows, which is given paths as
+/// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
+/// on Windows, with paths.
+///
+/// [`RealFs`]: crate::RealFs
+///
+/// # Examples
+///
+/// ```
+/// use std::os::windows::ffi::OsStrExt;
+/// use terrarium::{Kind, WindowsFilesystem, WindowsReal};
+///
+/// let dir = tempfile::tempdir()?;
+/// let mut path = dir.path().as_os_str().encode_wide().collect::<Vec<_>>();
+/// path.extend(r"\dir".encode_utf16());
+///
+/// let fs = WindowsReal;
+/// fs.create_dir_all(&path)?;
+/// assert_eq!(fs.metadata(&path)?.kind, Kind::Dir);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WindowsReal;
+
+/// The difference between when Windows counts from, which is 1601, and the
+/// Unix epoch, in the 100 nanoseconds that it counts in.
+const EPOCH: i64 = 116_444_736_000_000_000;
+
+/// How long a path can be before it has to be written so that Windows does
+/// not stop at the length that paths once had, which is less for directories
+/// than for files.
+const LEGACY: usize = 248;
+
+/// How many units a path can have and still be ended on the stack.
+const STACK: usize = 512;
+
+/// What a reparse point is when it is a symbolic link.
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+/// What a reparse point is when it is a junction, which is a link to a
+/// directory, much like a symbolic link.
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+/// That a reparse point is another name for something, which is what is
+/// followed rather than opened.
+const NAME_SURROGATE: u32 = 0x2000_0000;
+/// That where a symbolic link leads is relative to where it is.
+const SYMLINK_FLAG_RELATIVE: u32 = 1;
+/// What reads what a reparse point is.
+const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+
+fn last_error<T>() -> io::Result<T> {
+    Err(io::Error::last_os_error())
+}
+
+fn is_separator(unit: u16) -> bool {
+    unit == u16::from(b'\\') || unit == u16::from(b'/')
+}
+
+/// Whether a path is already written the way Windows takes it as it is.
+fn is_verbatim(path: &[u16]) -> bool {
+    let start = |prefix: &str| path.iter().copied().take(4).eq(prefix.encode_utf16());
+    start(r"\\?\") || start(r"\??\") || start(r"\\.\")
+}
+
+/// Call `f` with a path ended the way Windows wants it, which is on the stack
+/// unless it is long. A long one is written so that Windows does not stop at
+/// the length paths once had.
+fn with_path<T>(path: &[u16], f: impl FnOnce(*const u16) -> io::Result<T>) -> io::Result<T> {
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    if path.len() >= LEGACY && !is_verbatim(path) {
+        let long = long(path)?;
+        return f(long.as_ptr());
+    }
+
+    with_ended(path, f)
+}
+
+/// Call `f` with a path ended the way Windows wants it, as it is.
+fn with_ended<T>(path: &[u16], f: impl FnOnce(*const u16) -> io::Result<T>) -> io::Result<T> {
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut stack = [0u16; STACK];
+
+    if path.len() < STACK
+        && let Some(to) = stack.get_mut(..path.len())
+    {
+        to.copy_from_slice(path);
+        return f(stack.as_ptr());
+    }
+
+    let mut heap = Vec::with_capacity(path.len() + 1);
+    heap.extend_from_slice(path);
+    heap.push(0);
+    f(heap.as_ptr())
+}
+
+/// A path made whole and written so that Windows does not stop at the length
+/// that paths once had, ended.
+fn long(path: &[u16]) -> io::Result<Vec<u16>> {
+    let mut ended = Vec::with_capacity(path.len() + 1);
+    ended.extend_from_slice(path);
+    ended.push(0);
+
+    let mut full = Vec::<u16>::new();
+
+    loop {
+        let capacity = u32::try_from(full.capacity()).unwrap_or(u32::MAX);
+        // SAFETY: The path is ended, and what is written to has the capacity
+        // given.
+        let len = unsafe {
+            GetFullPathNameW(ended.as_ptr(), capacity, full.as_mut_ptr(), ptr::null_mut())
+        };
+        let len = len as usize;
+
+        if len == 0 {
+            return last_error();
+        }
+
+        if len < full.capacity() {
+            // SAFETY: Windows wrote this much, without what ends it.
+            unsafe { full.set_len(len) };
+            break;
+        }
+
+        full.reserve(len);
+    }
+
+    let unc = full.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]);
+    let mut out = Vec::with_capacity(full.len() + 9);
+
+    if unc {
+        out.extend(r"\\?\UNC".encode_utf16());
+        out.extend_from_slice(full.get(1..).unwrap_or_default());
+    } else {
+        out.extend(r"\\?\".encode_utf16());
+        out.extend_from_slice(&full);
+    }
+
+    out.push(0);
+    Ok(out)
+}
+
+/// Open something, with `flags` saying how.
+fn open(path: &[u16], access: u32, disposition: u32, flags: u32) -> io::Result<OwnedHandle> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended, and nothing else is pointed to.
+        let handle = unsafe {
+            CreateFileW(
+                path,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                disposition,
+                flags,
+                ptr::null_mut(),
+            )
+        };
+
+        if handle == INVALID_HANDLE_VALUE {
+            return last_error();
+        }
+
+        // SAFETY: It was just opened, and nothing else has it.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    })
+}
+
+/// Open something to look at it. `follow` is whether that is what a symbolic
+/// link leads to, rather than the link.
+fn open_attributes(path: &[u16], follow: bool) -> io::Result<OwnedHandle> {
+    let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+
+    if !follow {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
+
+    open(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags)
+}
+
+/// Ask Windows for something about what a handle is.
+fn query<T>(handle: HANDLE, class: i32) -> io::Result<T> {
+    let mut out = MaybeUninit::<T>::uninit();
+    let size = u32::try_from(size_of::<T>()).unwrap_or(u32::MAX);
+
+    // SAFETY: The handle is open, and what is written to has the size given.
+    if unsafe { GetFileInformationByHandleEx(handle, class, out.as_mut_ptr().cast(), size) } == 0 {
+        return last_error();
+    }
+
+    // SAFETY: It was written to.
+    Ok(unsafe { out.assume_init() })
+}
+
+/// Whether a reparse point is a symbolic link, as far as anything else is
+/// concerned.
+fn is_link(attributes: u32, tag: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && matches!(tag, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+}
+
+fn kind(attributes: u32, tag: u32) -> Kind {
+    if is_link(attributes, tag) {
+        Kind::Symlink
+    } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        Kind::Dir
+    } else {
+        Kind::File
+    }
+}
+
+/// Nanoseconds since the Unix epoch, from when Windows counts.
+fn nanos(time: i64) -> i64 {
+    time.saturating_sub(EPOCH).saturating_mul(100)
+}
+
+fn metadata_of(handle: &OwnedHandle) -> io::Result<Metadata> {
+    let handle = handle.as_raw_handle();
+    let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+
+    // SAFETY: The handle is open, and what is written to fits.
+    if unsafe { GetFileInformationByHandle(handle, information.as_mut_ptr()) } == 0 {
+        return last_error();
+    }
+
+    // SAFETY: It was written to.
+    let information = unsafe { information.assume_init() };
+    let basic = query::<FILE_BASIC_INFO>(handle, FileBasicInfo)?;
+
+    let tag = if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        query::<FILE_ATTRIBUTE_TAG_INFO>(handle, FileAttributeTagInfo)?.ReparseTag
+    } else {
+        0
+    };
+
+    let size = u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow);
+    let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
+
+    Ok(Metadata {
+        kind: kind(information.dwFileAttributes, tag),
+        size,
+        changed: nanos(basic.ChangeTime),
+        modified: nanos(basic.LastWriteTime),
+        id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
+    })
+}
+
+fn metadata(path: &[u16], follow: bool) -> io::Result<Metadata> {
+    let handle = open_attributes(path, follow)?;
+    let metadata = metadata_of(&handle)?;
+
+    // What is another name for something is what is looked at, while what is
+    // there rather than something else, like a file that is only somewhere
+    // else until it is needed, is what is followed.
+    if !follow && metadata.kind != Kind::Symlink {
+        let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
+
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && tag.ReparseTag & NAME_SURROGATE == 0
+        {
+            return metadata_of(&open_attributes(path, true)?);
+        }
+    }
+
+    Ok(metadata)
+}
+
+/// What a reparse point says, which is little-endian.
+fn read_u16(data: &[u8], at: usize) -> io::Result<u16> {
+    match data.get(at..at + 2) {
+        Some(&[a, b]) => Ok(u16::from_le_bytes([a, b])),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn read_u32(data: &[u8], at: usize) -> io::Result<u32> {
+    match data.get(at..at + 4) {
+        Some(&[a, b, c, d]) => Ok(u32::from_le_bytes([a, b, c, d])),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Where a symbolic link or a junction leads, from what its reparse point
+/// says.
+fn link_target(data: &[u8]) -> io::Result<Vec<u16>> {
+    let tag = read_u32(data, 0)?;
+
+    // After the tag, its length, and what is reserved.
+    let (names, relative) = match tag {
+        IO_REPARSE_TAG_SYMLINK => (20, read_u32(data, 16)? & SYMLINK_FLAG_RELATIVE != 0),
+        IO_REPARSE_TAG_MOUNT_POINT => (16, false),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+
+    let offset = usize::from(read_u16(data, 8)?);
+    let len = usize::from(read_u16(data, 10)?);
+    let start = names + offset;
+    let name = data
+        .get(start..start + len)
+        .ok_or(io::ErrorKind::InvalidData)?;
+
+    let mut target = name
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&unit| u16::from_le_bytes(unit))
+        .collect::<Vec<_>>();
+
+    // Which is what Windows takes as it is, rather than the name that Windows
+    // gives it inside.
+    if !relative
+        && is_verbatim(&target)
+        && let Some(second) = target.get_mut(1)
+    {
+        *second = u16::from(b'\\');
+    }
+
+    Ok(target)
+}
+
+/// Where a path leads to, which is itself unless it is relative.
+fn resolve(target: &[u16], path: &[u16]) -> Vec<u16> {
+    let absolute = target.first().copied().is_some_and(is_separator)
+        || target.get(1) == Some(&u16::from(b':'));
+
+    if absolute {
+        return target.to_vec();
+    }
+
+    let parent = match path.iter().rposition(|&unit| is_separator(unit)) {
+        Some(at) => path.get(..=at).unwrap_or_default(),
+        None => &[],
+    };
+
+    let mut out = Vec::with_capacity(parent.len() + target.len());
+    out.extend_from_slice(parent);
+    out.extend_from_slice(target);
+    out
+}
+
+fn symlink(target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+    let mut flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+
+    if dir {
+        flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
+    }
+
+    // Where it leads is given as it is, since it can be relative.
+    with_ended(target, |target| {
+        with_path(path, |path| {
+            // SAFETY: Both are ended.
+            if unsafe { CreateSymbolicLinkW(path, target, flags) } {
+                return Ok(());
+            }
+
+            let error = io::Error::last_os_error();
+
+            // Which is what older versions of Windows say about the flag that
+            // lets anyone make one.
+            if error.raw_os_error() != i32::try_from(ERROR_INVALID_PARAMETER).ok() {
+                return Err(error);
+            }
+
+            flags &= !SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+
+            // SAFETY: Both are ended.
+            if unsafe { CreateSymbolicLinkW(path, target, flags) } {
+                return Ok(());
+            }
+
+            last_error()
+        })
+    })
+}
+
+fn is_dir(path: &[u16]) -> bool {
+    metadata(path, true).is_ok_and(|metadata| metadata.kind == Kind::Dir)
+}
+
+fn create_dir(path: &[u16]) -> io::Result<()> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended.
+        if unsafe { CreateDirectoryW(path, ptr::null()) } == 0 {
+            return last_error();
+        }
+
+        Ok(())
+    })
+}
+
+/// The directory that something is in, if it is in one.
+fn parent(path: &[u16]) -> Option<&[u16]> {
+    let end = path.iter().rposition(|&unit| !is_separator(unit))?;
+    let path = path.get(..=end)?;
+    let at = path.iter().rposition(|&unit| is_separator(unit))?;
+    let parent = path.get(..at)?;
+
+    // Which is the root of a drive when it ends with what names the drive.
+    if parent.last() == Some(&u16::from(b':')) {
+        return path.get(..=at);
+    }
+
+    Some(parent)
+}
+
+fn create_dir_all(path: &[u16]) -> io::Result<()> {
+    if path.is_empty() {
+        return Ok(());
+    }
+
+    match create_dir(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) if is_dir(path) => return Ok(()),
+        Err(e) => return Err(e),
+    }
+
+    match parent(path) {
+        Some(parent) if parent.len() < path.len() => create_dir_all(parent)?,
+        _ => return Err(io::Error::other("failed to create whole tree")),
+    }
+
+    match create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(_) if is_dir(path) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn remove_file(path: &[u16]) -> io::Result<()> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended.
+        if unsafe { DeleteFileW(path) } == 0 {
+            return last_error();
+        }
+
+        Ok(())
+    })
+}
+
+fn remove_dir(path: &[u16]) -> io::Result<()> {
+    with_path(path, |path| {
+        // SAFETY: The path is ended.
+        if unsafe { RemoveDirectoryW(path) } == 0 {
+            return last_error();
+        }
+
+        Ok(())
+    })
+}
+
+fn read_dir(path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
+    /// Closes what finds things when it is done.
+    struct Find(HANDLE);
+
+    impl Drop for Find {
+        fn drop(&mut self) {
+            // SAFETY: It is open, and only closed here.
+            unsafe { FindClose(self.0) };
+        }
+    }
+
+    let mut pattern = Vec::with_capacity(path.len() + 2);
+    pattern.extend_from_slice(path);
+
+    if !pattern.last().copied().is_some_and(is_separator) {
+        pattern.push(u16::from(b'\\'));
+    }
+
+    pattern.push(u16::from(b'*'));
+
+    let mut data = WIN32_FIND_DATAW::default();
+
+    let find = with_path(&pattern, |pattern| {
+        // SAFETY: The pattern is ended, and what is written to is what this
+        // way of finding things writes.
+        let handle = unsafe {
+            FindFirstFileExW(
+                pattern,
+                FindExInfoBasic,
+                ptr::from_mut(&mut data).cast(),
+                FindExSearchNameMatch,
+                ptr::null(),
+                FIND_FIRST_EX_LARGE_FETCH,
+            )
+        };
+
+        if handle == INVALID_HANDLE_VALUE {
+            return last_error();
+        }
+
+        Ok(Find(handle))
+    });
+
+    let find = match find {
+        Ok(find) => find,
+        // Which is what an empty root of a drive says.
+        Err(e) if e.raw_os_error() == i32::try_from(ERROR_FILE_NOT_FOUND).ok() => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut out = Vec::new();
+
+    loop {
+        let len = data
+            .cFileName
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(data.cFileName.len());
+        let name = data.cFileName.get(..len).unwrap_or_default();
+
+        if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
+            let tag = data.dwReserved0;
+            out.push((Box::from(name), kind(data.dwFileAttributes, tag)));
+        }
+
+        // SAFETY: It is open, and what is written to is what it writes.
+        if unsafe { FindNextFileW(find.0, &raw mut data) } == 0 {
+            let error = io::Error::last_os_error();
+
+            if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
+                break;
+            }
+
+            return Err(error);
+        }
+    }
+
+    Ok(out)
+}
+
+fn remove_dir_all(path: &[u16]) -> io::Result<()> {
+    fn remove(path: &mut Vec<u16>) -> io::Result<()> {
+        for (name, kind) in read_dir(path)? {
+            let len = path.len();
+            path.push(u16::from(b'\\'));
+            path.extend_from_slice(&name);
+
+            let result = match kind {
+                Kind::Dir => remove(path),
+                Kind::Symlink if is_symlink_dir(path)? => remove_dir(path),
+                _ => remove_file(path),
+            };
+
+            path.truncate(len);
+            result?;
+        }
+
+        remove_dir(path)
+    }
+
+    if metadata(path, false)?.kind != Kind::Dir {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+
+    remove(&mut path.to_vec())
+}
+
+fn is_symlink_dir(path: &[u16]) -> io::Result<bool> {
+    let handle = open_attributes(path, false)?;
+    let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
+    Ok(is_link(tag.FileAttributes, tag.ReparseTag)
+        && tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
+}
+
+fn lock_file(path: &[u16]) -> io::Result<StdFile> {
+    let handle = open(path, GENERIC_WRITE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL)?;
+    Ok(StdFile::from(handle))
+}
+
+impl crate::windows::sealed::Sealed for WindowsReal {}
+
+impl WindowsFilesystem for WindowsReal {
+    fn current_dir(&self) -> io::Result<Vec<u16>> {
+        let mut stack = [0u16; STACK];
+        let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);
+
+        // SAFETY: What is written to has the capacity given.
+        let len = unsafe { GetCurrentDirectoryW(capacity, stack.as_mut_ptr()) } as usize;
+
+        if len == 0 {
+            return last_error();
+        }
+
+        if len < STACK
+            && let Some(units) = stack.get(..len)
+        {
+            return Ok(units.to_vec());
+        }
+
+        let mut heap = Vec::<u16>::with_capacity(len);
+
+        loop {
+            let capacity = u32::try_from(heap.capacity()).unwrap_or(u32::MAX);
+            // SAFETY: What is written to has the capacity given.
+            let len = unsafe { GetCurrentDirectoryW(capacity, heap.as_mut_ptr()) } as usize;
+
+            if len == 0 {
+                return last_error();
+            }
+
+            if len < heap.capacity() {
+                // SAFETY: Windows wrote this much, without what ends it.
+                unsafe { heap.set_len(len) };
+                return Ok(heap);
+            }
+
+            heap.reserve(len);
+        }
+    }
+
+    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+        with_ended(path, |path| {
+            // SAFETY: The path is ended.
+            if unsafe { SetCurrentDirectoryW(path) } == 0 {
+                return last_error();
+            }
+
+            Ok(())
+        })
+    }
+
+    fn metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+        metadata(path, true)
+    }
+
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
+        metadata(path, false)
+    }
+
+    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+        let handle = open(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags)?;
+        let mut data = alloc::vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
+        let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        let mut len = 0;
+
+        // SAFETY: The handle is open, and what is written to has the size
+        // given.
+        let read = unsafe {
+            DeviceIoControl(
+                handle.as_raw_handle(),
+                FSCTL_GET_REPARSE_POINT,
+                ptr::null(),
+                0,
+                data.as_mut_ptr().cast(),
+                size,
+                &raw mut len,
+                ptr::null_mut(),
+            )
+        };
+
+        if read == 0 {
+            return last_error();
+        }
+
+        link_target(data.get(..len as usize).unwrap_or_default())
+    }
+
+    fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        let handle = open(path, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS)?;
+        let mut out = Vec::<u16>::with_capacity(STACK);
+
+        loop {
+            let capacity = u32::try_from(out.capacity()).unwrap_or(u32::MAX);
+            let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+
+            // SAFETY: The handle is open, and what is written to has the
+            // capacity given.
+            let len = unsafe {
+                GetFinalPathNameByHandleW(handle.as_raw_handle(), out.as_mut_ptr(), capacity, flags)
+            } as usize;
+
+            if len == 0 {
+                return last_error();
+            }
+
+            if len < out.capacity() {
+                // SAFETY: Windows wrote this much, without what ends it.
+                unsafe { out.set_len(len) };
+                return Ok(out);
+            }
+
+            out.reserve(len);
+        }
+    }
+
+    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
+        read_dir(path)
+    }
+
+    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        create_dir_all(path)
+    }
+
+    fn open(&self, path: &[u16]) -> io::Result<File> {
+        let handle = open(
+            path,
+            GENERIC_READ,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+        let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
+
+        // Opening a directory works, while reading from it does not.
+        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        Ok(File::from_std(StdFile::from(handle)))
+    }
+
+    fn create(&self, path: &[u16]) -> io::Result<File> {
+        let handle = open(path, GENERIC_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL)?;
+        Ok(File::from_std(StdFile::from(handle)))
+    }
+
+    fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        symlink(target, path, is_dir(&resolve(target, path)))
+    }
+
+    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+        with_path(original, |original| {
+            with_path(path, |path| {
+                // SAFETY: Both are ended.
+                if unsafe { CreateHardLinkW(path, original, ptr::null()) } == 0 {
+                    return last_error();
+                }
+
+                Ok(())
+            })
+        })
+    }
+
+    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        match metadata(to, false) {
+            Ok(..) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+
+        if metadata(from, true)?.kind == Kind::Dir {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        let copied = with_path(from, |from| {
+            with_path(to, |to| {
+                // SAFETY: Both are ended, and nothing else is pointed to.
+                let copied = unsafe {
+                    CopyFileExW(
+                        from,
+                        to,
+                        None,
+                        ptr::null(),
+                        ptr::null_mut(),
+                        COPY_FILE_FAIL_IF_EXISTS,
+                    )
+                };
+
+                if copied == 0 {
+                    return last_error();
+                }
+
+                Ok(())
+            })
+        });
+
+        if let Err(e) = copied {
+            // There is no use for only a part of it, unless it is something
+            // else that was there.
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                _ = remove_file(to);
+            }
+
+            return Err(e);
+        }
+
+        Ok(())
+    }
+
+    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        with_path(from, |from| {
+            with_path(to, |to| {
+                // SAFETY: Both are ended.
+                if unsafe { MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) } == 0 {
+                    return last_error();
+                }
+
+                Ok(())
+            })
+        })
+    }
+
+    fn exchange(&self, _: &[u16], _: &[u16]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+        remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+        remove_dir(path)
+    }
+
+    fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        remove_dir_all(path)
+    }
+
+    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+        let file = lock_file(path)?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Lock::new(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+        let file = lock_file(path)?;
+        file.lock()?;
+        Ok(Lock::new(file))
+    }
+
+    fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
+        is_symlink_dir(path)
+    }
+
+    fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        symlink(target, path, true)
+    }
+
+    fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        symlink(target, path, false)
+    }
+}

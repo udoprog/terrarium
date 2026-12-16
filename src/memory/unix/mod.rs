@@ -770,26 +770,4 @@ mod public {
             self.inner.lock(path)
         }
     }
-
-    #[cfg_attr(
-        not(unix),
-        allow(dead_code, reason = "only MemoryFs on Unix uses them, and tests")
-    )]
-    impl UnixMemory {
-        /// Which nothing is on Unix, see
-        /// [`FilesystemSealed::is_dir_link`].
-        ///
-        /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
-        pub(crate) fn is_dir_link(&self, path: &[u8]) -> io::Result<bool> {
-            self.inner.is_dir_link(path)
-        }
-
-        /// The same as [`UnixMemory::symlink`], see
-        /// [`FilesystemSealed::symlink_as`].
-        ///
-        /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
-        pub(crate) fn symlink_as(&self, target: &[u8], path: &[u8], dir: bool) -> io::Result<()> {
-            self.inner.symlink_as(target, path, dir)
-        }
-    }
 }

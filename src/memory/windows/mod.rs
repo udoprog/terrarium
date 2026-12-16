@@ -133,14 +133,14 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn add_root(&self, path: &[u16]) -> io::Result<()> {
-            let Anchor::Absolute(volume) = windows::parse(path)?.anchor else {
+            let (Anchor::Absolute(volume), _) = windows::read(path)? else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the path does not start from a volume",
                 ));
             };
 
-            self.inner.add_volume(volume);
+            self.inner.add_volume(volume.owned());
             Ok(())
         }
 
@@ -880,23 +880,19 @@ mod public {
         }
     }
 
-    #[cfg_attr(
-        not(windows),
-        allow(dead_code, reason = "only MemoryFs on Windows uses them, and tests")
-    )]
     impl WindowsMemory {
         /// Whether something is a symbolic link to a directory, see
-        /// [`FilesystemSealed::is_dir_link`].
+        /// [`WindowsFilesystem::is_symlink_dir`].
         ///
-        /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
+        /// [`WindowsFilesystem::is_symlink_dir`]: crate::WindowsFilesystem::is_symlink_dir
         pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
             self.inner.is_dir_link(path)
         }
 
         /// Make a link that is to a directory or not, see
-        /// [`FilesystemSealed::symlink_as`].
+        /// [`WindowsFilesystem::symlink_dir`].
         ///
-        /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
+        /// [`WindowsFilesystem::symlink_dir`]: crate::WindowsFilesystem::symlink_dir
         pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
             self.inner.symlink_as(target, path, dir)
         }

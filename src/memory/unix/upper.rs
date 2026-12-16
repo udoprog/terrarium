@@ -1171,20 +1171,6 @@ where
         state.metadata(id)
     }
 
-    /// Which nothing is on Unix, see [`FilesystemSealed::is_dir_link`].
-    ///
-    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
-    pub(crate) fn is_dir_link(&self, path: &[u8]) -> io::Result<bool> {
-        guard(&self.state).resolve(path, false)?;
-        Ok(false)
-    }
-
-    /// Which is the same as [`Self::symlink`], since links on Unix are to
-    /// whatever they lead to.
-    pub(crate) fn symlink_as(&self, target: &[u8], path: &[u8], _: bool) -> io::Result<()> {
-        self.symlink(target, path)
-    }
-
     pub(crate) fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;

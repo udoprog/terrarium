@@ -8,18 +8,7 @@
 mod common;
 mod fs;
 mod types;
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "only StagedFs on Unix uses some of it, and tests")
-)]
 pub(crate) mod unix;
-#[cfg_attr(
-    not(windows),
-    allow(
-        dead_code,
-        reason = "only StagedFs on Windows uses some of it, and tests"
-    )
-)]
 pub(crate) mod windows;
 
 pub use self::common::Elsewhere;
@@ -29,4 +18,4 @@ pub use self::unix::UnixStaged;
 pub use self::windows::WindowsStaged;
 
 #[cfg(test)]
-pub(crate) use self::types::Units;
+pub(crate) use self::types::map_changes;

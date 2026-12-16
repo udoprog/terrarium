@@ -9,6 +9,7 @@ use core::ptr::NonNull;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
+use crate::native::{self, units};
 
 /// What something is, no matter what it is called. Two names that have the
 /// same are names of the same file.
@@ -422,7 +423,7 @@ pub struct DirEntry {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
-    /// Get the process-style current directory used to resolve relative paths.zg
+    /// Get the process-style current directory used to resolve relative paths.
     ///
     /// ```
     /// use terrarium::{Filesystem, MemoryFs};
@@ -434,7 +435,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn current_dir(&self) -> io::Result<PathBuf>;
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        Ok(native::path(self.native().current_dir()?))
+    }
 
     /// Set the process-style current directory used to resolve relative paths.
     ///
@@ -454,7 +457,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.current_dir()?, Path::new("/work"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn set_current_dir(&self, path: &Path) -> io::Result<()>;
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        self.native().set_current_dir(&units(path))
+    }
 
     /// Look up what is at a path without following the final symbolic link.
     ///
@@ -473,7 +478,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.metadata(Path::new("/file"))?.kind, Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn metadata(&self, path: &Path) -> io::Result<Metadata>;
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.native().metadata(&units(path))
+    }
 
     /// Look up what is at a path without following the final symbolic link.
     ///
@@ -494,7 +501,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind, Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata>;
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.native().symlink_metadata(&units(path))
+    }
 
     /// Read where a symbolic link leads.
     ///
@@ -513,7 +522,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(native::path(self.native().read_link(&units(path))?))
+    }
 
     /// Determine a path without any symbolic links in it.
     ///
@@ -533,7 +544,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(native::path(self.native().canonicalize(&units(path))?))
+    }
 
     /// List what is in a directory, in no particular order.
     ///
@@ -553,7 +566,16 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(entries[0].path, Path::new("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let entries = self.native().read_dir(&units(path))?.into_iter();
+
+        let entries = entries.map(|(name, kind)| DirEntry {
+            path: path.join(native::name(name)),
+            kind,
+        });
+
+        Ok(entries.collect())
+    }
 
     /// Get the capabilities associated with running a file.
     ///
@@ -576,7 +598,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
-    fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+        self.native().capabilities(&units(path))
+    }
 
     /// Create a directory and all missing parent directories.
     ///
@@ -595,7 +619,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.metadata(Path::new("/one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.native().create_dir_all(&units(path))
+    }
 
     /// Open a file for reading, following symbolic links.
     ///
@@ -617,7 +643,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(text, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn open(&self, path: &Path) -> io::Result<File>;
+    fn open(&self, path: &Path) -> io::Result<File> {
+        self.native().open(&units(path))
+    }
 
     /// Create a file, failing if something is already at the path.
     ///
@@ -639,7 +667,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn create(&self, path: &Path) -> io::Result<File>;
+    fn create(&self, path: &Path) -> io::Result<File> {
+        self.native().create(&units(path))
+    }
 
     /// Create a file that its owner is allowed to execute, failing if something
     /// is already at the path. Only Unix has this, like
@@ -663,7 +693,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
-    fn create_executable(&self, path: &Path) -> io::Result<File>;
+    fn create_executable(&self, path: &Path) -> io::Result<File> {
+        self.native().create_executable(&units(path))
+    }
 
     /// Create a file readable and writable only by its owner (`0o600`).
     ///
@@ -687,7 +719,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn create_private(&self, path: &Path) -> io::Result<File> {
-        self.create(path)
+        self.native().create_private(&units(path))
     }
 
     /// Create a symbolic link at `path` which leads to `target`.
@@ -707,7 +739,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
+        self.native().symlink(&units(target), &units(path))
+    }
 
     /// Create another name at `path` for the file at `original`.
     ///
@@ -727,7 +761,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/other"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()>;
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
+        self.native().hard_link(&units(original), &units(path))
+    }
 
     /// Copy the file at `from` to `to`, which fails if there is something at that
     /// path. The data is shared between them if the filesystem can.
@@ -748,7 +784,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/to"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.native().copy(&units(from), &units(to))
+    }
 
     /// Move something, replacing a file or a symbolic link at `to`.
     ///
@@ -769,7 +807,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.metadata(Path::new("/from")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.native().rename(&units(from), &units(to))
+    }
 
     /// Swap what is at two paths in one go. This is [`Unsupported`] if the
     /// filesystem can't.
@@ -793,7 +833,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/a"))?, b"b");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.native().exchange(&units(a), &units(b))
+    }
 
     /// Remove a file or a symbolic link.
     ///
@@ -813,7 +855,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.metadata(Path::new("/file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn remove_file(&self, path: &Path) -> io::Result<()>;
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.native().remove_file(&units(path))
+    }
 
     /// Remove an empty directory.
     ///
@@ -833,7 +877,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.metadata(Path::new("/empty")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn remove_dir(&self, path: &Path) -> io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.native().remove_dir(&units(path))
+    }
 
     /// Remove a directory and everything in it.
     ///
@@ -853,7 +899,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.metadata(Path::new("/dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.native().remove_dir_all(&units(path))
+    }
 
     /// Lock a file, which is created if it is missing. This is `None` if it is
     /// already locked.
@@ -875,7 +923,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.native().try_lock(&units(path))
+    }
 
     /// Lock a file, waiting for as long as it takes.
     ///
@@ -895,23 +945,40 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn lock(&self, path: &Path) -> io::Result<Lock>;
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
+        self.native().lock(&units(path))
+    }
 }
 
 pub(crate) mod sealed {
-    use std::io;
-    use std::path::Path;
+    #[cfg(any(test, feature = "staged"))]
+    use alloc::sync::Arc;
 
-    /// What only this crate can implement or call.
+    use crate::native::Native;
+
+    /// What only this crate can implement or call: the filesystem that does
+    /// everything, with paths made of what they are made of on this platform.
     pub trait FilesystemSealed {
-        /// Whether something is a symbolic link to a directory, which is
-        /// decided when it is made on Windows, and is removed like one. Other
-        /// platforms have no such thing.
-        fn is_dir_link(&self, path: &Path) -> io::Result<bool>;
+        /// The filesystem that does everything.
+        fn native(&self) -> &dyn Native;
 
-        /// Make a symbolic link that is to a directory or not, whatever
-        /// `target` is now, which only matters on Windows.
-        fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()>;
+        /// The same, which can be kept. That is the same filesystem.
+        #[cfg(feature = "staged")]
+        fn to_native(&self) -> Arc<dyn Native>;
+
+        /// The filesystem that behaves like on Unix that this is, which is
+        /// how tests stage on top of it on any platform.
+        #[cfg(test)]
+        fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+            None
+        }
+
+        /// The filesystem that behaves like on Windows that this is, see
+        /// [`Self::unix`].
+        #[cfg(test)]
+        fn windows(&self) -> Option<Arc<dyn crate::WindowsFilesystem>> {
+            None
+        }
     }
 }
 

@@ -5,5 +5,3 @@
 
 pub(crate) mod unix;
 pub(crate) mod windows;
-
-pub(crate) mod native;

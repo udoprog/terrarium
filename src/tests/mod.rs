@@ -18,6 +18,7 @@ use super::{
 mod capabilities;
 mod memory;
 mod path;
+mod paths;
 mod staged;
 
 struct Env<'a> {
@@ -150,12 +151,12 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
 fn unix_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(Arc::new(UnixMemory::new()), f);
+    in_memory(Arc::new(paths::Unix(Arc::new(UnixMemory::new()))), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
 fn windows_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(Arc::new(WindowsMemory::new()), f);
+    in_memory(Arc::new(paths::Windows(Arc::new(WindowsMemory::new()))), f);
 }
 
 fn in_memory(fs: Arc<dyn Filesystem>, f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {

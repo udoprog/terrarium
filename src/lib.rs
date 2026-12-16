@@ -34,12 +34,17 @@ compile_error!("The std crate is required.");
 #[cfg(not(feature = "alloc"))]
 compile_error!("The alloc crate is required.");
 
+#[cfg(not(any(unix, windows)))]
+compile_error!("Only Unix and Windows are supported.");
+
 #[cfg(all(feature = "std", feature = "alloc", unix))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
+#[cfg(all(feature = "std", feature = "alloc"))]
+mod native;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod path;
 #[cfg(all(feature = "std", feature = "alloc"))]
@@ -50,8 +55,10 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
-#[cfg(any(feature = "memory", feature = "staged"))]
-mod units;
+#[cfg(all(feature = "std", feature = "alloc"))]
+mod unix;
+#[cfg(all(feature = "std", feature = "alloc"))]
+mod windows;
 
 #[cfg(all(feature = "std", feature = "alloc", unix))]
 #[doc(inline)]
@@ -62,12 +69,24 @@ pub use self::memory::{MemoryFs, UnixMemory, WindowsMemory};
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use self::real::RealFs;
+#[cfg(all(feature = "std", feature = "alloc", unix))]
+#[doc(inline)]
+pub use self::real::UnixReal;
+#[cfg(all(feature = "std", feature = "alloc", windows))]
+#[doc(inline)]
+pub use self::real::WindowsReal;
 #[cfg(feature = "staged")]
 #[doc(inline)]
 pub use self::staged::{
     ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs, UnixStaged,
     WindowsStaged,
 };
+#[cfg(all(feature = "std", feature = "alloc"))]
+#[doc(inline)]
+pub use self::unix::UnixFilesystem;
+#[cfg(all(feature = "std", feature = "alloc"))]
+#[doc(inline)]
+pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};

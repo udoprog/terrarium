@@ -10,6 +10,7 @@ use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
 use std::io::{self, ErrorKind};
 
+#[cfg(test)]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -160,6 +161,7 @@ where
     Absolute(Volume<S>),
 }
 
+#[cfg(test)]
 impl Anchor<&[u16]> {
     fn owned(&self) -> Anchor {
         match self {
@@ -173,6 +175,7 @@ impl Anchor<&[u16]> {
 
 /// One part of a path. Going up only remains where there is nothing before
 /// it to take away, at the start of a relative path.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
     Name(Box<[u16]>),
@@ -180,6 +183,7 @@ pub(crate) enum Step {
 }
 
 /// A path that has been read.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub(crate) anchor: Anchor,
@@ -370,6 +374,7 @@ fn cursor(path: &[u16], rest: &[u16], form: Form) -> Cursor {
 }
 
 /// The steps of a path that has been read, which are kept.
+#[cfg(test)]
 fn parsed(path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
     let mut steps = Vec::new();
 
@@ -400,6 +405,7 @@ fn parsed(path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
 /// # Errors
 ///
 /// If it is not a path at all, like an empty one.
+#[cfg(test)]
 pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
     let (anchor, cursor) = read(path)?;
     Ok(parsed(path, &anchor, cursor))
@@ -603,45 +609,4 @@ fn anchor(path: &[u16]) -> io::Result<(Anchor<&[u16]>, &[u16])> {
         [separator, rest @ ..] if is_separator(*separator) => Ok((Anchor::Root, rest)),
         rest => Ok((Anchor::Relative, rest)),
     }
-}
-
-/// A path made of 16-bit units. On Windows that is what it is made of, and
-/// elsewhere, where this is only tested, it is text with `/` between names,
-/// which is what separates them there.
-pub(crate) fn to_path(units: &[u16]) -> std::path::PathBuf {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt;
-        std::ffi::OsString::from_wide(units).into()
-    }
-
-    #[cfg(not(windows))]
-    {
-        alloc::string::String::from_utf16_lossy(units)
-            .replace('\\', "/")
-            .into()
-    }
-}
-
-/// What a path is made of, see [`to_path`].
-pub(crate) fn from_path(path: &std::path::Path) -> Vec<u16> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().collect()
-    }
-
-    #[cfg(not(windows))]
-    {
-        path.to_string_lossy()
-            .replace('/', "\\")
-            .encode_utf16()
-            .collect()
-    }
-}
-
-/// What a path is made of, which can't be borrowed, since that is not how
-/// Windows paths are kept by [`std`]. See [`from_path`].
-pub(crate) fn units(path: &std::path::Path) -> alloc::borrow::Cow<'_, [u16]> {
-    alloc::borrow::Cow::Owned(from_path(path))
 }

@@ -9,7 +9,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::path::Path;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -22,15 +21,14 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
-use crate::path::windows::{from_path, to_path};
 use crate::shared::{error, guard, now};
-use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
+use crate::{File, FileId, Kind, Lock, Metadata, WindowsFilesystem};
 
 use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
     is_same_thing, is_unchanged,
 };
-use super::types::{self, Units};
+use super::types::{self, Below};
 
 type Name = Box<[u16]>;
 /// Where something is, as the names that lead there from the root.
@@ -85,104 +83,16 @@ fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     Ok(entries.into_iter().map(|(name, _)| name).collect())
 }
 
-/// The filesystem below, which is given paths made of bytes.
-#[derive(Clone)]
-struct Paths(Arc<dyn Filesystem>);
+/// The filesystem below.
+type Paths = Arc<dyn WindowsFilesystem>;
 
-impl Paths {
-    fn current_dir(&self) -> io::Result<Vec<u16>> {
-        Ok(from_path(&self.0.current_dir()?))
-    }
-
-    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
-        self.0.set_current_dir(&to_path(path))
-    }
-
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<Metadata> {
-        self.0.symlink_metadata(&to_path(path))
-    }
-
-    /// Whether something is removed like a directory, which a link to one
-    /// also is.
-    fn is_dir_like(&self, path: &[u16], metadata: &Metadata) -> bool {
-        match metadata.kind {
-            Kind::Dir => true,
-            Kind::Symlink => self.is_dir_link(path).unwrap_or(false),
-            _ => false,
-        }
-    }
-
-    fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
-        self.0.is_dir_link(&to_path(path))
-    }
-
-    fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
-        self.0.symlink_as(&to_path(target), &to_path(path), dir)
-    }
-
-    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
-        let entries = self.0.read_dir(&to_path(path))?.into_iter();
-
-        let entries = entries.filter_map(|entry| {
-            let name = entry.path.file_name()?;
-            Some((from_path(Path::new(name)).into(), entry.kind))
-        });
-
-        Ok(entries.collect())
-    }
-
-    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        Ok(from_path(&self.0.read_link(&to_path(path))?))
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-        self.0.capabilities(&to_path(path))
-    }
-
-    fn open(&self, path: &[u16]) -> io::Result<File> {
-        self.0.open(&to_path(path))
-    }
-
-    fn create(&self, path: &[u16]) -> io::Result<File> {
-        self.0.create(&to_path(path))
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-        self.0.create_executable(&to_path(path))
-    }
-
-    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        self.0.create_dir_all(&to_path(path))
-    }
-
-    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
-        self.0.hard_link(&to_path(original), &to_path(path))
-    }
-
-    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        self.0.copy(&to_path(from), &to_path(to))
-    }
-
-    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        self.0.rename(&to_path(from), &to_path(to))
-    }
-
-    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
-        self.0.remove_file(&to_path(path))
-    }
-
-    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
-        self.0.remove_dir(&to_path(path))
-    }
-
-    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
-        self.0.try_lock(&to_path(path))
-    }
-
-    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
-        self.0.lock(&to_path(path))
+/// Whether something below is removed like a directory, which a link to one
+/// also is.
+fn is_dir_like(base: &Paths, path: &[u16], metadata: &Metadata) -> bool {
+    match metadata.kind {
+        Kind::Dir => true,
+        Kind::Symlink => base.is_symlink_dir(path).unwrap_or(false),
+        _ => false,
     }
 }
 
@@ -444,7 +354,7 @@ impl Lower for Staging {
 
     fn leads_to_dir(&self, node: Found) -> bool {
         let path = write(&self.base_path(node));
-        self.base.is_dir_link(&path).unwrap_or(false)
+        self.base.is_symlink_dir(&path).unwrap_or(false)
     }
 
     fn open(&self, node: Found) -> io::Result<File> {
@@ -1333,7 +1243,7 @@ impl Emit<'_> {
 
         let path = write(&virt);
         let metadata = absent(self.base.symlink_metadata(&path)).ok().flatten()?;
-        let is_dir = self.base.is_dir_like(&path, &metadata);
+        let is_dir = is_dir_like(self.base, &path, &metadata);
         Some((virt, is_dir))
     }
 
@@ -1642,7 +1552,7 @@ impl Emit<'_> {
         let mut watch = Vec::new();
         self.watch(loc, &now, &mut watch);
 
-        if metadata.kind == Kind::Symlink && self.base.is_dir_like(&write(loc), &metadata) {
+        if metadata.kind == Kind::Symlink && is_dir_like(self.base, &write(loc), &metadata) {
             let path = write(&now);
             self.push(OperationKind::RemoveDir { path }, Action::RemoveDir, watch);
         } else if metadata.kind == Kind::Dir {
@@ -1816,9 +1726,10 @@ impl<'a> Apply<'a> {
                 let mut out = base.create(path)?;
                 common::write_out(file, &mut out)
             }
-            (Action::Symlink(dir), OperationKind::Symlink { target, path }) => {
-                base.symlink_as(target, path, *dir)
-            }
+            (Action::Symlink(dir), OperationKind::Symlink { target, path }) => match dir {
+                true => base.symlink_dir(target, path),
+                false => base.symlink_file(target, path),
+            },
             (Action::HardLink, OperationKind::HardLink { original, path }) => {
                 base.hard_link(original, path)
             }
@@ -1845,9 +1756,9 @@ impl<'a> Apply<'a> {
 
 /// A filesystem on top of another one which behaves like on Windows, where
 /// changes are staged in memory until they are applied, the way that is done
-/// on Windows. Paths are 16-bit units which do not have to be valid UTF-16, which are given to the filesystem below
-/// as described for [`Filesystem`]. [`StagedFs`] is this one on Windows, with
-/// paths.
+/// on Windows. Paths are 16-bit units which do not have to be valid UTF-16,
+/// which are given as they are to the filesystem below, a
+/// [`WindowsFilesystem`]. [`StagedFs`] is this one on Windows, with paths.
 ///
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
@@ -1892,9 +1803,7 @@ impl WindowsStaged {
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
-    pub fn new(base: Arc<dyn Filesystem>) -> Self {
-        let base = Paths(base);
-
+    pub fn new(base: Arc<dyn WindowsFilesystem>) -> Self {
         Self {
             memory: Upper::on(Staging::new(base.clone())),
             base,
@@ -1917,21 +1826,19 @@ impl WindowsStaged {
     /// # Examples
     ///
     /// ```
-    /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::Filesystem;
-    /// use terrarium::{WindowsMemory, WindowsStaged};
+    /// use terrarium::{WindowsFilesystem, WindowsMemory, WindowsStaged};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = Arc::new(WindowsMemory::new());
     /// let staged = WindowsStaged::new(base.clone());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
-    /// assert!(staged.base().metadata(Path::new(r"C:\dir")).is_err());
+    /// assert!(staged.base().metadata(&w(r"C:\dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn base(&self) -> &Arc<dyn Filesystem> {
-        &self.base.0
+    pub fn base(&self) -> &Arc<dyn WindowsFilesystem> {
+        &self.base
     }
 
     /// Stage a file of `size` bytes, which `read` reads when what is in it is
@@ -2032,10 +1939,14 @@ impl WindowsStaged {
         let changes = self
             .memory
             .inspect(|overlay| State::new(overlay).changes())?;
-        let base = self.base();
+        let (open, read_link) = (self.base.clone(), self.base.clone());
+        let below = Below::new(
+            move |path: &Vec<u16>| open.open(path),
+            move |path: &Vec<u16>| read_link.read_link(path),
+        );
         let changes = changes.into_iter();
         Ok(changes
-            .map(|change| types::Change::new(change, base, Units::WINDOWS))
+            .map(|change| types::Change::new(change, &below))
             .collect())
     }
 
@@ -2227,17 +2138,13 @@ impl WindowsStaged {
     }
 
     /// Whether something is a symbolic link to a directory, see
-    /// [`FilesystemSealed::is_dir_link`].
-    ///
-    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
+    /// [`WindowsFilesystem::is_symlink_dir`].
     pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
         self.memory.is_dir_link(&self.absolute(path)?)
     }
 
     /// Make a symbolic link that is to a directory or not, see
-    /// [`FilesystemSealed::symlink_as`].
-    ///
-    /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
+    /// [`WindowsFilesystem::symlink_dir`].
     pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
         self.memory.symlink_as(target, &self.absolute(path)?, dir)
     }

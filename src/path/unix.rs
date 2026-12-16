@@ -3,6 +3,7 @@
 
 use std::io::{self, ErrorKind};
 
+#[cfg(any(test, feature = "staged"))]
 use alloc::vec::Vec;
 
 const SEPARATOR: u8 = b'/';
@@ -106,6 +107,7 @@ pub(crate) fn split_last(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
 }
 
 /// Write a path from the root.
+#[cfg(any(test, feature = "staged"))]
 pub(crate) fn write<N: AsRef<[u8]>>(names: &[N]) -> Vec<u8> {
     let mut out = Vec::from([SEPARATOR]);
 
@@ -134,63 +136,4 @@ pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
     a.chars()
         .flat_map(char::to_lowercase)
         .eq(b.chars().flat_map(char::to_lowercase))
-}
-
-/// A path made of bytes. On Unix that is what it is made of, and elsewhere,
-/// where this is only tested, it is text with `/` between names.
-pub(crate) fn to_path(units: &[u8]) -> std::path::PathBuf {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        std::ffi::OsStr::from_bytes(units).into()
-    }
-
-    #[cfg(not(unix))]
-    {
-        alloc::string::String::from_utf8_lossy(units)
-            .into_owned()
-            .into()
-    }
-}
-
-/// What a path is made of, see [`to_path`].
-pub(crate) fn from_path(path: &std::path::Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        path.as_os_str().as_bytes().to_vec()
-    }
-
-    #[cfg(not(unix))]
-    {
-        path.to_string_lossy().replace('\\', "/").into_bytes()
-    }
-}
-
-/// What a path is made of, which is borrowed on Unix. See [`from_path`].
-pub(crate) fn units(path: &std::path::Path) -> alloc::borrow::Cow<'_, [u8]> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        alloc::borrow::Cow::Borrowed(path.as_os_str().as_bytes())
-    }
-
-    #[cfg(not(unix))]
-    {
-        alloc::borrow::Cow::Owned(from_path(path))
-    }
-}
-
-/// A path made of bytes, which is borrowed on Unix. See [`to_path`].
-pub(crate) fn as_path(units: &[u8]) -> alloc::borrow::Cow<'_, std::path::Path> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        alloc::borrow::Cow::Borrowed(std::path::Path::new(std::ffi::OsStr::from_bytes(units)))
-    }
-
-    #[cfg(not(unix))]
-    {
-        alloc::borrow::Cow::Owned(to_path(units))
-    }
 }

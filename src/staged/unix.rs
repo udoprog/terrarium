@@ -27,7 +27,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::path::Path;
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -41,15 +40,15 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
-use crate::path::unix::{self, as_path, from_path};
+use crate::path::unix;
 use crate::shared::{error, guard, now};
-use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
+use crate::{File, FileId, Kind, Lock, Metadata, UnixFilesystem};
 
 use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
     is_same_thing, is_unchanged,
 };
-use super::types::{self, Units};
+use super::types::{self, Below};
 
 type Name = Box<[u8]>;
 /// Where something is, as the names that lead there from the root.
@@ -84,92 +83,8 @@ fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     Ok(entries.into_iter().map(|(name, _)| name).collect())
 }
 
-/// The filesystem below, which is given paths made of bytes.
-#[derive(Clone)]
-struct Paths(Arc<dyn Filesystem>);
-
-impl Paths {
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(from_path(&self.0.current_dir()?))
-    }
-
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        self.0.set_current_dir(&as_path(path))
-    }
-
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        self.0.symlink_metadata(&as_path(path))
-    }
-
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
-        let entries = self.0.read_dir(&as_path(path))?.into_iter();
-
-        let entries = entries.filter_map(|entry| {
-            let name = entry.path.file_name()?;
-            Some((from_path(Path::new(name)).into(), entry.kind))
-        });
-
-        Ok(entries.collect())
-    }
-
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(from_path(&self.0.read_link(&as_path(path))?))
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        self.0.capabilities(&as_path(path))
-    }
-
-    fn open(&self, path: &[u8]) -> io::Result<File> {
-        self.0.open(&as_path(path))
-    }
-
-    fn create(&self, path: &[u8]) -> io::Result<File> {
-        self.0.create(&as_path(path))
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        self.0.create_executable(&as_path(path))
-    }
-
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        self.0.create_dir_all(&as_path(path))
-    }
-
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        self.0.symlink(&as_path(target), &as_path(path))
-    }
-
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        self.0.hard_link(&as_path(original), &as_path(path))
-    }
-
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        self.0.copy(&as_path(from), &as_path(to))
-    }
-
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        self.0.rename(&as_path(from), &as_path(to))
-    }
-
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        self.0.remove_file(&as_path(path))
-    }
-
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        self.0.remove_dir(&as_path(path))
-    }
-
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        self.0.try_lock(&as_path(path))
-    }
-
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        self.0.lock(&as_path(path))
-    }
-}
+/// The filesystem below.
+type Paths = Arc<dyn UnixFilesystem>;
 
 /// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1831,9 +1746,8 @@ impl<'a> Apply<'a> {
 
 /// A filesystem on top of another one which behaves like on Unix, where
 /// changes are staged in memory until they are applied, the way that is done
-/// on Unix. Paths are bytes, which are given to the filesystem below
-/// as described for [`Filesystem`]. [`StagedFs`] is this one on Unix, with
-/// paths.
+/// on Unix. Paths are bytes, which are given as they are to the filesystem
+/// below, a [`UnixFilesystem`]. [`StagedFs`] is this one on Unix, with paths.
 ///
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
@@ -1876,9 +1790,7 @@ impl UnixStaged {
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
-    pub fn new(base: Arc<dyn Filesystem>) -> Self {
-        let base = Paths(base);
-
+    pub fn new(base: Arc<dyn UnixFilesystem>) -> Self {
         Self {
             memory: Upper::on(Staging::new(base.clone())),
             base,
@@ -1911,20 +1823,18 @@ impl UnixStaged {
     /// # Examples
     ///
     /// ```
-    /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::Filesystem;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::{UnixFilesystem, UnixMemory, UnixStaged};
     ///
     /// let base = Arc::new(UnixMemory::new());
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create_dir_all(b"/dir")?;
-    /// assert!(staged.base().metadata(Path::new("/dir")).is_err());
+    /// assert!(staged.base().metadata(b"/dir").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn base(&self) -> &Arc<dyn Filesystem> {
-        &self.base.0
+    pub fn base(&self) -> &Arc<dyn UnixFilesystem> {
+        &self.base
     }
 
     /// Stage a file of `size` bytes, which `read` reads when what is in it is
@@ -2022,10 +1932,14 @@ impl UnixStaged {
         let changes = self
             .memory
             .inspect(|overlay| State::new(overlay).changes())?;
-        let base = self.base();
+        let (open, read_link) = (self.base.clone(), self.base.clone());
+        let below = Below::new(
+            move |path: &Vec<u8>| open.open(path),
+            move |path: &Vec<u8>| read_link.read_link(path),
+        );
         let changes = changes.into_iter();
         Ok(changes
-            .map(|change| types::Change::new(change, base, Units::UNIX))
+            .map(|change| types::Change::new(change, &below))
             .collect())
     }
 
@@ -2207,22 +2121,6 @@ impl UnixStaged {
     /// ```
     pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
         self.memory.symlink_metadata(&self.absolute(path)?)
-    }
-
-    /// Whether something is a symbolic link to a directory, see
-    /// [`FilesystemSealed::is_dir_link`].
-    ///
-    /// [`FilesystemSealed::is_dir_link`]: crate::filesystem::sealed::FilesystemSealed::is_dir_link
-    pub(crate) fn is_dir_link(&self, path: &[u8]) -> io::Result<bool> {
-        self.memory.is_dir_link(&self.absolute(path)?)
-    }
-
-    /// Make a symbolic link that is to a directory or not, see
-    /// [`FilesystemSealed::symlink_as`].
-    ///
-    /// [`FilesystemSealed::symlink_as`]: crate::filesystem::sealed::FilesystemSealed::symlink_as
-    pub(crate) fn symlink_as(&self, target: &[u8], path: &[u8], dir: bool) -> io::Result<()> {
-        self.memory.symlink_as(target, &self.absolute(path)?, dir)
     }
 
     /// Where a symbolic link leads.

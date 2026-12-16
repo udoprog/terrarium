@@ -9,6 +9,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -17,7 +18,7 @@ use core::fmt;
 use core::ops::Deref;
 
 use crate::shared::error;
-use crate::{File, Filesystem, Kind, Metadata};
+use crate::{File, Kind, Metadata};
 
 use super::common::{self, Diff, OperationKind, Source};
 
@@ -95,47 +96,62 @@ pub struct Change<P = PathBuf> {
 pub struct Contents<P = PathBuf> {
     metadata: Metadata,
     source: Source<P>,
-    base: Arc<dyn Filesystem>,
-    units: Units<P>,
+    below: Arc<Below<P>>,
 }
 
-/// How paths written as `P` are given to the filesystem below, which takes
-/// paths, and how what it gives back is written.
-pub(crate) struct Units<P> {
-    path: fn(&P) -> PathBuf,
-    from: fn(PathBuf) -> P,
+/// What opens a file below, given a path written as `P`.
+type Open<P> = Box<dyn Fn(&P) -> io::Result<File> + Send + Sync>;
+
+/// What reads where a symbolic link below leads, given a path written as `P`.
+type ReadLink<P> = Box<dyn Fn(&P) -> io::Result<P> + Send + Sync>;
+
+/// What is read from the filesystem below, given paths written as `P`.
+pub(crate) struct Below<P> {
+    open: Open<P>,
+    read_link: ReadLink<P>,
 }
 
-impl<P> Clone for Units<P> {
-    fn clone(&self) -> Self {
-        *self
+impl<P: 'static> Below<P> {
+    pub(crate) fn new(
+        open: impl Fn(&P) -> io::Result<File> + Send + Sync + 'static,
+        read_link: impl Fn(&P) -> io::Result<P> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            open: Box::new(open),
+            read_link: Box::new(read_link),
+        })
+    }
+
+    /// The same, given paths written as `Q`, which are written as `P` with
+    /// `back`. That can fail, since not every path can be written every way.
+    pub(crate) fn map<Q: 'static>(
+        self: Arc<Self>,
+        f: fn(P) -> Q,
+        back: fn(&Q) -> io::Result<P>,
+    ) -> Arc<Below<Q>> {
+        let other = self.clone();
+
+        Below::new(
+            move |path| (self.open)(&back(path)?),
+            move |path| Ok(f((other.read_link)(&back(path)?)?)),
+        )
     }
 }
 
-impl<P> Copy for Units<P> {}
+/// The same changes, with paths written as `Q`, which are written as `P` with
+/// `back` to read what is below.
+pub(crate) fn map_changes<P: 'static, Q: 'static>(
+    changes: Vec<Change<P>>,
+    f: fn(P) -> Q,
+    back: fn(&Q) -> io::Result<P>,
+) -> Vec<Change<Q>> {
+    let below = changes.iter().find_map(|change| {
+        let contents = change.before.as_ref().or(change.after.as_ref())?;
+        Some(contents.below.clone().map(f, back))
+    });
 
-impl Units<PathBuf> {
-    /// Paths, which are what the filesystem below takes.
-    pub(crate) const PATHS: Self = Self {
-        path: PathBuf::clone,
-        from: |path| path,
-    };
-}
-
-impl Units<Vec<u8>> {
-    /// Bytes, which are what paths on Unix are made of.
-    pub(crate) const UNIX: Self = Self {
-        path: |units| crate::path::unix::to_path(units),
-        from: |path| crate::path::unix::from_path(&path),
-    };
-}
-
-impl Units<Vec<u16>> {
-    /// 16-bit units, which are what paths on Windows are made of.
-    pub(crate) const WINDOWS: Self = Self {
-        path: |units| crate::path::windows::to_path(units),
-        from: |path| crate::path::windows::from_path(&path),
-    };
+    let map = |change: Change<P>| change.map(f, below.as_ref());
+    changes.into_iter().map(map).collect()
 }
 
 /// Something that is done when applying what is staged.
@@ -380,7 +396,7 @@ impl<P> Contents<P> {
             source: self.source.clone(),
         };
 
-        common::open(&contents, |path| self.base.open(&(self.units.path)(path)))
+        common::open(&contents, |path| (self.below.open)(path))
     }
 
     /// Where a symbolic link leads.
@@ -412,44 +428,32 @@ impl<P> Contents<P> {
     {
         match &self.source {
             Source::Symlink(target) => Ok(target.clone()),
-            Source::Base(path) => Ok((self.units.from)(
-                self.base.read_link(&(self.units.path)(path))?,
-            )),
+            Source::Base(path) => (self.below.read_link)(path),
             _ => error(io::ErrorKind::InvalidInput),
         }
     }
 
-    pub(crate) fn new(
-        contents: common::Contents<P>,
-        base: &Arc<dyn Filesystem>,
-        units: Units<P>,
-    ) -> Self {
+    pub(crate) fn new(contents: common::Contents<P>, below: &Arc<Below<P>>) -> Self {
         Self {
             metadata: contents.metadata,
             source: contents.source,
-            base: base.clone(),
-            units,
+            below: below.clone(),
         }
     }
 
     /// The same, with paths written another way.
-    pub(crate) fn map<Q>(self, f: fn(P) -> Q, units: Units<Q>) -> Contents<Q> {
+    fn map<Q>(self, f: fn(P) -> Q, below: Arc<Below<Q>>) -> Contents<Q> {
         Contents {
             metadata: self.metadata,
             source: self.source.map(f),
-            base: self.base,
-            units,
+            below,
         }
     }
 }
 
 impl<P> Change<P> {
     /// What is staged, as it is to the filesystem below.
-    pub(crate) fn new(
-        change: common::Change<P>,
-        base: &Arc<dyn Filesystem>,
-        units: Units<P>,
-    ) -> Self {
+    pub(crate) fn new(change: common::Change<P>, below: &Arc<Below<P>>) -> Self {
         Self {
             path: change.path,
             change: match change.diff {
@@ -458,13 +462,15 @@ impl<P> Change<P> {
                 Diff::Removed => ChangeKind::Removed,
                 Diff::Moved(from) => ChangeKind::Moved(from),
             },
-            before: change.before.map(|c| Contents::new(c, base, units)),
-            after: change.after.map(|c| Contents::new(c, base, units)),
+            before: change.before.map(|c| Contents::new(c, below)),
+            after: change.after.map(|c| Contents::new(c, below)),
         }
     }
 
     /// The same, with paths written another way.
-    pub(crate) fn map<Q>(self, f: fn(P) -> Q, units: Units<Q>) -> Change<Q> {
+    /// Contents are dropped if there is nothing to read them with, which there
+    /// always is when there are any.
+    fn map<Q>(self, f: fn(P) -> Q, below: Option<&Arc<Below<Q>>>) -> Change<Q> {
         Change {
             path: f(self.path),
             change: match self.change {
@@ -473,8 +479,8 @@ impl<P> Change<P> {
                 ChangeKind::Removed => ChangeKind::Removed,
                 ChangeKind::Moved(from) => ChangeKind::Moved(f(from)),
             },
-            before: self.before.map(|c| c.map(f, units)),
-            after: self.after.map(|c| c.map(f, units)),
+            before: self.before.and_then(|c| Some(c.map(f, below?.clone()))),
+            after: self.after.and_then(|c| Some(c.map(f, below?.clone()))),
         }
     }
 

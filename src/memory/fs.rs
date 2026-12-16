@@ -4,13 +4,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "staged")]
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
-use crate::Capabilities;
-use crate::path::native::{self, units};
-
-use crate::{DirEntry, File, Filesystem, Lock, Metadata};
+use crate::Filesystem;
+use crate::native::{self, units};
 
 #[cfg(unix)]
 type Native = super::unix::UnixMemory;
@@ -342,110 +341,14 @@ impl MemoryFs {
 }
 
 impl crate::filesystem::sealed::FilesystemSealed for MemoryFs {
-    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
-        self.inner.is_dir_link(&units(path))
+    fn native(&self) -> &dyn crate::native::Native {
+        &self.inner
     }
 
-    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
-        self.inner.symlink_as(&units(target), &units(path), dir)
-    }
-}
-
-impl Filesystem for MemoryFs {
-    fn current_dir(&self) -> io::Result<PathBuf> {
-        Ok(native::path(self.inner.current_dir()))
-    }
-
-    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
-        self.inner.set_current_dir(&units(path))
-    }
-
-    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-        self.inner.metadata(&units(path))
-    }
-
-    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
-        self.inner.symlink_metadata(&units(path))
-    }
-
-    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-        Ok(native::path(self.inner.read_link(&units(path))?))
-    }
-
-    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        Ok(native::path(self.inner.canonicalize(&units(path))?))
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        let entries = self.inner.read_dir(&units(path))?;
-
-        let entries = entries.into_iter().map(|(name, kind)| DirEntry {
-            path: path.join(native::name(name)),
-            kind,
-        });
-
-        Ok(entries.collect())
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
-        self.inner.capabilities(&units(path))
-    }
-
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.create_dir_all(&units(path))
-    }
-
-    fn open(&self, path: &Path) -> io::Result<File> {
-        self.inner.open(&units(path))
-    }
-
-    fn create(&self, path: &Path) -> io::Result<File> {
-        self.inner.create(&units(path))
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &Path) -> io::Result<File> {
-        self.inner.create_executable(&units(path))
-    }
-
-    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-        self.inner.symlink(&units(target), &units(path))
-    }
-
-    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
-        self.inner.hard_link(&units(original), &units(path))
-    }
-
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.inner.copy(&units(from), &units(to))
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.inner.rename(&units(from), &units(to))
-    }
-
-    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
-        self.inner.exchange(&units(a), &units(b))
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_file(&units(path))
-    }
-
-    fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_dir(&units(path))
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.inner.remove_dir_all(&units(path))
-    }
-
-    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-        self.inner.try_lock(&units(path))
-    }
-
-    fn lock(&self, path: &Path) -> io::Result<Lock> {
-        self.inner.lock(&units(path))
+    #[cfg(feature = "staged")]
+    fn to_native(&self) -> Arc<dyn crate::native::Native> {
+        Arc::new(self.inner.clone())
     }
 }
+
+impl Filesystem for MemoryFs {}

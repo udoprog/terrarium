@@ -1,0 +1,277 @@
+//! Filesystems whose paths are made of units, given paths, which is how the
+//! tests use every filesystem.
+//!
+//! Where paths are made of those units, nothing changes. Elsewhere a path has
+//! to be text, and what separates names is the one of the platform that this
+//! is built for, so that paths can still be joined. Anything else fails rather
+//! than being changed.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use alloc::borrow::Cow;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+#[cfg(unix)]
+use crate::Capabilities;
+use crate::filesystem::sealed::FilesystemSealed;
+use crate::native::Native;
+use crate::{DirEntry, File, Filesystem, Lock, Metadata, UnixFilesystem, WindowsFilesystem};
+
+/// A [`UnixFilesystem`] given paths.
+pub(super) struct Unix(pub(super) Arc<dyn UnixFilesystem>);
+
+/// A [`WindowsFilesystem`] given paths.
+pub(super) struct Windows(pub(super) Arc<dyn WindowsFilesystem>);
+
+fn not_text<T>() -> io::Result<T> {
+    Err(io::Error::new(io::ErrorKind::InvalidInput, "not text"))
+}
+
+#[cfg(unix)]
+fn unix_units(path: &Path) -> io::Result<Cow<'_, [u8]>> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(Cow::Borrowed(path.as_os_str().as_bytes()))
+}
+
+#[cfg(not(unix))]
+fn unix_units(path: &Path) -> io::Result<Cow<'_, [u8]>> {
+    let Some(path) = path.to_str() else {
+        return not_text();
+    };
+
+    Ok(Cow::Owned(path.replace('\\', "/").into_bytes()))
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps, reason = "it can fail elsewhere")]
+fn unix_path(units: Vec<u8>) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(std::ffi::OsString::from_vec(units).into())
+}
+
+#[cfg(not(unix))]
+fn unix_path(units: Vec<u8>) -> io::Result<PathBuf> {
+    let Ok(path) = alloc::string::String::from_utf8(units) else {
+        return not_text();
+    };
+
+    Ok(path.replace('/', "\\").into())
+}
+
+#[cfg(windows)]
+fn windows_units(path: &Path) -> io::Result<Cow<'_, [u16]>> {
+    use std::os::windows::ffi::OsStrExt;
+    Ok(Cow::Owned(path.as_os_str().encode_wide().collect()))
+}
+
+#[cfg(not(windows))]
+fn windows_units(path: &Path) -> io::Result<Cow<'_, [u16]>> {
+    let Some(path) = path.to_str() else {
+        return not_text();
+    };
+
+    Ok(Cow::Owned(path.replace('/', "\\").encode_utf16().collect()))
+}
+
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps, reason = "it can fail elsewhere")]
+fn windows_path(units: Vec<u16>) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    Ok(std::ffi::OsString::from_wide(&units).into())
+}
+
+#[cfg(not(windows))]
+fn windows_path(units: Vec<u16>) -> io::Result<PathBuf> {
+    let Ok(path) = alloc::string::String::from_utf16(&units) else {
+        return not_text();
+    };
+
+    Ok(path.replace('\\', "/").into())
+}
+
+/// What a path is made of, for a filesystem that behaves like on Unix.
+pub(super) fn unix(path: &Path) -> io::Result<Vec<u8>> {
+    Ok(unix_units(path)?.into_owned())
+}
+
+/// What a path is made of, for a filesystem that behaves like on Windows.
+pub(super) fn windows(path: &Path) -> io::Result<Vec<u16>> {
+    Ok(windows_units(path)?.into_owned())
+}
+
+/// A path made of what it is made of on Unix.
+pub(super) fn from_unix(units: Vec<u8>) -> PathBuf {
+    unix_path(units).unwrap()
+}
+
+/// A path made of what it is made of on Windows.
+pub(super) fn from_windows(units: Vec<u16>) -> PathBuf {
+    windows_path(units).unwrap()
+}
+
+impl FilesystemSealed for Unix {
+    #[cfg(unix)]
+    fn native(&self) -> &dyn Native {
+        &*self.0
+    }
+
+    #[cfg(not(unix))]
+    fn native(&self) -> &dyn Native {
+        unreachable!("this is only staged by what behaves like on Unix")
+    }
+
+    #[cfg(unix)]
+    fn to_native(&self) -> Arc<dyn Native> {
+        self.0.clone()
+    }
+
+    #[cfg(not(unix))]
+    fn to_native(&self) -> Arc<dyn Native> {
+        unreachable!("this is only staged by what behaves like on Unix")
+    }
+
+    fn unix(&self) -> Option<Arc<dyn UnixFilesystem>> {
+        Some(self.0.clone())
+    }
+}
+
+impl FilesystemSealed for Windows {
+    #[cfg(windows)]
+    fn native(&self) -> &dyn Native {
+        &*self.0
+    }
+
+    #[cfg(not(windows))]
+    fn native(&self) -> &dyn Native {
+        unreachable!("this is only staged by what behaves like on Windows")
+    }
+
+    #[cfg(windows)]
+    fn to_native(&self) -> Arc<dyn Native> {
+        self.0.clone()
+    }
+
+    #[cfg(not(windows))]
+    fn to_native(&self) -> Arc<dyn Native> {
+        unreachable!("this is only staged by what behaves like on Windows")
+    }
+
+    fn windows(&self) -> Option<Arc<dyn WindowsFilesystem>> {
+        Some(self.0.clone())
+    }
+}
+
+macro_rules! paths {
+    ($ty:ty, $units:ident, $path:ident) => {
+        impl Filesystem for $ty {
+            fn current_dir(&self) -> io::Result<PathBuf> {
+                $path(self.0.current_dir()?)
+            }
+
+            fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+                self.0.set_current_dir(&$units(path)?)
+            }
+
+            fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+                self.0.metadata(&$units(path)?)
+            }
+
+            fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+                self.0.symlink_metadata(&$units(path)?)
+            }
+
+            fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+                $path(self.0.read_link(&$units(path)?)?)
+            }
+
+            fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+                $path(self.0.canonicalize(&$units(path)?)?)
+            }
+
+            fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+                let entries = self.0.read_dir(&$units(path)?)?.into_iter();
+
+                entries
+                    .map(|(name, kind)| {
+                        let name = $path(name.into_vec())?;
+                        Ok(DirEntry {
+                            path: path.join(name),
+                            kind,
+                        })
+                    })
+                    .collect()
+            }
+
+            #[cfg(unix)]
+            fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+                self.0.capabilities(&$units(path)?)
+            }
+
+            fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+                self.0.create_dir_all(&$units(path)?)
+            }
+
+            fn open(&self, path: &Path) -> io::Result<File> {
+                self.0.open(&$units(path)?)
+            }
+
+            fn create(&self, path: &Path) -> io::Result<File> {
+                self.0.create(&$units(path)?)
+            }
+
+            #[cfg(unix)]
+            fn create_executable(&self, path: &Path) -> io::Result<File> {
+                self.0.create_executable(&$units(path)?)
+            }
+
+            fn create_private(&self, path: &Path) -> io::Result<File> {
+                self.0.create_private(&$units(path)?)
+            }
+
+            fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
+                self.0.symlink(&$units(target)?, &$units(path)?)
+            }
+
+            fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
+                self.0.hard_link(&$units(original)?, &$units(path)?)
+            }
+
+            fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+                self.0.copy(&$units(from)?, &$units(to)?)
+            }
+
+            fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+                self.0.rename(&$units(from)?, &$units(to)?)
+            }
+
+            fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+                self.0.exchange(&$units(a)?, &$units(b)?)
+            }
+
+            fn remove_file(&self, path: &Path) -> io::Result<()> {
+                self.0.remove_file(&$units(path)?)
+            }
+
+            fn remove_dir(&self, path: &Path) -> io::Result<()> {
+                self.0.remove_dir(&$units(path)?)
+            }
+
+            fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+                self.0.remove_dir_all(&$units(path)?)
+            }
+
+            fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+                self.0.try_lock(&$units(path)?)
+            }
+
+            fn lock(&self, path: &Path) -> io::Result<Lock> {
+                self.0.lock(&$units(path)?)
+            }
+        }
+    };
+}
+
+paths!(Unix, unix_units, unix_path);
+paths!(Windows, windows_units, windows_path);

@@ -7,8 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::path::{unix, windows};
-use crate::staged::Units;
+use crate::staged::map_changes;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
@@ -20,11 +19,13 @@ use crate::{
 use super::*;
 
 /// What the tests that stage everything need of what stages it.
-pub(super) trait Staging: Filesystem + Clone + 'static {
+pub(super) trait Staging: Clone + Send + Sync + 'static {
     /// Whether it behaves like on Windows.
     const WINDOWS: bool;
 
     fn stage(base: Arc<dyn Filesystem>) -> Self;
+    /// What is staged, with paths.
+    fn fs(&self) -> Arc<dyn Filesystem>;
     fn changes(&self) -> io::Result<Vec<Change>>;
     fn operations(&self) -> Vec<Operation>;
     #[allow(clippy::result_large_err, reason = "the same as StagedFs::apply")]
@@ -36,6 +37,10 @@ impl Staging for StagedFs {
 
     fn stage(base: Arc<dyn Filesystem>) -> Self {
         Self::new(base)
+    }
+
+    fn fs(&self) -> Arc<dyn Filesystem> {
+        Arc::new(self.clone())
     }
 
     fn changes(&self) -> io::Result<Vec<Change>> {
@@ -204,8 +209,9 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
 
 /// Apply what is staged, and verify that it turns out like it looked.
 fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
+    let fs = staged.fs();
     let before = look(base, root);
-    let after = look(staged, root);
+    let after = look(&*fs, root);
     let changes = staged.changes().unwrap();
     let shown = self::changes(staged);
     let operations = staged.operations();
@@ -215,7 +221,7 @@ fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
 
     staged.apply().unwrap();
     assert_eq!(look(base, root), after);
-    assert_eq!(look(staged, root), after);
+    assert_eq!(look(&*fs, root), after);
     assert!(staged.changes().unwrap().is_empty());
     assert!(staged.operations().is_empty());
 }
@@ -224,7 +230,7 @@ fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
 pub(super) fn staged<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
     let staged = S::stage(base.clone());
 
-    let env = env::<S>(Arc::new(staged.clone()), root);
+    let env = env::<S>(staged.fs(), root);
 
     test(&env);
 
@@ -243,6 +249,7 @@ pub(super) fn stepwise<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test:
     let staged = S::stage(base.clone());
 
     let fs = Arc::new(Stepwise {
+        view: staged.fs(),
         staged: staged.clone(),
         base: base.clone(),
         root: root.to_path_buf(),
@@ -257,6 +264,8 @@ pub(super) fn stepwise<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test:
 
 struct Stepwise<S> {
     staged: S,
+    /// What is staged, with paths.
+    view: Arc<dyn Filesystem>,
     base: Arc<dyn Filesystem>,
     root: PathBuf,
     /// Shared with every file that is open for writing.
@@ -265,24 +274,24 @@ struct Stepwise<S> {
 }
 
 impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
-    fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
-        self.fs().is_dir_link(path)
+    fn native(&self) -> &dyn crate::native::Native {
+        self.fs().native()
     }
 
-    fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
-        self.fs().symlink_as(target, path, dir)
+    fn to_native(&self) -> Arc<dyn crate::native::Native> {
+        self.fs().to_native()
     }
 }
 
 impl<S: Staging> Stepwise<S> {
-    fn fs(&self) -> &S {
+    fn fs(&self) -> &dyn Filesystem {
         let _guard = self.applying.lock().unwrap();
 
         if Arc::strong_count(&self.open) == 1 && !self.staged.operations().is_empty() {
             applies(&self.staged, &*self.base, &self.root);
         }
 
-        &self.staged
+        &*self.view
     }
 }
 
@@ -1031,7 +1040,7 @@ fn compare<S: Staging>(
 ) -> Result<(), String> {
     let staged = S::stage(base.clone());
 
-    let env = env::<S>(Arc::new(staged.clone()), root);
+    let env = env::<S>(staged.fs(), root);
 
     for (n, what) in log.iter().enumerate() {
         match what {
@@ -1044,7 +1053,7 @@ fn compare<S: Staging>(
                 }
 
                 let expected = relative(look(&*plain.fs, plain.root), plain.root);
-                let found = relative(look(&staged, root), root);
+                let found = relative(look(&*staged.fs(), root), root);
 
                 if found != expected {
                     return Err(format!("{n}: shows {found:#?} rather than {expected:#?}"));
@@ -1209,7 +1218,7 @@ fn meanwhile<S: Staging>(base: Base) {
 
             let base = env::<S>(fs, root);
 
-            let env = env::<S>(Arc::new(staged.clone()), root);
+            let env = env::<S>(staged.fs(), root);
 
             for _ in 0..15 {
                 _ = step(&base, random.next(18), &random.path(), &random.path());
@@ -1222,7 +1231,7 @@ fn meanwhile<S: Staging>(base: Base) {
 
                 let (who, ok) = match random.next(6) {
                     0 => ("base", step(&base, what, &a, &b).is_ok()),
-                    1 => ("look", try_look(&staged, root).is_ok()),
+                    1 => ("look", try_look(&*staged.fs(), root).is_ok()),
                     _ => ("staged", step(&env, what, &a, &b).is_ok()),
                 };
 
@@ -1231,7 +1240,7 @@ fn meanwhile<S: Staging>(base: Base) {
 
             let before = look(&*base.fs, base.root);
             // What something was copied from can be gone by now.
-            let after = try_look(&staged, env.root).ok();
+            let after = try_look(&*staged.fs(), env.root).ok();
             let operations = staged.operations();
 
             // If there is nothing to do, that is what is done.
@@ -1283,41 +1292,42 @@ fn random_windows() {
     }
 }
 
-/// What is staged like on a platform, with paths written as described in
-/// [`crate::units`].
+/// What is staged like on a platform, with paths given as described in
+/// [`paths`].
 macro_rules! staging {
-    ($ty:ty, $path:ident, $windows:expr) => {
+    ($ty:ty, $windows:expr, $adapter:ident, $hook:ident, $units:ident, $path:ident) => {
         impl Staging for $ty {
             const WINDOWS: bool = $windows;
 
-            fn stage(base: alloc::sync::Arc<dyn crate::Filesystem>) -> Self {
-                <$ty>::new(base)
+            fn stage(base: Arc<dyn Filesystem>) -> Self {
+                <$ty>::new(base.$hook().unwrap())
+            }
+
+            fn fs(&self) -> Arc<dyn Filesystem> {
+                Arc::new(paths::$adapter(Arc::new(self.clone())))
             }
 
             fn changes(&self) -> io::Result<Vec<Change>> {
-                let changes = <$ty>::changes(self)?.into_iter();
-                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
-                Ok(changes
-                    .map(|change| change.map(path, Units::PATHS))
-                    .collect())
+                let back: fn(&PathBuf) -> io::Result<Vec<_>> = |path| paths::$units(path);
+                Ok(map_changes(<$ty>::changes(self)?, paths::$path, back))
             }
 
             fn operations(&self) -> Vec<Operation> {
                 let operations = <$ty>::operations(self).into_iter();
-                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
-                operations.map(|operation| operation.map(path)).collect()
+                operations
+                    .map(|operation| operation.map(paths::$path))
+                    .collect()
             }
 
             fn apply(&self) -> Result<(), ApplyError> {
-                let path: fn(Vec<_>) -> PathBuf = |units| $path::to_path(&units);
-                <$ty>::apply(self).map_err(|error| error.map(path))
+                <$ty>::apply(self).map_err(|error| error.map(paths::$path))
             }
         }
     };
 }
 
-staging!(UnixStaged, unix, false);
-staging!(WindowsStaged, windows, true);
+staging!(UnixStaged, false, Unix, unix, unix, from_unix);
+staging!(WindowsStaged, true, Windows, windows, windows, from_windows);
 
 #[test]
 fn random_real() {
