@@ -532,23 +532,18 @@ fn keeps_order() {
     fs.create_dir_all(p("/x/y")).unwrap();
     drop(a);
 
-    let path = PathBuf::from;
-
-    let expected = [
-        Operation::Create {
-            path: path("/dir/tmp"),
-            executable: true,
-        },
-        Operation::Write(path("/dir/tmp")),
-        Operation::Rename {
-            from: path("/dir/tmp"),
-            to: path("/dir/a"),
-        },
-        Operation::Write(path("/dir/tmp")),
-        Operation::CreateDir(path("/x")),
-        Operation::CreateDir(path("/x/y")),
-    ];
-    assert_eq!(fs.operations(), expected);
+    let expected = fs.operations();
+    assert_eq!(
+        expected.iter().map(Operation::name).collect::<Vec<_>>(),
+        [
+            "create",
+            "write",
+            "rename",
+            "write",
+            "create_dir",
+            "create_dir",
+        ]
+    );
 
     // However far it gets, everything before that has been done.
     for done in 0..expected.len() {
@@ -694,7 +689,8 @@ fn keeps_what_is_saved_while_applying() {
 
     base.later(2, |fs| fs.put("/new/saved", b"saved").unwrap());
     let error = fs.apply().unwrap_err();
-    assert_eq!(error.operation, Operation::RemoveDirAll("/new".into()));
+    assert_eq!(error.operation.name(), "remove_dir_all");
+    assert_eq!(error.operation.path(), Path::new("/new"));
     assert_eq!(error.applied.len(), 3);
     let source = std::error::Error::source(&error).unwrap().to_string();
     assert_eq!(

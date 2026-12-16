@@ -31,8 +31,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
+use super::memory_node::{MemoryData, MemoryFile, MemoryNode};
 use super::shared::{error, guard, now};
-use super::tree::{self, PathTree, Resolver, Step as PathStep, Target};
+use super::tree::{self, Detached, PathTree, Resolver, Step as PathStep, Target};
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
 
 type Id = FileId;
@@ -154,6 +155,7 @@ pub struct Contents {
     metadata: Metadata,
     source: Source,
     base: Arc<dyn Filesystem>,
+    base_paths: Arc<Mutex<BasePaths>>,
 }
 
 #[derive(Clone)]
@@ -161,7 +163,7 @@ enum Source {
     Dir,
     Symlink(PathBuf),
     Memory(Arc<Vec<u8>>),
-    Base(PathBuf),
+    Base(BaseRef),
     Elsewhere(Elsewhere),
 }
 
@@ -172,65 +174,103 @@ enum Source {
 /// ```
 /// use std::path::Path;
 /// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, Operation, StagedFs};
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
 ///
 /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
 /// staged.create_dir_all(Path::new("/dir"))?;
-/// assert_eq!(
-///     staged.operations(),
-///     [Operation::CreateDir(Path::new("/dir").into())],
-/// );
+/// assert_eq!(staged.operations()[0].name(), "create_dir");
+/// assert_eq!(staged.operations()[0].path(), Path::new("/dir"));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Operation {
-    /// Create a directory.
-    CreateDir(PathBuf),
-    /// Create a file.
-    Create {
-        /// Path of the new file.
-        path: PathBuf,
-        /// Whether the new file is executable.
-        executable: bool,
-    },
-    /// Write data to a file.
-    Write(PathBuf),
-    /// Create a symbolic link.
-    Symlink {
-        /// Link target.
-        target: PathBuf,
-        /// Path of the link.
-        path: PathBuf,
-    },
-    /// Create another name for an existing file.
-    HardLink {
-        /// Existing file.
-        original: PathBuf,
-        /// New link path.
-        path: PathBuf,
-    },
-    /// Copy a file.
-    Copy {
-        /// Source path.
-        from: PathBuf,
-        /// Destination path.
-        to: PathBuf,
-    },
-    /// Rename an entry.
-    Rename {
-        /// Old path.
-        from: PathBuf,
-        /// New path.
-        to: PathBuf,
-    },
-    /// Exchange two entries atomically.
-    Exchange(PathBuf, PathBuf),
-    /// Remove a file or symbolic link.
-    RemoveFile(PathBuf),
-    /// Remove an empty directory.
-    RemoveDir(PathBuf),
-    /// Remove a directory and everything in it.
-    RemoveDirAll(PathBuf),
+pub struct Operation {
+    kind: OperationKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OperationKind {
+    CreateDir { path: PathBuf },
+    Create { path: PathBuf, executable: bool },
+    Write { path: PathBuf },
+    Symlink { target: PathBuf, path: PathBuf },
+    HardLink { original: PathBuf, path: PathBuf },
+    Copy { from: PathBuf, to: PathBuf },
+    Rename { from: PathBuf, to: PathBuf },
+    Exchange { a: PathBuf, b: PathBuf },
+    RemoveFile { path: PathBuf },
+    RemoveDir { path: PathBuf },
+    RemoveDirAll { path: PathBuf },
+}
+
+impl Operation {
+    fn new(kind: OperationKind) -> Self {
+        Self { kind }
+    }
+
+    /// The stable, machine-readable operation name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match &self.kind {
+            OperationKind::CreateDir { .. } => "create_dir",
+            OperationKind::Create { .. } => "create",
+            OperationKind::Write { .. } => "write",
+            OperationKind::Symlink { .. } => "symlink",
+            OperationKind::HardLink { .. } => "hard_link",
+            OperationKind::Copy { .. } => "copy",
+            OperationKind::Rename { .. } => "rename",
+            OperationKind::Exchange { .. } => "exchange",
+            OperationKind::RemoveFile { .. } => "remove_file",
+            OperationKind::RemoveDir { .. } => "remove_dir",
+            OperationKind::RemoveDirAll { .. } => "remove_dir_all",
+        }
+    }
+
+    /// The primary destination path affected by this operation.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match &self.kind {
+            OperationKind::CreateDir { path }
+            | OperationKind::Create { path, .. }
+            | OperationKind::Write { path }
+            | OperationKind::Symlink { path, .. }
+            | OperationKind::HardLink { path, .. }
+            | OperationKind::Copy { to: path, .. }
+            | OperationKind::Rename { to: path, .. }
+            | OperationKind::Exchange { b: path, .. }
+            | OperationKind::RemoveFile { path }
+            | OperationKind::RemoveDir { path }
+            | OperationKind::RemoveDirAll { path } => path,
+        }
+    }
+
+    /// The source path for operations involving two paths.
+    #[must_use]
+    pub fn source(&self) -> Option<&Path> {
+        match &self.kind {
+            OperationKind::HardLink { original, .. } => Some(original),
+            OperationKind::Copy { from, .. } | OperationKind::Rename { from, .. } => Some(from),
+            OperationKind::Exchange { a, .. } => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The symbolic-link target, if this is a symlink operation.
+    #[must_use]
+    pub fn target(&self) -> Option<&Path> {
+        match &self.kind {
+            OperationKind::Symlink { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Whether a created file is executable.
+    #[must_use]
+    pub fn executable(&self) -> Option<bool> {
+        match &self.kind {
+            OperationKind::Create { executable, .. } => Some(*executable),
+            _ => None,
+        }
+    }
 }
 
 /// Why not everything that was staged has been applied.
@@ -248,7 +288,8 @@ pub enum Operation {
 /// staged.remove_file(Path::new("/file"))?;
 /// base.put("/file", b"after")?;
 /// let error = staged.apply().unwrap_err();
-/// assert_eq!(error.operation, terrarium::Operation::RemoveFile("/file".into()));
+/// assert_eq!(error.operation.name(), "remove_file");
+/// assert_eq!(error.operation.path(), Path::new("/file"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
@@ -297,11 +338,10 @@ struct State {
     /// When files in the base were given another name or lost one.
     touched: HashMap<Id, i64>,
     log: Vec<Step>,
-    /// What was found in the base the first time that a step depended on it, and
-    /// which step that was.
-    seen: HashMap<PathBuf, (Option<Metadata>, usize)>,
-    /// The same for what is in directories that are removed or replaced.
-    listed: HashMap<PathBuf, (BTreeSet<OsString>, usize)>,
+    /// Immutable first observations of base nodes, updated copy-on-write as a
+    /// node is observed in another way.
+    observed: HashMap<BaseRef, Arc<ObservedNode>>,
+    base_paths: Arc<Mutex<BasePaths>>,
 }
 
 #[derive(Clone)]
@@ -310,30 +350,9 @@ enum Node {
     Gone,
     /// What the base has at a path. If it is a directory, so is everything in it
     /// that does not have a node.
-    Base(PathBuf),
-    /// Has nothing in it other than what has a node.
-    Dir(Id),
-    Symlink(Id, PathBuf),
-    /// Shared between every name that the file has.
-    File(Arc<Mutex<StagedFile>>),
-}
-
-struct StagedFile {
-    id: Id,
-    data: Data,
-    executable: bool,
-    changed: i64,
-    modified: i64,
-    /// Whether it has been applied, so that nothing more can be written to it.
-    applied: bool,
-}
-
-#[derive(Clone)]
-enum Data {
-    Memory(Arc<Vec<u8>>),
-    /// A copy of a file in the base.
-    Base(PathBuf, u64),
-    Elsewhere(Elsewhere, u64),
+    Base(BaseRef),
+    /// One of the graph nodes shared with `MemoryFs`.
+    Memory(MemoryNode<Id, BaseRef, PathBuf>),
 }
 
 /// Something that is there.
@@ -348,14 +367,45 @@ struct Thing {
 /// What a step needs to find at a path, where `None` is nothing.
 struct Dep {
     path: PathBuf,
-    metadata: Option<Metadata>,
+    observed: Arc<ObservedNode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BaseRef(u64);
+
+#[derive(Default)]
+struct BasePaths {
+    next: u64,
+    by_ref: HashMap<BaseRef, PathBuf>,
+    by_path: HashMap<PathBuf, BaseRef>,
+}
+
+impl BasePaths {
+    fn get(&self, base: BaseRef) -> io::Result<&Path> {
+        self.by_ref
+            .get(&base)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn intern(&mut self, path: &Path) -> BaseRef {
+        if let Some(base) = self.by_path.get(path) {
+            return *base;
+        }
+
+        self.next = self.next.saturating_add(1);
+        let base = BaseRef(self.next);
+        self.by_ref.insert(base, path.to_owned());
+        self.by_path.insert(path.to_owned(), base);
+        base
+    }
 }
 
 struct Step {
     operation: Operation,
     deps: Vec<Dep>,
     /// Everything in a directory that is removed, along with itself.
-    tree: BTreeMap<PathBuf, Metadata>,
+    tree: BTreeMap<PathBuf, Arc<ObservedNode>>,
     /// What identifies what this creates while it is staged.
     made: Option<Id>,
     /// What is written, and to which file.
@@ -363,10 +413,37 @@ struct Step {
 }
 
 struct Part {
-    file: Arc<Mutex<StagedFile>>,
+    file: Arc<Mutex<MemoryFile<BaseRef>>>,
     id: Id,
     start: usize,
     end: usize,
+}
+
+/// A versioned snapshot of what has been observed at a base path.
+///
+/// Existing dependencies retain their snapshot while a later kind of
+/// observation can extend the graph entry with copy-on-write.
+#[derive(Clone)]
+struct ObservedNode {
+    metadata: Option<Metadata>,
+    metadata_step: Option<usize>,
+    names: Option<Arc<BTreeSet<OsString>>>,
+    names_step: Option<usize>,
+}
+
+impl ObservedNode {
+    fn new(metadata: Option<Metadata>, metadata_step: Option<usize>) -> Self {
+        Self {
+            metadata,
+            metadata_step,
+            names: None,
+            names_step: None,
+        }
+    }
+
+    fn metadata(&self) -> Option<&Metadata> {
+        self.metadata.as_ref()
+    }
 }
 
 /// Come up with an identifier for something in a directory that is on `device`.
@@ -388,35 +465,6 @@ fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 fn parent(path: &Path) -> io::Result<&Path> {
     // Only the root does not have one.
     path.parent().ok_or_else(|| ErrorKind::ResourceBusy.into())
-}
-
-impl StagedFile {
-    fn new(id: Id, data: Data, executable: bool) -> Self {
-        let now = now();
-
-        Self {
-            id,
-            data,
-            executable,
-            changed: now,
-            modified: now,
-            applied: false,
-        }
-    }
-
-    fn metadata(&self) -> Metadata {
-        Metadata {
-            kind: Kind::File,
-            size: match &self.data {
-                Data::Memory(data) => data.len() as u64,
-                Data::Base(_, size) | Data::Elsewhere(_, size) => *size,
-            },
-            executable: self.executable,
-            changed: self.changed,
-            modified: self.modified,
-            id: self.id,
-        }
-    }
 }
 
 impl Thing {
@@ -455,9 +503,17 @@ impl State {
             tree: PathTree::default(),
             touched: HashMap::new(),
             log: Vec::new(),
-            seen: HashMap::new(),
-            listed: HashMap::new(),
+            observed: HashMap::new(),
+            base_paths: Arc::new(Mutex::new(BasePaths::default())),
         }
+    }
+
+    fn base_ref(&self, path: &Path) -> BaseRef {
+        guard(&self.base_paths).intern(path)
+    }
+
+    fn base_path(&self, base: BaseRef) -> io::Result<PathBuf> {
+        Ok(guard(&self.base_paths).get(base)?.to_owned())
     }
 
     /// What is at a path without any symbolic links in it, going only by what is
@@ -470,7 +526,9 @@ impl State {
         {
             return match (self.tree.node(path), &thing.node) {
                 (Some(node), _) => node.clone(),
-                (None, Node::Base(base)) => Node::Base(base.join(name)),
+                (None, Node::Base(base)) => self.base_path(*base).map_or(Node::Gone, |base| {
+                    Node::Base(self.base_ref(&base.join(name)))
+                }),
                 _ => Node::Gone,
             };
         }
@@ -485,12 +543,14 @@ impl State {
             }
 
             return match (node, path.strip_prefix(at)) {
-                (Node::Base(base), Ok(rest)) => Node::Base(base.join(rest)),
+                (Node::Base(base), Ok(rest)) => self.base_path(*base).map_or(Node::Gone, |base| {
+                    Node::Base(self.base_ref(&base.join(rest)))
+                }),
                 _ => Node::Gone,
             };
         }
 
-        Node::Base(path.to_owned())
+        Node::Base(self.base_ref(path))
     }
 
     /// Look up what is at a path without any symbolic links in it.
@@ -508,15 +568,17 @@ impl State {
 
         let metadata = match &node {
             Node::Gone => return Ok(None),
-            Node::Base(base) => match absent(self.base.symlink_metadata(base))? {
-                Some(metadata) => metadata,
-                None => return Ok(None),
-            },
-            Node::Dir(id) => unchanging(Kind::Dir, *id, 0),
-            Node::Symlink(id, target) => {
+            Node::Base(base) => {
+                match absent(self.base.symlink_metadata(&self.base_path(*base)?))? {
+                    Some(metadata) => metadata,
+                    None => return Ok(None),
+                }
+            }
+            Node::Memory(MemoryNode::Dir(id, _)) => unchanging(Kind::Dir, *id, 0),
+            Node::Memory(MemoryNode::Symlink(id, target)) => {
                 unchanging(Kind::Symlink, *id, target.as_os_str().len() as u64)
             }
-            Node::File(file) => guard(file).metadata(),
+            Node::Memory(MemoryNode::File(file)) => guard(file).metadata(),
         };
 
         Ok(Some(Thing { node, metadata }))
@@ -559,8 +621,8 @@ impl State {
 
     fn target(&self, thing: &Thing) -> io::Result<PathBuf> {
         match &thing.node {
-            Node::Symlink(_, target) => Ok(target.clone()),
-            Node::Base(base) => self.base.read_link(base),
+            Node::Memory(MemoryNode::Symlink(_, target)) => Ok(target.clone()),
+            Node::Base(base) => self.base.read_link(&self.base_path(*base)?),
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -575,7 +637,7 @@ impl State {
         let mut out = BTreeMap::new();
 
         if let Node::Base(base) = &dir.node {
-            for entry in self.base.read_dir(base)? {
+            for entry in self.base.read_dir(&self.base_path(*base)?)? {
                 if let Some(name) = entry.path.file_name() {
                     out.insert(name.to_owned(), entry.kind);
                 }
@@ -612,12 +674,26 @@ impl State {
 
         if let Node::Base(base) = node {
             let step = self.log.len();
-            self.seen.entry(base).or_insert((metadata, step));
+            let observed = self
+                .observed
+                .entry(base)
+                .or_insert_with(|| Arc::new(ObservedNode::new(metadata, Some(step))));
+
+            if observed.metadata_step.is_none() {
+                let observed = Arc::make_mut(observed);
+                observed.metadata = metadata;
+                observed.metadata_step = Some(step);
+            }
+
+            return Dep {
+                path: path.to_owned(),
+                observed: observed.clone(),
+            };
         }
 
         Dep {
             path: path.to_owned(),
-            metadata,
+            observed: Arc::new(ObservedNode::new(metadata, None)),
         }
     }
 
@@ -625,10 +701,20 @@ impl State {
     fn dep_names(&mut self, dir: &Thing) -> io::Result<()> {
         if let Node::Base(base) = &dir.node
             && dir.is_dir()
-            && !self.listed.contains_key(base)
         {
-            let names = names(&*self.base, base)?;
-            self.listed.insert(base.clone(), (names, self.log.len()));
+            let base_path = self.base_path(*base)?;
+            let step = self.log.len();
+            let observed = self
+                .observed
+                .entry(*base)
+                .or_insert_with(|| Arc::new(ObservedNode::new(None, None)));
+
+            if observed.names_step.is_none() {
+                let names = Arc::new(names(&*self.base, &base_path)?);
+                let observed = Arc::make_mut(observed);
+                observed.names = Some(names);
+                observed.names_step = Some(step);
+            }
         }
 
         Ok(())
@@ -656,7 +742,7 @@ impl State {
         }
 
         match &thing.node {
-            Node::File(file) => guard(file).changed = now(),
+            Node::Memory(MemoryNode::File(file)) => guard(file).changed = now(),
             Node::Base(..) if thing.kind() == Kind::File => {
                 self.touched.insert(thing.metadata.id, now());
             }
@@ -680,7 +766,13 @@ impl State {
     }
 
     fn put(&mut self, path: &Path, node: Node, inside: Vec<(PathBuf, Node)>) {
-        self.tree.put(path, node, inside);
+        self.tree.attach(
+            path,
+            Detached {
+                root: Some(node),
+                inside,
+            },
+        );
     }
 
     /// Stage something that has been resolved and does not exist. `make` is given
@@ -718,8 +810,10 @@ impl State {
             let (real, thing) = self.resolve(&at, false)?;
 
             let Some(mut thing) = thing else {
-                let operation = Operation::CreateDir(real.clone());
-                self.make(&real, operation, Vec::new(), Node::Dir)?;
+                let operation = Operation::new(OperationKind::CreateDir { path: real.clone() });
+                self.make(&real, operation, Vec::new(), |id| {
+                    Node::Memory(MemoryNode::Dir(id, BTreeMap::new()))
+                })?;
                 continue;
             };
 
@@ -745,21 +839,21 @@ impl State {
         &mut self,
         path: &Path,
         executable: bool,
-        data: Data,
-    ) -> io::Result<(PathBuf, Arc<Mutex<StagedFile>>)> {
+        data: MemoryData<BaseRef>,
+    ) -> io::Result<(PathBuf, Arc<Mutex<MemoryFile<BaseRef>>>)> {
         let path = self.vacant(path)?;
 
-        let operation = Operation::Create {
+        let operation = Operation::new(OperationKind::Create {
             path: path.clone(),
             executable,
-        };
+        });
 
         let mut made = None;
 
         self.make(&path, operation, Vec::new(), |id| {
-            let file = Arc::new(Mutex::new(StagedFile::new(id, data, executable)));
+            let file = Arc::new(Mutex::new(MemoryFile::new(id, data, executable, now())));
             made = Some(file.clone());
-            Node::File(file)
+            Node::Memory(MemoryNode::File(file))
         })?;
 
         match made {
@@ -772,12 +866,14 @@ impl State {
         let path = self.vacant(path)?;
         let target = target.to_owned();
 
-        let operation = Operation::Symlink {
+        let operation = Operation::new(OperationKind::Symlink {
             target: target.clone(),
             path: path.clone(),
-        };
+        });
 
-        self.make(&path, operation, Vec::new(), |id| Node::Symlink(id, target))?;
+        self.make(&path, operation, Vec::new(), |id| {
+            Node::Memory(MemoryNode::Symlink(id, target))
+        })?;
         Ok(())
     }
 
@@ -803,10 +899,10 @@ impl State {
             self.dep(&path, None),
         ];
 
-        let operation = Operation::HardLink {
+        let operation = Operation::new(OperationKind::HardLink {
             original: original.clone(),
             path: path.clone(),
-        };
+        });
 
         self.log.push(Step::new(operation, deps));
         self.touch(&thing);
@@ -823,21 +919,26 @@ impl State {
 
         let data = match (&thing.node, thing.kind()) {
             (_, Kind::Dir) => return error(ErrorKind::IsADirectory),
-            (Node::Base(base), Kind::File) => Data::Base(base.clone(), thing.metadata.size),
-            (Node::File(file), _) => guard(file).data.clone(),
+            (Node::Base(base), Kind::File) => MemoryData::Base(*base, thing.metadata.size),
+            (Node::Memory(MemoryNode::File(file)), _) => guard(file).data.clone(),
             _ => return error(ErrorKind::InvalidInput),
         };
 
         let executable = thing.metadata.executable;
         let deps = vec![self.dep_parent(&from)?.0, self.dep(&from, Some(&thing))];
 
-        let operation = Operation::Copy {
+        let operation = Operation::new(OperationKind::Copy {
             from,
             to: to.clone(),
-        };
+        });
 
         self.make(&to, operation, deps, |id| {
-            Node::File(Arc::new(Mutex::new(StagedFile::new(id, data, executable))))
+            Node::Memory(MemoryNode::File(Arc::new(Mutex::new(MemoryFile::new(
+                id,
+                data,
+                executable,
+                now(),
+            )))))
         })?;
 
         Ok(())
@@ -890,10 +991,10 @@ impl State {
             self.dep(&to, there.as_ref()),
         ];
 
-        let operation = Operation::Rename {
+        let operation = Operation::new(OperationKind::Rename {
             from: from.clone(),
             to: to.clone(),
-        };
+        });
 
         self.log.push(Step::new(operation, deps));
 
@@ -931,7 +1032,10 @@ impl State {
         }
 
         let deps = vec![a_dir, self.dep(&a, Some(&x)), b_dir, self.dep(&b, Some(&y))];
-        let operation = Operation::Exchange(a.clone(), b.clone());
+        let operation = Operation::new(OperationKind::Exchange {
+            a: a.clone(),
+            b: b.clone(),
+        });
         self.log.push(Step::new(operation, deps));
         self.touch(&x);
         self.touch(&y);
@@ -959,7 +1063,11 @@ impl State {
             return error(ErrorKind::IsADirectory);
         }
 
-        self.remove(&path, &thing, Operation::RemoveFile(path.clone()))
+        self.remove(
+            &path,
+            &thing,
+            Operation::new(OperationKind::RemoveFile { path: path.clone() }),
+        )
     }
 
     fn remove_dir(&mut self, path: &Path) -> io::Result<()> {
@@ -973,7 +1081,11 @@ impl State {
             return error(ErrorKind::DirectoryNotEmpty);
         }
 
-        self.remove(&path, &thing, Operation::RemoveDir(path.clone()))
+        self.remove(
+            &path,
+            &thing,
+            Operation::new(OperationKind::RemoveDir { path: path.clone() }),
+        )
     }
 
     fn remove_dir_all(&mut self, path: &Path) -> io::Result<()> {
@@ -1005,12 +1117,15 @@ impl State {
             things.push((at, thing));
         }
 
-        let mut step = Step::new(Operation::RemoveDirAll(path.clone()), deps);
+        let mut step = Step::new(
+            Operation::new(OperationKind::RemoveDirAll { path: path.clone() }),
+            deps,
+        );
 
         for (at, thing) in &things {
             self.dep_names(thing)?;
-            self.dep(at, Some(thing));
-            step.tree.insert(at.clone(), thing.metadata);
+            let dep = self.dep(at, Some(thing));
+            step.tree.insert(at.clone(), dep.observed);
         }
 
         self.log.push(step);
@@ -1027,7 +1142,7 @@ impl State {
     fn wrote(
         &mut self,
         path: &Path,
-        file: &Arc<Mutex<StagedFile>>,
+        file: &Arc<Mutex<MemoryFile<BaseRef>>>,
         id: Id,
         start: usize,
         end: usize,
@@ -1041,7 +1156,12 @@ impl State {
             return;
         }
 
-        let mut step = Step::new(Operation::Write(path.to_owned()), Vec::new());
+        let mut step = Step::new(
+            Operation::new(OperationKind::Write {
+                path: path.to_owned(),
+            }),
+            Vec::new(),
+        );
 
         step.part = Some(Part {
             file: file.clone(),
@@ -1055,20 +1175,21 @@ impl State {
 
     fn contents(&self, thing: &Thing) -> Contents {
         let source = match &thing.node {
-            Node::Base(base) => Source::Base(base.clone()),
-            Node::Symlink(_, target) => Source::Symlink(target.clone()),
-            Node::File(file) => match &guard(file).data {
-                Data::Memory(data) => Source::Memory(data.clone()),
-                Data::Base(base, _) => Source::Base(base.clone()),
-                Data::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
+            Node::Base(base) => Source::Base(*base),
+            Node::Memory(MemoryNode::Symlink(_, target)) => Source::Symlink(target.clone()),
+            Node::Memory(MemoryNode::File(file)) => match &guard(file).data {
+                MemoryData::Memory(data) => Source::Memory(data.clone()),
+                MemoryData::Base(base, _) => Source::Base(*base),
+                MemoryData::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
             },
-            Node::Dir(..) | Node::Gone => Source::Dir,
+            Node::Memory(MemoryNode::Dir(..)) | Node::Gone => Source::Dir,
         };
 
         Contents {
             metadata: self.metadata(thing),
             source,
             base: self.base.clone(),
+            base_paths: self.base_paths.clone(),
         }
     }
 
@@ -1093,30 +1214,35 @@ impl State {
             let Node::Base(base) = node else {
                 continue;
             };
+            let Ok(base_path) = self.base_path(*base) else {
+                continue;
+            };
 
             // Where it would be if it had not been moved by itself.
             let home = match (path.parent(), path.file_name()) {
                 (Some(dir), Some(name)) => match self.place(dir) {
-                    Node::Base(dir) => dir.join(name) == *base,
+                    Node::Base(dir) => self
+                        .base_path(dir)
+                        .is_ok_and(|dir| dir.join(name) == base_path),
                     _ => false,
                 },
                 _ => true,
             };
 
             if home {
-                kept.insert(base.clone());
+                kept.insert(base_path);
             } else {
-                elsewhere.push((path, base));
+                elsewhere.push((path, base_path));
             }
         }
 
         // What has ended up with the path that it had goes first.
-        elsewhere.sort_by_key(|(path, base)| path != base);
+        elsewhere.sort_by_key(|(path, base)| *path != base);
 
         for (path, base) in elsewhere {
             // If there is a node there it is one of those that are looked at here.
-            let there = !self.tree.contains(base)
-                && matches!(self.place(base), Node::Base(other) if other == *base);
+            let there = !self.tree.contains(&base)
+                && matches!(self.place(&base), Node::Base(other) if self.base_path(other).is_ok_and(|other| other == base));
 
             // Only one of the names of a file is the one that was moved.
             if !there && kept.insert(base.clone()) {
@@ -1140,7 +1266,7 @@ impl State {
 
             let same = match (&after, &base) {
                 (Some(after), Some(base)) => {
-                    matches!(&after.node, Node::Base(other) if other == base)
+                    matches!(&after.node, Node::Base(other) if self.base_path(*other).is_ok_and(|other| other == *base))
                 }
                 _ => false,
             };
@@ -1159,7 +1285,7 @@ impl State {
                 Some(Thing {
                     node: Node::Base(base),
                     ..
-                }) => Some(base.clone()),
+                }) => Some(self.base_path(*base)?),
                 _ => None,
             };
 
@@ -1168,7 +1294,7 @@ impl State {
 
                 let before = match base {
                     Some(base) => absent(self.base.symlink_metadata(&base))?.map(|metadata| {
-                        let node = Node::Base(base.clone());
+                        let node = Node::Base(self.base_ref(&base));
                         (base, Thing { node, metadata })
                     }),
                     None => None,
@@ -1187,7 +1313,7 @@ impl State {
                     continue;
                 };
 
-                let is_new = matches!(after.node, Node::Dir(..));
+                let is_new = matches!(after.node, Node::Memory(MemoryNode::Dir(..)));
 
                 match (before, &after.node) {
                     // It is what is in them that matters.
@@ -1201,7 +1327,7 @@ impl State {
 
                         let change = match (node, &before) {
                             (Node::Base(from), _) if moved.contains(&path) => {
-                                Some(ChangeKind::Moved(from.clone()))
+                                Some(ChangeKind::Moved(self.base_path(*from)?))
                             }
                             (_, Some(before)) if before.is_same(&contents) => None,
                             (_, Some(..)) => Some(ChangeKind::Changed),
@@ -1353,7 +1479,10 @@ impl Contents {
             (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
             (Source::Memory(data), _) => Ok(read(data)),
             (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?))),
-            (Source::Base(path), _) => self.base.open(path),
+            (Source::Base(base), _) => {
+                let path = guard(&self.base_paths).get(*base)?.to_owned();
+                self.base.open(&path)
+            }
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -1384,7 +1513,10 @@ impl Contents {
     pub fn target(&self) -> io::Result<PathBuf> {
         match &self.source {
             Source::Symlink(target) => Ok(target.clone()),
-            Source::Base(path) => self.base.read_link(path),
+            Source::Base(base) => {
+                let path = guard(&self.base_paths).get(*base)?.to_owned();
+                self.base.read_link(&path)
+            }
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -1532,7 +1664,7 @@ impl StagedFs {
         read: Elsewhere,
     ) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let (path, file) = state.create(path, executable, Data::Elsewhere(read, size))?;
+        let (path, file) = state.create(path, executable, MemoryData::Elsewhere(read, size))?;
         let id = guard(&file).id;
         state.wrote(&path, &file, id, 0, 0);
         Ok(())
@@ -1569,14 +1701,13 @@ impl StagedFs {
     /// ```
     /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, MemoryFs, Operation, StagedFs};
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
     /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
-    /// assert!(matches!(
-    ///     staged.operations().as_slice(),
-    ///     [Operation::Create { .. }, Operation::Write(_)],
-    /// ));
+    /// let operations = staged.operations();
+    /// assert_eq!(operations[0].name(), "create");
+    /// assert_eq!(operations[1].name(), "write");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -1679,19 +1810,28 @@ impl<'a> Apply<'a> {
     /// Find the first step that depends on something in the base that has been
     /// changed. What can't be looked at is left for the step to fail on.
     fn conflict(&self, staged: &State) -> Option<(usize, PathBuf)> {
-        let seen = staged.seen.iter().filter(|(path, (metadata, _))| {
-            absent(self.base.symlink_metadata(path))
-                .is_ok_and(|found| !self.is_same(metadata.as_ref(), found.as_ref()))
-        });
+        staged
+            .observed
+            .iter()
+            .filter_map(|(base, observed)| {
+                let path = staged.base_path(*base).ok()?;
+                let metadata_path = path.clone();
+                let metadata = observed.metadata_step.into_iter().filter(move |_| {
+                    absent(self.base.symlink_metadata(&metadata_path))
+                        .is_ok_and(|found| !self.is_same(observed.metadata(), found.as_ref()))
+                });
+                let names_path = path.clone();
+                let names = observed.names_step.into_iter().filter(move |_| {
+                    observed.names.as_ref().is_some_and(|had| {
+                        absent(names(self.base, &names_path))
+                            .is_ok_and(|found| found.as_ref() != Some(had.as_ref()))
+                    })
+                });
 
-        let listed = staged.listed.iter().filter(|(path, (had, _))| {
-            absent(names(self.base, path)).is_ok_and(|found| found.as_ref() != Some(had))
-        });
-
-        seen.map(|(path, (_, step))| (*step, path))
-            .chain(listed.map(|(path, (_, step))| (*step, path)))
+                Some(metadata.chain(names).map(move |step| (step, path.clone())))
+            })
+            .flatten()
             .min()
-            .map(|(step, path)| (step, path.clone()))
     }
 
     fn is_same(&self, was: Option<&Metadata>, found: Option<&Metadata>) -> bool {
@@ -1726,20 +1866,24 @@ impl<'a> Apply<'a> {
     }
 
     /// Make sure that a directory has exactly what it had.
-    fn check_tree(&self, root: &Path, tree: &BTreeMap<PathBuf, Metadata>) -> Result<(), Reason> {
+    fn check_tree(
+        &self,
+        root: &Path,
+        tree: &BTreeMap<PathBuf, Arc<ObservedNode>>,
+    ) -> Result<(), Reason> {
         let mut queue = vec![root.to_owned()];
         let mut found = HashSet::new();
 
         while let Some(path) = queue.pop() {
             let was = tree.get(&path);
 
-            if was.is_none() {
+            let Some(was) = was else {
                 return Err(Reason::Changed(path));
-            }
+            };
 
-            self.check(&path, was)?;
+            self.check(&path, was.metadata())?;
 
-            if was.is_some_and(|was| was.kind == Kind::Dir) {
+            if was.metadata().is_some_and(|was| was.kind == Kind::Dir) {
                 let names = names(self.base, &path).map_err(Reason::Failed)?;
                 queue.extend(names.into_iter().map(|name| path.join(name)));
             }
@@ -1755,21 +1899,21 @@ impl<'a> Apply<'a> {
 
     fn step(&mut self, step: &Step) -> Result<(), Reason> {
         for dep in &step.deps {
-            self.check(&dep.path, dep.metadata.as_ref())?;
+            self.check(&dep.path, dep.observed.metadata())?;
         }
 
-        if let Operation::RemoveDirAll(path) = &step.operation {
+        if let OperationKind::RemoveDirAll { path } = &step.operation.kind {
             self.check_tree(path, &step.tree)?;
         }
 
         self.perform(step).map_err(Reason::Failed)?;
 
-        let deps = step.deps.iter().filter_map(|dep| dep.metadata.as_ref());
-        let touched = deps.chain(step.tree.values());
+        let deps = step.deps.iter().filter_map(|dep| dep.observed.metadata());
+        let touched = deps.chain(step.tree.values().filter_map(|node| node.metadata()));
         let touched = touched.filter(|metadata| metadata.kind == Kind::File);
 
         // Copying something does nothing to it.
-        if !matches!(step.operation, Operation::Copy { .. }) {
+        if !matches!(step.operation.kind, OperationKind::Copy { .. }) {
             self.renamed.extend(touched.map(|metadata| metadata.id));
         }
 
@@ -1779,12 +1923,12 @@ impl<'a> Apply<'a> {
     fn perform(&mut self, step: &Step) -> io::Result<()> {
         let base = self.base;
 
-        let made = match &step.operation {
-            Operation::CreateDir(path) => {
+        let made = match &step.operation.kind {
+            OperationKind::CreateDir { path } => {
                 base.create_dir_all(path)?;
                 path
             }
-            Operation::Create { path, executable } => {
+            OperationKind::Create { path, executable } => {
                 let mut file = base.create(path, *executable)?;
 
                 match step.made {
@@ -1796,21 +1940,21 @@ impl<'a> Apply<'a> {
 
                 path
             }
-            Operation::Write(path) => return self.write(path, step),
-            Operation::Symlink { target, path } => {
+            OperationKind::Write { path } => return self.write(path, step),
+            OperationKind::Symlink { target, path } => {
                 base.symlink(target, path)?;
                 path
             }
-            Operation::Copy { from, to } => {
+            OperationKind::Copy { from, to } => {
                 base.copy(from, to)?;
                 to
             }
-            Operation::HardLink { original, path } => return base.hard_link(original, path),
-            Operation::Rename { from, to } => return base.rename(from, to),
-            Operation::Exchange(a, b) => return base.exchange(a, b),
-            Operation::RemoveFile(path) => return base.remove_file(path),
-            Operation::RemoveDir(path) => return base.remove_dir(path),
-            Operation::RemoveDirAll(path) => return base.remove_dir_all(path),
+            OperationKind::HardLink { original, path } => return base.hard_link(original, path),
+            OperationKind::Rename { from, to } => return base.rename(from, to),
+            OperationKind::Exchange { a, b } => return base.exchange(a, b),
+            OperationKind::RemoveFile { path } => return base.remove_file(path),
+            OperationKind::RemoveDir { path } => return base.remove_dir(path),
+            OperationKind::RemoveDirAll { path } => return base.remove_dir_all(path),
         };
 
         if let Some(id) = step.made {
@@ -1836,13 +1980,13 @@ impl<'a> Apply<'a> {
 
         // All of it is written at once if it is from elsewhere.
         let (data, part) = match data {
-            Data::Memory(data) => (data, *start..*end),
-            Data::Elsewhere(read, _) => {
+            MemoryData::Memory(data) => (data, *start..*end),
+            MemoryData::Elsewhere(read, _) => {
                 let data = read()?;
                 let end = data.len();
                 (Arc::new(data), 0..end)
             }
-            Data::Base(..) => return error(ErrorKind::InvalidInput),
+            MemoryData::Base(..) => return error(ErrorKind::InvalidInput),
         };
 
         let (Some(mut out), Some(data)) = (self.open.remove(id), data.get(part)) else {
@@ -1886,10 +2030,11 @@ impl Filesystem for StagedFs {
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
-        let thing = guard(&self.state).find(path, true)?.1;
+        let mut state = guard(&self.state);
+        let thing = state.find(path, true)?.1;
 
         match &thing.node {
-            Node::Base(base) => self.base.capabilities(base),
+            Node::Base(base) => self.base.capabilities(&state.base_path(*base)?),
             // It is new, even if it is a copy of something that has them.
             _ => Ok(Capabilities::NONE),
         }
@@ -1950,7 +2095,7 @@ impl Filesystem for StagedFs {
     }
 
     fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
-        let data = Data::Memory(Arc::default());
+        let data = MemoryData::Memory(Arc::default());
         let (path, file) = guard(&self.state).create(path, executable, data)?;
 
         Ok(File::from_writer(Writer {
@@ -2003,7 +2148,7 @@ impl Filesystem for StagedFs {
 
 struct Writer {
     state: Arc<Mutex<State>>,
-    file: Arc<Mutex<StagedFile>>,
+    file: Arc<Mutex<MemoryFile<BaseRef>>>,
     /// What it was created as.
     path: PathBuf,
 }
@@ -2023,8 +2168,10 @@ impl Write for Writer {
         }
 
         let data = match &mut file.data {
-            Data::Memory(data) => data,
-            Data::Base(..) | Data::Elsewhere(..) => return error(ErrorKind::InvalidInput),
+            MemoryData::Memory(data) => data,
+            MemoryData::Base(..) | MemoryData::Elsewhere(..) => {
+                return error(ErrorKind::InvalidInput);
+            }
         };
 
         let start = data.len();
@@ -2044,27 +2191,29 @@ impl Write for Writer {
 
 impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CreateDir(path) | Self::Create { path, .. } => {
+        match &self.kind {
+            OperationKind::CreateDir { path } | OperationKind::Create { path, .. } => {
                 write!(f, "creating {}", path.display())
             }
-            Self::Write(path) => write!(f, "writing {}", path.display()),
-            Self::Symlink { target, path } => {
+            OperationKind::Write { path } => write!(f, "writing {}", path.display()),
+            OperationKind::Symlink { target, path } => {
                 write!(f, "linking {} to {}", path.display(), target.display())
             }
-            Self::HardLink { original, path } => {
+            OperationKind::HardLink { original, path } => {
                 write!(f, "linking {} to {}", path.display(), original.display())
             }
-            Self::Copy { from, to } => {
+            OperationKind::Copy { from, to } => {
                 write!(f, "copying {} to {}", from.display(), to.display())
             }
-            Self::Rename { from, to } => {
+            OperationKind::Rename { from, to } => {
                 write!(f, "moving {} to {}", from.display(), to.display())
             }
-            Self::Exchange(a, b) => {
+            OperationKind::Exchange { a, b } => {
                 write!(f, "exchanging {} and {}", a.display(), b.display())
             }
-            Self::RemoveFile(path) | Self::RemoveDir(path) | Self::RemoveDirAll(path) => {
+            OperationKind::RemoveFile { path }
+            | OperationKind::RemoveDir { path }
+            | OperationKind::RemoveDirAll { path } => {
                 write!(f, "removing {}", path.display())
             }
         }

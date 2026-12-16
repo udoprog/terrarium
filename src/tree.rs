@@ -146,6 +146,12 @@ pub(crate) struct PathTree<T, D> {
 }
 
 #[cfg(feature = "staged")]
+pub(crate) struct Detached<T> {
+    pub(crate) root: Option<T>,
+    pub(crate) inside: Vec<(PathBuf, T)>,
+}
+
+#[cfg(feature = "staged")]
 impl<T, D> Default for PathTree<T, D> {
     fn default() -> Self {
         Self {
@@ -200,28 +206,39 @@ impl<T, D> PathTree<T, D> {
             .filter(move |(path, _)| *path != dir)
     }
 
-    /// Detach a subtree, preserving paths relative to `dir`.
-    pub(crate) fn take(&mut self, dir: &Path) -> Vec<(PathBuf, T)> {
+    /// Detach a node and every explicitly represented descendant.
+    pub(crate) fn detach(&mut self, dir: &Path) -> Detached<T> {
         let paths = self
             .inside(dir)
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
 
-        paths
+        let inside = paths
             .into_iter()
             .filter_map(|path| {
                 let node = self.nodes.remove(&path)?;
                 Some((path.strip_prefix(dir).ok()?.to_owned(), node))
             })
-            .collect()
+            .collect();
+        let root = self.nodes.remove(dir);
+        Detached { root, inside }
     }
 
-    /// Replace a node and attach a detached subtree below it.
-    pub(crate) fn put(&mut self, path: &Path, node: T, inside: Vec<(PathBuf, T)>) {
-        self.take(path);
-        self.nodes.insert(path.to_owned(), node);
+    /// Detach only descendants, preserving the compatibility shape needed by
+    /// path overlays that replace a root node separately.
+    pub(crate) fn take(&mut self, dir: &Path) -> Vec<(PathBuf, T)> {
+        self.detach(dir).inside
+    }
 
-        for (rest, node) in inside {
+    /// Attach a detached node tree at `path`, replacing anything there.
+    pub(crate) fn attach(&mut self, path: &Path, detached: Detached<T>) {
+        self.detach(path);
+
+        if let Some(root) = detached.root {
+            self.nodes.insert(path.to_owned(), root);
+        }
+
+        for (rest, node) in detached.inside {
             self.nodes.insert(path.join(rest), node);
         }
     }

@@ -16,6 +16,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::capabilities::Capabilities;
 
+use super::memory_node::{MemoryData, MemoryFile, MemoryNode, MemorySymlinkTarget};
 use super::shared::{error, guard, now};
 use super::tree::{self, Resolver, Step};
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
@@ -74,47 +75,32 @@ struct Resolved {
     path: PathBuf,
 }
 
-#[derive(Clone)]
-enum Node {
-    Dir(NodeId, BTreeMap<OsString, NodeId>),
-    Symlink(NodeId, SymlinkTarget),
-    File(Arc<Mutex<MemoryFile>>),
-}
-
-#[derive(Clone)]
-struct SymlinkTarget {
-    root: Option<NodeId>,
-    steps: Vec<Step>,
-}
-
-struct MemoryFile {
-    id: NodeId,
-    data: Vec<u8>,
-    executable: bool,
-    capabilities: Capabilities,
-    changed: i64,
-    modified: i64,
-}
+type Node = MemoryNode<NodeId, core::convert::Infallible, SymlinkTarget>;
+type SymlinkTarget = MemorySymlinkTarget<NodeId>;
+type PlainMemoryFile = MemoryFile<core::convert::Infallible>;
 
 struct Shared {
-    file: Arc<Mutex<MemoryFile>>,
+    file: Arc<Mutex<PlainMemoryFile>>,
     position: u64,
 }
 
 impl Shared {
     fn len(&self) -> u64 {
-        guard(&self.file).data.len() as u64
+        guard(&self.file).len()
     }
 }
 
 impl Read for Shared {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let file = guard(&self.file);
+        let MemoryData::Memory(data) = &file.data else {
+            return error(ErrorKind::InvalidInput);
+        };
         let start = usize::try_from(self.position)
             .unwrap_or(usize::MAX)
-            .min(file.data.len());
-        let count = buf.len().min(file.data.len() - start);
-        buf[..count].copy_from_slice(&file.data[start..start + count]);
+            .min(data.len());
+        let count = buf.len().min(data.len() - start);
+        buf[..count].copy_from_slice(&data[start..start + count]);
         self.position += count as u64;
         Ok(count)
     }
@@ -135,28 +121,6 @@ impl Seek for Shared {
     }
 }
 
-impl MemoryFile {
-    fn new(data: Vec<u8>, executable: bool) -> Self {
-        let now = now();
-
-        Self {
-            id: next_id(),
-            data,
-            executable,
-            capabilities: Capabilities::NONE,
-            changed: now,
-            modified: now,
-        }
-    }
-
-    /// Has to come after changing the data.
-    fn written(&mut self) {
-        self.capabilities = Capabilities::NONE;
-        self.modified = now();
-        self.changed = self.modified;
-    }
-}
-
 fn next_id() -> NodeId {
     static COUNT: AtomicU64 = AtomicU64::new(1);
     NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
@@ -166,7 +130,7 @@ impl Node {
     fn id(&self) -> NodeId {
         match self {
             Self::Dir(id, _) | Self::Symlink(id, _) => *id,
-            Self::File(file) => guard(file).id,
+            Self::File(file) => NodeId(guard(file).id.file()),
         }
     }
 
@@ -615,15 +579,17 @@ impl MemoryFs {
             Ok(id) => match state.get(id) {
                 Some(Node::File(file)) => {
                     let mut file = guard(file);
-                    data.clone_into(&mut file.data);
-                    file.written();
+                    file.data = MemoryData::Memory(Arc::new(data.to_owned()));
+                    file.written(now());
                 }
                 Some(..) => return error(ErrorKind::IsADirectory),
                 None => return error(ErrorKind::NotFound),
             },
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let (parent, name) = state.vacant(path)?;
-                let file = MemoryFile::new(data.to_owned(), false);
+                let id = next_id();
+                let file =
+                    PlainMemoryFile::plain(data.to_owned(), false, FileId::new(0, id.0), now());
                 let id = state.insert(Node::File(Arc::new(Mutex::new(file))));
                 state.entries_mut(parent)?.insert(name, id);
             }
@@ -881,19 +847,20 @@ impl MemoryFs {
 
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
         let mut state = guard(&self.state);
-        let id = match state.resolved(path, true) {
-            Ok(found) => found.id,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let (parent, name) = state.vacant(path)?;
-                let id = state.insert(Node::File(Arc::new(Mutex::new(MemoryFile::new(
-                    Vec::new(),
-                    false,
-                )))));
-                state.entries_mut(parent)?.insert(name, id);
-                id
-            }
-            Err(e) => return Err(e),
-        };
+        let id =
+            match state.resolved(path, true) {
+                Ok(found) => found.id,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    let (parent, name) = state.vacant(path)?;
+                    let node_id = next_id();
+                    let id = state.insert(Node::File(Arc::new(Mutex::new(
+                        PlainMemoryFile::plain(Vec::new(), false, FileId::new(0, node_id.0), now()),
+                    ))));
+                    state.entries_mut(parent)?.insert(name, id);
+                    id
+                }
+                Err(e) => return Err(e),
+            };
         Ok(state.locks.entry(id).or_default().clone())
     }
 }
@@ -923,11 +890,11 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
 
             Metadata {
                 kind: Kind::File,
-                size: file.data.len() as u64,
+                size: file.len(),
                 executable: file.executable,
                 changed: file.changed,
                 modified: file.modified,
-                id: FileId::new(0, file.id.0),
+                id: file.id,
             }
         }
     })
@@ -1078,7 +1045,13 @@ impl Filesystem for MemoryFs {
         let mut state = guard(&self.state);
         let (parent, name) = state.vacant(path)?;
 
-        let file = Arc::new(Mutex::new(MemoryFile::new(Vec::new(), executable)));
+        let id = next_id();
+        let file = Arc::new(Mutex::new(PlainMemoryFile::plain(
+            Vec::new(),
+            executable,
+            FileId::new(0, id.0),
+            now(),
+        )));
         let id = state.insert(Node::File(file.clone()));
         state.entries_mut(parent)?.insert(name, id);
 
@@ -1129,7 +1102,16 @@ impl Filesystem for MemoryFs {
         let file = match state.find(id)? {
             Node::File(file) => {
                 let file = guard(file);
-                MemoryFile::new(file.data.clone(), file.executable)
+                let MemoryData::Memory(data) = &file.data else {
+                    return error(ErrorKind::InvalidInput);
+                };
+                let id = next_id();
+                PlainMemoryFile::plain(
+                    data.as_ref().clone(),
+                    file.executable,
+                    FileId::new(0, id.0),
+                    now(),
+                )
             }
             _ => return error(ErrorKind::IsADirectory),
         };
@@ -1333,15 +1315,18 @@ impl Filesystem for MemoryFs {
 
 struct Writer {
     fs: MemoryFs,
-    file: Arc<Mutex<MemoryFile>>,
+    file: Arc<Mutex<PlainMemoryFile>>,
 }
 
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.fs.change()?;
         let mut file = guard(&self.file);
-        file.data.extend_from_slice(buf);
-        file.written();
+        let MemoryData::Memory(data) = &mut file.data else {
+            return error(ErrorKind::InvalidInput);
+        };
+        Arc::make_mut(data).extend_from_slice(buf);
+        file.written(now());
         Ok(buf.len())
     }
 

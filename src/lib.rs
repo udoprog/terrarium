@@ -40,6 +40,8 @@ mod capabilities;
 mod filesystem;
 #[cfg(feature = "memory")]
 mod memory;
+#[cfg(any(feature = "memory", feature = "staged"))]
+mod memory_node;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
