@@ -2283,7 +2283,7 @@ impl WindowsStaged {
 
     /// Open a file as `options` say, see [`OpenOptions`]. Writing to a file
     /// that is in the filesystem below stages a copy of it with what is
-    /// written, which is read from below when it is opened.
+    /// written, which is read from below when it is first written to.
     ///
     /// # Errors
     ///
