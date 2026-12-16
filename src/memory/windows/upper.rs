@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
+#[cfg(unix)]
+use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -1165,7 +1167,11 @@ where
         Ok(match self.find(id)? {
             Node::Dir(dir) => match dir.origin {
                 Some(origin) => self.lower.metadata(origin)?,
-                None => common::dir_metadata(self.lower.made(dir.id)),
+                None => common::dir_metadata(
+                    self.lower.made(dir.id),
+                    #[cfg(unix)]
+                    mode::DIR,
+                ),
             },
             Node::Symlink(id, _) => common::link_metadata(self.lower.made(*id), 0),
             Node::File(file) => file::file_metadata(file),
@@ -1570,7 +1576,11 @@ where
 
         #[cfg(unix)]
         {
-            guard(&file).executable = executable;
+            guard(&file).mode = if executable {
+                mode::EXECUTABLE
+            } else {
+                mode::FILE
+            };
         }
 
         let id = file::file_id(&file);
@@ -1726,7 +1736,7 @@ where
 
         #[cfg(unix)]
         {
-            guard(&copy).executable = metadata.executable;
+            guard(&copy).mode = metadata.mode;
         }
 
         #[cfg(not(unix))]

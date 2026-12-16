@@ -21,6 +21,8 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
+#[cfg(unix)]
+use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, WindowsFilesystem};
 
@@ -1265,20 +1267,25 @@ impl Emit<'_> {
         let order = match what {
             What::Dir => {
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    (OperationKind::CreateDir { path }, Action::CreateDir)
+                    let operation = OperationKind::CreateDir {
+                        path,
+                        #[cfg(unix)]
+                        mode: None,
+                    };
+                    (operation, Action::CreateDir)
                 });
 
                 return None;
             }
             What::File(file) => {
                 #[cfg(unix)]
-                let executable = guard(&file).executable;
+                let mode = guard(&file).mode;
 
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
                     let operation = OperationKind::Create {
                         path,
                         #[cfg(unix)]
-                        executable,
+                        mode,
                     };
                     (operation, Action::Create(file))
                 });
@@ -1713,12 +1720,13 @@ impl<'a> Apply<'a> {
         let base = self.base;
 
         match (&step.action, &step.operation) {
-            (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
+            (Action::CreateDir, OperationKind::CreateDir { path, .. }) => base.create_dir_all(path),
             #[cfg(unix)]
-            (Action::Create(file), OperationKind::Create { path, executable }) => {
-                let mut out = match executable {
-                    true => base.create_executable(path)?,
-                    false => base.create(path)?,
+            (Action::Create(file), OperationKind::Create { path, mode }) => {
+                let mut out = if mode::executable(*mode) {
+                    base.create_executable(path)?
+                } else {
+                    base.create(path)?
                 };
 
                 common::write_out(file, &mut out)

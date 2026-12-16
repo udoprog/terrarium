@@ -194,6 +194,8 @@ impl<P> Operation<P> {
         match &self.kind {
             OperationKind::CreateDir { .. } => "create_dir",
             OperationKind::Create { .. } => "create",
+            #[cfg(unix)]
+            OperationKind::SetMode { .. } => "set_mode",
             OperationKind::Symlink { .. } => "symlink",
             OperationKind::HardLink { .. } => "hard_link",
             OperationKind::Copy { .. } => "copy",
@@ -210,7 +212,7 @@ impl<P> Operation<P> {
         P: Deref,
     {
         match &self.kind {
-            OperationKind::CreateDir { path }
+            OperationKind::CreateDir { path, .. }
             | OperationKind::Create { path, .. }
             | OperationKind::Symlink { path, .. }
             | OperationKind::HardLink { path, .. }
@@ -218,6 +220,8 @@ impl<P> Operation<P> {
             | OperationKind::Rename { to: path, .. }
             | OperationKind::RemoveFile { path }
             | OperationKind::RemoveDir { path } => path,
+            #[cfg(unix)]
+            OperationKind::SetMode { path, .. } => path,
         }
     }
 
@@ -251,7 +255,37 @@ impl<P> Operation<P> {
     #[must_use]
     pub fn executable(&self) -> Option<bool> {
         match &self.kind {
-            OperationKind::Create { executable, .. } => Some(*executable),
+            OperationKind::Create { mode, .. } => Some(crate::shared::mode::executable(*mode)),
+            _ => None,
+        }
+    }
+
+    /// The permission bits that something is created with, or that are set.
+    /// A directory that is not given any gets those that the filesystem gives
+    /// it. Only Unix has this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// base.put("/secret", b"hello")?;
+    /// let staged = StagedFs::new(base);
+    /// staged.set_mode(Path::new("/secret"), 0o600)?;
+    /// let operations = staged.operations();
+    /// assert_eq!(operations[0].name(), "set_mode");
+    /// assert_eq!(operations[0].mode(), Some(0o600));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    #[must_use]
+    pub fn mode(&self) -> Option<u32> {
+        match &self.kind {
+            OperationKind::CreateDir { mode, .. } => *mode,
+            OperationKind::Create { mode, .. } | OperationKind::SetMode { mode, .. } => Some(*mode),
             _ => None,
         }
     }
@@ -519,8 +553,12 @@ macro_rules! display {
         impl fmt::Display for Operation<$ty> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match &self.kind {
-                    OperationKind::CreateDir { path } | OperationKind::Create { path, .. } => {
+                    OperationKind::CreateDir { path, .. } | OperationKind::Create { path, .. } => {
                         write!(f, "creating {}", ($show)(path))
+                    }
+                    #[cfg(unix)]
+                    OperationKind::SetMode { path, mode } => {
+                        write!(f, "setting the mode of {} to {mode:o}", ($show)(path))
                     }
                     OperationKind::Symlink { target, path } => {
                         write!(f, "linking {} to {}", ($show)(path), ($show)(target))

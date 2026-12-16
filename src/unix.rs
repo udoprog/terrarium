@@ -106,6 +106,25 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
 
+    /// Create a directory like [`Self::create_dir_all`], where those that are
+    /// made get `mode` less what the umask takes away, which only matters on
+    /// Unix.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
+
+    /// Set the permission bits of what a path leads to, following symbolic
+    /// links, which only matters on Unix.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    #[cfg(unix)]
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
+
     /// Open a file to read it.
     ///
     /// # Errors
@@ -267,6 +286,16 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::create_dir_all(self, path)
     }
 
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        crate::UnixMemory::create_dir_all_with_mode(self, path, mode)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        crate::UnixMemory::set_mode(self, path, mode)
+    }
+
     fn open(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixMemory::open(self, path)
     }
@@ -277,6 +306,10 @@ impl UnixFilesystem for crate::UnixMemory {
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixMemory::create(self, path)
+    }
+
+    fn create_private(&self, path: &[u8]) -> io::Result<File> {
+        crate::UnixMemory::create_private(self, path)
     }
 
     #[cfg(unix)]
@@ -367,6 +400,16 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::create_dir_all(self, path)
     }
 
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        crate::UnixStaged::create_dir_all_with_mode(self, path, mode)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        crate::UnixStaged::set_mode(self, path, mode)
+    }
+
     fn open(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixStaged::open(self, path)
     }
@@ -377,6 +420,10 @@ impl UnixFilesystem for crate::UnixStaged {
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixStaged::create(self, path)
+    }
+
+    fn create_private(&self, path: &[u8]) -> io::Result<File> {
+        crate::UnixStaged::create_private(self, path)
     }
 
     #[cfg(unix)]

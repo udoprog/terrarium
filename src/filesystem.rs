@@ -588,10 +588,16 @@ pub struct Metadata {
     pub kind: Kind,
     /// The size of a file in bytes, which means nothing for anything else.
     pub size: u64,
-    /// Whether the owner of a file is allowed to execute it. Only Unix has
-    /// this, like [`std::os::unix::fs::PermissionsExt`].
+    /// Whether the owner of a file is allowed to execute it, which is the
+    /// owner's execute bit of [`Self::mode`]. Only Unix has this.
     #[cfg(unix)]
     pub executable: bool,
+    /// The permission bits (`0o7777`), like
+    /// [`std::os::unix::fs::PermissionsExt::mode`] without the kind. They are
+    /// kept in memory, but nothing is denied by them there. Only Unix has
+    /// this.
+    #[cfg(unix)]
+    pub mode: u32,
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so it
     /// can't be set to something else. Means nothing for anything but a file.
@@ -852,6 +858,61 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
         self.native().create_dir_all(&units(path))
     }
 
+    /// Create a directory and all missing parent directories, like
+    /// [`Self::create_dir_all`], where those that are created get `mode` less
+    /// what the umask takes away, like [`std::os::unix::fs::DirBuilderExt`].
+    /// The umask is `0o022` in memory. Directories that are already there are
+    /// left as they are. Only Unix has this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all_with_mode(Path::new("/private/dir"), 0o700)?;
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, 0o700);
+    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode, 0o700);
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.native().create_dir_all_with_mode(&units(path), mode)
+    }
+
+    /// Set the permission bits (`0o7777`) of what a path leads to, following
+    /// symbolic links, like [`std::fs::set_permissions`]. Only Unix has this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/secret", b"hello")?;
+    /// fs.set_mode(Path::new("/secret"), 0o600)?;
+    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode, 0o600);
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.native().set_mode(&units(path), mode)
+    }
+
     /// Open a file for reading, following symbolic links.
     ///
     /// # Errors
@@ -961,8 +1022,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 
     /// Create a file readable and writable only by its owner (`0o600`).
     ///
-    /// This fails if something is already at the path. Filesystems that do not
-    /// model permissions use the same behavior as [`Filesystem::create`].
+    /// This fails if something is already at the path. On Windows, which has no
+    /// permission bits, this is the same as [`Filesystem::create`].
     ///
     /// # Errors
     ///
@@ -978,6 +1039,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// let mut file = fs.create_private(Path::new("/private"))?;
     /// file.write_all(b"secret")?;
+    /// # #[cfg(unix)]
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, 0o600);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn create_private(&self, path: &Path) -> io::Result<File> {

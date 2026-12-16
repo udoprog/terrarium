@@ -9,6 +9,8 @@ use alloc::boxed::Box;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
+use crate::shared::mode;
 use crate::shared::{error, guard};
 use crate::{FileId, Kind, Lock, Metadata};
 
@@ -20,12 +22,14 @@ pub(super) fn next_id() -> NodeId {
     NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-pub(super) fn dir_metadata(id: FileId) -> Metadata {
+pub(super) fn dir_metadata(id: FileId, #[cfg(unix)] mode: u32) -> Metadata {
     Metadata {
         kind: Kind::Dir,
         size: 0,
         #[cfg(unix)]
-        executable: true,
+        executable: mode::executable(mode),
+        #[cfg(unix)]
+        mode,
         changed: 0,
         modified: 0,
         id,
@@ -38,6 +42,8 @@ pub(super) fn link_metadata(id: FileId, size: u64) -> Metadata {
         size,
         #[cfg(unix)]
         executable: true,
+        #[cfg(unix)]
+        mode: mode::LINK,
         changed: 0,
         modified: 0,
         id,

@@ -17,6 +17,8 @@ use alloc::vec::Vec;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::path::unix::{self, Step};
+#[cfg(unix)]
+use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, guard};
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -96,6 +98,10 @@ pub(crate) struct Dir<O> {
     /// The directory in the lower layer that what is not here is looked up in.
     pub(crate) origin: Option<O>,
     pub(crate) entries: BTreeMap<Name, Slot>,
+    /// Its permission bits, unless it is in the lower layer, if it was given
+    /// them rather than those that a directory gets.
+    #[cfg(unix)]
+    pub(crate) mode: Option<u32>,
 }
 
 /// What a name in a directory is.
@@ -143,6 +149,8 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
         parent,
         origin,
         entries: BTreeMap::new(),
+        #[cfg(unix)]
+        mode: None,
     })
 }
 
@@ -875,7 +883,11 @@ where
         Ok(match self.find(id)? {
             Node::Dir(dir) => match dir.origin {
                 Some(origin) => self.lower.metadata(origin)?,
-                None => common::dir_metadata(self.lower.made(dir.id)),
+                None => common::dir_metadata(
+                    self.lower.made(dir.id),
+                    #[cfg(unix)]
+                    dir.mode.unwrap_or(mode::DIR),
+                ),
             },
             Node::Symlink(id, target) => {
                 common::link_metadata(self.lower.made(*id), target.len() as u64)
@@ -956,10 +968,10 @@ where
         }
     }
 
-    /// Make the directories that a path leads through. Those that are not
-    /// there are made, on the way to where symbolic links lead as well, but
-    /// not where a link leads to nothing.
-    fn create_dirs(&mut self, path: &[u8]) -> io::Result<()> {
+    /// Make the directories that a path leads through, with `mode` if they are
+    /// given one. Those that are not there are made, on the way to where
+    /// symbolic links lead as well, but not where a link leads to nothing.
+    fn create_dirs(&mut self, path: &[u8], #[cfg(unix)] mode: Option<u32>) -> io::Result<()> {
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
@@ -1010,7 +1022,15 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let id = self.insert(dir(common::next_id(), current, None));
+                    #[cfg_attr(not(unix), allow(unused_mut))]
+                    let mut created = dir(common::next_id(), current, None);
+
+                    #[cfg(unix)]
+                    if let Node::Dir(created) = &mut created {
+                        created.mode = mode;
+                    }
+
+                    let id = self.insert(created);
                     self.name(current, name.into(), id)?;
                     current = id;
                 }
@@ -1097,7 +1117,11 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(leading)?;
+        state.create_dirs(
+            leading,
+            #[cfg(unix)]
+            None,
+        )?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1282,7 +1306,43 @@ where
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         unix::check(path)?;
         self.change()?;
-        guard(&self.state).create_dirs(path)
+        guard(&self.state).create_dirs(
+            path,
+            #[cfg(unix)]
+            None,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        unix::check(path)?;
+        self.change()?;
+        guard(&self.state).create_dirs(path, Some(mode::dir(mode)))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        self.change()?;
+        let mut state = guard(&self.state);
+        let id = state.resolve(path, true)?;
+
+        match state.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::set_mode(file, mode),
+            Some(
+                Node::Dir(Dir {
+                    origin: Some(origin),
+                    ..
+                })
+                | Node::Below(_, origin, _),
+            ) => {
+                let origin = *origin;
+                state.lower.set_mode(origin, mode & mode::BITS)?;
+            }
+            Some(Node::Dir(dir)) => dir.mode = Some(mode & mode::BITS),
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
     }
 
     pub(crate) fn open(&self, path: &[u8]) -> io::Result<File> {
@@ -1304,14 +1364,14 @@ where
         &self,
         path: &[u8],
         data: MemoryData<L::Origin>,
-        #[cfg(unix)] executable: bool,
+        #[cfg(unix)] mode: u32,
     ) -> io::Result<File> {
         self.change()?;
         let file = guard(&self.state).made(path, data)?;
 
         #[cfg(unix)]
         {
-            guard(&file).executable = executable;
+            guard(&file).mode = mode;
         }
 
         let id = file::file_id(&file);
@@ -1367,13 +1427,22 @@ where
             path,
             file::memory(Vec::new()),
             #[cfg(unix)]
-            false,
+            mode::FILE,
         )
     }
 
     #[cfg(unix)]
     pub(crate) fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(path, file::memory(Vec::new()), true)
+        self.create_with(path, file::memory(Vec::new()), mode::EXECUTABLE)
+    }
+
+    pub(crate) fn create_private(&self, path: &[u8]) -> io::Result<File> {
+        self.create_with(
+            path,
+            file::memory(Vec::new()),
+            #[cfg(unix)]
+            mode::PRIVATE,
+        )
     }
 
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
@@ -1434,7 +1503,7 @@ where
 
         #[cfg(unix)]
         {
-            guard(&copy).executable = metadata.executable;
+            guard(&copy).mode = metadata.mode;
         }
 
         #[cfg(not(unix))]

@@ -70,8 +70,11 @@ fn env<'a, S: Staging>(fs: Arc<dyn Filesystem>, root: &'a Path) -> Env<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     kind: Kind,
+    /// The permission bits of a file or a directory, without the write bits
+    /// of the group and of others, since those go by the umask, which is not
+    /// the same everywhere.
     #[cfg(unix)]
-    executable: bool,
+    mode: Option<u32>,
     /// Where it leads if it is a symbolic link.
     data: Vec<u8>,
 }
@@ -123,7 +126,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 Entry {
                     kind: entry.kind,
                     #[cfg(unix)]
-                    executable: entry.kind == Kind::File && metadata.executable,
+                    mode: mode(&metadata),
                     data,
                 },
             );
@@ -135,6 +138,11 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
     names.iter_mut().for_each(|names| names.sort());
     names.sort();
     Ok((tree, names))
+}
+
+#[cfg(unix)]
+fn mode(metadata: &Metadata) -> Option<u32> {
+    matches!(metadata.kind, Kind::File | Kind::Dir).then_some(metadata.mode & !0o022)
 }
 
 fn entry(contents: &Contents) -> Entry {
@@ -152,7 +160,7 @@ fn entry(contents: &Contents) -> Entry {
     Entry {
         kind: metadata.kind,
         #[cfg(unix)]
-        executable: metadata.kind == Kind::File && metadata.executable,
+        mode: mode(&metadata),
         data,
     }
 }
@@ -186,11 +194,26 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
             change.path.display()
         );
 
-        out.retain(|path, _| !path.starts_with(&change.path));
+        // A directory that is still one keeps what is in it, which has
+        // changes of its own.
+        let kept = change.change == ChangeKind::Changed
+            && change.before.as_ref().map(|c| c.metadata().kind) == Some(Kind::Dir)
+            && after.metadata().kind == Kind::Dir;
+
+        if !kept {
+            out.retain(|path, _| !path.starts_with(&change.path));
+        }
+
         out.insert(change.path.clone(), entry(after));
 
         if let ChangeKind::Moved(from) = &change.change {
-            assert_eq!(before.get(from), Some(&entry(after)));
+            // What is moved can have been given other permission bits.
+            let moved = before.get(from).map(|before| Entry {
+                #[cfg(unix)]
+                mode: entry(after).mode,
+                ..before.clone()
+            });
+            assert_eq!(moved, Some(entry(after)));
 
             for (path, entry) in before {
                 let inside = gone
@@ -834,6 +857,120 @@ fn detects_conflicts() {
     );
 }
 
+/// Permission bits that are set rely on what they were.
+#[cfg(unix)]
+#[test]
+fn detects_mode_conflicts() {
+    conflict(
+        |fs| fs.set_mode(p("/dir/a"), 0o600).unwrap(),
+        |fs| fs.set_mode(p("/dir/a"), 0o640).unwrap(),
+        "/dir/a",
+    );
+    conflict(
+        |fs| fs.set_mode(p("/dir/sub"), 0o700).unwrap(),
+        |fs| fs.set_mode(p("/dir/sub"), 0o750).unwrap(),
+        "/dir/sub",
+    );
+}
+
+/// Permission bits are shown, and are set last, so that nothing that is done
+/// before relies on them.
+#[cfg(unix)]
+#[test]
+fn stages_modes() {
+    let (base, fs) = with(&["/dir/a", "/b", "/c"]);
+    fs.set_mode(p("/dir/a"), 0o600).unwrap();
+    fs.set_mode(p("/dir"), 0o500).unwrap();
+    fs.rename(p("/b"), p("/moved")).unwrap();
+    fs.set_mode(p("/moved"), 0o755).unwrap();
+    fs.set_mode(p("/c"), 0o644).unwrap();
+    fs.copy(p("/c"), p("/copy")).unwrap();
+    fs.set_mode(p("/copy"), 0o640).unwrap();
+    fs.create_dir_all_with_mode(p("/private/deeper"), 0o700)
+        .unwrap();
+    fs.create_dir_all(p("/plain")).unwrap();
+    drop(fs.create_private(p("/secret")).unwrap());
+    write(&fs, "/other", "");
+    fs.set_mode(p("/other"), 0o604).unwrap();
+
+    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode, 0o644);
+    assert_eq!(base.metadata(p("/dir")).unwrap().mode, 0o755);
+
+    assert_eq!(
+        changes(&fs),
+        [
+            "+ /copy",
+            "~ /dir",
+            "~ /dir/a",
+            "/b > /moved",
+            "+ /other",
+            "+ /plain",
+            "+ /private",
+            "+ /private/deeper",
+            "+ /secret",
+        ]
+    );
+
+    let changed = fs.changes().unwrap();
+    let modes = |path: &str| {
+        let change = changed
+            .iter()
+            .find(|change| change.path == p(path))
+            .unwrap();
+        let mode = |contents: &Option<Contents>| contents.as_ref().map(|c| c.metadata().mode);
+        (mode(&change.before), mode(&change.after))
+    };
+
+    assert_eq!(modes("/dir"), (Some(0o755), Some(0o500)));
+    assert_eq!(modes("/dir/a"), (Some(0o644), Some(0o600)));
+    assert_eq!(modes("/private/deeper"), (None, Some(0o700)));
+
+    let operations = fs
+        .operations()
+        .iter()
+        .map(|op| {
+            let mode = op.mode().map_or(String::new(), |mode| format!(" {mode:o}"));
+            format!("{} {}{mode}", op.name(), op.path().display())
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        operations,
+        [
+            "rename /moved",
+            "create /other 604",
+            "create_dir /plain",
+            "create_dir /private 700",
+            "create_dir /private/deeper 700",
+            "create /secret 600",
+            "copy /copy",
+            "set_mode /dir/a 600",
+            "set_mode /copy 640",
+            "set_mode /dir 500",
+            "set_mode /moved 755",
+        ]
+    );
+
+    fs.apply().unwrap();
+
+    for (path, mode) in [
+        ("/dir", 0o500),
+        ("/dir/a", 0o600),
+        ("/moved", 0o755),
+        ("/c", 0o644),
+        ("/copy", 0o640),
+        ("/private", 0o700),
+        ("/private/deeper", 0o700),
+        ("/plain", 0o755),
+        ("/secret", 0o600),
+        ("/other", 0o604),
+    ] {
+        assert_eq!(base.metadata(p(path)).unwrap().mode, mode, "{path}");
+    }
+
+    assert!(fs.operations().is_empty());
+}
+
 /// What is in a directory that is moved follows along, whatever it is by then.
 #[test]
 fn moves_what_is_there() {
@@ -1035,6 +1172,8 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         13 | 14 => fs.exchange(&x, &y),
         15 => fs.remove_file(&x),
         16 => fs.remove_dir(&x),
+        #[cfg(unix)]
+        18 if !env.windows => fs.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
         _ => fs.remove_dir_all(&x),
     };
 
@@ -1078,7 +1217,7 @@ fn generate(seed: u64) -> Vec<Do> {
     let mut log = Vec::new();
 
     for _ in 0..steps() {
-        log.push(Do::Step(random.next(18), random.path(), random.path()));
+        log.push(Do::Step(random.next(19), random.path(), random.path()));
 
         // These go through symbolic links and directories that something has been
         // done to since they were last used.

@@ -471,6 +471,52 @@ mod public {
             self.inner.create_dir_all(path)
         }
 
+        /// Create a directory like [`Self::create_dir_all`], where those that are
+        /// made get `mode` less `0o022`, which is the umask in memory.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed, or if
+        /// something other than a directory is in the way.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::UnixMemory;
+        ///
+        /// let fs = UnixMemory::new();
+        /// fs.create_dir_all_with_mode(b"/a/b", 0o700)?;
+        /// assert_eq!(fs.metadata(b"/a/b")?.mode, 0o700);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[cfg(unix)]
+        pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+            self.inner.create_dir_all_with_mode(path, mode)
+        }
+
+        /// Set the permission bits (`0o7777`) of what a path leads to, following
+        /// symbolic links. Nothing is denied by them.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::UnixMemory;
+        ///
+        /// let fs = UnixMemory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// fs.set_mode(b"/dir", 0o700)?;
+        /// assert_eq!(fs.metadata(b"/dir")?.mode, 0o700);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[cfg(unix)]
+        pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+            self.inner.set_mode(path, mode)
+        }
+
         /// Open a file to read it, which reads what is in it at the time.
         ///
         /// # Errors
@@ -562,6 +608,30 @@ mod public {
         #[cfg(unix)]
         pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
             self.inner.create_executable(path)
+        }
+
+        /// Create a file that only its owner can read or write (`0o600`), like
+        /// [`Self::create`].
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed, or with
+        /// [`io::ErrorKind::AlreadyExists`] if something is there.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::UnixMemory;
+        /// use std::io::Write;
+        ///
+        /// let fs = UnixMemory::new();
+        /// fs.create_private(b"/secret")?.write_all(b"hello")?;
+        /// # #[cfg(unix)]
+        /// assert_eq!(fs.metadata(b"/secret")?.mode, 0o600);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
+            self.inner.create_private(path)
         }
 
         /// Make a symbolic link at `path` that leads to `target`, which does not have

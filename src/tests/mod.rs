@@ -252,7 +252,8 @@ tests!(
     appending,
     reading_and_writing,
     opening_to_create,
-    opening_with_invalid_options
+    opening_with_invalid_options,
+    modes
 );
 
 fn metadata_follows_links(env: &Env<'_>) {
@@ -1012,4 +1013,91 @@ fn opening_with_invalid_options(env: &Env) {
     let mut text = String::new();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
+}
+
+/// Permission bits, which only Unix has.
+fn modes(env: &Env) {
+    #[cfg(unix)]
+    if !env.windows {
+        unix_modes(env);
+    }
+
+    #[cfg(not(unix))]
+    let _ = env;
+}
+
+#[cfg(unix)]
+fn unix_modes(env: &Env) {
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let mode = |path: &str| look(path).mode;
+    let set = |path: &str, mode: u32| env.fs.set_mode(&env.path(path), mode);
+
+    env.write("file", "hello");
+    set("file", 0o640).unwrap();
+    assert_eq!(mode("file"), 0o640);
+    assert!(!look("file").executable);
+    set("file", 0o750).unwrap();
+    assert_eq!(mode("file"), 0o750);
+    assert!(look("file").executable);
+    assert_eq!(env.read("file").as_deref(), Ok("hello"));
+
+    drop(env.fs.create_private(&env.path("secret")).unwrap());
+    assert_eq!(mode("secret"), 0o600);
+
+    // Writing to a file keeps them, and opening to create gives what creating
+    // does.
+    let write = OpenOptions::new().write(true).truncate(true).clone();
+    let mut file = env.fs.open_with(&env.path("secret"), &write).unwrap();
+    file.write_all(b"hidden").unwrap();
+    drop(file);
+    assert_eq!(mode("secret"), 0o600);
+    assert_eq!(env.read("secret").as_deref(), Ok("hidden"));
+    let create = OpenOptions::new().write(true).create(true).clone();
+    drop(env.fs.open_with(&env.path("opened"), &create).unwrap());
+    assert_eq!(mode("opened"), 0o644);
+    drop(env.fs.create_executable(&env.path("program")).unwrap());
+    assert!(look("program").executable);
+
+    env.mkdir("dir").unwrap();
+    set("dir", 0o700).unwrap();
+    assert_eq!(mode("dir"), 0o700);
+    env.write("dir/inside", "x");
+    assert_eq!(env.read("dir/inside").as_deref(), Ok("x"));
+
+    // What a link leads to is changed, and not the link.
+    env.symlink("file", "link");
+    set("link", 0o600).unwrap();
+    assert_eq!(mode("file"), 0o600);
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    env.symlink("missing", "dangling");
+    assert_eq!(set("dangling", 0o600).unwrap_err().kind(), NotFound);
+    assert_eq!(set("missing", 0o600).unwrap_err().kind(), NotFound);
+
+    // Every directory that is made gets them, and those that are there keep
+    // what they have.
+    let private = |path: &str, mode: u32| {
+        let result = env.fs.create_dir_all_with_mode(&env.path(path), mode);
+        result.map_err(|e| e.kind())
+    };
+
+    private("private/deeper", 0o700).unwrap();
+    assert_eq!(mode("private"), 0o700);
+    assert_eq!(mode("private/deeper"), 0o700);
+    assert_eq!(look("private/deeper").kind, Kind::Dir);
+    private("dir", 0o755).unwrap();
+    assert_eq!(mode("dir"), 0o700);
+    assert_eq!(private("file", 0o700), Err(AlreadyExists));
+
+    // They go with the file, whatever it is called.
+    env.fs
+        .hard_link(&env.path("file"), &env.path("other"))
+        .unwrap();
+    set("other", 0o604).unwrap();
+    assert_eq!(mode("file"), 0o604);
+    env.rename("dir", "moved").unwrap();
+    assert_eq!(mode("moved"), 0o700);
+    env.fs.copy(&env.path("file"), &env.path("copy")).unwrap();
+    assert_eq!(mode("copy"), 0o604);
+    set("copy", 0o644).unwrap();
+    assert_eq!(mode("file"), 0o604);
 }

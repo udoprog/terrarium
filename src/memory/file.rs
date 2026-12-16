@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::filesystem::Control;
+#[cfg(unix)]
+use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Metadata};
 
@@ -33,9 +35,9 @@ pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 pub(crate) struct MemoryFile<B> {
     pub(crate) id: FileId,
     pub(crate) data: MemoryData<B>,
-    /// Whether its owner is allowed to execute it. Only Unix has this.
+    /// Its permission bits. Only Unix has these.
     #[cfg(unix)]
-    pub(crate) executable: bool,
+    pub(crate) mode: u32,
     /// What it is allowed to do when it runs, which only Unix has.
     #[cfg(unix)]
     pub(crate) capabilities: Capabilities,
@@ -61,7 +63,7 @@ impl<B> MemoryFile<B> {
             id,
             data,
             #[cfg(unix)]
-            executable: false,
+            mode: mode::FILE,
             #[cfg(unix)]
             capabilities: Capabilities::NONE,
             changed: now,
@@ -130,7 +132,9 @@ pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Metadata {
         kind: Kind::File,
         size: file.len(),
         #[cfg(unix)]
-        executable: file.executable,
+        executable: mode::executable(file.mode),
+        #[cfg(unix)]
+        mode: file.mode,
         changed: file.changed,
         modified: file.modified,
         id: file.id,
@@ -156,7 +160,15 @@ pub(super) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
 #[cfg(unix)]
 pub(super) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
     let mut file = guard(file);
-    file.executable = executable;
+    file.mode = mode::set_executable(file.mode, executable);
+    file.changed = now();
+}
+
+/// Change the permission bits of a file that is there.
+#[cfg(unix)]
+pub(super) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
+    let mut file = guard(file);
+    file.mode = mode & mode::BITS;
     file.changed = now();
 }
 
@@ -263,7 +275,7 @@ pub(super) fn copy_up<L: Lower>(
 
     #[cfg(unix)]
     {
-        file.executable = metadata.executable;
+        file.mode = metadata.mode;
         file.capabilities = lower.capabilities(origin)?;
     }
 

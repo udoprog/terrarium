@@ -156,6 +156,7 @@ fn metadata(stat: &stat) -> Metadata {
         kind: kind(stat.st_mode),
         size: stat.st_size as u64,
         executable: stat.st_mode & 0o100 != 0,
+        mode: (stat.st_mode & 0o7777) as u32,
         changed,
         modified,
         id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),
@@ -394,10 +395,10 @@ fn entry_kind(dir: RawFd, entry: &Entry<'_>) -> io::Result<Kind> {
     Ok(kind(stat.st_mode))
 }
 
-fn mkdir(path: &[u8]) -> io::Result<()> {
+fn mkdir(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
-        cvt(unsafe { libc::mkdir(path, 0o777) })?;
+        cvt(unsafe { libc::mkdir(path, mode) })?;
         Ok(())
     })
 }
@@ -432,12 +433,12 @@ fn trim_slashes(path: &[u8]) -> &[u8] {
     path.get(..len).unwrap_or_default()
 }
 
-fn create_dir_all(path: &[u8]) -> io::Result<()> {
+fn create_dir_all(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
     if path.is_empty() {
         return Ok(());
     }
 
-    match mkdir(path) {
+    match mkdir(path, mode) {
         Ok(()) => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) if is_dir(path) => return Ok(()),
@@ -445,11 +446,11 @@ fn create_dir_all(path: &[u8]) -> io::Result<()> {
     }
 
     match parent(path) {
-        Some(parent) => create_dir_all(parent)?,
+        Some(parent) => create_dir_all(parent, mode)?,
         None => return Err(io::Error::other("failed to create whole tree")),
     }
 
-    match mkdir(path) {
+    match mkdir(path, mode) {
         Ok(()) => Ok(()),
         Err(_) if is_dir(path) => Ok(()),
         Err(e) => Err(e),
@@ -518,6 +519,16 @@ fn copy_contents(from: OwnedFd, to: OwnedFd, mode: libc::mode_t) -> io::Result<(
 )]
 fn mode(mode: libc::mode_t) -> c_uint {
     c_uint::from(mode)
+}
+
+/// Permission bits as the C library takes them, which are only those that
+/// can be set.
+#[allow(
+    clippy::unnecessary_fallible_conversions,
+    reason = "what a mode is differs between platforms"
+)]
+fn permissions(mode: u32) -> io::Result<libc::mode_t> {
+    libc::mode_t::try_from(mode & 0o7777).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -698,7 +709,21 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        create_dir_all(path)
+        create_dir_all(path, 0o777)
+    }
+
+    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        create_dir_all(path, permissions(mode)?)
+    }
+
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        let mode = permissions(mode)?;
+
+        with_path(path, |path| {
+            // SAFETY: The path is ended.
+            cvt_r(|| unsafe { libc::chmod(path, mode) })?;
+            Ok(())
+        })
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
@@ -741,7 +766,7 @@ impl UnixFilesystem for UnixReal {
             }
         }
 
-        let fd = open_path(path, flags, 0o666)?;
+        let fd = open_path(path, flags, 0o644)?;
         Ok(File::from_std(StdFile::from(fd)))
     }
 

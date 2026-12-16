@@ -113,6 +113,18 @@ pub(crate) trait Lower: Send + 'static {
     /// If the lower layer can't be looked at.
     #[cfg(unix)]
     fn capabilities(&self, node: Self::Origin) -> io::Result<Capabilities>;
+
+    /// Set the permission bits of something, which only those that stage
+    /// changes can do.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be looked at, or can't be changed.
+    #[cfg(unix)]
+    fn set_mode(&mut self, node: Self::Origin, mode: u32) -> io::Result<()> {
+        _ = (node, mode);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// What was found in the lower layer, looked at again.

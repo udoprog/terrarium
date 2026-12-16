@@ -20,11 +20,19 @@ pub(crate) type Id = FileId;
 pub(crate) enum OperationKind<P> {
     CreateDir {
         path: P,
+        /// What it is given, rather than what the filesystem gives it.
+        #[cfg(unix)]
+        mode: Option<u32>,
     },
     Create {
         path: P,
         #[cfg(unix)]
-        executable: bool,
+        mode: u32,
+    },
+    #[cfg(unix)]
+    SetMode {
+        path: P,
+        mode: u32,
     },
     Symlink {
         target: P,
@@ -54,7 +62,7 @@ impl<P> OperationKind<P> {
     /// Where it is done.
     pub(crate) fn path(&self) -> &P {
         match self {
-            Self::CreateDir { path }
+            Self::CreateDir { path, .. }
             | Self::Create { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
@@ -62,20 +70,33 @@ impl<P> OperationKind<P> {
             | Self::Rename { to: path, .. }
             | Self::RemoveFile { path }
             | Self::RemoveDir { path } => path,
+            #[cfg(unix)]
+            Self::SetMode { path, .. } => path,
         }
     }
 
     /// The same, with paths written in another way.
     pub(crate) fn map<Q>(self, mut f: impl FnMut(P) -> Q) -> OperationKind<Q> {
         match self {
+            #[cfg(unix)]
+            Self::CreateDir { path, mode } => OperationKind::CreateDir {
+                path: f(path),
+                mode,
+            },
+            #[cfg(not(unix))]
             Self::CreateDir { path } => OperationKind::CreateDir { path: f(path) },
             #[cfg(unix)]
-            Self::Create { path, executable } => OperationKind::Create {
+            Self::Create { path, mode } => OperationKind::Create {
                 path: f(path),
-                executable,
+                mode,
             },
             #[cfg(not(unix))]
             Self::Create { path } => OperationKind::Create { path: f(path) },
+            #[cfg(unix)]
+            Self::SetMode { path, mode } => OperationKind::SetMode {
+                path: f(path),
+                mode,
+            },
             Self::Symlink { target, path } => OperationKind::Symlink {
                 target: f(target),
                 path: f(path),
@@ -188,7 +209,7 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
     }
 
     #[cfg(unix)]
-    if was.executable != found.executable {
+    if was.mode != found.mode {
         return false;
     }
 

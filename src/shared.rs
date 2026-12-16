@@ -49,3 +49,38 @@ pub(super) fn now() -> i64 {
         }
     }
 }
+
+/// The permission bits that things get in memory, which are those that a
+/// process whose umask is `0o022` gets.
+#[cfg(unix)]
+pub(super) mod mode {
+    /// What can be set.
+    pub(crate) const BITS: u32 = 0o7777;
+    /// What is taken away from what a directory is made with.
+    pub(crate) const UMASK: u32 = 0o022;
+    pub(crate) const FILE: u32 = 0o644;
+    pub(crate) const EXECUTABLE: u32 = 0o755;
+    pub(crate) const PRIVATE: u32 = 0o600;
+    pub(crate) const DIR: u32 = 0o755;
+    pub(crate) const LINK: u32 = 0o777;
+
+    /// Whether its owner is allowed to execute it.
+    pub(crate) const fn executable(mode: u32) -> bool {
+        mode & 0o100 != 0
+    }
+
+    /// What a directory made with `mode` gets.
+    pub(crate) const fn dir(mode: u32) -> u32 {
+        mode & 0o1777 & !UMASK
+    }
+
+    /// The same, which its owner, and those who can read it, are allowed to
+    /// execute or not.
+    pub(crate) const fn set_executable(mode: u32, executable: bool) -> u32 {
+        if executable {
+            mode | 0o100 | ((mode & 0o044) >> 2)
+        } else {
+            mode & !0o111
+        }
+    }
+}
