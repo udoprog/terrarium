@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Cursor, ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use alloc::borrow::ToOwned;
@@ -968,6 +968,13 @@ impl State {
 
         for part in path.components() {
             at.push(part);
+
+            // A prefix on its own is where that volume currently is, which
+            // is not what is meant.
+            if matches!(part, Component::Prefix(..)) {
+                continue;
+            }
+
             let (real, thing) = self.resolve(&at, false)?;
 
             let Some(mut thing) = thing else {
