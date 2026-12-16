@@ -42,8 +42,9 @@ impl Env<'_> {
     }
 
     fn symlink(&self, target: &str, path: &str) {
-        let target = Path::new(target);
-        self.fs.symlink(target, &self.path(path)).unwrap();
+        self.fs
+            .symlink(&link_target(target), &self.path(path))
+            .unwrap();
     }
 
     fn mkdir(&self, path: &str) -> Result<(), ErrorKind> {
@@ -119,6 +120,15 @@ fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
     f(Arc::new(fs), &root);
+}
+
+/// What a symbolic link leads to, written with what separates names on this
+/// platform if it is relative, since Windows does not look for any other.
+fn link_target(target: &str) -> PathBuf {
+    match Path::new(target).has_root() {
+        true => PathBuf::from(target),
+        false => target.split('/').filter(|name| !name.is_empty()).collect(),
+    }
 }
 
 /// Where a path written from the root the Unix way, like `/a/b`, is in a
@@ -506,7 +516,12 @@ fn exchanging(env: &Env) {
     env.symlink("a", "link");
     let before = ["a", "x/y", "link"].map(id);
 
-    exchange("a", "x/y").unwrap();
+    // Windows has no way to do this at once.
+    match exchange("a", "x/y") {
+        Err(Unsupported) if cfg!(windows) => return,
+        result => result.unwrap(),
+    }
+
     assert_eq!(env.read("a/d").as_deref(), Ok("d"));
     assert_eq!(env.read("x/y/b/c").as_deref(), Ok("c"));
     assert_eq!(env.kind("a/b"), Err(NotFound));

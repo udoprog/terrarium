@@ -886,7 +886,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         #[cfg(unix)]
         2..=4 if b.len() == 1 => fs.write_new_executable(&x, b.as_bytes()),
         2..=4 => fs.write_new(&x, b.as_bytes()),
-        5 => fs.symlink(Path::new(b), &x),
+        5 => fs.symlink(&link_target(b), &x),
         6 | 7 => fs.hard_link(&x, &y),
         8 => fs.copy(&x, &y),
         9..=12 => fs.rename(&x, &y),
@@ -904,6 +904,8 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     let path = env.path(path);
     let real = env.fs.canonicalize(&path).ok()?;
     let kind = env.fs.metadata(&path).unwrap().kind;
+    // Which can be written differently, like `\\?\C:\` on Windows.
+    let root = env.fs.canonicalize(env.root).unwrap();
 
     let mut inside = match env.fs.read_dir(&path) {
         Ok(entries) => entries.into_iter().map(|entry| entry.path).collect(),
@@ -915,7 +917,7 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     }
 
     inside.sort();
-    let real = real.strip_prefix(env.root).unwrap().to_owned();
+    let real = real.strip_prefix(&root).unwrap().to_owned();
     Some((real, kind, inside))
 }
 
