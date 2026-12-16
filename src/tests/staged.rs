@@ -1239,3 +1239,28 @@ fn removes_what_is_in_a_directory_that_is_moved_out() {
     fs.remove_dir_all(p("/d")).unwrap();
     applies(&fs, &base, p("/"));
 }
+
+/// What is staged in a directory is not lost when the base has another
+/// directory where one that it is in was. That is a change to what it was
+/// staged in, which applying it tells about.
+#[test]
+fn keeps_what_is_in_a_directory_that_is_moved_meanwhile() {
+    let (base, fs) = with(&["/a/b/x"]);
+    write(&fs, "/a/b/c", "staged");
+    base.rename(p("/a"), p("/old")).unwrap();
+    base.create_dir_all(p("/a")).unwrap();
+    base.rename(p("/old/b"), p("/a/b")).unwrap();
+
+    let view: &dyn Filesystem = &fs;
+    assert_eq!(view.read(p("/a/b/c")).unwrap(), b"staged");
+    view.metadata(p("/a")).unwrap();
+    view.read_dir(p("/")).unwrap();
+    assert_eq!(view.read(p("/a/b/c")).unwrap(), b"staged");
+    assert!(!fs.operations().is_empty());
+
+    let before = look(&base, p("/"));
+    let error = fs.apply().unwrap_err();
+    assert!(matches!(error.reason, Reason::Changed(..)), "{error}");
+    assert!(error.applied.is_empty());
+    assert_eq!(look(&base, p("/")), before);
+}

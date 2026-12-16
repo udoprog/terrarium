@@ -877,8 +877,24 @@ impl State {
         }
     }
 
+    /// What is staged in a directory depends on it, and on everything that it
+    /// is in, being the directories that they were. Otherwise what is in it
+    /// would be lost if the base had something else there by now.
+    fn depend_inside(&mut self, dir: Key) -> io::Result<()> {
+        let mut found = self.dir(dir)?.origin;
+
+        while let Some(at) = found {
+            let seen = self.seen_mut(at);
+            seen.depended = true;
+            found = seen.parent;
+        }
+
+        Ok(())
+    }
+
     /// Put something in a directory.
     fn set(&mut self, dir: Key, name: OsString, slot: Slot) -> io::Result<()> {
+        self.depend_inside(dir)?;
         let found = self.dir(dir)?;
 
         // It has been looked for, so if it is not in the directory it was not in
@@ -895,6 +911,7 @@ impl State {
 
     /// Make there be nothing at a name in a directory.
     fn vacate(&mut self, dir: Key, name: OsString) -> io::Result<()> {
+        self.depend_inside(dir)?;
         let dir = self.dir_mut(dir)?;
 
         if dir.origin.is_some() {
