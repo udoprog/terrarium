@@ -392,3 +392,37 @@ fn anchor(path: &[u16]) -> io::Result<(Anchor, &[u16])> {
         rest => Ok((Anchor::Relative, rest)),
     }
 }
+
+/// A path made of 16-bit units. On Windows that is what it is made of, and
+/// elsewhere, where this is only tested, it is text with `/` between names,
+/// which is what separates them there.
+#[cfg(feature = "staged")]
+#[allow(dead_code, reason = "the staged copy for Windows is written next")]
+pub(crate) fn to_path(units: &[u16]) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(units).into()
+    }
+
+    #[cfg(not(windows))]
+    {
+        alloc::string::String::from_utf16_lossy(units).replace('\\', "/").into()
+    }
+}
+
+/// What a path is made of, see [`to_path`].
+#[cfg(feature = "staged")]
+#[allow(dead_code, reason = "the staged copy for Windows is written next")]
+pub(crate) fn from_path(path: &std::path::Path) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().collect()
+    }
+
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().replace('/', "\\").encode_utf16().collect()
+    }
+}

@@ -16,7 +16,7 @@ use super::{Filesystem, Kind, MemoryFs, RealFs};
 mod capabilities;
 mod foreign;
 mod memory;
-mod platform;
+mod path;
 mod staged;
 
 struct Env<'a> {

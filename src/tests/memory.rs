@@ -179,7 +179,7 @@ mod windows {
     use alloc::vec::Vec;
 
     use crate::memory::windows::WindowsMemory;
-    use crate::platform::windows::Volume;
+    use crate::path::windows::Volume;
 
     fn w(path: &str) -> Vec<u16> {
         path.encode_utf16().collect()

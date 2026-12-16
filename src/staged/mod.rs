@@ -8,7 +8,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -16,7 +15,7 @@ use core::fmt;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
-use crate::platform::native::{self, Unit, units};
+use crate::path::native::{self, Unit, units};
 use crate::shared::error;
 use crate::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
@@ -37,9 +36,9 @@ pub(crate) mod windows;
 pub use self::common::Elsewhere;
 
 #[cfg(unix)]
-use self::unix::{Base as NativeBase, UnixStaged as Native};
+use self::unix::UnixStaged as Native;
 #[cfg(windows)]
-use self::windows::{Base as NativeBase, WindowsStaged as Native};
+use self::windows::WindowsStaged as Native;
 
 /// A filesystem on top of another one, which is not changed until what has been
 /// staged is applied.
@@ -420,7 +419,7 @@ impl StagedFs {
     /// ```
     pub fn new(base: Arc<dyn Filesystem>) -> Self {
         Self {
-            inner: Native::new(Arc::new(Paths(base.clone()))),
+            inner: Native::new(base.clone()),
             base,
         }
     }
@@ -606,97 +605,6 @@ impl StagedFs {
 
 fn operation(kind: OperationKind<Vec<Unit>>) -> Operation {
     Operation::new(kind.map(native::path))
-}
-
-/// The filesystem below, as the one for this platform sees it.
-struct Paths(Arc<dyn Filesystem>);
-
-impl NativeBase for Paths {
-    fn current_dir(&self) -> io::Result<Vec<Unit>> {
-        Ok(units(&self.0.current_dir()?).into_owned())
-    }
-
-    fn set_current_dir(&self, path: &[Unit]) -> io::Result<()> {
-        self.0.set_current_dir(&at(path))
-    }
-
-    fn symlink_metadata(&self, path: &[Unit]) -> io::Result<Metadata> {
-        self.0.symlink_metadata(&at(path))
-    }
-
-    fn read_dir(&self, path: &[Unit]) -> io::Result<Vec<(Box<[Unit]>, Kind)>> {
-        let entries = self.0.read_dir(&at(path))?.into_iter();
-
-        let entries = entries.filter_map(|entry| {
-            let name = entry.path.file_name()?;
-            Some((units(Path::new(name)).into(), entry.kind))
-        });
-
-        Ok(entries.collect())
-    }
-
-    fn read_link(&self, path: &[Unit]) -> io::Result<Vec<Unit>> {
-        Ok(units(&self.0.read_link(&at(path))?).into_owned())
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[Unit]) -> io::Result<Capabilities> {
-        self.0.capabilities(&at(path))
-    }
-
-    fn open(&self, path: &[Unit]) -> io::Result<File> {
-        self.0.open(&at(path))
-    }
-
-    fn create(&self, path: &[Unit]) -> io::Result<File> {
-        self.0.create(&at(path))
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[Unit]) -> io::Result<File> {
-        self.0.create_executable(&at(path))
-    }
-
-    fn create_dir_all(&self, path: &[Unit]) -> io::Result<()> {
-        self.0.create_dir_all(&at(path))
-    }
-
-    fn symlink(&self, target: &[Unit], path: &[Unit]) -> io::Result<()> {
-        self.0.symlink(&at(target), &at(path))
-    }
-
-    fn hard_link(&self, original: &[Unit], path: &[Unit]) -> io::Result<()> {
-        self.0.hard_link(&at(original), &at(path))
-    }
-
-    fn copy(&self, from: &[Unit], to: &[Unit]) -> io::Result<()> {
-        self.0.copy(&at(from), &at(to))
-    }
-
-    fn rename(&self, from: &[Unit], to: &[Unit]) -> io::Result<()> {
-        self.0.rename(&at(from), &at(to))
-    }
-
-    fn remove_file(&self, path: &[Unit]) -> io::Result<()> {
-        self.0.remove_file(&at(path))
-    }
-
-    fn remove_dir(&self, path: &[Unit]) -> io::Result<()> {
-        self.0.remove_dir(&at(path))
-    }
-
-    fn try_lock(&self, path: &[Unit]) -> io::Result<Option<Lock>> {
-        self.0.try_lock(&at(path))
-    }
-
-    fn lock(&self, path: &[Unit]) -> io::Result<Lock> {
-        self.0.lock(&at(path))
-    }
-}
-
-/// A path made of units.
-fn at(path: &[Unit]) -> PathBuf {
-    native::path(path.to_vec())
 }
 
 impl Filesystem for StagedFs {

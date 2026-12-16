@@ -108,3 +108,34 @@ pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
     };
     lower(a) == lower(b)
 }
+
+/// A path made of bytes. On Unix that is what it is made of, and elsewhere,
+/// where this is only tested, it is text with `/` between names.
+#[cfg(feature = "staged")]
+pub(crate) fn to_path(units: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(units).into()
+    }
+
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(units).into_owned().into()
+    }
+}
+
+/// What a path is made of, see [`to_path`].
+#[cfg(feature = "staged")]
+pub(crate) fn from_path(path: &std::path::Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().replace('\\', "/").into_bytes()
+    }
+}

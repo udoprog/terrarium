@@ -38,16 +38,10 @@ compile_error!("The alloc crate is required.");
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
-#[cfg(feature = "memory")]
+#[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
 #[cfg(any(feature = "memory", feature = "staged"))]
-mod memory_node;
-#[cfg(any(feature = "memory", feature = "staged"))]
-#[cfg_attr(
-    not(feature = "memory"),
-    allow(dead_code, reason = "some of it is only for filesystems in memory")
-)]
-mod platform;
+mod path;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -56,6 +50,10 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(feature = "std", feature = "alloc", unix))]
+#[doc(inline)]
+pub use self::capabilities::Capabilities;
 #[cfg(feature = "memory")]
 #[doc(inline)]
 pub use self::memory::MemoryFs;
@@ -67,10 +65,6 @@ pub use self::real::RealFs;
 pub use self::staged::{
     ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs,
 };
-
-#[cfg(all(feature = "std", feature = "alloc", unix))]
-#[doc(inline)]
-pub use self::capabilities::Capabilities;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};

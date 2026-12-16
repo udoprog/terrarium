@@ -1,0 +1,221 @@
+//! The layer below a filesystem in memory, when it is the upper layer of an
+//! overlay.
+
+use std::io;
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use core::convert::Infallible;
+use core::marker::PhantomData;
+
+#[cfg(unix)]
+use crate::capabilities::Capabilities;
+use crate::{File, FileId, Kind, Metadata};
+
+use super::common::NodeId;
+
+/// What a filesystem in memory asks of the layer below it, when it is the
+/// upper layer of an overlay. Whatever it does not have itself, it looks up
+/// there, and it says what it has come to rely on being as it was found.
+///
+/// One that is not on top of anything is on top of [`NoLower`], which is
+/// never asked anything.
+/// What is in a directory, by name.
+pub(crate) type Entries<U> = Vec<(Box<[U]>, Kind)>;
+
+pub(crate) trait Lower: Send + 'static {
+    /// Something that was found in the lower layer.
+    type Origin: Copy + Eq + Send + 'static;
+    /// What names are made of.
+    type Unit: Copy + Ord + Send + 'static;
+
+    /// The identity of something that is made in the upper layer, which is
+    /// never that of something in the lower one.
+    fn made(&self, id: NodeId) -> FileId;
+
+    /// What the root that is written like this is in the lower layer, if it
+    /// has it.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn root(&mut self, root: &[Self::Unit]) -> io::Result<Option<Self::Origin>>;
+
+    /// What is called `name` in a directory, if anything.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn lookup(
+        &mut self,
+        dir: Self::Origin,
+        name: &[Self::Unit],
+    ) -> io::Result<Option<(Self::Origin, Kind)>>;
+
+    /// Everything that is in a directory.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn list(&mut self, dir: Self::Origin) -> io::Result<Entries<Self::Unit>>;
+
+    /// Something that was listed in a directory.
+    fn found(&mut self, dir: Self::Origin, name: &[Self::Unit], kind: Kind) -> Self::Origin;
+
+    /// Whether something that was found is still there, which is only looked
+    /// at again if nothing relies on it.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn refresh(&mut self, node: Self::Origin) -> io::Result<Fresh<Self::Origin>>;
+
+    /// Whether something is relied on, so that it stays as it was found.
+    fn kept(&self, node: Self::Origin) -> bool;
+
+    /// Be told that something is relied on.
+    ///
+    /// # Errors
+    ///
+    /// If what is relied on has to be looked at, and can't be.
+    fn rely(&mut self, rely: Rely<Self::Origin, Self::Unit>) -> io::Result<()>;
+
+    /// What is known about something.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn metadata(&self, node: Self::Origin) -> io::Result<Metadata>;
+
+    /// Where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn target(&self, node: Self::Origin) -> io::Result<Box<[Self::Unit]>>;
+
+    /// Whether a symbolic link leads to a directory, which only matters on
+    /// Windows.
+    fn leads_to_dir(&self, node: Self::Origin) -> bool;
+
+    /// Read a file.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be read.
+    fn open(&self, node: Self::Origin) -> io::Result<File>;
+
+    /// What a file is allowed to do when it runs.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    #[cfg(unix)]
+    fn capabilities(&self, node: Self::Origin) -> io::Result<Capabilities>;
+}
+
+/// What was found in the lower layer, looked at again.
+pub(crate) enum Fresh<O> {
+    /// It is still there.
+    Same,
+    /// There is nothing there any more.
+    Gone,
+    /// Something else is there now.
+    Other(O, Kind),
+}
+
+/// Something that the upper layer has come to rely on in the lower one.
+pub(crate) enum Rely<O, U> {
+    /// That it is what it was found to be, since it has been moved, linked,
+    /// copied, replaced or removed.
+    Node(O),
+    /// That it has got or lost a name.
+    Touch(O),
+    /// That what is in it is what it was, since it has been replaced or
+    /// removed with everything in it.
+    Listing(O),
+    /// That it, and what it is in, is the directory that it was, since
+    /// something has changed in it.
+    Inside(O),
+    /// That nothing is called this in it, since something has been made
+    /// there.
+    Vacant(O, Box<[U]>),
+}
+
+/// The lower layer of a filesystem that is not on top of anything.
+pub(crate) struct NoLower<U>(PhantomData<fn() -> U>);
+
+impl<U> Default for NoLower<U> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<U> Lower for NoLower<U>
+where
+    U: Copy + Ord + Send + 'static,
+{
+    type Origin = Infallible;
+    type Unit = U;
+
+    fn made(&self, id: NodeId) -> FileId {
+        FileId::new(0, id.0)
+    }
+
+    fn root(&mut self, _: &[U]) -> io::Result<Option<Infallible>> {
+        Ok(None)
+    }
+
+    fn lookup(&mut self, dir: Infallible, _: &[U]) -> io::Result<Option<(Infallible, Kind)>> {
+        match dir {}
+    }
+
+    fn list(&mut self, dir: Infallible) -> io::Result<Vec<(Box<[U]>, Kind)>> {
+        match dir {}
+    }
+
+    fn found(&mut self, dir: Infallible, _: &[U], _: Kind) -> Infallible {
+        dir
+    }
+
+    fn refresh(&mut self, node: Infallible) -> io::Result<Fresh<Infallible>> {
+        match node {}
+    }
+
+    fn kept(&self, node: Infallible) -> bool {
+        match node {}
+    }
+
+    fn rely(&mut self, rely: Rely<Infallible, U>) -> io::Result<()> {
+        match rely {
+            Rely::Node(node)
+            | Rely::Touch(node)
+            | Rely::Listing(node)
+            | Rely::Inside(node)
+            | Rely::Vacant(node, _) => match node {},
+        }
+    }
+
+    fn metadata(&self, node: Infallible) -> io::Result<Metadata> {
+        match node {}
+    }
+
+    fn target(&self, node: Infallible) -> io::Result<Box<[U]>> {
+        match node {}
+    }
+
+    fn leads_to_dir(&self, node: Infallible) -> bool {
+        match node {}
+    }
+
+    fn open(&self, node: Infallible) -> io::Result<File> {
+        match node {}
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, node: Infallible) -> io::Result<Capabilities> {
+        match node {}
+    }
+}
+

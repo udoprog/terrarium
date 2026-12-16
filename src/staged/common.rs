@@ -3,36 +3,17 @@
 //! what is compared.
 
 use std::io::{self, Cursor, ErrorKind, Read, Write};
-use std::sync::Mutex;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
-use crate::memory_node::{MemoryData, MemoryFile};
-use crate::shared::{error, guard, now};
+use crate::memory::file::{MemoryData, SharedFile};
+use crate::shared::{error, guard};
 use crate::{File, FileId, Kind, Metadata};
 
-/// Reads what is in a file that is somewhere else than in the filesystem below,
-/// each time that something needs it.
-///
-/// # Examples
-///
-/// ```
-/// use std::sync::Arc;
-/// use terrarium::Elsewhere;
-///
-/// let read: Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
-/// assert_eq!(read()?, b"hello");
-/// # Ok::<(), std::io::Error>(())
-/// ```
-pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
+pub use crate::memory::file::Elsewhere;
 
 pub(crate) type Id = FileId;
-
-/// A file that is staged, where `B` is what something in the base is.
-pub(crate) type Shared<B> = Arc<Mutex<MemoryFile<B>>>;
 
 /// What is done to the base when applying, at paths written as `P`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,32 +156,12 @@ pub(crate) struct Failure<P> {
     pub(crate) reason: Reason<P>,
 }
 
-/// Come up with an identifier for something in a directory that is on `device`.
-/// The numbers are far beyond those that filesystems use.
-pub(crate) fn fresh(device: u64) -> Id {
-    static COUNT: AtomicU64 = AtomicU64::new(1 << 63);
-    FileId::new_staged(device, COUNT.fetch_add(1, Ordering::Relaxed))
-}
-
 /// Treat something that can't be there as not being there.
 pub(crate) fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-/// What is known about something that is made, which nothing changes.
-pub(crate) fn unchanging(kind: Kind, id: Id, size: u64) -> Metadata {
-    Metadata {
-        kind,
-        size,
-        #[cfg(unix)]
-        executable: true,
-        changed: 0,
-        modified: 0,
-        id,
     }
 }
 
@@ -235,26 +196,11 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
         && (renamed || was.changed == found.changed)
 }
 
-/// What is known about a file that is staged.
-pub(crate) fn file_metadata<B>(file: &MemoryFile<B>) -> Metadata {
-    Metadata {
-        kind: Kind::File,
-        size: file.len(),
-        #[cfg(unix)]
-        executable: file.executable,
-        changed: file.changed,
-        modified: file.modified,
-        id: file.id,
-    }
-}
-
-/// Make a file in memory.
-pub(crate) fn new_file<B>(id: Id, data: MemoryData<B>) -> Shared<B> {
-    Arc::new(Mutex::new(MemoryFile::new(id, data, now())))
-}
-
-/// Read what is in memory.
-pub(crate) fn read(data: &Arc<Vec<u8>>) -> File {
+/// Open what something is, where `base` opens what is in the base.
+pub(crate) fn open<P>(
+    contents: &Contents<P>,
+    base: impl FnOnce(&P) -> io::Result<File>,
+) -> io::Result<File> {
     struct Bytes(Arc<Vec<u8>>);
 
     impl AsRef<[u8]> for Bytes {
@@ -263,18 +209,10 @@ pub(crate) fn read(data: &Arc<Vec<u8>>) -> File {
         }
     }
 
-    File::from_reader(Cursor::new(Bytes(data.clone())))
-}
-
-/// Open what something is, where `base` opens what is in the base.
-pub(crate) fn open<P>(
-    contents: &Contents<P>,
-    base: impl FnOnce(&P) -> io::Result<File>,
-) -> io::Result<File> {
     match (&contents.source, contents.metadata.kind) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
-        (Source::Memory(data), _) => Ok(read(data)),
+        (Source::Memory(data), _) => Ok(File::from_reader(Cursor::new(Bytes(data.clone())))),
         (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?))),
         (Source::Base(path), _) => base(path),
         _ => error(ErrorKind::InvalidInput),
@@ -304,7 +242,7 @@ pub(crate) fn has_same_data(mut a: File, mut b: File) -> io::Result<bool> {
 }
 
 /// Write something that has been made from what is staged in memory.
-pub(crate) fn write_out<B: Clone>(file: &Shared<B>, out: &mut File) -> io::Result<()> {
+pub(crate) fn write_out<B: Clone>(file: &SharedFile<B>, out: &mut File) -> io::Result<()> {
     let data = guard(file).data.clone();
 
     match data {
@@ -314,39 +252,4 @@ pub(crate) fn write_out<B: Clone>(file: &Shared<B>, out: &mut File) -> io::Resul
     }
 
     out.flush()
-}
-
-/// Writes to a file that is staged.
-pub(crate) struct Writer<B> {
-    pub(crate) file: Shared<B>,
-}
-
-impl<B> Write for Writer<B> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-
-        let mut file = guard(&self.file);
-
-        if file.applied {
-            return Err(io::Error::other("the file has already been applied"));
-        }
-
-        let data = match &mut file.data {
-            MemoryData::Memory(data) => data,
-            MemoryData::Base(..) | MemoryData::Elsewhere(..) => {
-                return error(ErrorKind::InvalidInput);
-            }
-        };
-
-        Arc::make_mut(data).extend_from_slice(buf);
-        file.modified = now();
-        file.changed = file.modified;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

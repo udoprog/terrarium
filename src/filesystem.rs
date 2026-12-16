@@ -51,22 +51,16 @@ impl FileId {
     /// One for something that is staged, which is never one that a
     /// filesystem has.
     #[cfg(feature = "staged")]
-    pub(crate) const fn new_staged(device: u64, file: u64) -> Self {
+    pub(crate) const fn new_staged(file: u64) -> Self {
         Self {
             staged: true,
-            device,
+            device: 0,
             file,
         }
     }
 
-    /// What device it is on, which only staging looks at.
-    #[cfg(feature = "staged")]
-    pub(crate) const fn device(self) -> u64 {
-        self.device
-    }
-
     /// What it is on its device.
-    #[cfg(feature = "memory")]
+    #[cfg(any(feature = "memory", feature = "staged"))]
     pub(crate) const fn file(self) -> u64 {
         self.file
     }

@@ -3,8 +3,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::platform::unix;
-use crate::platform::windows::{self, Anchor, Volume};
+use crate::path::unix;
+use crate::path::windows::{self, Anchor, Volume};
 
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()

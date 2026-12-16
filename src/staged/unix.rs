@@ -1,157 +1,60 @@
 //! Changes that are staged on top of a filesystem that behaves like on Unix,
 //! where paths are bytes.
 //!
-//! What has been staged is a graph of nodes held in memory, which is how things
-//! are now and what everything that looks at the filesystem goes by. Nothing is
-//! recorded about how it got there.
+//! What is staged is the upper layer of an overlay, which is a [`UnixMemory`]
+//! on top of the filesystem below, see [`Staging`]. That is what everything
+//! that looks at the filesystem goes by, and it is how things are now. Nothing
+//! is recorded about how it got there.
 //!
-//! What is done to the base when applying is worked out by comparing that graph
-//! to the base, see [`plan`]. This means that what happens on the way, like
-//! writing to a temporary file that is then moved over another one, is not
-//! repeated. What it was for is: anything that takes the place of something is
-//! made beside it and moved over it, which Unix does at once, see [`Emit`].
+//! What is done to the filesystem below when applying is worked out by
+//! comparing the two, see [`plan`]. This means that what happens on the way,
+//! like writing to a temporary file that is then moved over another one, is
+//! not repeated. What it was for is: anything that takes the place of
+//! something is made beside it and moved over it, which Unix does at once, see
+//! [`Emit`].
 //!
-//! Nothing in the base is read in order to move, link or copy it, and only what
-//! is different from it is in the graph. A node that is in the base refers to
+//! Nothing below is read in order to move, link or copy it, and only what is
+//! different from it is in the upper layer. Something from below refers to
 //! what was found there, see [`Seen`], which is where it was found and not a
 //! path: it is found as a name in a directory that was found. That is also what
 //! is looked up in a directory that has been moved, so nothing that is staged
 //! has to be told about where something is when something else is moved.
 //!
-//! What was found in the base is kept, and everything that what is staged
-//! depends on is compared to the base before anything is applied, and again
-//! right before each step that depends on it, since applying takes a while.
-//! What nothing depends on is whatever the base has by now.
+//! What was found below is kept, and everything that what is staged relies on
+//! is compared to what is there before anything is applied, and again right
+//! before each step that relies on it, since applying takes a while. What
+//! nothing relies on is whatever the filesystem below has by now.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::Mutex;
+use std::path::Path;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
-use crate::memory_node::MemoryData;
-use crate::platform::unix::{self, Step};
-use crate::shared::{MAX_FOLLOW, error, guard, now};
-use crate::{File, Kind, Lock, Metadata};
+use crate::memory::NodeId;
+use crate::memory::file::{MemoryData, SharedFile};
+use crate::memory::lower::{Fresh, Lower, Rely};
+use crate::memory::unix::{Dir, Node, Overlay, Slot, UnixMemory};
+use crate::path::unix::{self, from_path, to_path};
+use crate::shared::{error, guard, now};
+use crate::{File, FileId, Filesystem, Kind, Lock, Metadata};
 
 use super::common::{
-    self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, Writer,
-    absent, file_metadata, fresh, is_same_thing, is_unchanged, unchanging,
+    self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
+    is_same_thing, is_unchanged,
 };
 
 type Name = Box<[u8]>;
 /// Where something is, as the names that lead there from the root.
 type Loc = Vec<Name>;
-type Key = u64;
-type Shared = common::Shared<Found>;
+type Key = NodeId;
+type Shared = SharedFile<Found>;
 type Operation = OperationKind<Vec<u8>>;
-
-/// The filesystem below, with paths as bytes.
-pub(crate) trait Base: Send + Sync {
-    fn current_dir(&self) -> io::Result<Vec<u8>>;
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()>;
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata>;
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>>;
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>>;
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities>;
-    fn open(&self, path: &[u8]) -> io::Result<File>;
-    fn create(&self, path: &[u8]) -> io::Result<File>;
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u8]) -> io::Result<File>;
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()>;
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()>;
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
-    fn remove_file(&self, path: &[u8]) -> io::Result<()>;
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()>;
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>>;
-    fn lock(&self, path: &[u8]) -> io::Result<Lock>;
-}
-
-#[cfg(feature = "memory")]
-impl Base for crate::memory::unix::UnixMemory {
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(Self::current_dir(self))
-    }
-
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        Self::set_current_dir(self, path)
-    }
-
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        Self::symlink_metadata(self, path)
-    }
-
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
-        Self::read_dir(self, path)
-    }
-
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Self::read_link(self, path)
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        Self::capabilities(self, path)
-    }
-
-    fn open(&self, path: &[u8]) -> io::Result<File> {
-        Self::open(self, path)
-    }
-
-    fn create(&self, path: &[u8]) -> io::Result<File> {
-        Self::create(self, path)
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        Self::create_executable(self, path)
-    }
-
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        Self::create_dir_all(self, path)
-    }
-
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        Self::symlink(self, target, path)
-    }
-
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        Self::hard_link(self, original, path)
-    }
-
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        Self::copy(self, from, to)
-    }
-
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        Self::rename(self, from, to)
-    }
-
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        Self::remove_file(self, path)
-    }
-
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        Self::remove_dir(self, path)
-    }
-
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        Self::try_lock(self, path)
-    }
-
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        Self::lock(self, path)
-    }
-}
 
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> Vec<u8> {
@@ -175,145 +78,146 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
     loc.split_last().map(|(_, parent)| parent)
 }
 
-fn names(base: &dyn Base, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
+fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     let entries = base.read_dir(&write(dir))?;
     Ok(entries.into_iter().map(|(name, _)| name).collect())
 }
 
-/// Changes on top of a filesystem that behaves like on Unix.
+/// The filesystem below, which is given paths made of bytes.
 #[derive(Clone)]
-pub(crate) struct UnixStaged {
-    base: Arc<dyn Base>,
-    state: Arc<Mutex<State>>,
+struct Paths(Arc<dyn Filesystem>);
+
+impl Paths {
+    fn current_dir(&self) -> io::Result<Vec<u8>> {
+        Ok(from_path(&self.0.current_dir()?))
+    }
+
+    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+        self.0.set_current_dir(&to_path(path))
+    }
+
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
+        self.0.symlink_metadata(&to_path(path))
+    }
+
+    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
+        let entries = self.0.read_dir(&to_path(path))?.into_iter();
+
+        let entries = entries.filter_map(|entry| {
+            let name = entry.path.file_name()?;
+            Some((from_path(Path::new(name)).into(), entry.kind))
+        });
+
+        Ok(entries.collect())
+    }
+
+    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(from_path(&self.0.read_link(&to_path(path))?))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+        self.0.capabilities(&to_path(path))
+    }
+
+    fn open(&self, path: &[u8]) -> io::Result<File> {
+        self.0.open(&to_path(path))
+    }
+
+    fn create(&self, path: &[u8]) -> io::Result<File> {
+        self.0.create(&to_path(path))
+    }
+
+    #[cfg(unix)]
+    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
+        self.0.create_executable(&to_path(path))
+    }
+
+    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+        self.0.create_dir_all(&to_path(path))
+    }
+
+    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+        self.0.symlink(&to_path(target), &to_path(path))
+    }
+
+    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+        self.0.hard_link(&to_path(original), &to_path(path))
+    }
+
+    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        self.0.copy(&to_path(from), &to_path(to))
+    }
+
+    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        self.0.rename(&to_path(from), &to_path(to))
+    }
+
+    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+        self.0.remove_file(&to_path(path))
+    }
+
+    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+        self.0.remove_dir(&to_path(path))
+    }
+
+    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+        self.0.try_lock(&to_path(path))
+    }
+
+    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+        self.0.lock(&to_path(path))
+    }
 }
 
-/// Something that has been found in the base, see [`Seen`].
+/// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Found(usize);
 
-/// What was found in the base, and where. This is what the base is compared to
-/// when applying.
+/// What was found below, and where. This is what the filesystem below is
+/// compared to when applying.
 ///
 /// Where it is found is what it is called in the directory that it was found
 /// in, and not a path, since that is what it is called no matter where that
 /// directory has been moved to by what is staged. Where it is is only worked
-/// out when the base has to be looked at, see [`State::base_path`].
+/// out when the filesystem below has to be looked at, see
+/// [`Staging::base_path`].
 struct Seen {
     /// The directory that it was found in. Only the root is not in one.
     parent: Option<Found>,
     name: Name,
-    metadata: Metadata,
-    /// Whether anything that is staged depends on it being as it was found.
-    /// Until then it is whatever the base has, and is kept up to date with it.
+    kind: Kind,
+    /// What it was found to be, which is only looked at once something has
+    /// looked it up rather than listed it.
+    metadata: Option<Metadata>,
+    /// Whether anything that is staged relies on it being as it was found.
+    /// Until then it is whatever the filesystem below has, and is kept up to
+    /// date with it.
     depended: bool,
-    /// What was in it, if what is staged depends on that.
+    /// What was in it, if what is staged relies on that.
     listing: Option<BTreeSet<Name>>,
     /// What was found not to be in it, where something has been made.
     vacant: BTreeSet<Name>,
 }
 
-struct State {
-    base: Arc<dyn Base>,
-    /// Every node. Those that something replaced or removed are kept until it
-    /// is applied, since a file that is open for writing can still refer to
-    /// them.
-    nodes: HashMap<Key, Node>,
-    next: Key,
-    /// The directory that is the root.
-    root: Option<Key>,
-    /// Everything that has been found in the base. What was found is kept
-    /// even if it has been found again since, since what depends on it still
-    /// has to hold.
+/// The lower layer of what is staged, which is the filesystem below along with
+/// everything that has been found in it.
+pub(crate) struct Staging {
+    base: Paths,
+    /// Everything that has been found. What was found is kept even if it has
+    /// been found again since, since what relies on it still has to hold.
     seen: Vec<Seen>,
-    /// When files in the base were given another name or lost one.
+    /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
 }
 
-enum Node {
-    Dir(Dir),
-    File(Shared),
-    /// A symbolic link that is made, which leads to what it leads to. That is
-    /// what it is, and not where it is.
-    Symlink(Id, Vec<u8>),
-    /// A file or symbolic link in the base, wherever it is now.
-    Base(Found),
-}
-
-struct Dir {
-    id: Id,
-    /// A directory in the base that what is not here is looked up in.
-    origin: Option<Found>,
-    entries: BTreeMap<Name, Slot>,
-}
-
-#[derive(Clone, Copy)]
-enum Slot {
-    /// There is nothing here, whatever the base has.
-    Gone,
-    At(Key),
-}
-
-/// Something that is there.
-#[derive(Clone, Copy)]
-struct Thing {
-    key: Key,
-    kind: Kind,
-}
-
-/// Where something is going by what is staged.
-enum Place {
-    Gone,
-    Node(Key),
-    /// Nothing is staged, so it is what the base has here.
-    Implicit(Loc),
-}
-
-impl Dir {
-    fn new(id: Id, origin: Option<Found>) -> Self {
-        Self {
-            id,
-            origin,
-            entries: BTreeMap::new(),
-        }
-    }
-}
-
-impl State {
-    fn new(base: Arc<dyn Base>) -> Self {
+impl Staging {
+    fn new(base: Paths) -> Self {
         Self {
             base,
-            nodes: HashMap::new(),
-            next: 0,
-            root: None,
             seen: Vec::new(),
             touched: HashMap::new(),
         }
-    }
-
-    fn node(&self, key: Key) -> io::Result<&Node> {
-        self.nodes
-            .get(&key)
-            .ok_or_else(|| ErrorKind::NotFound.into())
-    }
-
-    fn dir(&self, key: Key) -> io::Result<&Dir> {
-        match self.node(key)? {
-            Node::Dir(dir) => Ok(dir),
-            _ => error(ErrorKind::NotADirectory),
-        }
-    }
-
-    fn dir_mut(&mut self, key: Key) -> io::Result<&mut Dir> {
-        match self.nodes.get_mut(&key) {
-            Some(Node::Dir(dir)) => Ok(dir),
-            _ => error(ErrorKind::NotADirectory),
-        }
-    }
-
-    fn insert(&mut self, node: Node) -> Key {
-        self.next = self.next.saturating_add(1);
-        self.nodes.insert(self.next, node);
-        self.next
     }
 
     fn seen(&self, found: Found) -> &Seen {
@@ -324,11 +228,18 @@ impl State {
         &mut self.seen[found.0]
     }
 
-    /// Remember something that was found in the base.
-    fn found(&mut self, parent: Option<Found>, name: Name, metadata: Metadata) -> Found {
+    /// Remember something that was found.
+    fn remember(
+        &mut self,
+        parent: Option<Found>,
+        name: Name,
+        kind: Kind,
+        metadata: Option<Metadata>,
+    ) -> Found {
         self.seen.push(Seen {
             parent,
             name,
+            kind,
             metadata,
             depended: false,
             listing: None,
@@ -338,8 +249,7 @@ impl State {
         Found(self.seen.len() - 1)
     }
 
-    /// Where something that was found in the base is there, which is where it
-    /// was found.
+    /// Where something that was found is below, which is where it was found.
     fn base_path(&self, found: Found) -> Loc {
         let mut names = Vec::new();
         let mut at = self.seen(found);
@@ -353,725 +263,258 @@ impl State {
         names
     }
 
-    fn kind(&self, key: Key) -> io::Result<Kind> {
-        Ok(match self.node(key)? {
-            Node::Dir(..) => Kind::Dir,
-            Node::File(..) => Kind::File,
-            Node::Symlink(..) => Kind::Symlink,
-            Node::Base(found) => self.seen(*found).metadata.kind,
-        })
+    fn look(&self, found: Found) -> io::Result<Option<Metadata>> {
+        absent(self.base.symlink_metadata(&write(&self.base_path(found))))
     }
 
-    fn thing(&self, key: Key) -> io::Result<Thing> {
-        Ok(Thing {
-            key,
-            kind: self.kind(key)?,
-        })
-    }
-
-    /// What a node is in the base.
-    fn origin(&self, key: Key) -> Option<Found> {
-        match self.nodes.get(&key)? {
-            Node::Dir(Dir { origin, .. }) => *origin,
-            Node::Base(found) => Some(*found),
-            _ => None,
-        }
-    }
-
-    /// Whether a node is whatever the base has, since nothing depends on it.
-    fn is_live(&self, key: Key) -> bool {
-        self.origin(key)
-            .is_some_and(|found| !self.seen(found).depended)
-    }
-
-    fn ensure_root(&mut self) -> io::Result<Key> {
-        if let Some(key) = self.root {
-            return Ok(key);
+    /// Rely on something being what it was found to be.
+    fn depend(&mut self, found: Found) -> io::Result<()> {
+        if self.seen(found).metadata.is_none() {
+            let metadata = self.look(found)?.ok_or(ErrorKind::NotFound)?;
+            self.seen_mut(found).metadata = Some(metadata);
         }
 
-        let metadata = self.base.symlink_metadata(b"/")?;
+        self.seen_mut(found).depended = true;
+        Ok(())
+    }
+
+    /// What is known about something by now. What something relies on is
+    /// what it was found to be, unless the filesystem below still has it.
+    fn current(&self, found: Found) -> io::Result<Metadata> {
+        let seen = self.seen(found);
+
+        let mut metadata = match (seen.depended, seen.metadata) {
+            // It was brought up to date when it was looked up.
+            (false, Some(metadata)) => metadata,
+            (true, Some(was)) => match self.look(found)? {
+                Some(now) if is_same_thing(&was, &now) => now,
+                _ => was,
+            },
+            (_, None) => self.look(found)?.ok_or(ErrorKind::NotFound)?,
+        };
+
+        if metadata.kind == Kind::File
+            && let Some(touched) = self.touched.get(&metadata.id)
+        {
+            metadata.changed = metadata.changed.max(*touched);
+        }
+
+        Ok(metadata)
+    }
+}
+
+impl Lower for Staging {
+    type Origin = Found;
+    type Unit = u8;
+
+    fn made(&self, id: NodeId) -> FileId {
+        FileId::new_staged(id.0)
+    }
+
+    fn root(&mut self, root: &[u8]) -> io::Result<Option<Found>> {
+        let metadata = self.base.symlink_metadata(root)?;
 
         if metadata.kind != Kind::Dir {
             return error(ErrorKind::NotADirectory);
         }
 
-        let found = self.found(None, Name::default(), metadata);
-        let key = self.insert(Node::Dir(Dir::new(metadata.id, Some(found))));
-        self.root = Some(key);
-        Ok(key)
+        Ok(Some(self.remember(
+            None,
+            Name::default(),
+            Kind::Dir,
+            Some(metadata),
+        )))
     }
 
-    /// What is in a directory by that name, which is looked up in the base if
-    /// that is the only place that it can be.
-    ///
-    /// What nothing depends on is looked up again if it is what was asked for,
-    /// since it is whatever the base has by now. What is on the way to it is
-    /// not, which is what keeps this from depending on how deep it is.
-    fn child(&mut self, dir: Key, name: &[u8], last: bool) -> io::Result<Option<Thing>> {
-        let found = self.dir(dir)?;
-        let inside = found.origin;
-
-        if let Some(slot) = found.entries.get(name).copied() {
-            let Slot::At(key) = slot else {
-                return Ok(None);
-            };
-
-            let thing = self.thing(key)?;
-
-            let (true, Some(inside), Some(origin)) = (last, inside, self.origin(key)) else {
-                return Ok(Some(thing));
-            };
-
-            if self.seen(origin).depended {
-                return Ok(Some(thing));
-            }
-
-            let path = write(&self.base_path(origin));
-
-            return match absent(self.base.symlink_metadata(&path))? {
-                None => {
-                    self.dir_mut(dir)?.entries.remove(name);
-                    Ok(None)
-                }
-                Some(metadata) if is_same_thing(&self.seen(origin).metadata, &metadata) => {
-                    self.seen_mut(origin).metadata = metadata;
-                    Ok(Some(thing))
-                }
-                Some(metadata) => {
-                    let thing = self.insert_base(inside, name, metadata);
-                    let slot = Slot::At(thing.key);
-                    self.dir_mut(dir)?.entries.insert(name.into(), slot);
-                    Ok(Some(thing))
-                }
-            };
-        }
-
-        let Some(inside) = inside else {
-            return Ok(None);
-        };
-
-        let path = write(&join(&self.base_path(inside), name));
+    fn lookup(&mut self, dir: Found, name: &[u8]) -> io::Result<Option<(Found, Kind)>> {
+        let path = write(&join(&self.base_path(dir), name));
 
         let Some(metadata) = absent(self.base.symlink_metadata(&path))? else {
             return Ok(None);
         };
 
-        let thing = self.insert_base(inside, name, metadata);
-        let slot = Slot::At(thing.key);
-        self.dir_mut(dir)?.entries.insert(name.into(), slot);
-        Ok(Some(thing))
+        let found = self.remember(Some(dir), name.into(), metadata.kind, Some(metadata));
+        Ok(Some((found, metadata.kind)))
     }
 
-    /// Make a node for what was found in a directory in the base.
-    fn insert_base(&mut self, inside: Found, name: &[u8], metadata: Metadata) -> Thing {
-        let found = self.found(Some(inside), name.into(), metadata);
+    fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
+        let path = write(&self.base_path(dir));
+        Ok(absent(self.base.read_dir(&path))?.unwrap_or_default())
+    }
 
-        let node = match metadata.kind {
-            Kind::Dir => Node::Dir(Dir::new(metadata.id, Some(found))),
-            _ => Node::Base(found),
+    fn found(&mut self, dir: Found, name: &[u8], kind: Kind) -> Found {
+        self.remember(Some(dir), name.into(), kind, None)
+    }
+
+    fn refresh(&mut self, node: Found) -> io::Result<Fresh<Found>> {
+        if self.seen(node).depended {
+            return Ok(Fresh::Same);
+        }
+
+        let Some(now) = self.look(node)? else {
+            return Ok(Fresh::Gone);
         };
 
-        Thing {
-            key: self.insert(node),
-            kind: metadata.kind,
+        let seen = self.seen(node);
+
+        let same = match &seen.metadata {
+            Some(was) => is_same_thing(was, &now),
+            None => seen.kind == now.kind,
+        };
+
+        if same {
+            self.seen_mut(node).metadata = Some(now);
+            return Ok(Fresh::Same);
         }
+
+        let (parent, name) = (seen.parent, seen.name.clone());
+        let found = self.remember(parent, name, now.kind, Some(now));
+        Ok(Fresh::Other(found, now.kind))
     }
 
-    /// The directory that is somewhere without any symbolic links on the way.
-    fn dir_key(&mut self, loc: &[Name]) -> io::Result<Key> {
-        let mut key = self.ensure_root()?;
+    fn kept(&self, node: Found) -> bool {
+        self.seen(node).depended
+    }
 
-        for (n, name) in loc.iter().enumerate() {
-            let Some(thing) = self.child(key, name, n + 1 == loc.len())? else {
-                return error(ErrorKind::NotFound);
-            };
-
-            if thing.kind != Kind::Dir {
-                return error(ErrorKind::NotADirectory);
+    fn rely(&mut self, rely: Rely<Found, u8>) -> io::Result<()> {
+        match rely {
+            Rely::Node(found) => self.depend(found)?,
+            Rely::Touch(found) => {
+                if self.seen(found).kind == Kind::File {
+                    let id = self.current(found)?.id;
+                    self.touched.insert(id, now());
+                }
             }
+            Rely::Listing(found) => {
+                let seen = self.seen(found);
 
-            key = thing.key;
+                if seen.kind == Kind::Dir && seen.listing.is_none() {
+                    let listing = absent(names(&self.base, &self.base_path(found)))?;
+                    self.seen_mut(found).listing = Some(listing.unwrap_or_default());
+                }
+            }
+            // What is staged in a directory relies on it, and on everything
+            // that it is in, being the directories that they were. Otherwise
+            // what is in it would be lost if there was something else there by
+            // now.
+            Rely::Inside(found) => {
+                let mut at = Some(found);
+
+                while let Some(found) = at {
+                    self.depend(found)?;
+                    at = self.seen(found).parent;
+                }
+            }
+            Rely::Vacant(found, name) => {
+                self.seen_mut(found).vacant.insert(name);
+            }
         }
 
-        Ok(key)
+        Ok(())
     }
 
-    /// What device a directory is on.
-    fn device(&self, key: Key) -> io::Result<u64> {
-        let dir = self.dir(key)?;
+    fn metadata(&self, node: Found) -> io::Result<Metadata> {
+        self.current(node)
+    }
 
-        Ok(match dir.origin {
-            Some(found) => self.seen(found).metadata.id.device(),
-            None => dir.id.device(),
+    fn target(&self, node: Found) -> io::Result<Box<[u8]>> {
+        Ok(self.base.read_link(&write(&self.base_path(node)))?.into())
+    }
+
+    fn leads_to_dir(&self, _: Found) -> bool {
+        false
+    }
+
+    fn open(&self, node: Found) -> io::Result<File> {
+        self.base.open(&write(&self.base_path(node)))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
+        self.base.capabilities(&write(&self.base_path(node)))
+    }
+}
+
+/// Something that is there.
+#[derive(Clone, Copy)]
+struct Thing {
+    key: Key,
+    kind: Kind,
+}
+
+/// Where something is going by what is staged.
+enum Place {
+    Gone,
+    Node(Key),
+    /// Nothing is staged, so it is what the filesystem below has here.
+    Implicit(Loc),
+}
+
+/// What is staged, as the upper layer has it, along with what was found
+/// below.
+struct State<'a> {
+    overlay: Overlay<'a, Staging>,
+    lower: &'a Staging,
+    seen: &'a [Seen],
+    base: &'a Paths,
+    /// The root, if anything has been looked up.
+    root: Option<Key>,
+}
+
+impl<'a> State<'a> {
+    fn new(overlay: Overlay<'a, Staging>) -> Self {
+        let lower = overlay.lower();
+        let root = overlay.root();
+        let root = overlay.node(root).and_then(Node::origin).map(|_| root);
+
+        Self {
+            overlay,
+            lower,
+            seen: &lower.seen,
+            base: &lower.base,
+            root,
+        }
+    }
+
+    fn get(&self, key: Key) -> Option<&'a Node<Found>> {
+        self.overlay.node(key)
+    }
+
+    fn node(&self, key: Key) -> io::Result<&'a Node<Found>> {
+        self.get(key).ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn seen(&self, found: Found) -> &'a Seen {
+        &self.seen[found.0]
+    }
+
+    fn base_path(&self, found: Found) -> Loc {
+        self.lower.base_path(found)
+    }
+
+    fn origin(&self, key: Key) -> Option<Found> {
+        self.get(key)?.origin()
+    }
+
+    fn thing(&self, key: Key) -> io::Result<Thing> {
+        Ok(Thing {
+            key,
+            kind: self.node(key)?.kind(),
         })
-    }
-
-    /// The directory that something is in, and what it is called there. Also
-    /// gives what device that is on.
-    fn parent_info(&mut self, loc: &[Name]) -> io::Result<(Key, Name, u64)> {
-        // Only the root does not have one.
-        let Some((name, parent)) = loc.split_last() else {
-            return error(ErrorKind::ResourceBusy);
-        };
-
-        let key = self.dir_key(parent)?;
-        self.depend(key);
-        Ok((key, name.clone(), self.device(key)?))
     }
 
     fn metadata(&self, thing: Thing) -> io::Result<Metadata> {
-        Ok(match self.node(thing.key)? {
-            Node::Dir(dir) => match dir.origin {
-                Some(found) => self.current(found)?,
-                None => unchanging(Kind::Dir, dir.id, 0),
-            },
-            Node::Symlink(id, target) => unchanging(Kind::Symlink, *id, target.len() as u64),
-            Node::File(file) => file_metadata(&guard(file)),
-            Node::Base(found) => {
-                let mut metadata = self.current(*found)?;
-
-                if let Some(touched) = self.touched.get(&metadata.id) {
-                    metadata.changed = metadata.changed.max(*touched);
-                }
-
-                metadata
-            }
-        })
-    }
-
-    /// What is known about something in the base by now. What something
-    /// depends on is what it was found to be, unless the base still has it.
-    fn current(&self, found: Found) -> io::Result<Metadata> {
-        let seen = self.seen(found);
-
-        // It was brought up to date when it was looked up.
-        if !seen.depended {
-            return Ok(seen.metadata);
-        }
-
-        let now = absent(self.base.symlink_metadata(&write(&self.base_path(found))))?;
-
-        Ok(match now {
-            Some(now) if is_same_thing(&seen.metadata, &now) => now,
-            _ => seen.metadata,
-        })
-    }
-
-    /// The steps to something from the root.
-    fn steps(&self, path: &[u8]) -> io::Result<Vec<Step>> {
-        if path.is_empty() {
-            return error(ErrorKind::NotFound);
-        }
-
-        let parsed = unix::parse(path)?;
-
-        if parsed.absolute {
-            return Ok(parsed.steps);
-        }
-
-        let mut steps = unix::parse(&self.base.current_dir()?)?.steps;
-        steps.extend(parsed.steps);
-        Ok(steps)
-    }
-
-    /// Where something is without any symbolic links on the way, and what is
-    /// there, which can be nothing as long as the directory that it is in is
-    /// there. `follow` is whether the last one is followed if it is a symbolic
-    /// link.
-    ///
-    /// Going up is going back to where the way there came from, which is the
-    /// directory that a link that was followed leads to rather than the one
-    /// that it is in.
-    fn walk(&mut self, steps: Vec<Step>, follow: bool) -> io::Result<(Loc, Option<Thing>)> {
-        let root = self.ensure_root()?;
-        let mut current = self.thing(root)?;
-        let mut out = Loc::new();
-        let mut trail = Vec::new();
-        let mut pending = steps.into_iter().rev().collect::<Vec<_>>();
-        let mut followed = 0;
-
-        while let Some(step) = pending.pop() {
-            if current.kind != Kind::Dir {
-                return error(ErrorKind::NotADirectory);
-            }
-
-            let name = match step {
-                Step::Current => continue,
-                Step::Parent => {
-                    if let Some(previous) = trail.pop() {
-                        current = previous;
-                        out.pop();
-                    }
-
-                    continue;
-                }
-                Step::Name(name) => name,
-            };
-
-            let last = pending.is_empty();
-
-            let Some(next) = self.child(current.key, &name, last)? else {
-                if last {
-                    out.push(name);
-                    return Ok((out, None));
-                }
-
-                return error(ErrorKind::NotFound);
-            };
-
-            if next.kind == Kind::Symlink && (follow || !last) {
-                followed += 1;
-
-                if followed > MAX_FOLLOW {
-                    return Err(io::Error::other("too many levels of symbolic links"));
-                }
-
-                let target = unix::parse(&self.link_target(next)?)?;
-                pending.extend(target.steps.into_iter().rev());
-
-                // What is relative is from the directory that the link is in,
-                // which is where this is.
-                if target.absolute {
-                    current = self.thing(root)?;
-                    out.clear();
-                    trail.clear();
-                }
-            } else {
-                out.push(name);
-                trail.push(current);
-                current = next;
-            }
-        }
-
-        Ok((out, Some(current)))
-    }
-
-    fn resolve(&mut self, path: &[u8], follow: bool) -> io::Result<(Loc, Option<Thing>)> {
-        let steps = self.steps(path)?;
-        self.walk(steps, follow)
-    }
-
-    /// Like [`Self::resolve`], for something that has to be there.
-    fn find(&mut self, path: &[u8], follow: bool) -> io::Result<(Loc, Thing)> {
-        match self.resolve(path, follow)? {
-            (loc, Some(thing)) => Ok((loc, thing)),
-            _ => error(ErrorKind::NotFound),
-        }
-    }
-
-    /// Resolve where something new is to be created.
-    fn vacant(&mut self, path: &[u8]) -> io::Result<Loc> {
-        match self.resolve(path, false)? {
-            (loc, None) => Ok(loc),
-            _ => error(ErrorKind::AlreadyExists),
-        }
-    }
-
-    fn link_target(&self, thing: Thing) -> io::Result<Vec<u8>> {
-        match self.node(thing.key)? {
-            Node::Symlink(_, target) => Ok(target.clone()),
-            Node::Base(found) if thing.kind == Kind::Symlink => {
-                self.base.read_link(&write(&self.base_path(*found)))
-            }
-            _ => error(ErrorKind::InvalidInput),
-        }
-    }
-
-    /// What is in a directory.
-    fn children(&self, key: Key) -> io::Result<BTreeMap<Name, Kind>> {
-        let dir = self.dir(key)?;
-        let mut out = BTreeMap::new();
-
-        if let Some(origin) = dir.origin
-            && let Some(entries) = absent(self.base.read_dir(&write(&self.base_path(origin))))?
-        {
-            out.extend(entries);
-        }
-
-        for (name, slot) in &dir.entries {
-            match slot {
-                Slot::Gone => {
-                    out.remove(name);
-                }
-                // What nothing depends on is what the base says that it is.
-                Slot::At(key) if self.is_live(*key) => {}
-                Slot::At(key) => {
-                    out.insert(name.clone(), self.kind(*key)?);
-                }
-            }
-        }
-
-        Ok(out)
-    }
-
-    /// Remember that what is staged depends on something being as it was.
-    fn depend(&mut self, key: Key) {
-        if let Some(found) = self.origin(key) {
-            self.seen_mut(found).depended = true;
-        }
-    }
-
-    /// Remember what is in a directory, since what is staged depends on it.
-    fn observe_names(&mut self, key: Key) -> io::Result<()> {
-        let Some(found) = self.origin(key) else {
-            return Ok(());
-        };
-
-        if self.seen(found).metadata.kind != Kind::Dir || self.seen(found).listing.is_some() {
-            return Ok(());
-        }
-
-        let listing = absent(names(&*self.base, &self.base_path(found)))?.unwrap_or_default();
-        self.seen_mut(found).listing = Some(listing);
-        Ok(())
-    }
-
-    /// Has to be told about everything that gets or loses a name. How many a
-    /// file has also is something about it.
-    fn touch(&mut self, key: Key) {
-        match self.nodes.get(&key) {
-            Some(Node::File(file)) => guard(file).changed = now(),
-            Some(Node::Base(found)) if self.seen(*found).metadata.kind == Kind::File => {
-                let id = self.seen(*found).metadata.id;
-                self.touched.insert(id, now());
-            }
-            _ => {}
-        }
-    }
-
-    /// What is staged in a directory depends on it, and on everything that it
-    /// is in, being the directories that they were. Otherwise what is in it
-    /// would be lost if the base had something else there by now.
-    fn depend_inside(&mut self, dir: Key) -> io::Result<()> {
-        let mut found = self.dir(dir)?.origin;
-
-        while let Some(at) = found {
-            let seen = self.seen_mut(at);
-            seen.depended = true;
-            found = seen.parent;
-        }
-
-        Ok(())
-    }
-
-    /// Put something in a directory.
-    fn set(&mut self, dir: Key, name: Name, slot: Slot) -> io::Result<()> {
-        self.depend_inside(dir)?;
-        let found = self.dir(dir)?;
-
-        // It has been looked for, so if it is not in the directory it was not in
-        // the base.
-        if let Some(origin) = found.origin
-            && !found.entries.contains_key(&name)
-        {
-            self.seen_mut(origin).vacant.insert(name.clone());
-        }
-
-        self.dir_mut(dir)?.entries.insert(name, slot);
-        Ok(())
-    }
-
-    /// Make there be nothing at a name in a directory.
-    fn vacate(&mut self, dir: Key, name: Name) -> io::Result<()> {
-        self.depend_inside(dir)?;
-        let dir = self.dir_mut(dir)?;
-
-        if dir.origin.is_some() {
-            dir.entries.insert(name, Slot::Gone);
-        } else {
-            dir.entries.remove(&name);
-        }
-
-        Ok(())
-    }
-
-    /// Stage something where nothing is.
-    fn make(&mut self, loc: &[Name], make: impl FnOnce(Id) -> Node) -> io::Result<Key> {
-        let (dir, name, device) = self.parent_info(loc)?;
-        let key = self.insert(make(fresh(device)));
-        self.set(dir, name, Slot::At(key))?;
-        Ok(key)
-    }
-
-    fn create_dir_all(&mut self, path: &[u8]) -> io::Result<()> {
-        if let Ok((_, Some(thing))) = self.resolve(path, true)
-            && thing.kind == Kind::Dir
-        {
-            return Ok(());
-        }
-
-        let mut steps = self.steps(path)?;
-        steps.retain(|step| *step != Step::Current);
-
-        for n in 1..=steps.len() {
-            let last = n == steps.len();
-            let at = steps.get(..n).unwrap_or_default().to_vec();
-            let (real, thing) = self.walk(at.clone(), false)?;
-
-            let Some(mut thing) = thing else {
-                self.make(&real, |id| Node::Dir(Dir::new(id, None)))?;
-                continue;
-            };
-
-            if thing.kind == Kind::Symlink {
-                thing = match self.walk(at, true) {
-                    Ok((_, Some(thing))) => thing,
-                    Err(e) if e.kind() != ErrorKind::NotFound && !last => return Err(e),
-                    _ => return error(ErrorKind::AlreadyExists),
-                };
-            }
-
-            if thing.kind != Kind::Dir {
-                return error(if last {
-                    ErrorKind::AlreadyExists
-                } else {
-                    ErrorKind::NotADirectory
-                });
-            }
-        }
-
-        Ok(())
-    }
-
-    fn create(&mut self, path: &[u8], data: MemoryData<Found>) -> io::Result<Shared> {
-        let loc = self.vacant(path)?;
-        let mut made = None;
-
-        self.make(&loc, |id| {
-            let file = common::new_file(id, data);
-            made = Some(file.clone());
-            Node::File(file)
-        })?;
-
-        match made {
-            Some(file) => Ok(file),
-            None => error(ErrorKind::Other),
-        }
-    }
-
-    fn symlink(&mut self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        let loc = self.vacant(path)?;
-        let target = target.to_vec();
-        self.make(&loc, |id| Node::Symlink(id, target))?;
-        Ok(())
-    }
-
-    fn hard_link(&mut self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        let (original, thing) = self.find(original, false)?;
-
-        if thing.kind == Kind::Dir {
-            return error(ErrorKind::PermissionDenied);
-        }
-
-        let loc = self.vacant(path)?;
-        let (_, _, a) = self.parent_info(&original)?;
-        let (dir, name, b) = self.parent_info(&loc)?;
-
-        if a != b {
-            return error(ErrorKind::CrossesDevices);
-        }
-
-        let node = match self.node(thing.key)? {
-            Node::File(file) => Node::File(file.clone()),
-            Node::Symlink(id, target) => Node::Symlink(*id, target.clone()),
-            Node::Base(found) => Node::Base(*found),
-            Node::Dir(..) => return error(ErrorKind::PermissionDenied),
-        };
-
-        self.depend(thing.key);
-        self.touch(thing.key);
-        let key = self.insert(node);
-        self.set(dir, name, Slot::At(key))
-    }
-
-    fn copy(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        let to = self.vacant(to)?;
-        let (_, thing) = self.find(from, true)?;
-        let metadata = self.metadata(thing)?;
-
-        let data = match (self.node(thing.key)?, thing.kind) {
-            (_, Kind::Dir) => return error(ErrorKind::IsADirectory),
-            (Node::Base(found), Kind::File) => MemoryData::Base(*found, metadata.size),
-            (Node::File(file), _) => guard(file).data.clone(),
-            _ => return error(ErrorKind::InvalidInput),
-        };
-
-        // What it is a copy of is depended on, which goes for a copy of a copy
-        // as well.
-        if let MemoryData::Base(found, _) = &data {
-            self.seen_mut(*found).depended = true;
-        }
-
-        self.make(&to, |id| {
-            let copy = common::new_file(id, data);
-
-            #[cfg(unix)]
-            {
-                guard(&copy).executable = metadata.executable;
-            }
-
-            Node::File(copy)
-        })?;
-
-        Ok(())
-    }
-
-    fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        let (from, thing) = self.resolve(from, false)?;
-        let (to, there) = self.resolve(to, false)?;
-
-        let Some(thing) = thing else {
-            return error(ErrorKind::NotFound);
-        };
-
-        if from == to {
-            return Ok(());
-        }
-
-        if thing.kind == Kind::Dir && to.starts_with(&from) {
-            return error(ErrorKind::InvalidInput);
-        }
-
-        if let Some(there) = there {
-            match (thing.kind == Kind::Dir, there.kind == Kind::Dir) {
-                (false, true) => return error(ErrorKind::IsADirectory),
-                (true, false) => return error(ErrorKind::NotADirectory),
-                (true, true) if !self.children(there.key)?.is_empty() => {
-                    return error(ErrorKind::DirectoryNotEmpty);
-                }
-                // Both are names of the same file, which then keeps them.
-                (false, false) if self.metadata(thing)?.id == self.metadata(there)?.id => {
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-
-        let (a_dir, a_name, x) = self.parent_info(&from)?;
-        let (b_dir, b_name, y) = self.parent_info(&to)?;
-
-        if x != y {
-            return error(ErrorKind::CrossesDevices);
-        }
-
-        self.depend(thing.key);
-        self.touch(thing.key);
-
-        if let Some(there) = there {
-            self.depend(there.key);
-            self.observe_names(there.key)?;
-            self.touch(there.key);
-        }
-
-        self.set(b_dir, b_name, Slot::At(thing.key))?;
-        self.vacate(a_dir, a_name)
-    }
-
-    fn exchange(&mut self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        let (a, x) = self.resolve(a, false)?;
-        let (b, y) = self.resolve(b, false)?;
-
-        let (Some(x), Some(y)) = (x, y) else {
-            return error(ErrorKind::NotFound);
-        };
-
-        if a == b {
-            return Ok(());
-        }
-
-        if a.starts_with(&b) || b.starts_with(&a) {
-            return error(ErrorKind::InvalidInput);
-        }
-
-        let (a_dir, a_name, a_device) = self.parent_info(&a)?;
-        let (b_dir, b_name, b_device) = self.parent_info(&b)?;
-
-        if a_device != b_device {
-            return error(ErrorKind::CrossesDevices);
-        }
-
-        for thing in [x, y] {
-            self.depend(thing.key);
-            self.touch(thing.key);
-        }
-
-        self.set(a_dir, a_name, Slot::At(y.key))?;
-        self.set(b_dir, b_name, Slot::At(x.key))
-    }
-
-    /// Remove something that has nothing in it.
-    fn remove(&mut self, loc: &[Name], thing: Thing) -> io::Result<()> {
-        let (dir, name, _) = self.parent_info(loc)?;
-        self.depend(thing.key);
-        self.observe_names(thing.key)?;
-        self.touch(thing.key);
-        self.vacate(dir, name)
-    }
-
-    fn remove_file(&mut self, path: &[u8]) -> io::Result<()> {
-        let (loc, thing) = self.find(path, false)?;
-
-        if thing.kind == Kind::Dir {
-            return error(ErrorKind::IsADirectory);
-        }
-
-        self.remove(&loc, thing)
-    }
-
-    fn remove_dir(&mut self, path: &[u8]) -> io::Result<()> {
-        let (loc, thing) = self.find(path, false)?;
-
-        if thing.kind != Kind::Dir {
-            return error(ErrorKind::NotADirectory);
-        }
-
-        if !self.children(thing.key)?.is_empty() {
-            return error(ErrorKind::DirectoryNotEmpty);
-        }
-
-        self.remove(&loc, thing)
-    }
-
-    fn remove_dir_all(&mut self, path: &[u8]) -> io::Result<()> {
-        let (loc, thing) = self.find(path, false)?;
-
-        // A symbolic link is removed rather than what it leads to.
-        if !matches!(thing.kind, Kind::Dir | Kind::Symlink) {
-            return error(ErrorKind::NotADirectory);
-        }
-
-        let (dir, name, _) = self.parent_info(&loc)?;
-
-        // Everything in it has to be known, so that something that is saved there
-        // later is not removed along with it.
-        let mut queue = vec![thing];
-
-        while let Some(thing) = queue.pop() {
-            self.depend(thing.key);
-            self.touch(thing.key);
-
-            if thing.kind == Kind::Dir {
-                self.observe_names(thing.key)?;
-
-                for name in self.children(thing.key)?.into_keys() {
-                    if let Some(child) = self.child(thing.key, &name, true)? {
-                        queue.push(child);
-                    }
-                }
-            }
-        }
-
-        self.vacate(dir, name)
+        self.overlay.metadata(thing.key)
     }
 
     fn contents(&self, thing: Thing) -> io::Result<Contents<Vec<u8>>> {
         let source = match self.node(thing.key)? {
-            Node::Base(found)
+            Node::Below(_, found, _)
             | Node::Dir(Dir {
                 origin: Some(found),
                 ..
             }) => Source::Base(write(&self.base_path(*found))),
-            Node::Symlink(_, target) => Source::Symlink(target.clone()),
+            Node::Symlink(_, target) => Source::Symlink(target.to_vec()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(write(&self.base_path(*found))),
@@ -1140,7 +583,7 @@ impl State {
             at = match at {
                 Place::Gone => return Place::Gone,
                 Place::Implicit(loc) => Place::Implicit(join(&loc, name)),
-                Place::Node(key) => match self.nodes.get(&key) {
+                Place::Node(key) => match self.get(key) {
                     Some(Node::Dir(dir)) => match dir.entries.get(name) {
                         Some(Slot::At(key)) => Place::Node(*key),
                         Some(Slot::Gone) => return Place::Gone,
@@ -1160,8 +603,8 @@ impl State {
     /// Every node that is staged, in the order of where they are, with where in
     /// the base the directory that the one that they are in was found.
     fn explicit(&self) -> Vec<(Loc, Key, Option<Loc>)> {
-        fn visit(state: &State, loc: &[Name], key: Key, out: &mut Vec<(Loc, Key, Option<Loc>)>) {
-            let Some(Node::Dir(dir)) = state.nodes.get(&key) else {
+        fn visit(state: &State<'_>, loc: &[Name], key: Key, out: &mut Vec<(Loc, Key, Option<Loc>)>) {
+            let Some(Node::Dir(dir)) = state.get(key) else {
                 return;
             };
 
@@ -1298,7 +741,7 @@ impl State {
                 match before {
                     // It is what is in them that matters.
                     Some((base, metadata)) if is_new && metadata.kind == Kind::Dir => {
-                        names.extend(absent(self::names(&*self.base, &base))?.unwrap_or_default());
+                        names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
                         inside = Some(base);
                     }
                     before => {
@@ -1410,10 +853,10 @@ enum What {
 ///
 /// Things are done in an order where as little as possible is lost if it
 /// stops part of the way, see [`Emit`].
-fn plan(state: &State) -> Vec<Planned> {
+fn plan(state: &State<'_>) -> Vec<Planned> {
     let mut planner = Planner {
         state,
-        base: &*state.base,
+        base: state.base,
         origins: HashSet::new(),
         registry: HashMap::new(),
         placements: Vec::new(),
@@ -1451,8 +894,8 @@ fn plan(state: &State) -> Vec<Planned> {
 }
 
 struct Planner<'a> {
-    state: &'a State,
-    base: &'a dyn Base,
+    state: &'a State<'a>,
+    base: &'a Paths,
     /// Everything in the base that something that is staged refers to.
     origins: HashSet<Loc>,
     /// What was found in the base, for what is depended on.
@@ -1468,7 +911,7 @@ struct Planner<'a> {
     /// Where each file that is made is first.
     files: HashMap<usize, Loc>,
     /// Where each symbolic link that is made is first.
-    symlinks: HashMap<Id, Loc>,
+    symlinks: HashMap<NodeId, Loc>,
 }
 
 impl Planner<'_> {
@@ -1490,7 +933,7 @@ impl Planner<'_> {
     fn dir(&mut self, path: &[Name], key: Key, inside: Option<&[Name]>) {
         let state = self.state;
 
-        let Some(Node::Dir(dir)) = state.nodes.get(&key) else {
+        let Some(Node::Dir(dir)) = state.get(key) else {
             return;
         };
 
@@ -1521,7 +964,7 @@ impl Planner<'_> {
 
     fn relocate(&mut self, at: &[Name], origin: Found, parent: Option<Found>, virt: Option<Loc>) {
         let from = self.state.base_path(origin);
-        let kind = self.state.seen(origin).metadata.kind;
+        let kind = self.state.seen(origin).kind;
         self.moves
             .entry(from.clone())
             .or_default()
@@ -1532,7 +975,7 @@ impl Planner<'_> {
     fn node(&mut self, at: Loc, key: Key, virt: Option<Loc>, parent: Option<Found>) {
         let state = self.state;
 
-        let what = match state.nodes.get(&key) {
+        let what = match state.get(key) {
             Some(Node::Dir(dir)) => {
                 if let Some(origin) = dir.origin {
                     let from = state.base_path(origin);
@@ -1571,7 +1014,7 @@ impl Planner<'_> {
                 self.dir(&at, key, None);
                 return;
             }
-            Some(Node::Base(origin)) => {
+            Some(Node::Below(_, origin, _)) => {
                 let from = state.base_path(*origin);
 
                 if virt.as_ref() == Some(&from) {
@@ -1602,7 +1045,7 @@ impl Planner<'_> {
                     What::Link(first.clone())
                 } else {
                     self.symlinks.insert(*id, at.clone());
-                    What::Symlink(target.clone())
+                    What::Symlink(target.to_vec())
                 }
             }
             None => return,
@@ -1792,8 +1235,8 @@ struct Late {
 /// and where nothing else is in the way are only moved once, which is almost
 /// all of them.
 struct Emit<'a> {
-    state: &'a State,
-    base: &'a dyn Base,
+    state: &'a State<'a>,
+    base: &'a Paths,
     registry: &'a HashMap<Loc, Found>,
     moves: &'a BTreeMap<Loc, Vec<Loc>>,
     /// The one of the names of what is moved that it is moved to.
@@ -2178,8 +1621,8 @@ fn parent_of(loc: &[Name]) -> &[Name] {
 
 /// Whether something in the base has changed since it was found.
 struct Apply<'a> {
-    state: &'a State,
-    base: &'a dyn Base,
+    state: &'a State<'a>,
+    base: &'a Paths,
     /// What has been given other names, so that [`Metadata::changed`] no longer
     /// is what it was.
     renamed: HashSet<Id>,
@@ -2189,7 +1632,7 @@ impl<'a> Apply<'a> {
     fn new(state: &'a State) -> Self {
         Self {
             state,
-            base: &*state.base,
+            base: state.base,
             renamed: HashSet::new(),
         }
     }
@@ -2198,15 +1641,15 @@ impl<'a> Apply<'a> {
     fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<Vec<u8>>> {
         let seen = self.state.seen(found);
 
-        if !seen.depended {
+        let (true, Some(was)) = (seen.depended, &seen.metadata) else {
             return Ok(());
-        }
+        };
 
         let path = write(loc);
         let now = absent(self.base.symlink_metadata(&path)).map_err(Reason::Failed)?;
-        let renamed = self.renamed.contains(&seen.metadata.id);
+        let renamed = self.renamed.contains(&was.id);
 
-        if !is_unchanged(&seen.metadata, now.as_ref(), renamed) {
+        if !is_unchanged(was, now.as_ref(), renamed) {
             return Err(Reason::Changed(path));
         }
 
@@ -2284,7 +1727,7 @@ impl<'a> Apply<'a> {
             let touched = step
                 .watch
                 .iter()
-                .map(|(_, found)| self.state.seen(*found).metadata);
+                .filter_map(|(_, found)| self.state.seen(*found).metadata);
             let touched = touched.filter(|metadata| metadata.kind == Kind::File);
             self.renamed.extend(touched.map(|metadata| metadata.id));
         }
@@ -2338,17 +1781,56 @@ impl<'a> Apply<'a> {
     }
 }
 
+/// Changes on top of a filesystem that behaves like on Unix.
+#[derive(Clone)]
+pub(crate) struct UnixStaged {
+    memory: UnixMemory<Staging>,
+    base: Paths,
+}
+
 impl UnixStaged {
-    pub(crate) fn new(base: Arc<dyn Base>) -> Self {
+    pub(crate) fn new(base: Arc<dyn Filesystem>) -> Self {
+        let base = Paths(base);
+
         Self {
-            state: Arc::new(Mutex::new(State::new(base.clone()))),
+            memory: UnixMemory::on(Staging::new(base.clone())),
             base,
         }
     }
 
+    /// Where a path is from the root, which is where the filesystem below is
+    /// if it is relative.
+    fn absolute(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        if path.is_empty() {
+            return error(ErrorKind::NotFound);
+        }
+
+        if path.starts_with(b"/") {
+            return Ok(path.to_vec());
+        }
+
+        let mut out = self.base.current_dir()?;
+
+        if !out.ends_with(b"/") {
+            out.push(b'/');
+        }
+
+        out.extend_from_slice(path);
+        Ok(out)
+    }
+
     /// Stage a file that is read from somewhere else.
     pub(crate) fn create_from(&self, path: &[u8], size: u64, read: Elsewhere) -> io::Result<()> {
-        guard(&self.state).create(path, MemoryData::Elsewhere(read, size))?;
+        let path = self.absolute(path)?;
+        let data = MemoryData::Elsewhere(read, size);
+
+        self.memory.create_with(
+            &path,
+            data,
+            #[cfg(unix)]
+            false,
+        )?;
+
         Ok(())
     }
 
@@ -2360,68 +1842,29 @@ impl UnixStaged {
         size: u64,
         read: Elsewhere,
     ) -> io::Result<()> {
-        let file = guard(&self.state).create(path, MemoryData::Elsewhere(read, size))?;
-        guard(&file).executable = true;
+        let path = self.absolute(path)?;
+        let data = MemoryData::Elsewhere(read, size);
+        self.memory.create_with(&path, data, true)?;
         Ok(())
     }
 
     pub(crate) fn changes(&self) -> io::Result<Vec<Change<Vec<u8>>>> {
-        guard(&self.state).changes()
+        self.memory.inspect(|overlay| State::new(overlay).changes())
     }
 
     pub(crate) fn operations(&self) -> Vec<Operation> {
-        let state = guard(&self.state);
-        plan(&state)
-            .into_iter()
-            .map(|step| step.operation)
-            .collect()
+        self.memory.inspect(|overlay| {
+            plan(&State::new(overlay))
+                .into_iter()
+                .map(|step| step.operation)
+                .collect()
+        })
     }
 
     pub(crate) fn apply(&self) -> Result<(), Failure<Vec<u8>>> {
         // Held until the end, so that nobody sees half of it.
-        let mut state = guard(&self.state);
-        let staged = core::mem::replace(&mut *state, State::new(self.base.clone()));
-
-        for node in staged.nodes.values() {
-            if let Node::File(file) = node {
-                guard(file).applied = true;
-            }
-        }
-
-        let planned = plan(&staged);
-        let mut apply = Apply::new(&staged);
-
-        if let Some(loc) = apply.conflict() {
-            let at = planned
-                .iter()
-                .position(|step| step.watch.iter().any(|(watched, _)| *watched == loc))
-                .unwrap_or_default();
-
-            return match planned.into_iter().nth(at) {
-                Some(step) => Err(Failure {
-                    operation: step.operation,
-                    applied: Vec::new(),
-                    reason: Reason::Changed(write(&loc)),
-                }),
-                None => Ok(()),
-            };
-        }
-
-        let mut applied = Vec::new();
-
-        for step in planned {
-            if let Err(reason) = apply.step(&step) {
-                return Err(Failure {
-                    operation: step.operation,
-                    applied,
-                    reason,
-                });
-            }
-
-            applied.push(step.operation);
-        }
-
-        Ok(())
+        let fresh = Staging::new(self.base.clone());
+        self.memory.restart(fresh, apply)
     }
 
     pub(crate) fn current_dir(&self) -> io::Result<Vec<u8>> {
@@ -2434,107 +1877,77 @@ impl UnixStaged {
 
     #[cfg(unix)]
     pub(crate) fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        let mut state = guard(&self.state);
-        let thing = state.find(path, true)?.1;
-
-        match state.origin(thing.key) {
-            Some(origin) => self.base.capabilities(&write(&state.base_path(origin))),
-            // It is new, even if it is a copy of something that has them.
-            None => Ok(Capabilities::NONE),
-        }
+        self.memory.capabilities(&self.absolute(path)?)
     }
 
     pub(crate) fn metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        let mut state = guard(&self.state);
-        let (_, thing) = state.find(path, true)?;
-        state.metadata(thing)
+        self.memory.metadata(&self.absolute(path)?)
     }
 
     pub(crate) fn symlink_metadata(&self, path: &[u8]) -> io::Result<Metadata> {
-        let mut state = guard(&self.state);
-        let (_, thing) = state.find(path, false)?;
-        state.metadata(thing)
+        self.memory.symlink_metadata(&self.absolute(path)?)
     }
 
     pub(crate) fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        let mut state = guard(&self.state);
-        let (_, thing) = state.find(path, false)?;
-        state.link_target(thing)
+        self.memory.read_link(&self.absolute(path)?)
     }
 
     pub(crate) fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(write(&guard(&self.state).find(path, true)?.0))
+        self.memory.canonicalize(&self.absolute(path)?)
     }
 
     pub(crate) fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
-        let mut state = guard(&self.state);
-        let (_, dir) = state.find(path, true)?;
-
-        if dir.kind != Kind::Dir {
-            return error(ErrorKind::NotADirectory);
-        }
-
-        Ok(state.children(dir.key)?.into_iter().collect())
+        self.memory.read_dir(&self.absolute(path)?)
     }
 
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        guard(&self.state).create_dir_all(path)
+        self.memory.create_dir_all(&self.absolute(path)?)
     }
 
     pub(crate) fn open(&self, path: &[u8]) -> io::Result<File> {
-        let contents = {
-            let mut state = guard(&self.state);
-            let (_, thing) = state.find(path, true)?;
-            state.contents(thing)?
-        };
-
-        common::open(&contents, |path| self.base.open(path))
+        self.memory.open(&self.absolute(path)?)
     }
 
     pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
-        let data = MemoryData::Memory(Arc::default());
-        let file = guard(&self.state).create(path, data)?;
-        Ok(File::from_writer(Writer { file }))
+        self.memory.create(&self.absolute(path)?)
     }
 
     #[cfg(unix)]
     pub(crate) fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        let data = MemoryData::Memory(Arc::default());
-        let file = guard(&self.state).create(path, data)?;
-        guard(&file).executable = true;
-        Ok(File::from_writer(Writer { file }))
+        self.memory.create_executable(&self.absolute(path)?)
     }
 
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        guard(&self.state).symlink(target, path)
+        self.memory.symlink(target, &self.absolute(path)?)
     }
 
     pub(crate) fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        guard(&self.state).hard_link(original, path)
+        let original = self.absolute(original)?;
+        self.memory.hard_link(&original, &self.absolute(path)?)
     }
 
     pub(crate) fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        guard(&self.state).copy(from, to)
+        self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
     }
 
     pub(crate) fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        guard(&self.state).rename(from, to)
+        self.memory.rename(&self.absolute(from)?, &self.absolute(to)?)
     }
 
     pub(crate) fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        guard(&self.state).exchange(a, b)
+        self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
     }
 
     pub(crate) fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        guard(&self.state).remove_file(path)
+        self.memory.remove_file(&self.absolute(path)?)
     }
 
     pub(crate) fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        guard(&self.state).remove_dir(path)
+        self.memory.remove_dir(&self.absolute(path)?)
     }
 
     pub(crate) fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        guard(&self.state).remove_dir_all(path)
+        self.memory.remove_dir_all(&self.absolute(path)?)
     }
 
     pub(crate) fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
@@ -2544,4 +1957,47 @@ impl UnixStaged {
     pub(crate) fn lock(&self, path: &[u8]) -> io::Result<Lock> {
         self.base.lock(path)
     }
+}
+
+/// Make the filesystem below what is staged.
+fn apply(overlay: Overlay<'_, Staging>) -> Result<(), Failure<Vec<u8>>> {
+    for file in overlay.files() {
+        guard(file).applied = true;
+    }
+
+    let staged = State::new(overlay);
+    let planned = plan(&staged);
+    let mut apply = Apply::new(&staged);
+
+    if let Some(loc) = apply.conflict() {
+        let at = planned
+            .iter()
+            .position(|step| step.watch.iter().any(|(watched, _)| *watched == loc))
+            .unwrap_or_default();
+
+        return match planned.into_iter().nth(at) {
+            Some(step) => Err(Failure {
+                operation: step.operation,
+                applied: Vec::new(),
+                reason: Reason::Changed(write(&loc)),
+            }),
+            None => Ok(()),
+        };
+    }
+
+    let mut applied = Vec::new();
+
+    for step in planned {
+        if let Err(reason) = apply.step(&step) {
+            return Err(Failure {
+                operation: step.operation,
+                applied,
+                reason,
+            });
+        }
+
+        applied.push(step.operation);
+    }
+
+    Ok(())
 }
