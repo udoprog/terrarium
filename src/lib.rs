@@ -10,6 +10,7 @@
 //! changes until they are applied.
 
 #![no_std]
+#![deny(missing_docs)]
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -54,4 +55,4 @@ pub use self::staged::{
 pub use self::capabilities::Capabilities;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
+pub use self::filesystem::{DirEntry, File, Filesystem, Kind, Lock, Metadata};

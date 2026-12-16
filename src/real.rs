@@ -1,16 +1,27 @@
-use std::fs::{self, File, FileType, TryLockError};
+use std::fs::{self, File as StdFile, FileType, TryLockError};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 
-use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
+use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
 /// The filesystem of the operating system.
+///
+/// `RealFs` is a zero-sized value and performs operations with the usual
+/// [`std::fs`] semantics.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::RealFs;
+///
+/// let fs = RealFs;
+/// let _copy = fs;
+/// ```
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFs;
 
@@ -26,8 +37,8 @@ fn kind(ty: FileType) -> Kind {
     }
 }
 
-fn lock_file(path: &Path) -> io::Result<File> {
-    File::options()
+fn lock_file(path: &Path) -> io::Result<StdFile> {
+    StdFile::options()
         .create(true)
         .truncate(false)
         .write(true)
@@ -129,35 +140,35 @@ impl Filesystem for RealFs {
         fs::create_dir_all(path)
     }
 
-    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
-        let file = File::open(path)?;
+    fn open(&self, path: &Path) -> io::Result<File> {
+        let file = StdFile::open(path)?;
 
         // Opening a directory works, while reading from it does not.
         if file.metadata()?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 
-        Ok(Box::new(file))
+        Ok(File::from_std(file))
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
-        let file = File::options()
+    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
+        let file = StdFile::options()
             .write(true)
             .create_new(true)
             .mode(if executable { 0o755 } else { 0o644 })
             .open(path)?;
 
-        Ok(Box::new(file))
+        Ok(File::from_std(file))
     }
 
-    fn create_private(&self, path: &Path) -> io::Result<Box<dyn WriteFile>> {
-        let file = File::options()
+    fn create_private(&self, path: &Path) -> io::Result<File> {
+        let file = StdFile::options()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)?;
 
-        Ok(Box::new(file))
+        Ok(File::from_std(file))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -213,7 +224,7 @@ impl Filesystem for RealFs {
         let file = lock_file(path)?;
 
         match file.try_lock() {
-            Ok(()) => Ok(Some(Box::new(file))),
+            Ok(()) => Ok(Some(Lock::new(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
@@ -222,6 +233,6 @@ impl Filesystem for RealFs {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         let file = lock_file(path)?;
         file.lock()?;
-        Ok(Box::new(file))
+        Ok(Lock::new(file))
     }
 }

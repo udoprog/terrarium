@@ -2,38 +2,292 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
+use std::string::String;
 
-use core::any::Any;
+use core::ptr::NonNull;
 
 use crate::capabilities::Capabilities;
 
-/// A file which is open for reading.
-pub trait ReadFile: Read + Seek + Send {}
-impl<T> ReadFile for T where T: Read + Seek + Send {}
+struct FileVTable {
+    drop: fn(NonNull<()>),
+    read: fn(NonNull<()>, &mut [u8]) -> io::Result<usize>,
+    write: fn(NonNull<()>, &[u8]) -> io::Result<usize>,
+    flush: fn(NonNull<()>) -> io::Result<()>,
+    seek: fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>,
+}
 
-/// A file which is open for writing.
-pub trait WriteFile: Write + Send {}
-impl<T> WriteFile for T where T: Write + Send {}
+/// An open file with erased concrete storage.
+///
+/// Files implement [`Read`], [`Write`], and [`Seek`]. Files are obtained from
+/// [`Filesystem::open`] and [`Filesystem::create`].
+///
+/// # Examples
+///
+/// ```
+/// use std::io::{Read, Write};
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// let mut file = fs.create(Path::new("/file"), false)?;
+/// file.write_all(b"hello")?;
+/// drop(file);
+/// let mut text = String::new();
+/// fs.open(Path::new("/file"))?.read_to_string(&mut text)?;
+/// assert_eq!(text, "hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub struct File {
+    pointer: NonNull<()>,
+    vtable: FileVTable,
+}
+
+impl File {
+    /// Wrap a readable, writable, and seekable value as a file.
+    pub(super) fn new<T>(file: T) -> Self
+    where
+        T: Read + Write + Seek + Send + 'static,
+    {
+        let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
+
+        let vtable = FileVTable {
+            drop: |pointer| unsafe {
+                drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
+            },
+            read: |pointer, buf| {
+                let file = unsafe { pointer.cast::<T>().as_mut() };
+                file.read(buf)
+            },
+            write: |pointer, buf| {
+                let file = unsafe { pointer.cast::<T>().as_mut() };
+                file.write(buf)
+            },
+            flush: |pointer| {
+                let file = unsafe { pointer.cast::<T>().as_mut() };
+                file.flush()
+            },
+            seek: |pointer, pos| {
+                let file = unsafe { pointer.cast::<T>().as_mut() };
+                file.seek(pos)
+            },
+        };
+
+        Self { pointer, vtable }
+    }
+
+    pub(super) fn from_std(file: std::fs::File) -> Self {
+        Self::new(file)
+    }
+
+    /// Wrap a readable and seekable value as a read-only file.
+    pub(super) fn from_reader<T>(reader: T) -> Self
+    where
+        T: Read + Seek + Send + 'static,
+    {
+        Self::new(Reader(reader))
+    }
+
+    /// Wrap a writable value as a write-only file.
+    pub(super) fn from_writer<T>(writer: T) -> Self
+    where
+        T: Write + Send + 'static,
+    {
+        Self::new(Writer(writer))
+    }
+}
+
+struct Reader<T>(T);
+
+impl<T> Read for Reader<T>
+where
+    T: Read,
+{
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl<T> Write for Reader<T> {
+    #[inline]
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<T> Seek for Reader<T>
+where
+    T: Seek,
+{
+    #[inline]
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+struct Writer<T>(T);
+
+impl<T> Read for Writer<T> {
+    #[inline]
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl<T> Write for Writer<T>
+where
+    T: Write,
+{
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<T> Seek for Writer<T> {
+    fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl std::io::Read for File {
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (self.vtable.read)(self.pointer, buf)
+    }
+}
+
+impl std::io::Write for File {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (self.vtable.write)(self.pointer, buf)
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        (self.vtable.flush)(self.pointer)
+    }
+}
+
+impl std::io::Seek for File {
+    #[inline]
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        (self.vtable.seek)(self.pointer, pos)
+    }
+}
+
+impl Drop for File {
+    #[inline]
+    fn drop(&mut self) {
+        (self.vtable.drop)(self.pointer);
+    }
+}
+
+// The erased value is required to be `Send` by every constructor.
+unsafe impl Send for File {}
 
 /// Holds a lock for as long as it is kept around.
-pub type Lock = Box<dyn Any + Send>;
+///
+/// The wrapped value is dropped with the [`Lock`], allowing its destructor to
+/// release whichever lock it represents.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// let lock = fs.lock(Path::new("/lock"))?;
+/// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+/// drop(lock);
+/// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub struct Lock {
+    pointer: NonNull<()>,
+    drop: fn(NonNull<()>),
+}
+
+impl Lock {
+    /// Wrap a value whose lifetime represents a held lock.
+    pub(super) fn new<T>(lock: T) -> Self
+    where
+        T: Send + 'static,
+    {
+        let pointer = NonNull::from(Box::leak(Box::new(lock))).cast();
+
+        Self {
+            pointer,
+            drop: |pointer| unsafe {
+                drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
+            },
+        }
+    }
+}
+
+impl Drop for Lock {
+    #[inline]
+    fn drop(&mut self) {
+        (self.drop)(self.pointer);
+    }
+}
+
+// The erased value is required to be `Send` by the constructor.
+unsafe impl Send for Lock {}
 
 /// What something in a filesystem is.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::Kind;
+///
+/// assert_ne!(Kind::File, Kind::Dir);
+/// assert_ne!(Kind::Symlink, Kind::Other);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
+    /// A regular file.
     File,
+    /// A directory.
     Dir,
+    /// A symbolic link.
     Symlink,
     /// Such as a socket or a device.
     Other,
 }
 
 /// What is known about something in a filesystem.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, Kind, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let metadata = fs.metadata(Path::new("/file"))?;
+/// assert_eq!(metadata.kind, Kind::File);
+/// assert_eq!(metadata.size, 5);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
+    /// The kind of filesystem entry.
     pub kind: Kind,
     /// The size of a file in bytes, which means nothing for anything else.
     pub size: u64,
@@ -53,9 +307,25 @@ pub struct Metadata {
 }
 
 /// Something in a directory.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, Kind, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let entry = fs.read_dir(Path::new("/"))?.pop().unwrap();
+/// assert_eq!(entry.path, Path::new("/file"));
+/// assert_eq!(entry.kind, Kind::File);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntry {
+    /// The path of the entry.
     pub path: PathBuf,
+    /// The kind of the entry.
     pub kind: Kind,
 }
 
@@ -66,77 +336,358 @@ pub struct DirEntry {
 ///
 /// Unless mentioned, symbolic links are followed everywhere except for in the
 /// last component of a path. Errors are the same as those of [`std::fs`].
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Write;
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// let path = Path::new("/hello.txt");
+/// fs.create_dir_all(Path::new("/"))?;
+/// (&fs as &dyn Filesystem).write_new(path, b"hello", false)?;
+/// assert_eq!((&fs as &dyn Filesystem).read_to_string(path)?, "hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub trait Filesystem: Send + Sync + 'static {
-    /// Look up what is at a path. This does not follow symbolic links.
+    /// Look up what is at a path without following the final symbolic link.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Kind, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.kind, Kind::File);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
 
     /// Read where a symbolic link leads.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.symlink(Path::new("target"), Path::new("/link"))?;
+    /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
 
-    /// Determine the path of something without any symbolic links in it.
+    /// Determine a path without any symbolic links in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/dir"))?;
+    /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
+    /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
     /// List what is in a directory, in no particular order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let entries = fs.read_dir(Path::new("/"))?;
+    /// assert_eq!(entries[0].path, Path::new("/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
 
-    /// The capabilities that a program gets by running a file, following symbolic
-    /// links. There are none if the filesystem does not know of such things.
+    /// Get the capabilities associated with running a file.
+    ///
+    /// Symbolic links are followed. Filesystems without capability support
+    /// return [`Capabilities::NONE`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Capabilities, Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/program", b"binary")?;
+    /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
-    /// Create a directory and everything leading up to it, unless they are
-    /// already there.
+    /// Create a directory and all missing parent directories.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/one/two"))?;
+    /// assert!(fs.metadata(Path::new("/one/two")).is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
 
-    /// Open a file, following symbolic links.
-    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>>;
+    /// Open a file for reading, following symbolic links.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let mut text = String::new();
+    /// fs.open(Path::new("/file"))?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn open(&self, path: &Path) -> io::Result<File>;
 
-    /// Create a file, which fails if there is something at the path.
-    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>>;
+    /// Create a file, failing if something is already at the path.
+    ///
+    /// The executable flag controls whether the owner may execute the file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"), false)?;
+    /// file.write_all(b"hello")?;
+    /// drop(file);
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn create(&self, path: &Path, executable: bool) -> io::Result<File>;
 
-    /// Create a file readable and writable only by its owner (`0o600`), which
-    /// fails if there is something at the path.
-    fn create_private(&self, path: &Path) -> io::Result<Box<dyn WriteFile>> {
+    /// Create a file readable and writable only by its owner (`0o600`).
+    ///
+    /// This fails if something is already at the path. Filesystems that do not
+    /// model permissions use the same behavior as [`Filesystem::create`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create_private(Path::new("/private"))?;
+    /// file.write_all(b"secret")?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn create_private(&self, path: &Path) -> io::Result<File> {
         self.create(path, false)
     }
 
     /// Create a symbolic link at `path` which leads to `target`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.symlink(Path::new("target"), Path::new("/link"))?;
+    /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 
     /// Create another name at `path` for the file at `original`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/original", b"hello")?;
+    /// fs.hard_link(Path::new("/original"), Path::new("/other"))?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/other"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()>;
 
     /// Copy the file at `from` to `to`, which fails if there is something at that
     /// path. The data is shared between them if the filesystem can.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/from", b"hello")?;
+    /// fs.copy(Path::new("/from"), Path::new("/to"))?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/to"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// Move something, replacing a file or a symbolic link at `to`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/from", b"hello")?;
+    /// fs.rename(Path::new("/from"), Path::new("/to"))?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/to"))?, b"hello");
+    /// assert!(fs.metadata(Path::new("/from")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// Swap what is at two paths in one go. This is [`Unsupported`] if the
     /// filesystem can't.
     ///
     /// [`Unsupported`]: io::ErrorKind::Unsupported
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/a", b"a")?;
+    /// fs.put("/b", b"b")?;
+    /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/a"))?, b"b");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
 
     /// Remove a file or a symbolic link.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.remove_file(Path::new("/file"))?;
+    /// assert!(fs.metadata(Path::new("/file")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
     /// Remove an empty directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/empty"))?;
+    /// fs.remove_dir(Path::new("/empty"))?;
+    /// assert!(fs.metadata(Path::new("/empty")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
 
     /// Remove a directory and everything in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/dir/file", b"hello")?;
+    /// fs.remove_dir_all(Path::new("/dir"))?;
+    /// assert!(fs.metadata(Path::new("/dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
 
     /// Lock a file, which is created if it is missing. This is `None` if it is
     /// already locked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let lock = fs.try_lock(Path::new("/lock"))?.unwrap();
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// drop(lock);
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
     /// Lock a file, waiting for as long as it takes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let lock = fs.lock(Path::new("/lock"))?;
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// drop(lock);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn lock(&self, path: &Path) -> io::Result<Lock>;
 }
 
 impl dyn Filesystem {
     /// Read an entire file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         self.open(path)?.read_to_end(&mut out)?;
@@ -144,6 +695,18 @@ impl dyn Filesystem {
     }
 
     /// Read an entire file as text.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!((&fs as &dyn Filesystem).read_to_string(Path::new("/file"))?, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read_to_string(&self, path: &Path) -> io::Result<String> {
         let mut out = String::new();
         self.open(path)?.read_to_string(&mut out)?;
@@ -151,6 +714,18 @@ impl dyn Filesystem {
     }
 
     /// Create a file with the given contents.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// (&fs as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn write_new(&self, path: &Path, data: &[u8], executable: bool) -> io::Result<()> {
         let mut file = self.create(path, executable)?;
         file.write_all(data)?;

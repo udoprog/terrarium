@@ -2,15 +2,14 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
 
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, DirEntry, Lock, Metadata, Operation, ReadFile,
-    Reason, StagedFs, WriteFile,
+    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Operation, Reason,
+    StagedFs,
 };
 
 use super::*;
@@ -234,7 +233,7 @@ impl Stepwise {
 }
 
 struct Writing {
-    file: Box<dyn WriteFile>,
+    file: File,
     _open: Arc<()>,
 }
 
@@ -273,14 +272,14 @@ impl Filesystem for Stepwise {
         self.fs().create_dir_all(path)
     }
 
-    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         self.fs().open(path)
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
+    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
         let file = self.fs().create(path, executable)?;
         let _open = self.open.clone();
-        Ok(Box::new(Writing { file, _open }))
+        Ok(File::from_writer(Writing { file, _open }))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {

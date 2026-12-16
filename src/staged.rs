@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use alloc::borrow::ToOwned;
-use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec;
@@ -33,12 +32,23 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::capabilities::Capabilities;
 
 use super::shared::{MAX_FOLLOW, error, guard, now, parts};
-use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
+use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
 type Id = (u64, u64);
 
 /// Reads what is in a file that is somewhere else than in the filesystem below,
 /// each time that something needs it.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use terrarium::Elsewhere;
+///
+/// let read: Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
+/// assert_eq!(read()?, b"hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 
 /// A filesystem on top of another one, which is not changed until what has been
@@ -46,6 +56,22 @@ pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 ///
 /// Clones refer to the same changes. Locks are not staged, they are those of the
 /// filesystem below and have to be in a directory that it has.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// let staged = StagedFs::new(base.clone());
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// assert!((&*base as &dyn Filesystem).read(Path::new("/file")).is_err());
+/// staged.apply()?;
+/// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone)]
 pub struct StagedFs {
     base: Arc<dyn Filesystem>,
@@ -53,26 +79,75 @@ pub struct StagedFs {
 }
 
 /// How something came to differ from what is in the filesystem below.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// assert_eq!(staged.changes()?[0].change, ChangeKind::Created);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeKind {
+    /// The path did not exist in the base filesystem.
     Created,
+    /// The entry at the path existed and has different contents or metadata.
     Changed,
+    /// The path no longer exists.
     Removed,
     /// From this path, along with everything in it if it is a directory.
     Moved(PathBuf),
 }
 
 /// What applying everything that is staged would do to a path.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// let change = &staged.changes()?[0];
+/// assert_eq!(change.path, Path::new("/file"));
+/// assert!(change.before.is_none());
+/// assert!(change.after.is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Change {
+    /// The affected path.
     pub path: PathBuf,
+    /// How the entry differs from the base filesystem.
     pub change: ChangeKind,
     /// What is lost or replaced. This is not there if it is moved to somewhere
     /// else.
     pub before: Option<Contents>,
+    /// What is staged at the path, or `None` if it is removed.
     pub after: Option<Contents>,
 }
 
 /// One side of a [`Change`], which can be used until what is staged is applied.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
+/// assert_eq!(contents.metadata().size, 5);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone)]
 pub struct Contents {
     metadata: Metadata,
@@ -90,35 +165,127 @@ enum Source {
 }
 
 /// Something that is done when applying what is staged.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, Operation, StagedFs};
+///
+/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// staged.create_dir_all(Path::new("/dir"))?;
+/// assert_eq!(
+///     staged.operations(),
+///     [Operation::CreateDir(Path::new("/dir").into())],
+/// );
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
+    /// Create a directory.
     CreateDir(PathBuf),
-    Create { path: PathBuf, executable: bool },
+    /// Create a file.
+    Create {
+        /// Path of the new file.
+        path: PathBuf,
+        /// Whether the new file is executable.
+        executable: bool,
+    },
+    /// Write data to a file.
     Write(PathBuf),
-    Symlink { target: PathBuf, path: PathBuf },
-    HardLink { original: PathBuf, path: PathBuf },
-    Copy { from: PathBuf, to: PathBuf },
-    Rename { from: PathBuf, to: PathBuf },
+    /// Create a symbolic link.
+    Symlink {
+        /// Link target.
+        target: PathBuf,
+        /// Path of the link.
+        path: PathBuf,
+    },
+    /// Create another name for an existing file.
+    HardLink {
+        /// Existing file.
+        original: PathBuf,
+        /// New link path.
+        path: PathBuf,
+    },
+    /// Copy a file.
+    Copy {
+        /// Source path.
+        from: PathBuf,
+        /// Destination path.
+        to: PathBuf,
+    },
+    /// Rename an entry.
+    Rename {
+        /// Old path.
+        from: PathBuf,
+        /// New path.
+        to: PathBuf,
+    },
+    /// Exchange two entries atomically.
     Exchange(PathBuf, PathBuf),
+    /// Remove a file or symbolic link.
     RemoveFile(PathBuf),
+    /// Remove an empty directory.
     RemoveDir(PathBuf),
+    /// Remove a directory and everything in it.
     RemoveDirAll(PathBuf),
 }
 
 /// Why not everything that was staged has been applied.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put("/file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new("/file"))?;
+/// base.put("/file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert_eq!(error.operation, terrarium::Operation::RemoveFile("/file".into()));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct ApplyError {
     /// What was not done.
     pub operation: Operation,
     /// Everything that was done before that, in order.
     pub applied: Vec<Operation>,
+    /// Why the operation failed.
     pub reason: Reason,
 }
 
+/// The reason an apply operation failed.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::sync::Arc;
+/// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
+///
+/// let base = Arc::new(MemoryFs::new());
+/// base.put("/file", b"before")?;
+/// let staged = StagedFs::new(base.clone());
+/// staged.remove_file(Path::new("/file"))?;
+/// base.put("/file", b"after")?;
+/// let error = staged.apply().unwrap_err();
+/// assert!(matches!(
+///     error.reason,
+///     Reason::Changed(path) if path == Path::new("/file")
+/// ));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub enum Reason {
     /// Something else has changed what is at this path since it was staged.
     Changed(PathBuf),
+    /// An operation on the base filesystem returned an error.
     Failed(io::Error),
 }
 
@@ -157,10 +324,10 @@ enum Node {
     Dir(Id),
     Symlink(Id, PathBuf),
     /// Shared between every name that the file has.
-    File(Arc<Mutex<File>>),
+    File(Arc<Mutex<StagedFile>>),
 }
 
-struct File {
+struct StagedFile {
     id: Id,
     data: Data,
     executable: bool,
@@ -205,7 +372,7 @@ struct Step {
 }
 
 struct Part {
-    file: Arc<Mutex<File>>,
+    file: Arc<Mutex<StagedFile>>,
     id: Id,
     start: usize,
     end: usize,
@@ -232,7 +399,7 @@ fn parent(path: &Path) -> io::Result<&Path> {
     path.parent().ok_or_else(|| ErrorKind::ResourceBusy.into())
 }
 
-impl File {
+impl StagedFile {
     fn new(id: Id, data: Data, executable: bool) -> Self {
         let now = now();
 
@@ -679,7 +846,7 @@ impl State {
         path: &Path,
         executable: bool,
         data: Data,
-    ) -> io::Result<(PathBuf, Arc<Mutex<File>>)> {
+    ) -> io::Result<(PathBuf, Arc<Mutex<StagedFile>>)> {
         let path = self.vacant(path)?;
 
         let operation = Operation::Create {
@@ -690,7 +857,7 @@ impl State {
         let mut made = None;
 
         self.make(path.clone(), operation, Vec::new(), |id| {
-            let file = Arc::new(Mutex::new(File::new(id, data, executable)));
+            let file = Arc::new(Mutex::new(StagedFile::new(id, data, executable)));
             made = Some(file.clone());
             Node::File(file)
         })?;
@@ -770,7 +937,7 @@ impl State {
         };
 
         self.make(to, operation, deps, |id| {
-            Node::File(Arc::new(Mutex::new(File::new(id, data, executable))))
+            Node::File(Arc::new(Mutex::new(StagedFile::new(id, data, executable))))
         })?;
 
         Ok(())
@@ -957,7 +1124,14 @@ impl State {
     }
 
     /// Something was written to the end of a file.
-    fn wrote(&mut self, path: &Path, file: &Arc<Mutex<File>>, id: Id, start: usize, end: usize) {
+    fn wrote(
+        &mut self,
+        path: &Path,
+        file: &Arc<Mutex<StagedFile>>,
+        id: Id,
+        start: usize,
+        end: usize,
+    ) {
         if let Some(Step {
             part: Some(part), ..
         }) = self.log.last_mut()
@@ -1167,23 +1341,75 @@ fn names(fs: &dyn Filesystem, dir: &Path) -> io::Result<BTreeSet<OsString>> {
 
 impl Contents {
     /// What is known about it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
+    /// assert_eq!(metadata.kind, Kind::File);
+    /// assert_eq!(metadata.size, 5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn metadata(&self) -> Metadata {
         self.metadata
     }
 
     /// Open a file.
-    pub fn open(&self) -> io::Result<Box<dyn ReadFile>> {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// let mut file = staged.changes()?[0].after.as_ref().unwrap().open()?;
+    /// let mut text = String::new();
+    /// file.read_to_string(&mut text)?;
+    /// assert_eq!(text, "hello");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn open(&self) -> io::Result<File> {
         match (&self.source, self.metadata.kind) {
             (_, Kind::Dir) => error(ErrorKind::IsADirectory),
             (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
             (Source::Memory(data), _) => Ok(read(data)),
-            (Source::Elsewhere(read), _) => Ok(Box::new(Cursor::new(read()?))),
+            (Source::Elsewhere(read), _) => Ok(File::from_reader(Cursor::new(read()?))),
             (Source::Base(path), _) => self.base.open(path),
             _ => error(ErrorKind::InvalidInput),
         }
     }
 
     /// Where a symbolic link leads.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// staged.symlink(Path::new("target"), Path::new("/link"))?;
+    /// let contents = &staged.changes()?[0].after;
+    /// assert_eq!(
+    ///     contents.as_ref().unwrap().target()?,
+    ///     Path::new("target"),
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn target(&self) -> io::Result<PathBuf> {
         match &self.source {
             Source::Symlink(target) => Ok(target.clone()),
@@ -1219,8 +1445,8 @@ impl Contents {
         loop {
             x.clear();
             y.clear();
-            a.by_ref().take(CHUNK).read_to_end(&mut x)?;
-            b.by_ref().take(CHUNK).read_to_end(&mut y)?;
+            Read::by_ref(&mut a).take(CHUNK).read_to_end(&mut x)?;
+            Read::by_ref(&mut b).take(CHUNK).read_to_end(&mut y)?;
 
             if x != y {
                 return Ok(false);
@@ -1235,13 +1461,27 @@ impl Contents {
 
 impl Change {
     /// What it is, or was if it is removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base);
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn kind(&self) -> Option<Kind> {
         let contents = self.after.as_ref().or(self.before.as_ref())?;
         Some(contents.metadata.kind)
     }
 }
 
-fn read(data: &Arc<Vec<u8>>) -> Box<dyn ReadFile> {
+fn read(data: &Arc<Vec<u8>>) -> File {
     struct Shared(Arc<Vec<u8>>);
 
     impl AsRef<[u8]> for Shared {
@@ -1250,11 +1490,21 @@ fn read(data: &Arc<Vec<u8>>) -> Box<dyn ReadFile> {
         }
     }
 
-    Box::new(Cursor::new(Shared(data.clone())))
+    File::from_reader(Cursor::new(Shared(data.clone())))
 }
 
 impl StagedFs {
     /// Construct a filesystem with nothing staged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{MemoryFs, StagedFs};
+    ///
+    /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+    /// assert!(staged.operations().is_empty());
+    /// ```
     pub fn new(base: Arc<dyn Filesystem>) -> Self {
         Self {
             state: Arc::new(Mutex::new(State::new(base.clone()))),
@@ -1263,12 +1513,40 @@ impl StagedFs {
     }
 
     /// The filesystem below.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base.clone());
+    /// let expected: Arc<dyn terrarium::Filesystem> = base.clone();
+    /// assert!(Arc::ptr_eq(staged.base(), &expected));
+    /// ```
     pub fn base(&self) -> &Arc<dyn Filesystem> {
         &self.base
     }
 
     /// Create a file of a known size without holding on to what is in it, which
     /// is read from somewhere else than this filesystem.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Elsewhere, Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base.clone());
+    /// let read: Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
+    /// staged.create_from(Path::new("/file"), false, 5, read)?;
+    /// staged.apply()?;
+    /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn create_from(
         &self,
         path: &Path,
@@ -1285,11 +1563,41 @@ impl StagedFs {
 
     /// What applying everything that is staged would change, by path. This is how
     /// things would end up, and not what is done to get there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// let changes = staged.changes()?;
+    /// assert_eq!(changes[0].path, Path::new("/file"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn changes(&self) -> io::Result<Vec<Change>> {
         guard(&self.state).changes()
     }
 
     /// Everything that applying what is staged would do, in order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, Operation, StagedFs};
+    ///
+    /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// assert!(matches!(
+    ///     staged.operations().as_slice(),
+    ///     [Operation::Create { .. }, Operation::Write(_)],
+    /// ));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn operations(&self) -> Vec<Operation> {
         let state = guard(&self.state);
         state.log.iter().map(|s| s.operation.clone()).collect()
@@ -1302,6 +1610,22 @@ impl StagedFs {
     /// unless that happens while this is running. Nothing is staged after this,
     /// whether it fails or not, and files that still are open can't be written
     /// to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base.clone());
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// staged.apply()?;
+    /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// assert!(staged.operations().is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn apply(&self) -> Result<(), ApplyError> {
         // Held until the end, so that nobody sees half of it.
         let mut state = guard(&self.state);
@@ -1342,7 +1666,7 @@ struct Apply<'a> {
     /// is what it was.
     renamed: HashSet<Id>,
     /// Those that there is more to write to.
-    open: HashMap<Id, Box<dyn WriteFile>>,
+    open: HashMap<Id, File>,
     /// How many more times something is written to a file.
     writes: HashMap<Id, usize>,
 }
@@ -1614,7 +1938,7 @@ impl Filesystem for StagedFs {
         guard(&self.state).create_dir_all(path)
     }
 
-    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         let contents = {
             let mut state = guard(&self.state);
             let (_, thing) = state.find(path, true)?;
@@ -1624,11 +1948,11 @@ impl Filesystem for StagedFs {
         contents.open()
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
+    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
         let data = Data::Memory(Arc::default());
         let (path, file) = guard(&self.state).create(path, executable, data)?;
 
-        Ok(Box::new(Writer {
+        Ok(File::from_writer(Writer {
             state: self.state.clone(),
             file,
             path,
@@ -1678,7 +2002,7 @@ impl Filesystem for StagedFs {
 
 struct Writer {
     state: Arc<Mutex<State>>,
-    file: Arc<Mutex<File>>,
+    file: Arc<Mutex<StagedFile>>,
     /// What it was created as.
     path: PathBuf,
 }

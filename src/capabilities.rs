@@ -4,8 +4,8 @@
 //! Writing to the file takes them away, and so does replacing it.
 
 use alloc::format;
-use alloc::string::String;
 use alloc::vec::Vec;
+use std::string::String;
 
 use core::fmt;
 
@@ -132,14 +132,46 @@ const ALL: &[(&str, &str)] = &[
     ),
 ];
 
-/// Any number of capabilities.
+/// A set of Linux process capabilities.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::Capabilities;
+///
+/// let capabilities = Capabilities::parse(["net_raw", "sys_admin"])?;
+/// assert!(capabilities.has(Capabilities::named("cap_net_raw").unwrap()));
+/// assert_eq!(
+///     capabilities.argument(),
+///     "cap_net_raw,cap_sys_admin",
+/// );
+/// # Ok::<(), std::string::String>(())
+/// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities(u64);
 
 impl Capabilities {
+    /// An empty capability set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// assert!(Capabilities::NONE.is_empty());
+    /// ```
     pub const NONE: Self = Self(0);
 
     /// Parse the name of a capability, with or without `cap_` first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// assert!(Capabilities::named("CAP_NET_RAW").is_some());
+    /// assert!(Capabilities::named("not_a_capability").is_none());
+    /// ```
     pub fn named(text: &str) -> Option<Self> {
         let text = text.trim().to_ascii_lowercase();
         let short = text.strip_prefix("cap_").unwrap_or(&text);
@@ -152,6 +184,16 @@ impl Capabilities {
     }
 
     /// Parse the names of any number of them, which has to be at least one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let capabilities = Capabilities::parse(["net_raw", "cap_sys_admin"])?;
+    /// assert_eq!(capabilities.names().count(), 2);
+    /// # Ok::<(), std::string::String>(())
+    /// ```
     pub fn parse<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
         let mut out = Self::NONE;
 
@@ -172,6 +214,16 @@ impl Capabilities {
 
     /// Those that a program has once it is started, going by what is stored
     /// along with its file. That is the `vfs_cap_data` of the kernel.
+    ///
+    /// Empty or unsupported data produces [`Capabilities::NONE`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// assert_eq!(Capabilities::from_file(&[]), Capabilities::NONE);
+    /// ```
     pub fn from_file(data: &[u8]) -> Self {
         /// Whether a program starts out with using them, rather than having to
         /// ask for it.
@@ -196,16 +248,47 @@ impl Capabilities {
         Self(u64::from(high) << 32 | u64::from(low))
     }
 
+    /// Whether this set contains no capabilities.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// assert!(Capabilities::NONE.is_empty());
+    /// assert!(!Capabilities::named("net_raw").unwrap().is_empty());
+    /// ```
     pub fn is_empty(self) -> bool {
         self == Self::NONE
     }
 
     /// Those that are in either of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let raw = Capabilities::named("net_raw").unwrap();
+    /// let admin = Capabilities::named("net_admin").unwrap();
+    /// assert_eq!(raw.and(admin).names().count(), 2);
+    /// ```
     pub fn and(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
     /// Whether everything in `other` is in here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let all = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
+    /// let raw = Capabilities::named("net_raw").unwrap();
+    /// assert!(all.has(raw));
+    /// assert!(!raw.has(all));
+    /// ```
     pub fn has(self, other: Self) -> bool {
         self.and(other) == self
     }
@@ -217,16 +300,48 @@ impl Capabilities {
             .map(|(_, capability)| capability)
     }
 
+    /// Iterate over the canonical names in this set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let capabilities = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
+    /// assert_eq!(
+    ///     capabilities.names().collect::<Vec<_>>(),
+    ///     ["cap_net_admin", "cap_net_raw"],
+    /// );
+    /// ```
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         self.iter().map(|(name, _)| *name)
     }
 
     /// The names the way that they are written in commands.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let capabilities = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
+    /// assert_eq!(capabilities.argument(), "cap_net_admin,cap_net_raw");
+    /// ```
     pub fn argument(self) -> String {
         self.names().collect::<Vec<_>>().join(",")
     }
 
     /// Explain what each of them is for, on a line of its own.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Capabilities;
+    ///
+    /// let explanations = Capabilities::named("net_raw").unwrap().explain();
+    /// assert_eq!(explanations.len(), 1);
+    /// assert!(explanations[0].contains("cap_net_raw"));
+    /// ```
     pub fn explain(self) -> Vec<String> {
         let width = self.names().map(str::len).max().unwrap_or_default();
 

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{self, Cursor, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -14,12 +14,24 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::capabilities::Capabilities;
 
 use super::shared::{MAX_FOLLOW, error, guard, now, parts};
-use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
+use super::{DirEntry, File, Filesystem, Kind, Lock, Metadata};
 
 /// A filesystem which only exists in memory, for use in tests.
 ///
-/// Clones refer to the same filesystem. Files which are open for reading do
-/// not see what is written to them later.
+/// Clones refer to the same filesystem. Open files read the current contents
+/// of the shared underlying file.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Default, Clone)]
 pub struct MemoryFs {
     state: Arc<Mutex<State>>,
@@ -37,7 +49,7 @@ struct State {
     /// Whether any have failed since that was set.
     failed: bool,
     /// What is to happen once this many more changes have been made.
-    later: Option<(usize, Later)>,
+    later: Option<(usize, Box<Later>)>,
     /// Every file that has been opened to read it.
     opened: Vec<PathBuf>,
     /// How many times something has been looked up with its metadata.
@@ -46,7 +58,7 @@ struct State {
     basic: bool,
 }
 
-type Later = Box<dyn FnOnce(&MemoryFs) + Send>;
+type Later = dyn FnOnce(&MemoryFs) + Send;
 
 #[derive(Clone)]
 enum Node {
@@ -54,10 +66,10 @@ enum Node {
     Dir(u64),
     Symlink(u64, PathBuf),
     /// Shared between every name that the file has.
-    File(Arc<Mutex<File>>),
+    File(Arc<Mutex<MemoryFile>>),
 }
 
-struct File {
+struct MemoryFile {
     id: u64,
     data: Vec<u8>,
     executable: bool,
@@ -66,7 +78,46 @@ struct File {
     modified: i64,
 }
 
-impl File {
+struct Shared {
+    file: Arc<Mutex<MemoryFile>>,
+    position: u64,
+}
+
+impl Shared {
+    fn len(&self) -> u64 {
+        guard(&self.file).data.len() as u64
+    }
+}
+
+impl Read for Shared {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let file = guard(&self.file);
+        let start = usize::try_from(self.position)
+            .unwrap_or(usize::MAX)
+            .min(file.data.len());
+        let count = buf.len().min(file.data.len() - start);
+        buf[..count].copy_from_slice(&file.data[start..start + count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for Shared {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let position = match from {
+            SeekFrom::Start(position) => i128::from(position),
+            SeekFrom::Current(offset) => i128::from(self.position) + i128::from(offset),
+            SeekFrom::End(offset) => i128::from(self.len()) + i128::from(offset),
+        };
+
+        let position =
+            u64::try_from(position).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        self.position = position;
+        Ok(position)
+    }
+}
+
+impl MemoryFile {
     fn new(data: Vec<u8>, executable: bool) -> Self {
         let now = now();
 
@@ -204,12 +255,33 @@ impl State {
 
 impl MemoryFs {
     /// Construct a filesystem with nothing in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::MemoryFs;
+    ///
+    /// let fs = MemoryFs::new();
+    /// assert!(fs.list("/").is_empty());
+    /// ```
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Create a file or replace its contents, along with the directories that
     /// lead to it. For setting up and interfering with things in tests.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/nested/file", b"hello")?;
+    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/nested/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
         let path = path.as_ref();
 
@@ -228,7 +300,7 @@ impl MemoryFs {
             }
             Some(..) => return error(ErrorKind::IsADirectory),
             None => {
-                let file = File::new(data.to_owned(), false);
+                let file = MemoryFile::new(data.to_owned(), false);
                 let node = Node::File(Arc::new(Mutex::new(file)));
                 state.nodes.insert(path, node);
             }
@@ -238,6 +310,19 @@ impl MemoryFs {
     }
 
     /// Change whether a file can be executed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/program", b"binary")?;
+    /// fs.set_executable("/program", true)?;
+    /// assert!(fs.metadata(Path::new("/program"))?.executable);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
         let state = guard(&self.state);
 
@@ -254,6 +339,22 @@ impl MemoryFs {
 
     /// Give capabilities to a file by their names, like `setcap` does. There can
     /// be none of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/program", b"binary")?;
+    /// fs.set_capabilities("/program", &["net_raw"])?;
+    /// assert_eq!(
+    ///     fs.capabilities(Path::new("/program"))?.argument(),
+    ///     "cap_net_raw",
+    /// );
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
         let capabilities = match names {
             [] => Capabilities::NONE,
@@ -276,6 +377,19 @@ impl MemoryFs {
 
     /// The paths of everything other than directories inside of `dir`, in
     /// order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use terrarium::MemoryFs;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/a", b"one")?;
+    /// fs.put("/b", b"two")?;
+    /// assert_eq!(fs.list("/"), [PathBuf::from("/a"), PathBuf::from("/b")]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
         guard(&self.state)
             .inside(dir.as_ref())
@@ -286,6 +400,19 @@ impl MemoryFs {
 
     /// Whether making hard links and exchanging things fails, like on a
     /// filesystem that does not know of such things.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.basic(true);
+    /// assert!(fs.hard_link(Path::new("/file"), Path::new("/link")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn basic(&self, yes: bool) {
         guard(&self.state).basic = yes;
     }
@@ -294,6 +421,20 @@ impl MemoryFs {
     /// `after` more of them have been made. This replaces what was previously
     /// set, so zero `times` makes everything work again. Returns whether any
     /// have failed since then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.fail(0, 1);
+    /// assert!(fs.create_dir_all(Path::new("/dir")).is_err());
+    /// fs.create_dir_all(Path::new("/dir"))?;
+    /// assert!(fs.fail(0, 0));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn fail(&self, after: usize, times: usize) -> bool {
         let mut state = guard(&self.state);
         state.failing = (after, times);
@@ -302,17 +443,63 @@ impl MemoryFs {
 
     /// Do something once `after` more changes have been made, like a program
     /// that is running at the same time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let called = Arc::new(AtomicBool::new(false));
+    /// let observed = called.clone();
+    /// fs.later(0, move |_| {
+    ///     observed.store(true, Ordering::Relaxed);
+    /// });
+    /// fs.create_dir_all(std::path::Path::new("/dir"))?;
+    /// assert!(called.load(Ordering::Relaxed));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn later(&self, after: usize, f: impl FnOnce(&Self) + Send + 'static) {
         guard(&self.state).later = Some((after, Box::new(f)));
     }
 
     /// Every file that has been read since the last time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// (&fs as &dyn Filesystem).read(Path::new("/file"))?;
+    /// assert_eq!(fs.opened(), [Path::new("/file")]);
+    /// assert!(fs.opened().is_empty());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn opened(&self) -> Vec<PathBuf> {
         std::mem::take(&mut guard(&self.state).opened)
     }
 
     /// How many times the metadata of something has been asked for since the last
     /// time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let _ = fs.metadata(Path::new("/file"))?;
+    /// assert!(fs.looked() >= 1);
+    /// assert_eq!(fs.looked(), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn looked(&self) -> usize {
         std::mem::take(&mut guard(&self.state).looked)
     }
@@ -475,27 +662,28 @@ impl Filesystem for MemoryFs {
         Ok(())
     }
 
-    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         let mut state = guard(&self.state);
         let path = state.resolve(path, true)?;
 
-        let data = match state.find(&path)? {
-            Node::File(file) => guard(file).data.clone(),
+        let file = match state.find(&path)? {
+            Node::File(file) => file.clone(),
             _ => return error(ErrorKind::IsADirectory),
         };
 
         state.opened.push(path);
-        Ok(Box::new(Cursor::new(data)))
+        Ok(File::from_reader(Shared { file, position: 0 }))
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
+    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
         self.change()?;
         let mut state = guard(&self.state);
         let path = state.vacant(path)?;
 
-        let file = Arc::new(Mutex::new(File::new(Vec::new(), executable)));
+        let file = Arc::new(Mutex::new(MemoryFile::new(Vec::new(), executable)));
         state.nodes.insert(path, Node::File(file.clone()));
-        Ok(Box::new(Writer {
+
+        Ok(File::from_writer(Writer {
             fs: self.clone(),
             file,
         }))
@@ -546,7 +734,7 @@ impl Filesystem for MemoryFs {
         let file = match state.find(&state.resolve(from, true)?)? {
             Node::File(file) => {
                 let file = guard(file);
-                File::new(file.data.clone(), file.executable)
+                MemoryFile::new(file.data.clone(), file.executable)
             }
             _ => return error(ErrorKind::IsADirectory),
         };
@@ -714,7 +902,7 @@ impl Filesystem for MemoryFs {
             return Ok(None);
         }
 
-        Ok(Some(Box::new(Held(locked))))
+        Ok(Some(Lock::new(Held(locked))))
     }
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {
@@ -733,13 +921,13 @@ impl Filesystem for MemoryFs {
             *held = true;
         }
 
-        Ok(Box::new(Held(locked)))
+        Ok(Lock::new(Held(locked)))
     }
 }
 
 struct Writer {
     fs: MemoryFs,
-    file: Arc<Mutex<File>>,
+    file: Arc<Mutex<MemoryFile>>,
 }
 
 impl Write for Writer {
