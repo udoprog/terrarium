@@ -118,7 +118,6 @@ impl StagedFs {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Elsewhere, Filesystem, MemoryFs, StagedFs};
@@ -128,8 +127,7 @@ impl StagedFs {
     /// let read: Elsewhere = Arc::new(|| Ok(b"binary".to_vec()));
     /// staged.create_from_executable(Path::new("/program"), 6, read)?;
     /// staged.apply()?;
-    /// assert!(base.metadata(Path::new("/program"))?.executable);
-    /// # }
+    /// assert!(base.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(unix)]

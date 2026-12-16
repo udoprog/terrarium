@@ -155,8 +155,7 @@ fn metadata(stat: &stat) -> Metadata {
     Metadata {
         kind: kind(stat.st_mode),
         size: stat.st_size as u64,
-        executable: stat.st_mode & 0o100 != 0,
-        mode: (stat.st_mode & 0o7777) as u32,
+        mode: Some((stat.st_mode & 0o7777) as u32),
         changed,
         modified,
         id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),

@@ -171,7 +171,7 @@ impl MemoryFs {
     /// let fs = MemoryFs::new();
     /// fs.put("/program", b"binary")?;
     /// fs.set_executable("/program", true)?;
-    /// assert!(fs.metadata(Path::new("/program"))?.executable);
+    /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]

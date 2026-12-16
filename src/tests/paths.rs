@@ -13,8 +13,6 @@ use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
-use crate::Capabilities;
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::native::Native;
 use crate::{
@@ -206,11 +204,6 @@ macro_rules! paths {
                     .collect()
             }
 
-            #[cfg(unix)]
-            fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
-                self.0.capabilities(&$units(path)?)
-            }
-
             fn create_dir_all(&self, path: &Path) -> io::Result<()> {
                 self.0.create_dir_all(&$units(path)?)
             }
@@ -225,11 +218,6 @@ macro_rules! paths {
 
             fn create(&self, path: &Path) -> io::Result<File> {
                 self.0.create(&$units(path)?)
-            }
-
-            #[cfg(unix)]
-            fn create_executable(&self, path: &Path) -> io::Result<File> {
-                self.0.create_executable(&$units(path)?)
             }
 
             fn create_private(&self, path: &Path) -> io::Result<File> {

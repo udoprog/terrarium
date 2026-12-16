@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 
-#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{File, FileId, Kind, Metadata};
 
@@ -106,13 +105,16 @@ pub(crate) trait Lower: Send + 'static {
     /// If the lower layer can't be read.
     fn open(&self, node: Self::Origin) -> io::Result<File>;
 
-    /// What a file is allowed to do when it runs.
+    /// What a file is allowed to do when it runs, which only those on Unix
+    /// have.
     ///
     /// # Errors
     ///
     /// If the lower layer can't be looked at.
-    #[cfg(unix)]
-    fn capabilities(&self, node: Self::Origin) -> io::Result<Capabilities>;
+    fn capabilities(&self, node: Self::Origin) -> io::Result<Capabilities> {
+        _ = node;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 
     /// Set the permission bits of something, which only those that stage
     /// changes can do.
@@ -120,7 +122,6 @@ pub(crate) trait Lower: Send + 'static {
     /// # Errors
     ///
     /// If it can't be looked at, or can't be changed.
-    #[cfg(unix)]
     fn set_mode(&mut self, node: Self::Origin, mode: u32) -> io::Result<()> {
         _ = (node, mode);
         Err(io::ErrorKind::Unsupported.into())
@@ -222,11 +223,6 @@ where
     }
 
     fn open(&self, node: Infallible) -> io::Result<File> {
-        match node {}
-    }
-
-    #[cfg(unix)]
-    fn capabilities(&self, node: Infallible) -> io::Result<Capabilities> {
         match node {}
     }
 }

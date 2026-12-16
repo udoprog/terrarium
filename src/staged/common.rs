@@ -21,15 +21,13 @@ pub(crate) enum OperationKind<P> {
     CreateDir {
         path: P,
         /// What it is given, rather than what the filesystem gives it.
-        #[cfg(unix)]
         mode: Option<u32>,
     },
     Create {
         path: P,
-        #[cfg(unix)]
-        mode: u32,
+        /// What it is given, which only those on Unix have.
+        mode: Option<u32>,
     },
-    #[cfg(unix)]
     SetMode {
         path: P,
         mode: u32,
@@ -64,35 +62,27 @@ impl<P> OperationKind<P> {
         match self {
             Self::CreateDir { path, .. }
             | Self::Create { path, .. }
+            | Self::SetMode { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
             | Self::Copy { to: path, .. }
             | Self::Rename { to: path, .. }
             | Self::RemoveFile { path }
             | Self::RemoveDir { path } => path,
-            #[cfg(unix)]
-            Self::SetMode { path, .. } => path,
         }
     }
 
     /// The same, with paths written in another way.
     pub(crate) fn map<Q>(self, mut f: impl FnMut(P) -> Q) -> OperationKind<Q> {
         match self {
-            #[cfg(unix)]
             Self::CreateDir { path, mode } => OperationKind::CreateDir {
                 path: f(path),
                 mode,
             },
-            #[cfg(not(unix))]
-            Self::CreateDir { path } => OperationKind::CreateDir { path: f(path) },
-            #[cfg(unix)]
             Self::Create { path, mode } => OperationKind::Create {
                 path: f(path),
                 mode,
             },
-            #[cfg(not(unix))]
-            Self::Create { path } => OperationKind::Create { path: f(path) },
-            #[cfg(unix)]
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,
@@ -208,7 +198,6 @@ pub(crate) fn is_unchanged(was: &Metadata, found: Option<&Metadata>, renamed: bo
         return true;
     }
 
-    #[cfg(unix)]
     if was.mode != found.mode {
         return false;
     }

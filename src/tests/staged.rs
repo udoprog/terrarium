@@ -10,7 +10,6 @@ use alloc::{format, vec};
 use crate::filesystem::Control;
 use crate::staged::map_changes;
 
-#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{
     ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, OpenOptions,
@@ -73,7 +72,6 @@ struct Entry {
     /// The permission bits of a file or a directory, without the write bits
     /// of the group and of others, since those go by the umask, which is not
     /// the same everywhere.
-    #[cfg(unix)]
     mode: Option<u32>,
     /// Where it leads if it is a symbolic link.
     data: Vec<u8>,
@@ -125,7 +123,6 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 entry.path,
                 Entry {
                     kind: entry.kind,
-                    #[cfg(unix)]
                     mode: mode(&metadata),
                     data,
                 },
@@ -140,9 +137,9 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
     Ok((tree, names))
 }
 
-#[cfg(unix)]
 fn mode(metadata: &Metadata) -> Option<u32> {
-    matches!(metadata.kind, Kind::File | Kind::Dir).then_some(metadata.mode & !0o022)
+    let mode = metadata.mode?;
+    matches!(metadata.kind, Kind::File | Kind::Dir).then_some(mode & !0o022)
 }
 
 fn entry(contents: &Contents) -> Entry {
@@ -159,7 +156,6 @@ fn entry(contents: &Contents) -> Entry {
 
     Entry {
         kind: metadata.kind,
-        #[cfg(unix)]
         mode: mode(&metadata),
         data,
     }
@@ -209,7 +205,6 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
         if let ChangeKind::Moved(from) = &change.change {
             // What is moved can have been given other permission bits.
             let moved = before.get(from).map(|before| Entry {
-                #[cfg(unix)]
                 mode: entry(after).mode,
                 ..before.clone()
             });
@@ -646,7 +641,7 @@ fn reads_from_elsewhere() {
     fs.create_from(p("/a"), 4, read).unwrap();
     let metadata = fs.metadata(p("/a")).unwrap();
     #[cfg(unix)]
-    assert!(metadata.executable);
+    assert!(metadata.executable());
     assert_eq!(metadata.size, 4);
 
     fs.rename(p("/a"), p("/b")).unwrap();
@@ -663,7 +658,7 @@ fn reads_from_elsewhere() {
     for path in ["/b", "/c"] {
         assert_eq!(read(&base, path), b"data");
         #[cfg(unix)]
-        assert!(base.metadata(p(path)).unwrap().executable);
+        assert!(base.metadata(p(path)).unwrap().executable());
     }
 }
 
@@ -893,8 +888,8 @@ fn stages_modes() {
     write(&fs, "/other", "");
     fs.set_mode(p("/other"), 0o604).unwrap();
 
-    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode, 0o644);
-    assert_eq!(base.metadata(p("/dir")).unwrap().mode, 0o755);
+    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode, Some(0o644));
+    assert_eq!(base.metadata(p("/dir")).unwrap().mode, Some(0o755));
 
     assert_eq!(
         changes(&fs),
@@ -917,7 +912,7 @@ fn stages_modes() {
             .iter()
             .find(|change| change.path == p(path))
             .unwrap();
-        let mode = |contents: &Option<Contents>| contents.as_ref().map(|c| c.metadata().mode);
+        let mode = |contents: &Option<Contents>| contents.as_ref().and_then(|c| c.metadata().mode);
         (mode(&change.before), mode(&change.after))
     };
 
@@ -965,7 +960,7 @@ fn stages_modes() {
         ("/secret", 0o600),
         ("/other", 0o604),
     ] {
-        assert_eq!(base.metadata(p(path)).unwrap().mode, mode, "{path}");
+        assert_eq!(base.metadata(p(path)).unwrap().mode, Some(mode), "{path}");
     }
 
     assert!(fs.operations().is_empty());
@@ -1163,7 +1158,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
     let result = match what {
         0 | 1 => fs.create_dir_all(&x),
         #[cfg(unix)]
-        2..=4 if b.len() == 1 => fs.write_new_executable(&x, b.as_bytes()),
+        2..=4 if b.len() == 1 && env.executables() => fs.write_new_executable(&x, b.as_bytes()),
         2..=4 => fs.write_new(&x, b.as_bytes()),
         5 => fs.symlink(&link_target(b), &x),
         6 | 7 => fs.hard_link(&x, &y),
@@ -1563,17 +1558,16 @@ fn random_both() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn capabilities_go_with_the_file() {
-    let base = MemoryFs::new();
-    let path = Path::new("/a");
+    let base = Arc::new(UnixMemory::new());
+    let path = b"/a";
     base.put(path, b"a").unwrap();
     base.set_capabilities(path, &["cap_net_raw"]).unwrap();
     let raw = Capabilities::named("cap_net_raw").unwrap();
 
-    let fs = StagedFs::new(Arc::new(base.clone()));
-    let (linked, copied) = (Path::new("/b"), Path::new("/c"));
+    let fs = UnixStaged::new(base.clone());
+    let (linked, copied) = (b"/b", b"/c");
     fs.hard_link(path, linked).unwrap();
     fs.copy(path, copied).unwrap();
 

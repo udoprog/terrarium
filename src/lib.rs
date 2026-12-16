@@ -124,7 +124,7 @@ compile_error!("The alloc crate is required.");
 #[cfg(not(any(unix, windows)))]
 compile_error!("Only Unix and Windows are supported.");
 
-#[cfg(all(feature = "std", feature = "alloc", unix))]
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
@@ -147,7 +147,7 @@ mod unix;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod windows;
 
-#[cfg(all(feature = "std", feature = "alloc", unix))]
+#[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use self::capabilities::Capabilities;
 #[cfg(feature = "memory")]

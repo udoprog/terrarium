@@ -15,7 +15,6 @@ use super::{
     WindowsStaged,
 };
 
-#[cfg(unix)]
 mod capabilities;
 mod memory;
 mod path;
@@ -39,6 +38,23 @@ impl<'a> Env<'a> {
             root,
             windows: cfg!(windows),
         }
+    }
+
+    /// Whether files can be made executable through [`Filesystem`], which
+    /// only those that behave like on Unix can, and only when this is built
+    /// for Unix, since that is the only place where it has a way to.
+    fn executables(&self) -> bool {
+        cfg!(unix) && !self.windows
+    }
+
+    /// Create a file which can be executed if [`Self::executables`].
+    fn create_executable(&self, path: &str) -> crate::File {
+        #[cfg(unix)]
+        if self.executables() {
+            return self.fs.create_executable(&self.path(path)).unwrap();
+        }
+
+        self.fs.create(&self.path(path)).unwrap()
     }
 
     /// What is expected on Unix, or on Windows.
@@ -295,21 +311,16 @@ fn files(env: &Env) {
 
     let metadata = env.fs.metadata(&path).unwrap();
     assert_eq!(metadata.size, 5);
-    #[cfg(unix)]
-    assert!(!metadata.executable);
+    assert!(!metadata.executable());
 
-    #[cfg(unix)]
-    let mut file = env.fs.create_executable(&env.path("b")).unwrap();
-    #[cfg(not(unix))]
-    let mut file = env.fs.create(&env.path("b")).unwrap();
+    let mut file = env.create_executable("b");
     file.write_all(b"one").unwrap();
     file.write_all(b"two").unwrap();
     file.flush().unwrap();
 
     let metadata = env.fs.metadata(&env.path("b")).unwrap();
     assert_eq!(metadata.size, 6);
-    #[cfg(unix)]
-    assert!(metadata.executable);
+    assert_eq!(metadata.executable(), env.executables());
 
     let mut file = env.fs.open(&env.path("b")).unwrap();
     let mut text = String::new();
@@ -438,10 +449,7 @@ fn copying(env: &Env) {
 
     env.mkdir("dir").unwrap();
     env.write("a", "one");
-    #[cfg(unix)]
-    env.fs.write_new_executable(&env.path("run"), b"").unwrap();
-    #[cfg(not(unix))]
-    env.fs.write_new(&env.path("run"), b"").unwrap();
+    drop(env.create_executable("run"));
     env.symlink("a", "link");
     env.symlink("missing", "dangling");
 
@@ -451,8 +459,8 @@ fn copying(env: &Env) {
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
     assert_eq!(env.kind("dir/link"), Ok(Kind::File));
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
-    #[cfg(unix)]
-    assert!(look("dir/run").executable && !look("dir/a").executable);
+    assert_eq!(look("dir/run").executable(), env.executables());
+    assert!(!look("dir/a").executable());
     assert_ne!(look("a").id, look("dir/a").id);
 
     // They have nothing to do with each other.
@@ -1017,28 +1025,34 @@ fn opening_with_invalid_options(env: &Env) {
 
 /// Permission bits, which only Unix has.
 fn modes(env: &Env) {
+    env.mkdir("plain").unwrap();
+    env.write("plain/file", "hello");
+    env.symlink("file", "plain/link");
+
+    for path in ["plain", "plain/file", "plain/link"] {
+        let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
+        assert_eq!(metadata.mode.is_some(), !env.windows, "{path}");
+    }
+
     #[cfg(unix)]
     if !env.windows {
         unix_modes(env);
     }
-
-    #[cfg(not(unix))]
-    let _ = env;
 }
 
 #[cfg(unix)]
 fn unix_modes(env: &Env) {
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
-    let mode = |path: &str| look(path).mode;
+    let mode = |path: &str| look(path).mode.unwrap();
     let set = |path: &str, mode: u32| env.fs.set_mode(&env.path(path), mode);
 
     env.write("file", "hello");
     set("file", 0o640).unwrap();
     assert_eq!(mode("file"), 0o640);
-    assert!(!look("file").executable);
+    assert!(!look("file").executable());
     set("file", 0o750).unwrap();
     assert_eq!(mode("file"), 0o750);
-    assert!(look("file").executable);
+    assert!(look("file").executable());
     assert_eq!(env.read("file").as_deref(), Ok("hello"));
 
     drop(env.fs.create_private(&env.path("secret")).unwrap());
@@ -1056,7 +1070,7 @@ fn unix_modes(env: &Env) {
     drop(env.fs.open_with(&env.path("opened"), &create).unwrap());
     assert_eq!(mode("opened"), 0o644);
     drop(env.fs.create_executable(&env.path("program")).unwrap());
-    assert!(look("program").executable);
+    assert!(look("program").executable());
 
     env.mkdir("dir").unwrap();
     set("dir", 0o700).unwrap();

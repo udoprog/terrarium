@@ -588,16 +588,13 @@ pub struct Metadata {
     pub kind: Kind,
     /// The size of a file in bytes, which means nothing for anything else.
     pub size: u64,
-    /// Whether the owner of a file is allowed to execute it, which is the
-    /// owner's execute bit of [`Self::mode`]. Only Unix has this.
-    #[cfg(unix)]
-    pub executable: bool,
-    /// The permission bits (`0o7777`), like
-    /// [`std::os::unix::fs::PermissionsExt::mode`] without the kind. They are
-    /// kept in memory, but nothing is denied by them there. Only Unix has
-    /// this.
-    #[cfg(unix)]
-    pub mode: u32,
+    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] on Unix
+    /// without the kind. They are
+    /// kept in memory, but nothing is denied by them there. Filesystems that
+    /// behave like Windows have none.
+    ///
+    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    pub mode: Option<u32>,
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so it
     /// can't be set to something else. Means nothing for anything but a file.
@@ -610,6 +607,35 @@ pub struct Metadata {
     ///
     /// This identity is scoped to the filesystem that produced the metadata.
     pub id: FileId,
+}
+
+impl Metadata {
+    /// Whether the owner of a file is allowed to execute it, which is the
+    /// owner's execute bit of [`Self::mode`]. Filesystems that behave like
+    /// Windows have no such thing, so it is never so there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{UnixMemory, WindowsMemory};
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let unix = UnixMemory::new();
+    /// drop(unix.create_executable(b"/program")?);
+    /// assert!(unix.metadata(b"/program")?.executable());
+    ///
+    /// let windows = WindowsMemory::new();
+    /// windows.put(&w(r"C:\program.exe"), b"binary")?;
+    /// assert!(!windows.metadata(&w(r"C:\program.exe"))?.executable());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn executable(&self) -> bool {
+        match self.mode {
+            Some(mode) => mode & 0o100 != 0,
+            None => false,
+        }
+    }
 }
 
 /// Something in a directory.
@@ -871,15 +897,13 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// fs.create_dir_all_with_mode(Path::new("/private/dir"), 0o700)?;
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, 0o700);
-    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode, 0o700);
-    /// # }
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, Some(0o700));
+    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode, Some(0o700));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
@@ -897,15 +921,13 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/secret", b"hello")?;
     /// fs.set_mode(Path::new("/secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode, 0o600);
-    /// # }
+    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode, Some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
@@ -1005,14 +1027,12 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// drop(fs.create_executable(Path::new("/program"))?);
-    /// assert!(fs.metadata(Path::new("/program"))?.executable);
-    /// # }
+    /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]
@@ -1039,8 +1059,8 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// let mut file = fs.create_private(Path::new("/private"))?;
     /// file.write_all(b"secret")?;
-    /// # #[cfg(unix)]
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode, 0o600);
+    /// let mode = fs.metadata(Path::new("/private"))?.mode;
+    /// assert_eq!(mode, cfg!(unix).then_some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn create_private(&self, path: &Path) -> io::Result<File> {
@@ -1387,14 +1407,12 @@ impl dyn Filesystem {
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(unix)] {
     /// use std::path::Path;
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs: &dyn Filesystem = &MemoryFs::new();
     /// fs.write_new_executable(Path::new("/program"), b"binary")?;
-    /// assert!(fs.metadata(Path::new("/program"))?.executable);
-    /// # }
+    /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[cfg(unix)]

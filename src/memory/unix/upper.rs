@@ -14,10 +14,8 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::path::unix::{self, Step};
-#[cfg(unix)]
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, guard};
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
@@ -100,7 +98,6 @@ pub(crate) struct Dir<O> {
     pub(crate) entries: BTreeMap<Name, Slot>,
     /// Its permission bits, unless it is in the lower layer, if it was given
     /// them rather than those that a directory gets.
-    #[cfg(unix)]
     pub(crate) mode: Option<u32>,
 }
 
@@ -149,7 +146,6 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
         parent,
         origin,
         entries: BTreeMap::new(),
-        #[cfg(unix)]
         mode: None,
     })
 }
@@ -885,19 +881,17 @@ where
                 Some(origin) => self.lower.metadata(origin)?,
                 None => common::dir_metadata(
                     self.lower.made(dir.id),
-                    #[cfg(unix)]
-                    dir.mode.unwrap_or(mode::DIR),
+                    Some(dir.mode.unwrap_or(mode::DIR)),
                 ),
             },
             Node::Symlink(id, target) => {
-                common::link_metadata(self.lower.made(*id), target.len() as u64)
+                common::link_metadata(self.lower.made(*id), target.len() as u64, Platform::Unix)
             }
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })
     }
 
-    #[cfg(unix)]
     fn file(&self, id: NodeId) -> io::Result<&SharedFile<L::Origin>> {
         match self.find(id)? {
             Node::File(file) => Ok(file),
@@ -913,7 +907,7 @@ where
     ) -> io::Result<SharedFile<L::Origin>> {
         let (dir, name) = self.vacant(path)?;
         let id = common::next_id();
-        let file = file::new_file(self.lower.made(id), data);
+        let file = file::new_file(self.lower.made(id), data, Platform::Unix);
         let id = self.insert(Node::File(file.clone()));
         self.name(dir, name.into(), id)?;
         Ok(file)
@@ -932,7 +926,13 @@ where
             Node::Below(_, origin, Kind::File) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
-                file::copy_up(self.lower.made(id), origin, &self.lower, kept)?
+                file::copy_up(
+                    self.lower.made(id),
+                    origin,
+                    &self.lower,
+                    kept,
+                    Platform::Unix,
+                )?
             }
             _ => return error(ErrorKind::IsADirectory),
         };
@@ -971,7 +971,7 @@ where
     /// Make the directories that a path leads through, with `mode` if they are
     /// given one. Those that are not there are made, on the way to where
     /// symbolic links lead as well, but not where a link leads to nothing.
-    fn create_dirs(&mut self, path: &[u8], #[cfg(unix)] mode: Option<u32>) -> io::Result<()> {
+    fn create_dirs(&mut self, path: &[u8], mode: Option<u32>) -> io::Result<()> {
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
@@ -1022,10 +1022,8 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    #[cfg_attr(not(unix), allow(unused_mut))]
                     let mut created = dir(common::next_id(), current, None);
 
-                    #[cfg(unix)]
                     if let Node::Dir(created) = &mut created {
                         created.mode = mode;
                     }
@@ -1117,11 +1115,7 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(
-            leading,
-            #[cfg(unix)]
-            None,
-        )?;
+        state.create_dirs(leading, None)?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1131,7 +1125,11 @@ impl Upper {
         } else {
             let (dir, name) = state.vacant(path)?;
             let id = common::next_id();
-            let file = file::new_file(state.lower.made(id), file::memory(data.to_vec()));
+            let file = file::new_file(
+                state.lower.made(id),
+                file::memory(data.to_vec()),
+                Platform::Unix,
+            );
             let id = state.insert(Node::File(file));
             state.name(dir, name.into(), id)?;
         }
@@ -1139,7 +1137,6 @@ impl Upper {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn set_executable(&self, path: &[u8], executable: bool) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
@@ -1147,7 +1144,6 @@ impl Upper {
         Ok(())
     }
 
-    #[cfg(unix)]
     pub(crate) fn set_capabilities(&self, path: &[u8], names: &[&str]) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
@@ -1175,7 +1171,11 @@ impl Upper {
         } else {
             let (dir, name) = state.vacant(path)?;
             let id = common::next_id();
-            let file = file::new_file(state.lower.made(id), file::memory(Vec::new()));
+            let file = file::new_file(
+                state.lower.made(id),
+                file::memory(Vec::new()),
+                Platform::Unix,
+            );
             let id = state.insert(Node::File(file));
             state.name(dir, name.into(), id)?;
             id
@@ -1290,7 +1290,6 @@ where
         Ok(out)
     }
 
-    #[cfg(unix)]
     pub(crate) fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
@@ -1306,21 +1305,15 @@ where
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         unix::check(path)?;
         self.change()?;
-        guard(&self.state).create_dirs(
-            path,
-            #[cfg(unix)]
-            None,
-        )
+        guard(&self.state).create_dirs(path, None)
     }
 
-    #[cfg(unix)]
     pub(crate) fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         unix::check(path)?;
         self.change()?;
         guard(&self.state).create_dirs(path, Some(mode::dir(mode)))
     }
 
-    #[cfg(unix)]
     pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
@@ -1364,15 +1357,12 @@ where
         &self,
         path: &[u8],
         data: MemoryData<L::Origin>,
-        #[cfg(unix)] mode: u32,
+        mode: u32,
     ) -> io::Result<File> {
         self.change()?;
         let file = guard(&self.state).made(path, data)?;
 
-        #[cfg(unix)]
-        {
-            guard(&file).mode = mode;
-        }
+        guard(&file).mode = Some(mode);
 
         let id = file::file_id(&file);
         Ok(file::handle(Some(file), false, false, self.backing(id)))
@@ -1423,26 +1413,15 @@ where
     }
 
     pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(
-            path,
-            file::memory(Vec::new()),
-            #[cfg(unix)]
-            mode::FILE,
-        )
+        self.create_with(path, file::memory(Vec::new()), mode::FILE)
     }
 
-    #[cfg(unix)]
     pub(crate) fn create_executable(&self, path: &[u8]) -> io::Result<File> {
         self.create_with(path, file::memory(Vec::new()), mode::EXECUTABLE)
     }
 
     pub(crate) fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(
-            path,
-            file::memory(Vec::new()),
-            #[cfg(unix)]
-            mode::PRIVATE,
-        )
+        self.create_with(path, file::memory(Vec::new()), mode::PRIVATE)
     }
 
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
@@ -1499,15 +1478,9 @@ where
         }
 
         let id = common::next_id();
-        let copy = file::new_file(state.lower.made(id), data);
+        let copy = file::new_file(state.lower.made(id), data, Platform::Unix);
 
-        #[cfg(unix)]
-        {
-            guard(&copy).mode = metadata.mode;
-        }
-
-        #[cfg(not(unix))]
-        let _ = metadata;
+        guard(&copy).mode = metadata.mode;
 
         let id = state.insert(Node::File(copy));
         state.name(dir, name.into(), id)

@@ -6,8 +6,6 @@ use std::io;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
-use crate::Capabilities;
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
@@ -90,15 +88,6 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>>;
 
-    /// The capabilities that a file gives what runs it, which only matter on
-    /// Unix.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities>;
-
     /// Create a directory along with those that lead to it, unless it is there
     /// already.
     ///
@@ -137,15 +126,6 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     fn create_private(&self, path: &[u16]) -> io::Result<File> {
         self.create(path)
     }
-
-    /// Create a file like [`Self::create`], which its owner is allowed to
-    /// execute, which only matters on Unix.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u16]) -> io::Result<File>;
 
     /// Make a symbolic link at `path` that leads to `target`.
     ///
@@ -281,11 +261,6 @@ impl WindowsFilesystem for crate::WindowsMemory {
         crate::WindowsMemory::read_dir(self, path)
     }
 
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-        crate::WindowsMemory::capabilities(self, path)
-    }
-
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
         crate::WindowsMemory::create_dir_all(self, path)
     }
@@ -300,11 +275,6 @@ impl WindowsFilesystem for crate::WindowsMemory {
 
     fn create(&self, path: &[u16]) -> io::Result<File> {
         crate::WindowsMemory::create(self, path)
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-        crate::WindowsMemory::create_executable(self, path)
     }
 
     fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
@@ -393,11 +363,6 @@ impl WindowsFilesystem for crate::WindowsStaged {
         crate::WindowsStaged::read_dir(self, path)
     }
 
-    #[cfg(unix)]
-    fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-        crate::WindowsStaged::capabilities(self, path)
-    }
-
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
         crate::WindowsStaged::create_dir_all(self, path)
     }
@@ -412,11 +377,6 @@ impl WindowsFilesystem for crate::WindowsStaged {
 
     fn create(&self, path: &[u16]) -> io::Result<File> {
         crate::WindowsStaged::create(self, path)
-    }
-
-    #[cfg(unix)]
-    fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-        crate::WindowsStaged::create_executable(self, path)
     }
 
     fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {

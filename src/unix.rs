@@ -6,7 +6,6 @@ use std::io;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
 use crate::Capabilities;
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -89,13 +88,11 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>>;
 
-    /// The capabilities that a file gives what runs it, which only matter on
-    /// Unix.
+    /// The capabilities that a file gives what runs it.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities>;
 
     /// Create a directory along with those that lead to it, unless it is there
@@ -107,22 +104,19 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
 
     /// Create a directory like [`Self::create_dir_all`], where those that are
-    /// made get `mode` less what the umask takes away, which only matters on
-    /// Unix.
+    /// made get `mode` less what the umask takes away.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
     fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
 
     /// Set the permission bits of what a path leads to, following symbolic
-    /// links, which only matters on Unix.
+    /// links.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
 
     /// Open a file to read it.
@@ -157,12 +151,11 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     }
 
     /// Create a file like [`Self::create`], which its owner is allowed to
-    /// execute, which only matters on Unix.
+    /// execute.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    #[cfg(unix)]
     fn create_executable(&self, path: &[u8]) -> io::Result<File>;
 
     /// Make a symbolic link at `path` that leads to `target`.
@@ -277,7 +270,6 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::read_dir(self, path)
     }
 
-    #[cfg(unix)]
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         crate::UnixMemory::capabilities(self, path)
     }
@@ -286,12 +278,10 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::create_dir_all(self, path)
     }
 
-    #[cfg(unix)]
     fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         crate::UnixMemory::create_dir_all_with_mode(self, path, mode)
     }
 
-    #[cfg(unix)]
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         crate::UnixMemory::set_mode(self, path, mode)
     }
@@ -312,7 +302,6 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::create_private(self, path)
     }
 
-    #[cfg(unix)]
     fn create_executable(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixMemory::create_executable(self, path)
     }
@@ -391,7 +380,6 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::read_dir(self, path)
     }
 
-    #[cfg(unix)]
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         crate::UnixStaged::capabilities(self, path)
     }
@@ -400,12 +388,10 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::create_dir_all(self, path)
     }
 
-    #[cfg(unix)]
     fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         crate::UnixStaged::create_dir_all_with_mode(self, path, mode)
     }
 
-    #[cfg(unix)]
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         crate::UnixStaged::set_mode(self, path, mode)
     }
@@ -426,7 +412,6 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::create_private(self, path)
     }
 
-    #[cfg(unix)]
     fn create_executable(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixStaged::create_executable(self, path)
     }

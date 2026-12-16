@@ -17,7 +17,6 @@ mod public {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
-    #[cfg(unix)]
     use crate::capabilities::Capabilities;
     use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -126,10 +125,9 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.put(b"/program", b"binary")?;
         /// fs.set_executable(b"/program", true)?;
-        /// assert!(fs.metadata(b"/program")?.executable);
+        /// assert!(fs.metadata(b"/program")?.executable());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn set_executable(&self, path: &[u8], executable: bool) -> io::Result<()> {
             self.inner.set_executable(path, executable)
         }
@@ -153,7 +151,6 @@ mod public {
         /// assert_eq!(fs.capabilities(b"/program")?.argument(), "cap_net_raw");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn set_capabilities(&self, path: &[u8], names: &[&str]) -> io::Result<()> {
             self.inner.set_capabilities(path, names)
         }
@@ -443,7 +440,6 @@ mod public {
         /// assert!(fs.capabilities(b"/program")?.is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
             self.inner.capabilities(path)
         }
@@ -486,10 +482,9 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all_with_mode(b"/a/b", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.mode, 0o700);
+        /// assert_eq!(fs.metadata(b"/a/b")?.mode, Some(0o700));
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
             self.inner.create_dir_all_with_mode(path, mode)
         }
@@ -509,10 +504,9 @@ mod public {
         /// let fs = UnixMemory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.set_mode(b"/dir", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/dir")?.mode, 0o700);
+        /// assert_eq!(fs.metadata(b"/dir")?.mode, Some(0o700));
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
             self.inner.set_mode(path, mode)
         }
@@ -602,10 +596,9 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_executable(b"/program")?.write_all(b"binary")?;
-        /// assert!(fs.metadata(b"/program")?.executable);
+        /// assert!(fs.metadata(b"/program")?.executable());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        #[cfg(unix)]
         pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
             self.inner.create_executable(path)
         }
@@ -626,8 +619,7 @@ mod public {
         ///
         /// let fs = UnixMemory::new();
         /// fs.create_private(b"/secret")?.write_all(b"hello")?;
-        /// # #[cfg(unix)]
-        /// assert_eq!(fs.metadata(b"/secret")?.mode, 0o600);
+        /// assert_eq!(fs.metadata(b"/secret")?.mode, Some(0o600));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_private(&self, path: &[u8]) -> io::Result<File> {

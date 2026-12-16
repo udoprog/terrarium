@@ -34,14 +34,12 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
 use crate::path::unix;
-#[cfg(unix)]
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, UnixFilesystem};
@@ -128,7 +126,6 @@ pub(crate) struct Staging {
     /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
     /// The permission bits that things below are to have.
-    #[cfg(unix)]
     modes: HashMap<Id, u32>,
 }
 
@@ -138,7 +135,6 @@ impl Staging {
             base,
             seen: Vec::new(),
             touched: HashMap::new(),
-            #[cfg(unix)]
             modes: HashMap::new(),
         }
     }
@@ -259,10 +255,8 @@ impl Staging {
             metadata.changed = metadata.changed.max(*touched);
         }
 
-        #[cfg(unix)]
         if let Some(mode) = self.modes.get(&metadata.id) {
-            metadata.mode = *mode;
-            metadata.executable = mode::executable(*mode);
+            metadata.mode = Some(*mode);
         }
 
         Ok(metadata)
@@ -395,14 +389,12 @@ impl Lower for Staging {
         self.base.open(&self.written(node, None))
     }
 
-    #[cfg(unix)]
     fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
         self.base.capabilities(&self.written(node, None))
     }
 
     /// What it is set to relies on what it was, which is checked before it is
     /// set.
-    #[cfg(unix)]
     fn set_mode(&mut self, node: Found, mode: u32) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id;
@@ -520,7 +512,6 @@ impl<'a> State<'a> {
     fn is_same(&self, x: &Contents<Vec<u8>>, y: &Contents<Vec<u8>>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
-        #[cfg(unix)]
         if a.kind == b.kind && a.mode != b.mode {
             return false;
         }
@@ -695,7 +686,6 @@ impl<'a> State<'a> {
             // place there, which also goes for one that has been moved.
             let mut inside = origin.clone();
 
-            #[cfg(unix)]
             if same && let (Some(after), Some(base)) = (after, &base) {
                 out.extend(self.mode_change(&loc, base, None, after)?);
             }
@@ -723,7 +713,6 @@ impl<'a> State<'a> {
                 match before {
                     // It is what is in them that matters.
                     Some((base, metadata)) if is_new && metadata.kind == Kind::Dir => {
-                        #[cfg(unix)]
                         out.extend(self.mode_change(&loc, &base, Some(metadata), after)?);
 
                         names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
@@ -783,7 +772,6 @@ impl<'a> State<'a> {
 impl State<'_> {
     /// That something which is where it is in the base has other permission
     /// bits than what is there, which is `before` if it has been looked at.
-    #[cfg(unix)]
     fn mode_change(
         &self,
         loc: &[Name],
@@ -847,7 +835,6 @@ struct Planned {
 enum Action {
     CreateDir,
     Create(Shared),
-    #[cfg(unix)]
     SetMode,
     Symlink,
     HardLink,
@@ -869,7 +856,6 @@ struct Placement {
 
 enum What {
     Dir {
-        #[cfg(unix)]
         mode: Option<u32>,
     },
     File(Shared),
@@ -899,9 +885,7 @@ fn plan(state: &State<'_>) -> Vec<Planned> {
         inplace: HashSet::new(),
         files: HashMap::new(),
         symlinks: HashMap::new(),
-        #[cfg(unix)]
         modes: Vec::new(),
-        #[cfg(unix)]
         moded: HashSet::new(),
     };
 
@@ -925,7 +909,6 @@ fn plan(state: &State<'_>) -> Vec<Planned> {
     if let Some(key) = state.root
         && let Some(origin) = state.origin(key)
     {
-        #[cfg(unix)]
         planner.mode(&[], origin);
         planner.dir(&[], key, Some(&state.base_path(origin)));
     }
@@ -954,17 +937,14 @@ struct Planner<'a> {
     symlinks: HashMap<NodeId, Loc>,
     /// What is given other permission bits once everything is in place, and
     /// what it was found to be if it was in the base.
-    #[cfg(unix)]
     modes: Vec<(Loc, u32, Option<Found>)>,
     /// What in the base is given other permission bits.
-    #[cfg(unix)]
     moded: HashSet<Id>,
 }
 
 impl Planner<'_> {
     /// Give something in the base the permission bits that it is to have, once
     /// everything is in place, if they are other than those it has.
-    #[cfg(unix)]
     fn mode(&mut self, at: &[Name], origin: Found) {
         let Some(was) = self.state.seen(origin).metadata else {
             return;
@@ -974,7 +954,7 @@ impl Planner<'_> {
             return;
         };
 
-        if *mode != was.mode && self.moded.insert(was.id) {
+        if Some(*mode) != was.mode && self.moded.insert(was.id) {
             self.modes.push((at.to_vec(), *mode, Some(origin)));
         }
     }
@@ -1042,7 +1022,6 @@ impl Planner<'_> {
         let what = match state.get(key) {
             Some(Node::Dir(dir)) => {
                 if let Some(origin) = dir.origin {
-                    #[cfg(unix)]
                     self.mode(&at, origin);
                     let from = state.base_path(origin);
 
@@ -1073,14 +1052,12 @@ impl Planner<'_> {
                     let merge = merge.clone();
 
                     // It has the permission bits that it is shown with.
-                    #[cfg(unix)]
                     let mode = dir.mode.unwrap_or(mode::DIR);
 
-                    #[cfg(unix)]
                     if absent(self.base.symlink_metadata(&write(&merge)))
                         .ok()
                         .flatten()
-                        .is_some_and(|metadata| metadata.mode != mode)
+                        .is_some_and(|metadata| metadata.mode != Some(mode))
                     {
                         self.modes.push((at.clone(), mode, None));
                     }
@@ -1090,16 +1067,12 @@ impl Planner<'_> {
                 }
 
                 self.occupy(virt.as_ref());
-                let what = What::Dir {
-                    #[cfg(unix)]
-                    mode: dir.mode,
-                };
+                let what = What::Dir { mode: dir.mode };
                 self.place(at.clone(), parent, what, virt);
                 self.dir(&at, key, None);
                 return;
             }
             Some(Node::Below(_, origin, _)) => {
-                #[cfg(unix)]
                 self.mode(&at, *origin);
                 let from = state.base_path(*origin);
 
@@ -1126,13 +1099,13 @@ impl Planner<'_> {
                         MemoryData::Base(origin, _) => {
                             // What is copied has the permission bits of what it
                             // is a copy of.
-                            #[cfg(unix)]
-                            if state
-                                .seen(*origin)
-                                .metadata
-                                .is_none_or(|metadata| metadata.mode != held.mode)
+                            if let Some(mode) = held.mode
+                                && state
+                                    .seen(*origin)
+                                    .metadata
+                                    .is_none_or(|metadata| metadata.mode != Some(mode))
                             {
-                                self.modes.push((at.clone(), held.mode, None));
+                                self.modes.push((at.clone(), mode, None));
                             }
 
                             What::Copy(*origin)
@@ -1298,7 +1271,6 @@ impl Planner<'_> {
             removed: HashSet::new(),
             ops: Vec::new(),
             replace: Vec::new(),
-            #[cfg(unix)]
             modes: self.modes,
         };
 
@@ -1366,7 +1338,6 @@ struct Emit<'a> {
     replace: Vec<Planned>,
     /// What is given other permission bits, which is done last so that
     /// nothing that is done before relies on them.
-    #[cfg(unix)]
     modes: Vec<(Loc, u32, Option<Found>)>,
 }
 
@@ -1420,31 +1391,19 @@ impl Emit<'_> {
         let occupant = self.occupant(virt);
 
         let order = match what {
-            What::Dir {
-                #[cfg(unix)]
-                mode,
-            } => {
+            What::Dir { mode } => {
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    let operation = OperationKind::CreateDir {
-                        path,
-                        #[cfg(unix)]
-                        mode,
-                    };
+                    let operation = OperationKind::CreateDir { path, mode };
                     (operation, Action::CreateDir)
                 });
 
                 return None;
             }
             What::File(file) => {
-                #[cfg(unix)]
                 let mode = guard(&file).mode;
 
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    let operation = OperationKind::Create {
-                        path,
-                        #[cfg(unix)]
-                        mode,
-                    };
+                    let operation = OperationKind::Create { path, mode };
                     (operation, Action::Create(file))
                 });
 
@@ -1555,12 +1514,9 @@ impl Emit<'_> {
 
         // What is in a directory goes first, since it could no longer be
         // reached once the directory has its.
-        #[cfg(unix)]
         let mut modes = core::mem::take(&mut self.modes);
-        #[cfg(unix)]
         modes.sort_by_key(|(loc, ..)| core::cmp::Reverse(loc.len()));
 
-        #[cfg(unix)]
         for (loc, mode, found) in modes {
             let operation = OperationKind::SetMode {
                 path: write(&loc),
@@ -1794,7 +1750,6 @@ impl<'a> Apply<'a> {
         }
 
         // Permission bits that are set rely on what they were.
-        #[cfg(unix)]
         if self.state.lower.modes.contains_key(&was.id)
             && now.is_some_and(|now| now.mode != was.mode)
         {
@@ -1856,9 +1811,7 @@ impl<'a> Apply<'a> {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
-            Action::RemoveFile => {}
-            #[cfg(unix)]
-            Action::SetMode => {}
+            Action::RemoveFile | Action::SetMode => {}
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
@@ -1889,7 +1842,6 @@ impl<'a> Apply<'a> {
         let base = self.base;
 
         match (&step.action, &step.operation) {
-            #[cfg(unix)]
             (Action::CreateDir, OperationKind::CreateDir { path, mode }) => {
                 let Some(mode) = *mode else {
                     return base.create_dir_all(path);
@@ -1899,16 +1851,13 @@ impl<'a> Apply<'a> {
                 base.create_dir_all_with_mode(path, mode)?;
                 base.set_mode(path, mode)
             }
-            #[cfg(not(unix))]
-            (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
-            #[cfg(unix)]
             (Action::Create(file), OperationKind::Create { path, mode }) => {
                 let mut out = match *mode {
-                    mode::FILE => base.create(path)?,
-                    mode::EXECUTABLE => base.create_executable(path)?,
+                    None | Some(mode::FILE) => base.create(path)?,
+                    Some(mode::EXECUTABLE) => base.create_executable(path)?,
                     // Nobody else can open it before it has its permission
                     // bits.
-                    mode => {
+                    Some(mode) => {
                         let out = base.create_private(path)?;
 
                         if mode != mode::PRIVATE {
@@ -1921,13 +1870,7 @@ impl<'a> Apply<'a> {
 
                 common::write_out(file, &mut out)
             }
-            #[cfg(unix)]
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
-            #[cfg(not(unix))]
-            (Action::Create(file), OperationKind::Create { path }) => {
-                let mut out = base.create(path)?;
-                common::write_out(file, &mut out)
-            }
             (Action::Symlink, OperationKind::Symlink { target, path }) => {
                 base.symlink(target, path)
             }
@@ -2074,12 +2017,7 @@ impl UnixStaged {
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
-        self.memory.create_with(
-            &path,
-            data,
-            #[cfg(unix)]
-            mode::FILE,
-        )?;
+        self.memory.create_with(&path, data, mode::FILE)?;
 
         Ok(())
     }
@@ -2099,10 +2037,9 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.create_from_executable(b"/program", 6, Arc::new(|| Ok::<_, std::io::Error>(b"binary".to_vec())))?;
-    /// assert!(staged.metadata(b"/program")?.executable);
+    /// assert!(staged.metadata(b"/program")?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[cfg(unix)]
     pub fn create_from_executable(
         &self,
         path: &[u8],
@@ -2283,7 +2220,6 @@ impl UnixStaged {
     /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[cfg(unix)]
     pub fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         self.memory.capabilities(&self.absolute(path)?)
     }
@@ -2451,10 +2387,9 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base.clone());
     /// staged.create_dir_all_with_mode(b"/private", 0o700)?;
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/private")?.mode, 0o700);
+    /// assert_eq!(base.metadata(b"/private")?.mode, Some(0o700));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(unix)]
     pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         self.memory
             .create_dir_all_with_mode(&self.absolute(path)?, mode)
@@ -2478,13 +2413,12 @@ impl UnixStaged {
     /// base.put(b"/secret", b"hello")?;
     /// let staged = UnixStaged::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode, 0o600);
-    /// assert_eq!(base.metadata(b"/secret")?.mode, 0o644);
+    /// assert_eq!(staged.metadata(b"/secret")?.mode, Some(0o600));
+    /// assert_eq!(base.metadata(b"/secret")?.mode, Some(0o644));
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/secret")?.mode, 0o600);
+    /// assert_eq!(base.metadata(b"/secret")?.mode, Some(0o600));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(unix)]
     pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         self.memory.set_mode(&self.absolute(path)?, mode)
     }
@@ -2585,10 +2519,9 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.create_executable(b"/program")?.write_all(b"binary")?;
-    /// assert!(staged.metadata(b"/program")?.executable);
+    /// assert!(staged.metadata(b"/program")?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[cfg(unix)]
     pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
         self.memory.create_executable(&self.absolute(path)?)
     }
@@ -2610,8 +2543,7 @@ impl UnixStaged {
     ///
     /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
     /// staged.create_private(b"/secret")?.write_all(b"hello")?;
-    /// # #[cfg(unix)]
-    /// assert_eq!(staged.metadata(b"/secret")?.mode, 0o600);
+    /// assert_eq!(staged.metadata(b"/secret")?.mode, Some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_private(&self, path: &[u8]) -> io::Result<File> {

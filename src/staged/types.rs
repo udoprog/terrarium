@@ -194,7 +194,6 @@ impl<P> Operation<P> {
         match &self.kind {
             OperationKind::CreateDir { .. } => "create_dir",
             OperationKind::Create { .. } => "create",
-            #[cfg(unix)]
             OperationKind::SetMode { .. } => "set_mode",
             OperationKind::Symlink { .. } => "symlink",
             OperationKind::HardLink { .. } => "hard_link",
@@ -214,14 +213,13 @@ impl<P> Operation<P> {
         match &self.kind {
             OperationKind::CreateDir { path, .. }
             | OperationKind::Create { path, .. }
+            | OperationKind::SetMode { path, .. }
             | OperationKind::Symlink { path, .. }
             | OperationKind::HardLink { path, .. }
             | OperationKind::Copy { to: path, .. }
             | OperationKind::Rename { to: path, .. }
             | OperationKind::RemoveFile { path }
             | OperationKind::RemoveDir { path } => path,
-            #[cfg(unix)]
-            OperationKind::SetMode { path, .. } => path,
         }
     }
 
@@ -250,42 +248,40 @@ impl<P> Operation<P> {
         }
     }
 
-    /// Whether a created file is executable. Only Unix has this.
-    #[cfg(unix)]
+    /// Whether a created file is executable, where it has permission bits,
+    /// which only those on Unix do.
     #[must_use]
     pub fn executable(&self) -> Option<bool> {
         match &self.kind {
-            OperationKind::Create { mode, .. } => Some(crate::shared::mode::executable(*mode)),
+            OperationKind::Create { mode, .. } => mode.map(|mode| mode & 0o100 != 0),
             _ => None,
         }
     }
 
     /// The permission bits that something is created with, or that are set.
     /// A directory that is not given any gets those that the filesystem gives
-    /// it. Only Unix has this.
+    /// it. Only those on Unix have this.
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    /// use terrarium::{UnixMemory, UnixStaged};
     ///
-    /// let base = Arc::new(MemoryFs::new());
-    /// base.put("/secret", b"hello")?;
-    /// let staged = StagedFs::new(base);
-    /// staged.set_mode(Path::new("/secret"), 0o600)?;
+    /// let base = Arc::new(UnixMemory::new());
+    /// base.put(b"/secret", b"hello")?;
+    /// let staged = UnixStaged::new(base);
+    /// staged.set_mode(b"/secret", 0o600)?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "set_mode");
     /// assert_eq!(operations[0].mode(), Some(0o600));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[cfg(unix)]
     #[must_use]
     pub fn mode(&self) -> Option<u32> {
         match &self.kind {
-            OperationKind::CreateDir { mode, .. } => *mode,
-            OperationKind::Create { mode, .. } | OperationKind::SetMode { mode, .. } => Some(*mode),
+            OperationKind::CreateDir { mode, .. } | OperationKind::Create { mode, .. } => *mode,
+            OperationKind::SetMode { mode, .. } => Some(*mode),
             _ => None,
         }
     }
@@ -556,7 +552,6 @@ macro_rules! display {
                     OperationKind::CreateDir { path, .. } | OperationKind::Create { path, .. } => {
                         write!(f, "creating {}", ($show)(path))
                     }
-                    #[cfg(unix)]
                     OperationKind::SetMode { path, mode } => {
                         write!(f, "setting the mode of {} to {mode:o}", ($show)(path))
                     }

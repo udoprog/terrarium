@@ -18,11 +18,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-#[cfg(unix)]
-use crate::capabilities::Capabilities;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
-#[cfg(unix)]
-use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -1108,7 +1104,7 @@ where
     ) -> io::Result<SharedFile<L::Origin>> {
         let (dir, name) = self.vacant(path)?;
         let id = common::next_id();
-        let file = file::new_file(self.lower.made(id), data);
+        let file = file::new_file(self.lower.made(id), data, Platform::Windows);
         let id = self.insert(Node::File(file.clone()));
         self.name(dir, name.name().into(), id)?;
         Ok(file)
@@ -1127,7 +1123,13 @@ where
             Node::Below(_, origin, Kind::File) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
-                file::copy_up(self.lower.made(id), origin, &self.lower, kept)?
+                file::copy_up(
+                    self.lower.made(id),
+                    origin,
+                    &self.lower,
+                    kept,
+                    Platform::Windows,
+                )?
             }
             _ => return error(ErrorKind::PermissionDenied),
         };
@@ -1167,24 +1169,14 @@ where
         Ok(match self.find(id)? {
             Node::Dir(dir) => match dir.origin {
                 Some(origin) => self.lower.metadata(origin)?,
-                None => common::dir_metadata(
-                    self.lower.made(dir.id),
-                    #[cfg(unix)]
-                    mode::DIR,
-                ),
+                None => common::dir_metadata(self.lower.made(dir.id), None),
             },
-            Node::Symlink(id, _) => common::link_metadata(self.lower.made(*id), 0),
+            Node::Symlink(id, _) => {
+                common::link_metadata(self.lower.made(*id), 0, Platform::Windows)
+            }
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })
-    }
-
-    #[cfg(unix)]
-    fn file(&self, id: NodeId) -> io::Result<&SharedFile<L::Origin>> {
-        match self.find(id)? {
-            Node::File(file) => Ok(file),
-            _ => error(ErrorKind::InvalidInput),
-        }
     }
 
     /// Make the directories that a path leads through, but not the last name
@@ -1350,26 +1342,15 @@ impl Upper {
         } else {
             let (dir, name) = state.vacant(path)?;
             let id = common::next_id();
-            let file = file::new_file(state.lower.made(id), file::memory(data.to_vec()));
+            let file = file::new_file(
+                state.lower.made(id),
+                file::memory(data.to_vec()),
+                Platform::Windows,
+            );
             let id = state.insert(Node::File(file));
             state.name(dir, name.name().into(), id)?;
         }
 
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn set_capabilities(&self, path: &[u16], names: &[&str]) -> io::Result<()> {
-        let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
-        file::set_capabilities(state.file(id)?, names)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn set_executable(&self, path: &[u16], executable: bool) -> io::Result<()> {
-        let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
-        file::set_executable(state.file(id)?, executable);
         Ok(())
     }
 
@@ -1393,7 +1374,11 @@ impl Upper {
         } else {
             let (dir, name) = state.vacant(path)?;
             let id = common::next_id();
-            let file = file::new_file(state.lower.made(id), file::memory(Vec::new()));
+            let file = file::new_file(
+                state.lower.made(id),
+                file::memory(Vec::new()),
+                Platform::Windows,
+            );
             let id = state.insert(Node::File(file));
             state.name(dir, name.name().into(), id)?;
             id
@@ -1530,19 +1515,6 @@ where
         Ok(out)
     }
 
-    #[cfg(unix)]
-    pub(crate) fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-        let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
-        let node = state.find(id)?;
-
-        match (node, node.origin()) {
-            (Node::File(file), _) => Ok(guard(file).capabilities),
-            (_, Some(origin)) => state.lower.capabilities(origin),
-            _ => Ok(Capabilities::NONE),
-        }
-    }
-
     pub(crate) fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
         windows::read(path)?;
         self.change()?;
@@ -1569,20 +1541,9 @@ where
         &self,
         path: &[u16],
         data: MemoryData<L::Origin>,
-        #[cfg(unix)] executable: bool,
     ) -> io::Result<File> {
         self.change()?;
         let file = guard(&self.state).made(path, data)?;
-
-        #[cfg(unix)]
-        {
-            guard(&file).mode = if executable {
-                mode::EXECUTABLE
-            } else {
-                mode::FILE
-            };
-        }
-
         let id = file::file_id(&file);
         Ok(file::handle(Some(file), false, false, self.backing(id)))
     }
@@ -1632,17 +1593,7 @@ where
     }
 
     pub(crate) fn create(&self, path: &[u16]) -> io::Result<File> {
-        self.create_with(
-            path,
-            file::memory(Vec::new()),
-            #[cfg(unix)]
-            false,
-        )
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-        self.create_with(path, file::memory(Vec::new()), true)
+        self.create_with(path, file::memory(Vec::new()))
     }
 
     /// What is not relative is made whole, and whether it is a link to a
@@ -1712,14 +1663,10 @@ where
         let (dir, name) = state.vacant(to)?;
         let id = state.resolve(from, true)?;
 
-        let (data, metadata) = match state.find(id)? {
-            Node::File(file) => {
-                let data = guard(file).data.clone();
-                (data, file::file_metadata(file))
-            }
+        let data = match state.find(id)? {
+            Node::File(file) => guard(file).data.clone(),
             Node::Below(_, origin, Kind::File) => {
-                let metadata = state.lower.metadata(*origin)?;
-                (MemoryData::Base(*origin, metadata.size), metadata)
+                MemoryData::Base(*origin, state.lower.metadata(*origin)?.size)
             }
             Node::Below(..) => return error(ErrorKind::InvalidInput),
             _ => return error(ErrorKind::IsADirectory),
@@ -1732,15 +1679,7 @@ where
         }
 
         let id = common::next_id();
-        let copy = file::new_file(state.lower.made(id), data);
-
-        #[cfg(unix)]
-        {
-            guard(&copy).mode = metadata.mode;
-        }
-
-        #[cfg(not(unix))]
-        let _ = metadata;
+        let copy = file::new_file(state.lower.made(id), data, Platform::Windows);
 
         let id = state.insert(Node::File(copy));
         state.name(dir, name.name().into(), id)

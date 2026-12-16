@@ -6,10 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use alloc::vec::Vec;
 
-#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::filesystem::Control;
-#[cfg(unix)]
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Metadata};
@@ -35,11 +33,10 @@ pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 pub(crate) struct MemoryFile<B> {
     pub(crate) id: FileId,
     pub(crate) data: MemoryData<B>,
-    /// Its permission bits. Only Unix has these.
-    #[cfg(unix)]
-    pub(crate) mode: u32,
-    /// What it is allowed to do when it runs, which only Unix has.
-    #[cfg(unix)]
+    /// Its permission bits, which only Unix has.
+    pub(crate) mode: Option<u32>,
+    /// What it is allowed to do when it runs, which only Unix has, so it is
+    /// always none on Windows.
     pub(crate) capabilities: Capabilities,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
@@ -58,13 +55,14 @@ pub(crate) enum MemoryData<B> {
 }
 
 impl<B> MemoryFile<B> {
-    pub(crate) fn new(id: FileId, data: MemoryData<B>, now: i64) -> Self {
+    pub(crate) fn new(id: FileId, data: MemoryData<B>, now: i64, platform: Platform) -> Self {
         Self {
             id,
             data,
-            #[cfg(unix)]
-            mode: mode::FILE,
-            #[cfg(unix)]
+            mode: match platform {
+                Platform::Unix => Some(mode::FILE),
+                Platform::Windows => None,
+            },
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
@@ -87,19 +85,15 @@ impl<O> MemoryFile<O> {
     /// Has to come after what is in it has been changed, which also takes away
     /// what it was allowed to do.
     pub(super) fn written(&mut self, now: i64) {
-        #[cfg(unix)]
-        {
-            self.capabilities = Capabilities::NONE;
-        }
-
+        self.capabilities = Capabilities::NONE;
         self.modified = now;
         self.changed = now;
     }
 }
 
 /// A new file.
-pub(super) fn new_file<O>(id: FileId, data: MemoryData<O>) -> SharedFile<O> {
-    Arc::new(Mutex::new(MemoryFile::new(id, data, now())))
+pub(super) fn new_file<O>(id: FileId, data: MemoryData<O>, platform: Platform) -> SharedFile<O> {
+    Arc::new(Mutex::new(MemoryFile::new(id, data, now(), platform)))
 }
 
 /// What is in memory.
@@ -131,9 +125,6 @@ pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Metadata {
     Metadata {
         kind: Kind::File,
         size: file.len(),
-        #[cfg(unix)]
-        executable: mode::executable(file.mode),
-        #[cfg(unix)]
         mode: file.mode,
         changed: file.changed,
         modified: file.modified,
@@ -142,7 +133,6 @@ pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Metadata {
 }
 
 /// Change what a file that is there is allowed to do when it runs.
-#[cfg(unix)]
 pub(super) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::Result<()> {
     let capabilities = match names {
         [] => Capabilities::NONE,
@@ -156,19 +146,20 @@ pub(super) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
     Ok(())
 }
 
-/// Change whether a file that is there can be executed.
-#[cfg(unix)]
+/// Change whether a file that is there can be executed, which only those on
+/// Unix have.
 pub(super) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
     let mut file = guard(file);
-    file.mode = mode::set_executable(file.mode, executable);
+    let mode = file.mode.unwrap_or(mode::FILE);
+    file.mode = Some(mode::set_executable(mode, executable));
     file.changed = now();
 }
 
-/// Change the permission bits of a file that is there.
-#[cfg(unix)]
+/// Change the permission bits of a file that is there, which only those on
+/// Unix have.
 pub(super) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
     let mut file = guard(file);
-    file.mode = mode & mode::BITS;
+    file.mode = Some(mode & mode::BITS);
     file.changed = now();
 }
 
@@ -262,6 +253,7 @@ pub(super) fn copy_up<L: Lower>(
     origin: L::Origin,
     lower: &L,
     kept: bool,
+    platform: Platform,
 ) -> io::Result<SharedFile<L::Origin>> {
     let metadata = lower.metadata(origin)?;
 
@@ -271,10 +263,9 @@ pub(super) fn copy_up<L: Lower>(
         Vec::new()
     };
 
-    let mut file = MemoryFile::new(id, memory(data), now());
+    let mut file = MemoryFile::new(id, memory(data), now(), platform);
 
-    #[cfg(unix)]
-    {
+    if let Platform::Unix = platform {
         file.mode = metadata.mode;
         file.capabilities = lower.capabilities(origin)?;
     }

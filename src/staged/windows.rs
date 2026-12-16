@@ -15,14 +15,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(unix)]
-use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
-#[cfg(unix)]
-use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::{File, FileId, Kind, Lock, Metadata, OpenOptions, WindowsFilesystem};
 
@@ -362,11 +358,6 @@ impl Lower for Staging {
     fn open(&self, node: Found) -> io::Result<File> {
         self.base.open(&write(&self.base_path(node)))
     }
-
-    #[cfg(unix)]
-    fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
-        self.base.capabilities(&write(&self.base_path(node)))
-    }
 }
 
 /// Something that is there.
@@ -491,11 +482,6 @@ impl<'a> State<'a> {
             (Kind::File, Kind::File) => {
                 if a.id == b.id {
                     return true;
-                }
-
-                #[cfg(unix)]
-                if a.executable != b.executable {
-                    return false;
                 }
 
                 let open = |contents: &Contents<Vec<u16>>| {
@@ -1267,26 +1253,15 @@ impl Emit<'_> {
         let order = match what {
             What::Dir => {
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    let operation = OperationKind::CreateDir {
-                        path,
-                        #[cfg(unix)]
-                        mode: None,
-                    };
+                    let operation = OperationKind::CreateDir { path, mode: None };
                     (operation, Action::CreateDir)
                 });
 
                 return None;
             }
             What::File(file) => {
-                #[cfg(unix)]
-                let mode = guard(&file).mode;
-
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    let operation = OperationKind::Create {
-                        path,
-                        #[cfg(unix)]
-                        mode,
-                    };
+                    let operation = OperationKind::Create { path, mode: None };
                     (operation, Action::Create(file))
                 });
 
@@ -1721,18 +1696,7 @@ impl<'a> Apply<'a> {
 
         match (&step.action, &step.operation) {
             (Action::CreateDir, OperationKind::CreateDir { path, .. }) => base.create_dir_all(path),
-            #[cfg(unix)]
-            (Action::Create(file), OperationKind::Create { path, mode }) => {
-                let mut out = if mode::executable(*mode) {
-                    base.create_executable(path)?
-                } else {
-                    base.create(path)?
-                };
-
-                common::write_out(file, &mut out)
-            }
-            #[cfg(not(unix))]
-            (Action::Create(file), OperationKind::Create { path }) => {
+            (Action::Create(file), OperationKind::Create { path, .. }) => {
                 let mut out = base.create(path)?;
                 common::write_out(file, &mut out)
             }
@@ -1878,45 +1842,8 @@ impl WindowsStaged {
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
-        self.memory.create_with(
-            &path,
-            data,
-            #[cfg(unix)]
-            false,
-        )?;
+        self.memory.create_with(&path, data)?;
 
-        Ok(())
-    }
-
-    /// Stage a file that can be executed, like [`Self::create_from`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::AlreadyExists`] if something is there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use terrarium::{WindowsMemory, WindowsStaged};
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
-    /// staged.create_from_executable(&w(r"C:\program"), 6, Arc::new(|| Ok::<_, std::io::Error>(b"binary".to_vec())))?;
-    /// assert!(staged.metadata(&w(r"C:\program"))?.executable);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn create_from_executable(
-        &self,
-        path: &[u16],
-        size: u64,
-        read: Elsewhere,
-    ) -> io::Result<()> {
-        let path = self.absolute(path)?;
-        let data = MemoryData::Elsewhere(read, size);
-        self.memory.create_with(&path, data, true)?;
         Ok(())
     }
 
@@ -2071,32 +1998,6 @@ impl WindowsStaged {
     /// ```
     pub fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
         self.base.set_current_dir(path)
-    }
-
-    /// The capabilities that a file gives what runs it, which are those of the file
-    /// below if it is one. What is made by staging has none.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use terrarium::{WindowsMemory, WindowsStaged};
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(WindowsMemory::new());
-    /// base.put(&w(r"C:\program"), b"binary")?;
-    /// base.set_capabilities(&w(r"C:\program"), &["net_raw"])?;
-    /// let staged = WindowsStaged::new(base);
-    /// assert_eq!(staged.capabilities(&w(r"C:\program"))?.argument(), "cap_net_raw");
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-        self.memory.capabilities(&self.absolute(path)?)
     }
 
     /// What is known about what a path leads to, following symbolic links.
@@ -2343,31 +2244,6 @@ impl WindowsStaged {
     /// ```
     pub fn create(&self, path: &[u16]) -> io::Result<File> {
         self.memory.create(&self.absolute(path)?)
-    }
-
-    /// Stage a file that can be executed, like [`Self::create`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::AlreadyExists`] if something is there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Write;
-    /// use std::sync::Arc;
-    /// use terrarium::{WindowsMemory, WindowsStaged};
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
-    /// staged.create_executable(&w(r"C:\program"))?.write_all(b"binary")?;
-    /// assert!(staged.metadata(&w(r"C:\program"))?.executable);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-        self.memory.create_executable(&self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`. Whether it is a link

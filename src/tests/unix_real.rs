@@ -219,7 +219,7 @@ fn copy() {
     let mut data = Vec::new();
     fs.open(&to).unwrap().read_to_end(&mut data).unwrap();
     assert_eq!(data, [7; 100_000]);
-    assert!(fs.metadata(&to).unwrap().executable);
+    assert!(fs.metadata(&to).unwrap().executable());
 
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&to));
     let from_path = std::path::Path::new(std::ffi::OsStr::from_bytes(&from));

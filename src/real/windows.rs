@@ -291,6 +291,7 @@ fn metadata_of(handle: &OwnedHandle) -> io::Result<(Metadata, Option<u32>)> {
     let metadata = Metadata {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         size,
+        mode: None,
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),

@@ -17,8 +17,6 @@ mod public {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
-    #[cfg(unix)]
-    use crate::capabilities::Capabilities;
     use crate::path::windows::{self, Anchor, Volume};
     use crate::{File, Kind, Lock, Metadata, OpenOptions};
 
@@ -185,54 +183,6 @@ mod public {
         /// ```
         pub fn put(&self, path: &[u16], data: &[u8]) -> io::Result<()> {
             self.inner.put(path, data)
-        }
-
-        /// Change whether a file can be executed.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::WindowsMemory;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
-        /// fs.put(&w(r"C:\program"), b"binary")?;
-        /// fs.set_executable(&w(r"C:\program"), true)?;
-        /// assert!(fs.metadata(&w(r"C:\program"))?.executable);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[cfg(unix)]
-        pub fn set_executable(&self, path: &[u16], executable: bool) -> io::Result<()> {
-            self.inner.set_executable(path, executable)
-        }
-
-        /// Give capabilities to a file by their names, like `setcap` does. There can be
-        /// none of them.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed, or if a
-        /// name is not one of a capability.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::WindowsMemory;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
-        /// fs.put(&w(r"C:\program"), b"binary")?;
-        /// fs.set_capabilities(&w(r"C:\program"), &["net_raw"])?;
-        /// assert_eq!(fs.capabilities(&w(r"C:\program"))?.argument(), "cap_net_raw");
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[cfg(unix)]
-        pub fn set_capabilities(&self, path: &[u16], names: &[&str]) -> io::Result<()> {
-            self.inner.set_capabilities(path, names)
         }
 
         /// The paths of everything other than directories inside of `dir`, in order.
@@ -522,28 +472,6 @@ mod public {
             self.inner.read_dir(path)
         }
 
-        /// The capabilities that a file gives what runs it.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::WindowsMemory;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
-        /// fs.put(&w(r"C:\program"), b"binary")?;
-        /// assert!(fs.capabilities(&w(r"C:\program"))?.is_empty());
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[cfg(unix)]
-        pub fn capabilities(&self, path: &[u16]) -> io::Result<Capabilities> {
-            self.inner.capabilities(path)
-        }
-
         /// Create a directory along with those that lead to it, unless it is already
         /// there.
         ///
@@ -639,30 +567,6 @@ mod public {
         /// ```
         pub fn create(&self, path: &[u16]) -> io::Result<File> {
             self.inner.create(path)
-        }
-
-        /// Create a file that can be executed, like [`Self::create`].
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed, or with
-        /// [`io::ErrorKind::AlreadyExists`] if something is there.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::WindowsMemory;
-        /// use std::io::Write;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
-        /// fs.create_executable(&w(r"C:\program"))?.write_all(b"binary")?;
-        /// assert!(fs.metadata(&w(r"C:\program"))?.executable);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[cfg(unix)]
-        pub fn create_executable(&self, path: &[u16]) -> io::Result<File> {
-            self.inner.create_executable(path)
         }
 
         /// Make a symbolic link at `path` that leads to `target`. Whether it is a link

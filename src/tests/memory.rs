@@ -62,11 +62,10 @@ fn resizing_fails() {
     assert_eq!(fs.metadata(Path::new("/a")).unwrap().size, 1);
 }
 
-#[cfg(unix)]
 #[test]
 fn resizing_drops_capabilities() {
-    let fs = MemoryFs::new();
-    let path = Path::new("/a");
+    let fs = UnixMemory::new();
+    let path = b"/a";
     let file = fs.create(path).unwrap();
     fs.set_capabilities(path, &["cap_net_raw"]).unwrap();
     file.set_len(0).unwrap();
