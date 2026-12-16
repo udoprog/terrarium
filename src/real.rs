@@ -134,11 +134,6 @@ fn executable(metadata: &fs::Metadata) -> bool {
     metadata.permissions().mode() & 0o100 != 0
 }
 
-#[cfg(not(unix))]
-fn executable(_: &fs::Metadata) -> bool {
-    true
-}
-
 fn create_options(path: &Path, mode: u32) -> io::Result<StdFile> {
     let mut options = StdFile::options();
     options.write(true).create_new(true);
@@ -232,6 +227,7 @@ impl RealFs {
         Ok(Metadata {
             kind: kind(metadata.file_type()),
             size: metadata.len(),
+            #[cfg(unix)]
             executable: executable(&metadata),
             changed,
             modified,
@@ -297,10 +293,13 @@ impl Filesystem for RealFs {
         Ok(File::from_std(file))
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
-        let file = create_options(path, if executable { 0o755 } else { 0o644 })?;
+    fn create(&self, path: &Path) -> io::Result<File> {
+        Ok(File::from_std(create_options(path, 0o644)?))
+    }
 
-        Ok(File::from_std(file))
+    #[cfg(unix)]
+    fn create_executable(&self, path: &Path) -> io::Result<File> {
+        Ok(File::from_std(create_options(path, 0o755)?))
     }
 
     fn create_private(&self, path: &Path) -> io::Result<File> {

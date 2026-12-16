@@ -17,6 +17,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     kind: Kind,
+    #[cfg(unix)]
     executable: bool,
     /// Where it leads if it is a symbolic link.
     data: Vec<u8>,
@@ -68,6 +69,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 entry.path,
                 Entry {
                     kind: entry.kind,
+                    #[cfg(unix)]
                     executable: entry.kind == Kind::File && metadata.executable,
                     data,
                 },
@@ -96,6 +98,7 @@ fn entry(contents: &Contents) -> Entry {
 
     Entry {
         kind: metadata.kind,
+        #[cfg(unix)]
         executable: metadata.kind == Kind::File && metadata.executable,
         data,
     }
@@ -287,8 +290,15 @@ impl Filesystem for Stepwise {
         self.fs().open(path)
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
-        let file = self.fs().create(path, executable)?;
+    fn create(&self, path: &Path) -> io::Result<File> {
+        let file = self.fs().create(path)?;
+        let _open = self.open.clone();
+        Ok(File::from_writer(Writing { file, _open }))
+    }
+
+    #[cfg(unix)]
+    fn create_executable(&self, path: &Path) -> io::Result<File> {
+        let file = self.fs().create_executable(path)?;
         let _open = self.open.clone();
         Ok(File::from_writer(Writing { file, _open }))
     }
@@ -369,7 +379,7 @@ fn changes(fs: &StagedFs) -> Vec<String> {
 }
 
 fn write(fs: &dyn Filesystem, path: &str, data: &str) {
-    fs.write_new(p(path), data.as_bytes(), false).unwrap();
+    fs.write_new(p(path), data.as_bytes()).unwrap();
 }
 
 #[test]
@@ -497,8 +507,12 @@ fn reads_from_elsewhere() {
     };
 
     base.put("/archive", b"data").unwrap();
-    fs.create_from(p("/a"), true, 4, read).unwrap();
+    #[cfg(unix)]
+    fs.create_from_executable(p("/a"), 4, read).unwrap();
+    #[cfg(not(unix))]
+    fs.create_from(p("/a"), 4, read).unwrap();
     let metadata = fs.metadata(p("/a")).unwrap();
+    #[cfg(unix)]
     assert!(metadata.executable);
     assert_eq!(metadata.size, 4);
 
@@ -515,6 +529,7 @@ fn reads_from_elsewhere() {
 
     for path in ["/b", "/c"] {
         assert_eq!(read(&base, path), b"data");
+        #[cfg(unix)]
         assert!(base.metadata(p(path)).unwrap().executable);
     }
 }
@@ -527,7 +542,7 @@ fn reads_from_elsewhere() {
 #[test]
 fn replaces_at_once() {
     fn stage(fs: &StagedFs) -> File {
-        let mut a = fs.create(p("/dir/tmp"), true).unwrap();
+        let mut a = fs.create(p("/dir/tmp")).unwrap();
         a.write_all(b"one").unwrap();
         a.write_all(b"two").unwrap();
         fs.rename(p("/dir/tmp"), p("/dir/a")).unwrap();
@@ -777,7 +792,7 @@ fn identifies_names_in_base() {
 fn dropping_does_nothing() {
     let (base, fs) = with(&["/dir/a", "/b"]);
     let before = look(&base, p("/"));
-    let mut file = fs.create(p("/new"), false).unwrap();
+    let mut file = fs.create(p("/new")).unwrap();
     fs.remove_dir_all(p("/dir")).unwrap();
     fs.rename(p("/b"), p("/c")).unwrap();
     drop(fs);
@@ -863,7 +878,9 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
 
     let result = match what {
         0 | 1 => fs.create_dir_all(&x),
-        2..=4 => fs.write_new(&x, b.as_bytes(), b.len() == 1),
+        #[cfg(unix)]
+        2..=4 if b.len() == 1 => fs.write_new_executable(&x, b.as_bytes()),
+        2..=4 => fs.write_new(&x, b.as_bytes()),
         5 => fs.symlink(Path::new(b), &x),
         6 | 7 => fs.hard_link(&x, &y),
         8 => fs.copy(&x, &y),

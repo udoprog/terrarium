@@ -65,7 +65,7 @@ fn case_sensitivity_is_configurable() {
         b"hello"
     );
     assert_eq!(
-        fs.create(Path::new("/FILE"), false).err().unwrap().kind(),
+        fs.create(Path::new("/FILE")).err().unwrap().kind(),
         AlreadyExists
     );
     assert_eq!(fs.list("/"), [Path::new("/File")]);

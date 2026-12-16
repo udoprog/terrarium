@@ -178,8 +178,8 @@ impl Volume {
 type PlainMemoryFile = MemoryFile<core::convert::Infallible>;
 
 impl PlainMemoryFile {
-    fn plain(data: Vec<u8>, executable: bool, id: FileId, now: i64) -> Self {
-        Self::new(id, MemoryData::Memory(Arc::new(data)), executable, now)
+    fn plain(data: Vec<u8>, id: FileId, now: i64) -> Self {
+        Self::new(id, MemoryData::Memory(Arc::new(data)), now)
     }
 
     /// Has to come after what is in it has been changed, which also takes away
@@ -729,8 +729,7 @@ impl MemoryFs {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let (parent, name) = state.vacant(path)?;
                 let id = next_id();
-                let file =
-                    PlainMemoryFile::plain(data.to_owned(), false, FileId::new(0, id.0), now());
+                let file = PlainMemoryFile::plain(data.to_owned(), FileId::new(0, id.0), now());
                 let id = state.insert(Node::File(Arc::new(Mutex::new(file))));
                 state.entries_mut(parent)?.insert(name, id);
             }
@@ -738,6 +737,25 @@ impl MemoryFs {
         }
 
         Ok(())
+    }
+
+    /// Create a file, with `set` done to it first.
+    fn create_file(&self, path: &Path, set: impl FnOnce(&mut PlainMemoryFile)) -> io::Result<File> {
+        self.change()?;
+        let mut state = guard(&self.state);
+        let (parent, name) = state.vacant(path)?;
+
+        let id = next_id();
+        let mut file = PlainMemoryFile::plain(Vec::new(), FileId::new(0, id.0), now());
+        set(&mut file);
+        let file = Arc::new(Mutex::new(file));
+        let id = state.insert(Node::File(file.clone()));
+        state.entries_mut(parent)?.insert(name, id);
+
+        Ok(File::from_writer(Writer {
+            fs: self.clone(),
+            file,
+        }))
     }
 
     /// Change whether a file can be executed.
@@ -753,11 +771,14 @@ impl MemoryFs {
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
+    /// # #[cfg(unix)] {
     /// fs.put("/program", b"binary")?;
     /// fs.set_executable("/program", true)?;
     /// assert!(fs.metadata(Path::new("/program"))?.executable);
+    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[cfg(unix)]
     pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolved(path.as_ref(), true)?.id;
@@ -995,7 +1016,7 @@ impl MemoryFs {
                     let (parent, name) = state.vacant(path)?;
                     let node_id = next_id();
                     let id = state.insert(Node::File(Arc::new(Mutex::new(
-                        PlainMemoryFile::plain(Vec::new(), false, FileId::new(0, node_id.0), now()),
+                        PlainMemoryFile::plain(Vec::new(), FileId::new(0, node_id.0), now()),
                     ))));
                     state.entries_mut(parent)?.insert(name, id);
                     id
@@ -1013,6 +1034,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
         Node::Dir(id, _) => Metadata {
             kind: Kind::Dir,
             size: 0,
+            #[cfg(unix)]
             executable: true,
             changed: 0,
             modified: 0,
@@ -1021,6 +1043,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
         Node::Symlink(id, target) => Metadata {
             kind: Kind::Symlink,
             size: State::symlink_path(target).as_os_str().len() as u64,
+            #[cfg(unix)]
             executable: true,
             changed: 0,
             modified: 0,
@@ -1032,6 +1055,7 @@ fn metadata(state: &mut State, id: NodeId) -> io::Result<Metadata> {
             Metadata {
                 kind: Kind::File,
                 size: file.len(),
+                #[cfg(unix)]
                 executable: file.executable,
                 changed: file.changed,
                 modified: file.modified,
@@ -1191,25 +1215,13 @@ impl Filesystem for MemoryFs {
         Ok(File::from_reader(Shared { file, position: 0 }))
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
-        self.change()?;
-        let mut state = guard(&self.state);
-        let (parent, name) = state.vacant(path)?;
+    fn create(&self, path: &Path) -> io::Result<File> {
+        self.create_file(path, |_| {})
+    }
 
-        let id = next_id();
-        let file = Arc::new(Mutex::new(PlainMemoryFile::plain(
-            Vec::new(),
-            executable,
-            FileId::new(0, id.0),
-            now(),
-        )));
-        let id = state.insert(Node::File(file.clone()));
-        state.entries_mut(parent)?.insert(name, id);
-
-        Ok(File::from_writer(Writer {
-            fs: self.clone(),
-            file,
-        }))
+    #[cfg(unix)]
+    fn create_executable(&self, path: &Path) -> io::Result<File> {
+        self.create_file(path, |file| file.executable = true)
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -1257,12 +1269,16 @@ impl Filesystem for MemoryFs {
                     return error(ErrorKind::InvalidInput);
                 };
                 let id = next_id();
-                PlainMemoryFile::plain(
-                    data.as_ref().clone(),
-                    file.executable,
-                    FileId::new(0, id.0),
-                    now(),
-                )
+                #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets it"))]
+                let mut copy =
+                    PlainMemoryFile::plain(data.as_ref().clone(), FileId::new(0, id.0), now());
+
+                #[cfg(unix)]
+                {
+                    copy.executable = file.executable;
+                }
+
+                copy
             }
             _ => return error(ErrorKind::IsADirectory),
         };

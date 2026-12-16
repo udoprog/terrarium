@@ -28,7 +28,7 @@ impl Env<'_> {
 
     fn write(&self, path: &str, data: &str) {
         let data = data.as_bytes();
-        self.fs.write_new(&self.path(path), data, false).unwrap();
+        self.fs.write_new(&self.path(path), data).unwrap();
     }
 
     fn read(&self, path: &str) -> Result<String, ErrorKind> {
@@ -168,22 +168,29 @@ fn files(env: &Env) {
     assert_eq!(env.kind("a/b"), Err(NotADirectory));
 
     let path = env.path("a");
-    let error = env.fs.create(&path, false).err().unwrap();
+    let error = env.fs.create(&path).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
 
-    let error = env.fs.create(&env.path("x/y"), false).err().unwrap();
+    let error = env.fs.create(&env.path("x/y")).err().unwrap();
     assert_eq!(error.kind(), NotFound);
 
     let metadata = env.fs.metadata(&path).unwrap();
-    assert_eq!((metadata.size, metadata.executable), (5, false));
+    assert_eq!(metadata.size, 5);
+    #[cfg(unix)]
+    assert!(!metadata.executable);
 
-    let mut file = env.fs.create(&env.path("b"), true).unwrap();
+    #[cfg(unix)]
+    let mut file = env.fs.create_executable(&env.path("b")).unwrap();
+    #[cfg(not(unix))]
+    let mut file = env.fs.create(&env.path("b")).unwrap();
     file.write_all(b"one").unwrap();
     file.write_all(b"two").unwrap();
     file.flush().unwrap();
 
     let metadata = env.fs.metadata(&env.path("b")).unwrap();
-    assert_eq!((metadata.size, metadata.executable), (6, true));
+    assert_eq!(metadata.size, 6);
+    #[cfg(unix)]
+    assert!(metadata.executable);
 
     let mut file = env.fs.open(&env.path("b")).unwrap();
     let mut text = String::new();
@@ -212,7 +219,7 @@ fn changes(env: &Env) {
     assert!(second > first);
     wait();
 
-    let mut file = env.fs.create(&env.path("dir/b"), false).unwrap();
+    let mut file = env.fs.create(&env.path("dir/b")).unwrap();
     let created = changed("dir/b");
     assert!(created > second);
     wait();
@@ -238,7 +245,7 @@ fn identity(env: &Env) {
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
-    let mut file = env.fs.create(&env.path("a"), false).unwrap();
+    let mut file = env.fs.create(&env.path("a")).unwrap();
     file.write_all(b"one").unwrap();
     file.flush().unwrap();
     env.write("other", "one");
@@ -305,7 +312,10 @@ fn copying(env: &Env) {
 
     env.mkdir("dir").unwrap();
     env.write("a", "one");
-    env.fs.write_new(&env.path("run"), b"", true).unwrap();
+    #[cfg(unix)]
+    env.fs.write_new_executable(&env.path("run"), b"").unwrap();
+    #[cfg(not(unix))]
+    env.fs.write_new(&env.path("run"), b"").unwrap();
     env.symlink("a", "link");
     env.symlink("missing", "dangling");
 
@@ -315,6 +325,7 @@ fn copying(env: &Env) {
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
     assert_eq!(env.kind("dir/link"), Ok(Kind::File));
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    #[cfg(unix)]
     assert!(look("dir/run").executable && !look("dir/a").executable);
     assert_ne!(look("a").id, look("dir/a").id);
 
@@ -399,7 +410,7 @@ fn links(env: &Env) {
 
     // Neither writes through a link, nor replaces it.
     for path in ["link", "dangling"] {
-        let error = env.fs.create(&env.path(path), false).err().unwrap();
+        let error = env.fs.create(&env.path(path)).err().unwrap();
         assert_eq!(error.kind(), AlreadyExists);
     }
 

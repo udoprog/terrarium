@@ -54,6 +54,7 @@ impl MemoryFile<Found> {
         Metadata {
             kind: Kind::File,
             size: self.len(),
+            #[cfg(unix)]
             executable: self.executable,
             changed: self.changed,
             modified: self.modified,
@@ -92,7 +93,7 @@ pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 ///
 /// let base = Arc::new(MemoryFs::new());
 /// let staged = StagedFs::new(base.clone());
-/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
 /// assert!((&*base as &dyn Filesystem).read(Path::new("/file")).is_err());
 /// staged.apply()?;
 /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
@@ -114,7 +115,7 @@ pub struct StagedFs {
 /// use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
 ///
 /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
 /// assert_eq!(staged.changes()?[0].change, ChangeKind::Created);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -140,7 +141,7 @@ pub enum ChangeKind {
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
 ///
 /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
 /// let change = &staged.changes()?[0];
 /// assert_eq!(change.path, Path::new("/file"));
 /// assert!(change.before.is_none());
@@ -169,7 +170,7 @@ pub struct Change {
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
 ///
 /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
 /// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
 /// assert_eq!(contents.metadata().size, 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -213,14 +214,36 @@ pub struct Operation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum OperationKind {
-    CreateDir { path: PathBuf },
-    Create { path: PathBuf, executable: bool },
-    Symlink { target: PathBuf, path: PathBuf },
-    HardLink { original: PathBuf, path: PathBuf },
-    Copy { from: PathBuf, to: PathBuf },
-    Rename { from: PathBuf, to: PathBuf },
-    RemoveFile { path: PathBuf },
-    RemoveDir { path: PathBuf },
+    CreateDir {
+        path: PathBuf,
+    },
+    Create {
+        path: PathBuf,
+        #[cfg(unix)]
+        executable: bool,
+    },
+    Symlink {
+        target: PathBuf,
+        path: PathBuf,
+    },
+    HardLink {
+        original: PathBuf,
+        path: PathBuf,
+    },
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    RemoveFile {
+        path: PathBuf,
+    },
+    RemoveDir {
+        path: PathBuf,
+    },
 }
 
 impl Operation {
@@ -277,7 +300,8 @@ impl Operation {
         }
     }
 
-    /// Whether a created file is executable.
+    /// Whether a created file is executable. Only Unix has this.
+    #[cfg(unix)]
     #[must_use]
     pub fn executable(&self) -> Option<bool> {
         match &self.kind {
@@ -453,6 +477,7 @@ fn unchanging(kind: Kind, id: Id, size: u64) -> Metadata {
     Metadata {
         kind,
         size,
+        #[cfg(unix)]
         executable: true,
         changed: 0,
         modified: 0,
@@ -968,17 +993,12 @@ impl State {
         Ok(())
     }
 
-    fn create(
-        &mut self,
-        path: &Path,
-        executable: bool,
-        data: MemoryData<Found>,
-    ) -> io::Result<Shared> {
+    fn create(&mut self, path: &Path, data: MemoryData<Found>) -> io::Result<Shared> {
         let path = self.vacant(path)?;
         let mut made = None;
 
         self.make(&path, |id| {
-            let file = Arc::new(Mutex::new(MemoryFile::new(id, data, executable, now())));
+            let file = Arc::new(Mutex::new(MemoryFile::new(id, data, now())));
             made = Some(file.clone());
             Node::File(file)
         })?;
@@ -1042,15 +1062,16 @@ impl State {
             self.seen_mut(*found).depended = true;
         }
 
-        let executable = metadata.executable;
-
         self.make(&to, |id| {
-            Node::File(Arc::new(Mutex::new(MemoryFile::new(
-                id,
-                data,
-                executable,
-                now(),
-            ))))
+            #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets it"))]
+            let mut copy = MemoryFile::new(id, data, now());
+
+            #[cfg(unix)]
+            {
+                copy.executable = metadata.executable;
+            }
+
+            Node::File(Arc::new(Mutex::new(copy)))
         })?;
 
         Ok(())
@@ -2023,10 +2044,15 @@ impl Emit<'_> {
                 return None;
             }
             What::File(file) => {
+                #[cfg(unix)]
                 let executable = guard(&file).executable;
 
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    let operation = OperationKind::Create { path, executable };
+                    let operation = OperationKind::Create {
+                        path,
+                        #[cfg(unix)]
+                        executable,
+                    };
                     (operation, Action::Create(file))
                 });
 
@@ -2334,12 +2360,22 @@ impl<'a> Apply<'a> {
 
         let strict = !self.renamed.contains(&was.id);
 
+        if !is_same_thing(was, found) {
+            return false;
+        }
+
         // What is in a directory is not a part of it.
-        is_same_thing(was, found)
-            && (was.kind != Kind::File
-                || (was.size, was.executable, was.modified)
-                    == (found.size, found.executable, found.modified)
-                    && (!strict || was.changed == found.changed))
+        if was.kind != Kind::File {
+            return true;
+        }
+
+        #[cfg(unix)]
+        if was.executable != found.executable {
+            return false;
+        }
+
+        (was.size, was.modified) == (found.size, found.modified)
+            && (!strict || was.changed == found.changed)
     }
 
     /// Make sure that what depends on something finds it as it was.
@@ -2441,9 +2477,17 @@ impl<'a> Apply<'a> {
 
         match (&step.action, &step.operation.kind) {
             (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
-            (Action::Create(file), OperationKind::Create { path, executable }) => {
+            (Action::Create(file), OperationKind::Create { path, .. }) => {
                 let data = guard(file).data.clone();
-                let mut out = base.create(path, *executable)?;
+
+                #[cfg(unix)]
+                let mut out = match step.operation.executable() {
+                    Some(true) => base.create_executable(path)?,
+                    _ => base.create(path)?,
+                };
+
+                #[cfg(not(unix))]
+                let mut out = base.create(path)?;
 
                 match data {
                     MemoryData::Memory(data) => out.write_all(&data)?,
@@ -2492,7 +2536,7 @@ impl Contents {
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base);
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind, Kind::File);
     /// assert_eq!(metadata.size, 5);
@@ -2519,7 +2563,7 @@ impl Contents {
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base);
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let mut file = staged.changes()?[0].after.as_ref().unwrap().open()?;
     /// let mut text = String::new();
     /// file.read_to_string(&mut text)?;
@@ -2578,9 +2622,16 @@ impl Contents {
                 matches!((self.target(), other.target()), (Ok(a), Ok(b)) if a == b)
             }
             (Kind::File, Kind::File) => {
-                a.id == b.id
-                    || (a.size, a.executable) == (b.size, b.executable)
-                        && self.has_same_data(other).unwrap_or(false)
+                if a.id == b.id {
+                    return true;
+                }
+
+                #[cfg(unix)]
+                if a.executable != b.executable {
+                    return false;
+                }
+
+                a.size == b.size && self.has_same_data(other).unwrap_or(false)
             }
             _ => a.id == b.id,
         }
@@ -2621,7 +2672,7 @@ impl Change {
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base);
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -2698,20 +2749,51 @@ impl StagedFs {
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base.clone());
     /// let read: Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
-    /// staged.create_from(Path::new("/file"), false, 5, read)?;
+    /// staged.create_from(Path::new("/file"), 5, read)?;
     /// staged.apply()?;
     /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn create_from(
+    pub fn create_from(&self, path: &Path, size: u64, read: Elsewhere) -> io::Result<()> {
+        let data = MemoryData::Elsewhere(read, size);
+        guard(&self.state).create(path, data)?;
+        Ok(())
+    }
+
+    /// The same as [`StagedFs::create_from`], for a file that its owner is
+    /// allowed to execute. Only Unix has this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be staged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    /// use terrarium::{Elsewhere, Filesystem, MemoryFs, StagedFs};
+    ///
+    /// let base = Arc::new(MemoryFs::new());
+    /// let staged = StagedFs::new(base.clone());
+    /// let read: Elsewhere = Arc::new(|| Ok(b"binary".to_vec()));
+    /// staged.create_from_executable(Path::new("/program"), 6, read)?;
+    /// staged.apply()?;
+    /// assert!(base.metadata(Path::new("/program"))?.executable);
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(unix)]
+    pub fn create_from_executable(
         &self,
         path: &Path,
-        executable: bool,
         size: u64,
         read: Elsewhere,
     ) -> io::Result<()> {
         let data = MemoryData::Elsewhere(read, size);
-        guard(&self.state).create(path, executable, data)?;
+        let file = guard(&self.state).create(path, data)?;
+        guard(&file).executable = true;
         Ok(())
     }
 
@@ -2730,7 +2812,7 @@ impl StagedFs {
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -2751,7 +2833,7 @@ impl StagedFs {
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations.len(), 1);
     /// assert_eq!(operations[0].name(), "create");
@@ -2785,7 +2867,7 @@ impl StagedFs {
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base.clone());
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// staged.apply()?;
     /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// assert!(staged.operations().is_empty());
@@ -2913,9 +2995,17 @@ impl Filesystem for StagedFs {
         contents.open()
     }
 
-    fn create(&self, path: &Path, executable: bool) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         let data = MemoryData::Memory(Arc::default());
-        let file = guard(&self.state).create(path, executable, data)?;
+        let file = guard(&self.state).create(path, data)?;
+        Ok(File::from_writer(Writer { file }))
+    }
+
+    #[cfg(unix)]
+    fn create_executable(&self, path: &Path) -> io::Result<File> {
+        let data = MemoryData::Memory(Arc::default());
+        let file = guard(&self.state).create(path, data)?;
+        guard(&file).executable = true;
         Ok(File::from_writer(Writer { file }))
     }
 

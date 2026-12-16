@@ -11,6 +11,8 @@ pub(crate) type ReadElsewhere = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send 
 pub(crate) struct MemoryFile<B> {
     pub(crate) id: FileId,
     pub(crate) data: MemoryData<B>,
+    /// Whether its owner is allowed to execute it. Only Unix has this.
+    #[cfg(unix)]
     pub(crate) executable: bool,
     #[cfg_attr(
         not(feature = "memory"),
@@ -46,11 +48,12 @@ pub(crate) enum MemoryData<B> {
 }
 
 impl<B> MemoryFile<B> {
-    pub(crate) fn new(id: FileId, data: MemoryData<B>, executable: bool, now: i64) -> Self {
+    pub(crate) fn new(id: FileId, data: MemoryData<B>, now: i64) -> Self {
         Self {
             id,
             data,
-            executable,
+            #[cfg(unix)]
+            executable: false,
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,

@@ -65,7 +65,7 @@ impl FileId {
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base);
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"x", false)?;
+    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"x")?;
     /// assert!(staged.metadata(Path::new("/file"))?.id.staged());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -134,7 +134,7 @@ struct FileVTable {
 /// use terrarium::{Filesystem, MemoryFs};
 ///
 /// let fs = MemoryFs::new();
-/// let mut file = fs.create(Path::new("/file"), false)?;
+/// let mut file = fs.create(Path::new("/file"))?;
 /// file.write_all(b"hello")?;
 /// drop(file);
 /// let mut text = String::new();
@@ -405,7 +405,9 @@ pub struct Metadata {
     pub kind: Kind,
     /// The size of a file in bytes, which means nothing for anything else.
     pub size: u64,
-    /// Whether the owner of a file is allowed to execute it.
+    /// Whether the owner of a file is allowed to execute it. Only Unix has
+    /// this, like [`std::os::unix::fs::PermissionsExt`].
+    #[cfg(unix)]
     pub executable: bool,
     /// When anything about a file was last changed, in nanoseconds since the
     /// Unix epoch. This goes by the clock and not by what programs claim, so it
@@ -462,7 +464,7 @@ pub struct DirEntry {
 /// let fs = MemoryFs::new();
 /// let path = Path::new("/hello.txt");
 /// fs.create_dir_all(Path::new("/"))?;
-/// (&fs as &dyn Filesystem).write_new(path, b"hello", false)?;
+/// (&fs as &dyn Filesystem).write_new(path, b"hello")?;
 /// assert_eq!((&fs as &dyn Filesystem).read_to_string(path)?, "hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -665,8 +667,6 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 
     /// Create a file, failing if something is already at the path.
     ///
-    /// The executable flag controls whether the owner may execute the file.
-    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -679,13 +679,37 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
-    /// let mut file = fs.create(Path::new("/file"), false)?;
+    /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn create(&self, path: &Path, executable: bool) -> io::Result<File>;
+    fn create(&self, path: &Path) -> io::Result<File>;
+
+    /// Create a file that its owner is allowed to execute, failing if something
+    /// is already at the path. Only Unix has this, like
+    /// [`std::os::unix::fs::OpenOptionsExt::mode`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// drop(fs.create_executable(Path::new("/program"))?);
+    /// assert!(fs.metadata(Path::new("/program"))?.executable);
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    fn create_executable(&self, path: &Path) -> io::Result<File>;
 
     /// Create a file readable and writable only by its owner (`0o600`).
     ///
@@ -709,7 +733,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn create_private(&self, path: &Path) -> io::Result<File> {
-        self.create(path, false)
+        self.create(path)
     }
 
     /// Create a symbolic link at `path` which leads to `target`.
@@ -990,12 +1014,39 @@ impl dyn Filesystem {
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
-    /// (&fs as &dyn Filesystem).write_new(Path::new("/file"), b"hello", false)?;
+    /// (&fs as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
     /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn write_new(&self, path: &Path, data: &[u8], executable: bool) -> io::Result<()> {
-        let mut file = self.create(path, executable)?;
+    pub fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let mut file = self.create(path)?;
+        file.write_all(data)?;
+        file.flush()
+    }
+
+    /// Create a file with the given contents, which its owner is allowed to
+    /// execute. Only Unix has this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs: &dyn Filesystem = &MemoryFs::new();
+    /// fs.write_new_executable(Path::new("/program"), b"binary")?;
+    /// assert!(fs.metadata(Path::new("/program"))?.executable);
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    pub fn write_new_executable(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        let mut file = self.create_executable(path)?;
         file.write_all(data)?;
         file.flush()
     }
