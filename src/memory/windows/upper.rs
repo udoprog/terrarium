@@ -1315,6 +1315,10 @@ impl Upper {
         guard(&self.state).faults.fail(after, times)
     }
 
+    pub(crate) fn fail_reads(&self, after: usize, times: usize, kind: ErrorKind) -> bool {
+        guard(&self.state).faults.fail_reads(after, times, kind)
+    }
+
     pub(crate) fn later(&self, after: usize, f: impl FnOnce(&Self) + Send + 'static) {
         guard(&self.state).faults.later(after, Box::new(f));
     }
@@ -1446,6 +1450,17 @@ where
         guard(&self.state).faults.check()
     }
 
+    /// Has to come before anything is read.
+    fn read(&self) -> io::Result<()> {
+        guard(&self.state).faults.read()
+    }
+
+    /// A file that is read through this, which fails when reads are made to.
+    fn checked(&self, file: File) -> File {
+        let fs = self.clone();
+        file::checked(file, move || fs.read())
+    }
+
     pub(crate) fn current_dir(&self) -> Vec<u16> {
         guard(&self.state).current.write()
     }
@@ -1497,6 +1512,7 @@ where
 
     pub(crate) fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
         let mut state = guard(&self.state);
+        state.faults.read()?;
         let id = state.resolve(path, false)?;
 
         match state.target(id)? {
@@ -1512,6 +1528,7 @@ where
 
     pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
         let mut state = guard(&self.state);
+        state.faults.read()?;
         let id = state.resolve(path, true)?;
 
         if !state.is_dir(id) {
@@ -1536,6 +1553,7 @@ where
     /// Which a directory can't be.
     pub(crate) fn open(&self, path: &[u16]) -> io::Result<File> {
         let mut state = guard(&self.state);
+        state.faults.read()?;
         let (at, id) = state.resolve_traced(path, true)?;
 
         let file = match state.find(id)? {
@@ -1545,7 +1563,8 @@ where
         };
 
         state.opened.push(at);
-        Ok(file)
+        drop(state);
+        Ok(self.checked(file))
     }
 
     /// Create a file with something in it, which can be written to after.
@@ -1570,6 +1589,7 @@ where
         }
 
         windows::read(path)?;
+        self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
 
@@ -1593,7 +1613,8 @@ where
 
         drop(state);
         let backing = self.backing(id);
-        Ok(file::handle(file, options.read, options.append, backing))
+        let file = file::handle(file, options.read, options.append, backing);
+        Ok(self.checked(file))
     }
 
     /// What a file that is open to write to is in.

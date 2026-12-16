@@ -270,6 +270,47 @@ impl MemoryFs {
         self.inner.fail(after, times)
     }
 
+    /// Make `times` reads from the filesystem fail with an error of `kind`, once
+    /// `after` more of them have been made. Opening a file with [`Filesystem::open`] or
+    /// [`Filesystem::open_with`] is a read, also when it is opened to write to it, and so is each
+    /// call to [`Read::read`] on a file opened that way, [`Filesystem::read_dir`] and
+    /// [`Filesystem::read_link`]. Looking at metadata is not, so something that can't be read can
+    /// still be seen to be there. This replaces what was previously set, so zero
+    /// `times` makes everything work again. Returns whether any have failed since
+    /// then.
+    ///
+    /// [`Read::read`]: std::io::Read::read
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::{ErrorKind, Read};
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/save", b"hello")?;
+    ///
+    /// // Opening fails, but the file can still be seen to be there.
+    /// let _ = fs.fail_reads(0, 1, ErrorKind::PermissionDenied);
+    /// let error = fs.open(Path::new("/save")).err().unwrap();
+    /// assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    /// assert!(fs.metadata(Path::new("/save")).is_ok());
+    ///
+    /// // The second read fails, which can be from a file that is already open.
+    /// let _ = fs.fail_reads(1, 1, ErrorKind::InvalidData);
+    /// let mut file = fs.open(Path::new("/save"))?;
+    /// let error = file.read(&mut [0; 5]).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::InvalidData);
+    /// assert_eq!(file.read(&mut [0; 5])?, 5);
+    /// assert!(fs.fail_reads(0, 0, ErrorKind::InvalidData));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn fail_reads(&self, after: usize, times: usize, kind: io::ErrorKind) -> bool {
+        self.inner.fail_reads(after, times, kind)
+    }
+
     /// Do something once `after` more changes have been made, like a program
     /// that is running at the same time.
     ///

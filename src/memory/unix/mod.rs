@@ -213,6 +213,38 @@ mod public {
             self.inner.fail(after, times)
         }
 
+        /// Make `times` reads from the filesystem fail with an error of `kind`, once
+        /// `after` more of them have been made. Opening a file with [`UnixMemory::open`] or
+        /// [`UnixMemory::open_with`] is a read, also when it is opened to write to it, and so is each
+        /// call to [`Read::read`] on a file opened that way, [`UnixMemory::read_dir`] and
+        /// [`UnixMemory::read_link`]. Looking at metadata is not, so something that can't be read can
+        /// still be seen to be there. This replaces what was previously set, so zero
+        /// `times` makes everything work again. Returns whether any have failed since
+        /// then.
+        ///
+        /// [`Read::read`]: std::io::Read::read
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::{ErrorKind, Read};
+        /// use terrarium::UnixMemory;
+        ///
+        /// let fs = UnixMemory::new();
+        /// fs.put(b"/file", b"hello")?;
+        /// let _ = fs.fail_reads(1, 1, ErrorKind::InvalidData);
+        /// let mut file = fs.open(b"/file")?;
+        /// let error = file.read(&mut [0; 5]).unwrap_err();
+        /// assert_eq!(error.kind(), ErrorKind::InvalidData);
+        /// assert_eq!(file.read(&mut [0; 5])?, 5);
+        /// assert!(fs.fail_reads(0, 0, ErrorKind::InvalidData));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn fail_reads(&self, after: usize, times: usize, kind: io::ErrorKind) -> bool {
+            self.inner.fail_reads(after, times, kind)
+        }
+
         /// Do something once `after` more changes have been made, like a program that
         /// is running at the same time.
         ///

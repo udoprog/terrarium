@@ -132,10 +132,11 @@ fn current_dir_resolves_relative_paths() {
 
 /// The one that behaves like on Unix, which is tested on every platform.
 mod unix {
-    use std::io::{ErrorKind::*, Read};
+    use std::io::{ErrorKind::*, Read, Write};
 
     use alloc::vec::Vec;
 
+    use crate::OpenOptions;
     use crate::memory::unix::UnixMemory;
 
     fn read(fs: &UnixMemory, path: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -198,15 +199,72 @@ mod unix {
         fs.remove_file(b"/link").unwrap();
         fs.exchange(b"/dir", b"/dir").unwrap();
     }
+
+    /// Opening and reading fail once told to, reading from a file which is
+    /// already open as well, while metadata can still be looked at.
+    #[test]
+    fn reads_fail() {
+        let fs = UnixMemory::default();
+        fs.put(b"/dir/file", b"hello").unwrap();
+        fs.symlink(b"file", b"/dir/link").unwrap();
+
+        assert!(!fs.fail_reads(0, 2, PermissionDenied));
+        assert_eq!(
+            fs.open(b"/dir/file").err().unwrap().kind(),
+            PermissionDenied
+        );
+        let writing = OpenOptions::new().write(true).clone();
+        let error = fs.open_with(b"/dir/file", &writing).err().unwrap();
+        assert_eq!(error.kind(), PermissionDenied);
+        fs.metadata(b"/dir/file").unwrap();
+        assert_eq!(read(&fs, b"/dir/file").unwrap(), b"hello");
+        assert!(fs.fail_reads(0, 0, PermissionDenied));
+        assert!(!fs.fail_reads(0, 0, PermissionDenied));
+
+        // Those that are made before count, but metadata does not.
+        let mut file = fs.open(b"/dir/file").unwrap();
+        _ = fs.fail_reads(2, 1, InvalidData);
+        fs.metadata(b"/dir/file").unwrap();
+        fs.read_dir(b"/dir").unwrap();
+        fs.read_link(b"/dir/link").unwrap();
+        assert_eq!(file.read(&mut [0; 5]).unwrap_err().kind(), InvalidData);
+        let mut data = [0; 5];
+        assert_eq!(file.read(&mut data).unwrap(), 5);
+        assert_eq!(&data, b"hello");
+
+        _ = fs.fail_reads(0, 2, InvalidData);
+        assert_eq!(fs.read_dir(b"/dir").unwrap_err().kind(), InvalidData);
+        assert_eq!(fs.read_link(b"/dir/link").unwrap_err().kind(), InvalidData);
+        assert!(fs.fail_reads(0, 0, InvalidData));
+
+        // Reading from a file that is open to write to it as well, which
+        // writes to it do not count for, until it is turned off.
+        let both = OpenOptions::new().read(true).write(true).clone();
+        let mut file = fs.open_with(b"/dir/file", &both).unwrap();
+        _ = fs.fail_reads(0, 3, InvalidData);
+        file.write_all(b"J").unwrap();
+        assert_eq!(file.read(&mut [0; 4]).unwrap_err().kind(), InvalidData);
+        assert!(fs.fail_reads(0, 0, InvalidData));
+        assert_eq!(file.read(&mut data).unwrap(), 4);
+        assert_eq!(&data[..4], b"ello");
+        assert_eq!(read(&fs, b"/dir/file").unwrap(), b"Jello");
+
+        // Changes fail on their own.
+        _ = fs.fail_reads(0, 1, InvalidData);
+        fs.create_dir_all(b"/other").unwrap();
+        assert!(!fs.fail(0, 0));
+        assert!(!fs.fail_reads(0, 0, InvalidData));
+    }
 }
 
 /// The one that behaves like on Windows, which is tested on every platform.
 mod windows {
-    use std::io::{ErrorKind::*, Read};
+    use std::io::{ErrorKind::*, Read, Write};
 
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use crate::OpenOptions;
     use crate::memory::windows::WindowsMemory;
 
     fn w(path: &str) -> Vec<u16> {
@@ -404,5 +462,64 @@ mod windows {
 
         fs.case_sensitive(true);
         assert_eq!(read(&fs, r"C:\file").unwrap_err().kind(), NotFound);
+    }
+
+    /// Opening and reading fail once told to, reading from a file which is
+    /// already open as well, while metadata can still be looked at.
+    #[test]
+    fn reads_fail() {
+        let fs = WindowsMemory::default();
+        put(&fs, r"C:\dir\file", b"hello");
+        fs.symlink(&w(r"C:\dir\file"), &w(r"C:\dir\link")).unwrap();
+
+        assert!(!fs.fail_reads(0, 2, PermissionDenied));
+        assert_eq!(
+            fs.open(&w(r"C:\dir\file")).err().unwrap().kind(),
+            PermissionDenied
+        );
+        let writing = OpenOptions::new().write(true).clone();
+        let error = fs.open_with(&w(r"C:\dir\file"), &writing).err().unwrap();
+        assert_eq!(error.kind(), PermissionDenied);
+        fs.metadata(&w(r"C:\dir\file")).unwrap();
+        assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"hello");
+        assert!(fs.fail_reads(0, 0, PermissionDenied));
+        assert!(!fs.fail_reads(0, 0, PermissionDenied));
+
+        // Those that are made before count, but metadata does not.
+        let mut file = fs.open(&w(r"C:\dir\file")).unwrap();
+        _ = fs.fail_reads(2, 1, InvalidData);
+        fs.metadata(&w(r"C:\dir\file")).unwrap();
+        fs.read_dir(&w(r"C:\dir")).unwrap();
+        fs.read_link(&w(r"C:\dir\link")).unwrap();
+        assert_eq!(file.read(&mut [0; 5]).unwrap_err().kind(), InvalidData);
+        let mut data = [0; 5];
+        assert_eq!(file.read(&mut data).unwrap(), 5);
+        assert_eq!(&data, b"hello");
+
+        _ = fs.fail_reads(0, 2, InvalidData);
+        assert_eq!(fs.read_dir(&w(r"C:\dir")).unwrap_err().kind(), InvalidData);
+        assert_eq!(
+            fs.read_link(&w(r"C:\dir\link")).unwrap_err().kind(),
+            InvalidData
+        );
+        assert!(fs.fail_reads(0, 0, InvalidData));
+
+        // Reading from a file that is open to write to it as well, which
+        // writes to it do not count for, until it is turned off.
+        let both = OpenOptions::new().read(true).write(true).clone();
+        let mut file = fs.open_with(&w(r"C:\dir\file"), &both).unwrap();
+        _ = fs.fail_reads(0, 3, InvalidData);
+        file.write_all(b"J").unwrap();
+        assert_eq!(file.read(&mut [0; 4]).unwrap_err().kind(), InvalidData);
+        assert!(fs.fail_reads(0, 0, InvalidData));
+        assert_eq!(file.read(&mut data).unwrap(), 4);
+        assert_eq!(&data[..4], b"ello");
+        assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"Jello");
+
+        // Changes fail on their own.
+        _ = fs.fail_reads(0, 1, InvalidData);
+        fs.create_dir_all(&w(r"C:\other")).unwrap();
+        assert!(!fs.fail(0, 0));
+        assert!(!fs.fail_reads(0, 0, InvalidData));
     }
 }

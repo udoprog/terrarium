@@ -1,6 +1,6 @@
 //! What the memory filesystems of each platform have in common, which is
 //! nothing that has to do with paths: what things are called, locks, and
-//! making changes fail.
+//! making changes and reads fail.
 
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -97,13 +97,58 @@ impl Drop for Held {
 /// What is to happen to `T` later.
 pub(super) type Later<T> = Box<dyn FnOnce(&T) + Send>;
 
-/// Changes that are made to fail, and what happens after some of them.
-pub(super) struct Faults<T> {
-    /// How many more changes can be made before they start to fail, and how
-    /// many are going to.
-    failing: (usize, usize),
+/// Some of what is done which is made to fail, once some more has been done.
+struct Failing {
+    /// How many more can be done before they start to fail, and how many are
+    /// going to.
+    after: usize,
+    times: usize,
+    /// What they fail with.
+    kind: ErrorKind,
     /// Whether any have failed since that was set.
     failed: bool,
+}
+
+impl Failing {
+    const fn new(kind: ErrorKind) -> Self {
+        Self {
+            after: 0,
+            times: 0,
+            kind,
+            failed: false,
+        }
+    }
+
+    /// Make some fail, and whether any have since the last time.
+    fn set(&mut self, after: usize, times: usize, kind: ErrorKind) -> bool {
+        self.after = after;
+        self.times = times;
+        self.kind = kind;
+        core::mem::take(&mut self.failed)
+    }
+
+    /// Whether one more can be done.
+    fn check(&mut self) -> io::Result<()> {
+        if self.times == 0 {
+            return Ok(());
+        }
+
+        if self.after > 0 {
+            self.after -= 1;
+            return Ok(());
+        }
+
+        self.times -= 1;
+        self.failed = true;
+        error(self.kind)
+    }
+}
+
+/// Changes and reads that are made to fail, and what happens after some
+/// changes.
+pub(super) struct Faults<T> {
+    changes: Failing,
+    reads: Failing,
     /// What is to happen once this many more changes have been made.
     later: Option<(usize, Later<T>)>,
 }
@@ -111,8 +156,8 @@ pub(super) struct Faults<T> {
 impl<T> Default for Faults<T> {
     fn default() -> Self {
         Self {
-            failing: (0, 0),
-            failed: false,
+            changes: Failing::new(ErrorKind::StorageFull),
+            reads: Failing::new(ErrorKind::Other),
             later: None,
         }
     }
@@ -121,8 +166,12 @@ impl<T> Default for Faults<T> {
 impl<T> Faults<T> {
     /// Make changes fail, and whether any have since the last time.
     pub(super) fn fail(&mut self, after: usize, times: usize) -> bool {
-        self.failing = (after, times);
-        core::mem::take(&mut self.failed)
+        self.changes.set(after, times, ErrorKind::StorageFull)
+    }
+
+    /// Make reads fail with `kind`, and whether any have since the last time.
+    pub(super) fn fail_reads(&mut self, after: usize, times: usize, kind: ErrorKind) -> bool {
+        self.reads.set(after, times, kind)
     }
 
     pub(super) fn later(&mut self, after: usize, later: Later<T>) {
@@ -144,17 +193,11 @@ impl<T> Faults<T> {
 
     /// Whether one more change can be made.
     pub(super) fn check(&mut self) -> io::Result<()> {
-        match &mut self.failing {
-            (_, 0) => Ok(()),
-            (0, times) => {
-                *times -= 1;
-                self.failed = true;
-                error(ErrorKind::StorageFull)
-            }
-            (after, _) => {
-                *after -= 1;
-                Ok(())
-            }
-        }
+        self.changes.check()
+    }
+
+    /// Whether one more read can be made.
+    pub(super) fn read(&mut self) -> io::Result<()> {
+        self.reads.check()
     }
 }

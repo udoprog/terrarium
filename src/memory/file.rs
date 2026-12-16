@@ -179,6 +179,61 @@ pub(super) fn open<L: Lower>(
     }
 }
 
+/// A file which asks `check` whether it can be read each time that it is,
+/// so that reads fail when the filesystem it is from has been told to make
+/// them.
+pub(super) fn checked<C>(file: File, check: C) -> File
+where
+    C: Fn() -> io::Result<()> + Send + 'static,
+{
+    File::new(Checked { file, check })
+}
+
+struct Checked<C> {
+    file: File,
+    check: C,
+}
+
+impl<C> Read for Checked<C>
+where
+    C: Fn() -> io::Result<()>,
+{
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (self.check)()?;
+        self.file.read(buf)
+    }
+}
+
+impl<C> Write for Checked<C> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl<C> Seek for Checked<C> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.file.seek(from)
+    }
+}
+
+impl<C> Control for Checked<C> {
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
+    }
+}
+
 /// Read a file from the start.
 fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     File::from_reader(Shared { file, position: 0 }, platform)
