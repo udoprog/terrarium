@@ -358,6 +358,9 @@ fn directories(env: &Env) {
     env.mkdir("link").unwrap();
     env.mkdir("link/new").unwrap();
     assert_eq!(env.kind("a/new"), Ok(Kind::Dir));
+    // The same as for what the link leads to.
+    assert_eq!(env.mkdir("link/file"), Err(AlreadyExists));
+    assert_eq!(env.mkdir("link/file/b"), Err(NotADirectory));
 }
 
 fn links(env: &Env) {

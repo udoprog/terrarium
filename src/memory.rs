@@ -1141,8 +1141,9 @@ impl Filesystem for MemoryFs {
             return error(ErrorKind::InvalidInput);
         };
         state.root(&at)?;
+        let count = steps.len();
 
-        for step in steps {
+        for (n, step) in steps.into_iter().enumerate() {
             match step {
                 Step::Parent => {
                     at.pop();
@@ -1152,16 +1153,20 @@ impl Filesystem for MemoryFs {
                 Step::Name(name) => at.push(name),
             }
 
+            // Where it is can be somewhere else than the path says, after a
+            // symbolic link.
+            let last = n + 1 == count;
+
             match state.resolved(&at, true) {
                 Ok(found) if matches!(state.find(found.id)?, Node::Dir(..)) => at = found.path,
-                Ok(_) if at == path => return error(ErrorKind::AlreadyExists),
+                Ok(_) if last => return error(ErrorKind::AlreadyExists),
                 Ok(_) => return error(ErrorKind::NotADirectory),
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     let (parent, name) = state.vacant(&at)?;
                     let id = state.insert(Node::Dir(next_id(), BTreeMap::new()));
                     state.entries_mut(parent)?.insert(name, id);
                 }
-                Err(e) if at == path => match state.resolved(&at, false) {
+                Err(e) if last => match state.resolved(&at, false) {
                     Ok(_) => return error(ErrorKind::AlreadyExists),
                     Err(no_entry) if no_entry.kind() == ErrorKind::NotFound => return Err(e),
                     Err(_) => return Err(e),
