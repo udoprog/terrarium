@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloc::vec::Vec;
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 
 use super::{DirEntry, File, FileId, Filesystem, Kind, Lock, Metadata};
@@ -207,7 +208,7 @@ fn capabilities(path: &Path) -> io::Result<Capabilities> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 #[allow(clippy::unnecessary_wraps, reason = "it can fail on other platforms")]
 fn capabilities(_: &Path) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
@@ -245,6 +246,7 @@ impl Filesystem for RealFs {
         std::env::set_current_dir(path)
     }
 
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         capabilities(path)
     }

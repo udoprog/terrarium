@@ -7,6 +7,7 @@ use std::string::String;
 
 use core::ptr::NonNull;
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 
 /// Identifies an entry within a particular [`Filesystem`].
@@ -622,6 +623,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
     /// Create a directory and all missing parent directories.

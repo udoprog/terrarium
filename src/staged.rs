@@ -38,6 +38,7 @@ use core::clone::Clone;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 
 use super::memory_node::{MemoryData, MemoryFile};
@@ -2937,6 +2938,7 @@ impl Filesystem for StagedFs {
         self.base.set_current_dir(path)
     }
 
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         let mut state = guard(&self.state);
         let thing = state.find(path, true)?.1;

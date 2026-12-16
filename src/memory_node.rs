@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use alloc::vec::Vec;
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 
 use super::FileId;
@@ -14,6 +15,8 @@ pub(crate) struct MemoryFile<B> {
     /// Whether its owner is allowed to execute it. Only Unix has this.
     #[cfg(unix)]
     pub(crate) executable: bool,
+    /// What it is allowed to do when it runs, which only Unix has.
+    #[cfg(unix)]
     #[cfg_attr(
         not(feature = "memory"),
         expect(dead_code, reason = "only a memory filesystem has them")
@@ -54,6 +57,7 @@ impl<B> MemoryFile<B> {
             data,
             #[cfg(unix)]
             executable: false,
+            #[cfg(unix)]
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,

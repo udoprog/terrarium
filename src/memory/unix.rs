@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::platform::unix::{self, Parsed, Step};
 use crate::shared::{MAX_FOLLOW, error, guard};
@@ -340,6 +341,7 @@ impl State {
         })
     }
 
+    #[cfg(unix)]
     fn file(&self, id: NodeId) -> io::Result<&SharedFile> {
         match self.find(id)? {
             Node::File(file) => Ok(file),
@@ -465,6 +467,7 @@ impl UnixMemory {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn set_capabilities(&self, path: &[u8], names: &[&str]) -> io::Result<()> {
         let state = guard(&self.state);
         let (_, id) = state.resolve(path, true)?;
@@ -544,6 +547,7 @@ impl UnixMemory {
         Ok(out)
     }
 
+    #[cfg(unix)]
     pub(crate) fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
         let state = guard(&self.state);
         let (_, id) = state.resolve(path, true)?;

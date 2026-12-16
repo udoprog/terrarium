@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::memory_node::{MemoryData, MemoryFile};
 use crate::shared::{error, guard, now};
@@ -32,7 +33,11 @@ impl PlainMemoryFile {
     /// Has to come after what is in it has been changed, which also takes away
     /// what it was allowed to do.
     pub(super) fn written(&mut self, now: i64) {
-        self.capabilities = Capabilities::NONE;
+        #[cfg(unix)]
+        {
+            self.capabilities = Capabilities::NONE;
+        }
+
         self.modified = now;
         self.changed = now;
     }
@@ -120,7 +125,8 @@ pub(super) fn file_metadata(file: &SharedFile) -> Metadata {
     }
 }
 
-/// Change a file that is there.
+/// Change what a file that is there is allowed to do when it runs.
+#[cfg(unix)]
 pub(super) fn set_capabilities(file: &SharedFile, names: &[&str]) -> io::Result<()> {
     let capabilities = match names {
         [] => Capabilities::NONE,

@@ -34,7 +34,7 @@ compile_error!("The std crate is required.");
 #[cfg(not(feature = "alloc"))]
 compile_error!("The alloc crate is required.");
 
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", unix))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
@@ -66,6 +66,7 @@ pub use self::staged::{
     ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs,
 };
 
+#[cfg(all(feature = "std", feature = "alloc", unix))]
 #[doc(inline)]
 pub use self::capabilities::Capabilities;
 

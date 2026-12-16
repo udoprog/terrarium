@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use crate::Capabilities;
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::memory::unix::UnixMemory;
 use crate::memory::windows::WindowsMemory;
-use crate::{Capabilities, DirEntry, File, Filesystem, Lock, Metadata};
+use crate::{DirEntry, File, Filesystem, Lock, Metadata};
 
 /// One of the filesystems in memory, with paths of this platform.
 #[derive(Default)]
@@ -79,6 +81,7 @@ macro_rules! foreign {
                 Ok(entries.collect())
             }
 
+            #[cfg(unix)]
             fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
                 self.0.capabilities(&$units(path))
             }

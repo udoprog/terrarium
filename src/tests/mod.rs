@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use super::{Filesystem, Kind, MemoryFs, RealFs};
 
+#[cfg(unix)]
 mod capabilities;
 mod foreign;
 mod memory;

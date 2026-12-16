@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+#[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::{
     ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, Reason, StagedFs,
@@ -256,6 +257,7 @@ impl Filesystem for Stepwise {
         self.fs().set_current_dir(path)
     }
 
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         self.fs().capabilities(path)
     }
@@ -1181,6 +1183,7 @@ fn random_both() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn capabilities_go_with_the_file() {
     let base = MemoryFs::new();

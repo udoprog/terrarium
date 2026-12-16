@@ -19,8 +19,10 @@ use std::path::{Path, PathBuf};
 
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use crate::Capabilities;
 use crate::platform::native::{self, units};
-use crate::{Capabilities, DirEntry, File, Filesystem, Lock, Metadata};
+use crate::{DirEntry, File, Filesystem, Lock, Metadata};
 
 #[cfg(unix)]
 type Native = self::unix::UnixMemory;
@@ -231,6 +233,7 @@ impl MemoryFs {
     /// );
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[cfg(unix)]
     pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
         self.inner.set_capabilities(&units(path.as_ref()), names)
     }
@@ -405,6 +408,7 @@ impl Filesystem for MemoryFs {
         Ok(entries.collect())
     }
 
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         self.inner.capabilities(&units(path))
     }
