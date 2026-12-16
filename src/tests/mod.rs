@@ -169,7 +169,14 @@ macro_rules! tests {
 
 fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_path_buf();
+    let mut root = dir.path().to_path_buf();
+
+    // What is staged is where it really is, so the root is not reached
+    // through a link, like the temporary directory under `/var` on macOS.
+    // Windows writes it differently once it has been canonicalized.
+    if !cfg!(windows) {
+        root = root.canonicalize().unwrap();
+    }
 
     let fs: Arc<dyn Filesystem> = Arc::new(RealFs);
     f(fs.clone(), &root);
