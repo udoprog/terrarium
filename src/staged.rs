@@ -2414,7 +2414,19 @@ impl<'a> Apply<'a> {
                 base.hard_link(original, path)
             }
             (Action::Copy, OperationKind::Copy { from, to }) => base.copy(from, to),
-            (Action::Rename, OperationKind::Rename { from, to }) => base.rename(from, to),
+            (Action::Rename, OperationKind::Rename { from, to }) => {
+                // Moving something over another name of it does nothing, where
+                // what is moved is to be gone afterwards.
+                if step.replaces
+                    && let Some(over) = absent(base.symlink_metadata(to))?
+                    && over.kind != Kind::Dir
+                    && base.symlink_metadata(from)?.id == over.id
+                {
+                    return base.remove_file(from);
+                }
+
+                base.rename(from, to)
+            }
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
             _ => error(ErrorKind::InvalidInput),

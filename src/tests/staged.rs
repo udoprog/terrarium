@@ -1186,3 +1186,32 @@ fn capabilities_go_with_the_file() {
     base.put(path, b"b").unwrap();
     assert_eq!(base.capabilities(path).unwrap(), Capabilities::NONE);
 }
+/// Replacing one name of a file with another name of the same file leaves
+/// only the one, since moving a file over another name of it does nothing.
+#[test]
+fn replaces_another_name_of_the_same_file() {
+    type Stage = fn(&StagedFs);
+
+    let stages: [Stage; 3] = [
+        |fs| {
+            fs.remove_file(p("/b")).unwrap();
+            fs.rename(p("/a"), p("/b")).unwrap();
+        },
+        |fs| {
+            fs.remove_file(p("/b")).unwrap();
+            fs.hard_link(p("/a"), p("/b")).unwrap();
+        },
+        |fs| {
+            fs.exchange(p("/a"), p("/b")).unwrap();
+            fs.remove_file(p("/a")).unwrap();
+        },
+    ];
+
+    for stage in stages {
+        let (base, _) = with(&["/a"]);
+        base.hard_link(p("/a"), p("/b")).unwrap();
+        let fs = StagedFs::new(Arc::new(base.clone()));
+        stage(&fs);
+        applies(&fs, &base, p("/"));
+    }
+}
