@@ -245,6 +245,10 @@ mod public {
         ///   has for that, `ERROR_NOT_A_REPARSE_POINT`, as a
         ///   [raw OS error][io::Error::raw_os_error], rather than with
         ///   [`io::ErrorKind::InvalidInput`]. That is the case on every platform.
+        /// * Making a link at a path that ends with a separator, where there is a
+        ///   directory or a link to one, fails with
+        ///   [`io::ErrorKind::PermissionDenied`] rather than
+        ///   [`io::ErrorKind::AlreadyExists`].
         ///
         /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
         ///

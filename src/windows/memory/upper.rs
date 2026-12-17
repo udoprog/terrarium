@@ -1984,7 +1984,19 @@ where
         let (anchor, cursor) = path::read_link(target)?;
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name) = state.vacant_file(path)?;
+
+        let (dir, name) = match state.vacant_file(path) {
+            // Where there is a directory, Windows says that access is denied
+            // rather than that something is there.
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists
+                    && state.rules.errors
+                    && path::trailing(path) =>
+            {
+                return error(ErrorKind::PermissionDenied);
+            }
+            result => result?,
+        };
 
         if state.trailing(path) {
             return error(ErrorKind::NotADirectory);

@@ -711,6 +711,11 @@ mod windows {
             NotFound
         );
 
+        // A link made at a directory written with a separator after it.
+        let symlink = |path: &str| kind(fs.symlink(&w("file"), &w(path)));
+        assert_eq!(symlink(r"C:\dir\"), PermissionDenied);
+        assert_eq!(symlink(r"C:\dir"), AlreadyExists);
+
         // A name that is too long is not one when it is the last, and is not
         // found on the way.
         let stat = |path: &str| kind(fs.metadata(&w(path)).map(drop));
@@ -727,6 +732,7 @@ mod windows {
         assert_eq!(error.kind(), InvalidInput);
         assert_eq!(rename(r"C:\file\into"), NotFound);
         assert_eq!(stat(&format!(r"C:\{long}\f")), InvalidFilename);
+        assert_eq!(symlink(r"C:\dir\"), AlreadyExists);
     }
 
     /// Directories on the way to one that is made are each made as the last

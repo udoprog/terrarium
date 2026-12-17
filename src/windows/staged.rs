@@ -203,6 +203,9 @@ struct Seen {
     /// The directory that it was found in. Only the root is not in one.
     parent: Option<Found>,
     name: Units,
+    /// What the filesystem below called it when it was found, which is not
+    /// `name` where that is another name of it, like a short name.
+    called: Units,
     kind: Kind,
     /// What it was found to be, which is only looked at once something has
     /// looked it up rather than listed it.
@@ -255,6 +258,7 @@ impl Staging {
     ) -> Found {
         self.seen.push(Seen {
             parent,
+            called: name.clone(),
             name,
             kind,
             metadata,
@@ -358,12 +362,19 @@ impl Lower for Staging {
         };
 
         // What it is called there, which can differ by case.
-        let name = match self.base.file_name(&path) {
-            Ok(stored) if same_name(&stored, name) => stored.into(),
+        let stored = self.base.file_name(&path).ok();
+
+        let name = match &stored {
+            Some(stored) if same_name(stored, name) => stored.as_slice().into(),
             _ => name.into(),
         };
 
         let found = self.remember(Some(dir), name, metadata.kind(), Some(metadata));
+
+        if let Some(stored) = stored {
+            self.seen_mut(found).called = stored.into();
+        }
+
         Ok(Some((found, metadata.kind())))
     }
 
@@ -410,13 +421,20 @@ impl Lower for Staging {
         let path = write(&self.base_path(node));
 
         // What is there now can be called by another case.
-        if let Ok(stored) = self.base.file_name(&path)
-            && same_name(&stored, &name)
+        let stored = self.base.file_name(&path).ok();
+
+        if let Some(stored) = &stored
+            && same_name(stored, &name)
         {
-            name = stored.into();
+            name = stored.as_slice().into();
         }
 
         let found = self.remember(parent, name, now.kind(), Some(now));
+
+        if let Some(stored) = stored {
+            self.seen_mut(found).called = stored.into();
+        }
+
         Ok(Fresh::Other(found, now.kind()))
     }
 
@@ -1829,12 +1847,14 @@ impl<'a> Apply<'a> {
                 changed.push(loc.clone());
             }
 
-            // Which is also changed if it has been given another case.
+            // Which is also changed if it has been given another case. What
+            // it was found by can be another name of it, like a short name,
+            // so this goes by what it was called below then.
             if seen.parent.is_some()
                 && self
                     .base
                     .file_name(&write(&loc))
-                    .is_ok_and(|name| *name != *seen.name)
+                    .is_ok_and(|name| *name != *seen.called)
             {
                 changed.push(loc.clone());
             }

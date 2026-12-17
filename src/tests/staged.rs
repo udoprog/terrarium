@@ -2295,3 +2295,182 @@ fn windows_case_after_writing() {
         .unwrap();
     assert_eq!(data, b"hi");
 }
+
+/// A Windows filesystem where one directory also goes by a short name, as
+/// `C:\Users\RUNNER~1` is another name of `C:\Users\runneradmin` and what
+/// [`windows::Filesystem::file_name`] gives the long name for.
+struct ShortName {
+    inner: Arc<windows::Memory>,
+    short: Vec<u16>,
+    long: Vec<u16>,
+}
+
+impl ShortName {
+    /// A path with the short name written as the long one.
+    fn long(&self, path: &[u16]) -> Vec<u16> {
+        let lower =
+            |unit: &u16| u8::try_from(*unit).map_or(*unit, |b| b.to_ascii_lowercase().into());
+        let is_short = |name: &[u16]| name.iter().map(lower).eq(self.short.iter().map(lower));
+
+        let mut out = Vec::new();
+
+        for (n, name) in path.split(|unit| *unit == u16::from(b'\\')).enumerate() {
+            if n > 0 {
+                out.push(u16::from(b'\\'));
+            }
+
+            out.extend_from_slice(if is_short(name) { &self.long } else { name });
+        }
+
+        out
+    }
+}
+
+impl crate::windows::filesystem::sealed::Sealed for ShortName {
+    fn rules(&self) -> crate::windows::memory::Rules {
+        self.inner.current_rules()
+    }
+}
+
+impl windows::Filesystem for ShortName {
+    fn current_dir(&self) -> io::Result<Vec<u16>> {
+        windows::Filesystem::current_dir(&*self.inner)
+    }
+
+    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.inner.set_current_dir(&self.long(path))
+    }
+
+    fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+        self.inner.metadata(&self.long(path))
+    }
+
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+        self.inner.symlink_metadata(&self.long(path))
+    }
+
+    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        self.inner.file_name(&self.long(path))
+    }
+
+    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        self.inner.read_link(&self.long(path))
+    }
+
+    fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        self.inner.canonicalize(&self.long(path))
+    }
+
+    fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
+        self.inner.read_dir(&self.long(path))
+    }
+
+    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        self.inner.create_dir_all(&self.long(path))
+    }
+
+    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+        windows::Filesystem::create_dir_with(&*self.inner, &self.long(path), builder)
+    }
+
+    fn open(&self, path: &[u16]) -> io::Result<File> {
+        self.inner.open(&self.long(path))
+    }
+
+    fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
+        self.inner.open_with(&self.long(path), options)
+    }
+
+    fn create(&self, path: &[u16]) -> io::Result<File> {
+        self.inner.create(&self.long(path))
+    }
+
+    fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        self.inner.symlink(target, &self.long(path))
+    }
+
+    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+        self.inner.hard_link(&self.long(original), &self.long(path))
+    }
+
+    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.inner.copy(&self.long(from), &self.long(to))
+    }
+
+    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        self.inner.rename(&self.long(from), &self.long(to))
+    }
+
+    fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
+        windows::Filesystem::exchange(&*self.inner, &self.long(a), &self.long(b))
+    }
+
+    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+        self.inner.remove_file(&self.long(path))
+    }
+
+    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+        self.inner.remove_dir(&self.long(path))
+    }
+
+    fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+        self.inner.remove_dir_all(&self.long(path))
+    }
+
+    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+        self.inner.try_lock(&self.long(path))
+    }
+
+    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+        self.inner.lock(&self.long(path))
+    }
+
+    fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
+        windows::Filesystem::is_symlink_dir(&*self.inner, &self.long(path))
+    }
+
+    fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        windows::Filesystem::symlink_dir(&*self.inner, target, &self.long(path))
+    }
+
+    fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+        windows::Filesystem::symlink_file(&*self.inner, target, &self.long(path))
+    }
+}
+
+/// What is staged below a directory reached by another name of it than the
+/// one it has, like the short name `RUNNER~1`, is applied, and a change to
+/// the case of the name it has is still a change below.
+#[test]
+fn windows_short_names_below() {
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+
+    let base = Arc::new(windows::Memory::new_ntfs());
+    base.create_dir_all(&w(r"C:\Users\runneradmin\Temp"))
+        .unwrap();
+    let short = Arc::new(ShortName {
+        inner: base.clone(),
+        short: w("RUNNER~1"),
+        long: w("runneradmin"),
+    });
+
+    let staged = windows::Staged::new(short.clone());
+    staged
+        .create_dir_all(&w(r"C:\Users\RUNNER~1\Temp\made"))
+        .unwrap();
+    staged.apply().unwrap();
+    let made = base.metadata(&w(r"C:\Users\runneradmin\Temp\made"));
+    assert_eq!(made.unwrap().kind(), Kind::Dir);
+
+    let staged = windows::Staged::new(short);
+    staged
+        .create_dir_all(&w(r"C:\Users\RUNNER~1\Temp\other"))
+        .unwrap();
+    base.rename(&w(r"C:\Users\runneradmin"), &w(r"C:\Users\RunnerAdmin"))
+        .unwrap();
+    let error = staged.apply().unwrap_err();
+    assert!(
+        matches!(&error.reason, Reason::Changed(path) if *path == w(r"C:\Users\RUNNER~1")),
+        "{error:?}"
+    );
+}
