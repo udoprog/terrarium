@@ -29,6 +29,16 @@ mod public {
     /// anything looks at them. Names that differ by case are the same unless
     /// that is changed with [`WindowsMemory::case_sensitive`].
     ///
+    /// Names are what NTFS allows: no longer than 255 units, without `<`, `>`,
+    /// `"`, `|`, `?`, `*` or control characters, which fail with
+    /// [`InvalidFilename`]. One dot at the end of a name on the way is taken
+    /// away, and all dots and spaces at the end of the last name, unless the
+    /// path starts with `\\?\`. A colon names an alternate data stream,
+    /// which is not kept, so it fails with [`Unsupported`].
+    ///
+    /// [`InvalidFilename`]: std::io::ErrorKind::InvalidFilename
+    /// [`Unsupported`]: std::io::ErrorKind::Unsupported
+    ///
     /// Clones refer to the same filesystem. Open files read the current
     /// contents of the shared underlying file. [`MemoryFs`] is this one on
     /// Windows, with paths.

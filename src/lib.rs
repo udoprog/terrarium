@@ -28,6 +28,10 @@
 //! * Both `\` and `/` separate names, and `..` takes away the name before it
 //!   before anything is looked up, unless the path starts with `\\?\`.
 //! * Names that only differ by case are the same name.
+//! * A name loses dots and spaces at its end like Win32 takes them away, can
+//!   be no longer than 255 units, and can't have a character in it that NTFS
+//!   does not allow, like `?` or `|`. Alternate data streams, which a colon
+//!   names, are not kept.
 //! * A symbolic link is made to be to a file or to a directory, and is removed
 //!   like what it is to.
 //! * What fails, fails like it does there, such as creating a file where a

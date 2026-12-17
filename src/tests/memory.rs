@@ -319,6 +319,7 @@ mod unix {
 mod windows {
     use std::io::{ErrorKind::*, Read, Write};
 
+    use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -345,6 +346,49 @@ mod windows {
 
     fn current(fs: &WindowsMemory) -> String {
         text(&fs.current_dir())
+    }
+
+    /// Names are what NTFS allows, from paths that are made whole like Win32
+    /// does, while paths that start with `\\?\` are taken as they are.
+    #[test]
+    fn names_like_ntfs() {
+        let fs = WindowsMemory::default();
+        let kind = |path: &str| fs.create(&w(path)).map(drop).unwrap_err().kind();
+
+        // One dot at the end of a name on the way is left out, and all dots
+        // and spaces at the end of the last.
+        fs.create_dir_all(&w(r"C:\dir.")).unwrap();
+        put(&fs, r"C:\dir.\file. . ", b"a");
+        assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"a");
+        assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\dir\file")]);
+        // More than one stays.
+        fs.create_dir_all(&w(r"C:\two..")).unwrap();
+        put(&fs, r"C:\two..\file", b"b");
+        assert_eq!(read(&fs, r"C:\two..\file").unwrap(), b"b");
+        assert_eq!(read(&fs, r"C:\two.\file").unwrap_err().kind(), NotFound);
+        assert_eq!(read(&fs, r"\\?\C:\dir.\file").unwrap_err().kind(), NotFound);
+
+        for name in ["a<b", "a>b", "a|b", "a\"b", "a?b", "a*", "a\u{1}b"] {
+            assert_eq!(kind(&format!(r"C:\{name}")), InvalidFilename, "{name:?}");
+        }
+
+        // What separates names elsewhere is a name with a slash in it.
+        assert_eq!(kind(r"\\?\C:\a/b"), InvalidFilename);
+        // Which a link can lead to.
+        fs.symlink(&w("dir/file"), &w(r"C:\slash")).unwrap();
+        assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), InvalidFilename);
+
+        // A colon names a stream of a file, which is not kept.
+        assert_eq!(kind(r"C:\a:b"), Unsupported);
+        assert_eq!(kind(r"C:\dir\file:b"), Unsupported);
+
+        // A name is at most 255 units long, however long a path is.
+        let long = "n".repeat(255);
+        fs.create(&w(&format!(r"C:\{long}"))).unwrap();
+        assert_eq!(kind(&format!(r"C:\{long}n")), InvalidFilename);
+        let deep = format!(r"C:\dir\{long}\{long}\{long}");
+        fs.create_dir_all(&w(&deep)).unwrap();
+        assert_eq!(kind(&format!(r"C:\{long}n\f")), InvalidFilename);
     }
 
     /// Only `C` is there to begin with, and each drive has a current
@@ -427,9 +471,10 @@ mod windows {
         // What a relative link leads to is made whole with where it is.
         fs.symlink(&w(r"..\..\file"), &w(r"C:\dir\sub\up")).unwrap();
         assert_eq!(read(&fs, r"C:\link\up").unwrap(), b"at root");
-        // Where only a backslash separates names.
+        // Where only a backslash separates names, so that it is one name
+        // with characters in it that no name can have.
         fs.symlink(&w("dir/sub/file"), &w(r"C:\slash")).unwrap();
-        assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), NotFound);
+        assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), InvalidFilename);
 
         let canonical = fs.canonicalize(&w(r"c:\LINK\file")).unwrap();
         assert_eq!(text(&canonical), r"\\?\C:\dir\sub\file");

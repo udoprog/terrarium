@@ -606,6 +606,7 @@ where
     /// there, which is looked at again in the lower layer unless something
     /// relies on it.
     fn lookup(&mut self, dir: NodeId, name: &[u16], last: bool) -> io::Result<Option<NodeId>> {
+        windows::check_name(name)?;
         let found = self.dir(dir)?;
         let inside = found.origin;
 

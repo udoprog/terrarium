@@ -84,6 +84,10 @@ fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
                 let target = super::link_target(words[1]);
                 fs.symlink(&target, &path(2)).map(|()| String::new())?
             }
+            // What a link leads to as it is written, separators and all.
+            "rawlink" => fs
+                .symlink(Path::new(words[1]), &path(2))
+                .map(|()| String::new())?,
             "link" => fs.hard_link(&path(1), &path(2)).map(|()| String::new())?,
             "stat" => format!("{:?}", fs.metadata(&path(1))?.kind()),
             "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
@@ -582,6 +586,10 @@ fn case() {
 fn symbolic_links() {
     check(&[
         (
+            "to where a slash is in what it leads to",
+            &["mkdir d", "write d/f x", "rawlink d/f l", "cat l", "ls d"],
+        ),
+        (
             "to a file",
             &[
                 "write f x",
@@ -779,11 +787,23 @@ fn names() {
             "ending with dots in a directory",
             &["mkdir d.", "write d./f", "ls d", "ls ."],
         ),
-        ("with a colon", &["write a:b x", "cat a:b", "ls ."]),
         (
-            "with a colon after a file",
-            &["write a x", "write a:b y", "cat a:b", "cat a", "ls ."],
+            "ending with dots on the way",
+            &[
+                "mkdir d",
+                "write d./f x",
+                "cat d/f",
+                "mkdir d../e",
+                "mkdir e..",
+                "write e../f y",
+                "cat e../f",
+                "cat e./f",
+                "ls .",
+            ],
         ),
+        // A colon says which stream of a file is meant on Windows, which is
+        // not kept in memory.
+        ("with a control character", &["write a\u{1}b x", "ls ."]),
         ("with wildcards", &["write a* x", "write a? y", "ls ."]),
         (
             "with what can't be in them on Windows",

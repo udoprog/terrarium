@@ -205,6 +205,8 @@ struct Form {
     literal: bool,
     /// Whether dots and spaces at the end of the last name are taken away.
     trim: bool,
+    /// Whether one dot at the end of any other name is taken away.
+    dot: bool,
     /// Whether going up from the start is dropped, which it is from a root.
     rooted: bool,
 }
@@ -291,7 +293,13 @@ impl Cursor {
                             return Some(At::Name(start, start + kept));
                         }
                     }
-                    Some(..) => return Some(At::Name(start, end)),
+                    // Any other name that ends with one dot does not have it.
+                    Some(..) => match name {
+                        [.., a, b] if self.form.dot && *b == DOT && *a != DOT => {
+                            return Some(At::Name(start, end - 1));
+                        }
+                        _ => return Some(At::Name(start, end)),
+                    },
                 },
             }
         }
@@ -331,6 +339,7 @@ pub(crate) fn read(path: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> {
         slash: true,
         literal: false,
         trim: !trailing,
+        dot: true,
         rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
     };
 
@@ -358,6 +367,7 @@ pub(crate) fn read_link(target: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> 
         slash: anchor != Anchor::Relative,
         literal: false,
         trim: false,
+        dot: false,
         rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
     };
 
@@ -420,6 +430,35 @@ pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
 pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
     let (anchor, cursor) = read_link(target)?;
     Ok(parsed(target, &anchor, cursor))
+}
+
+/// The longest that a name can be, in units.
+const NAME_MAX: usize = 255;
+
+/// Check that something can be called `name`, like NTFS does.
+///
+/// # Errors
+///
+/// With [`ErrorKind::InvalidFilename`] if it is longer than 255 units or has
+/// a character in it that is not allowed in names, and with
+/// [`ErrorKind::Unsupported`] if it has a colon in it, which says that it is
+/// a stream of a file, since those are not kept.
+pub(crate) fn check_name(name: &[u16]) -> io::Result<()> {
+    if name.len() > NAME_MAX {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+
+    for &unit in name {
+        match u8::try_from(unit) {
+            Ok(b':') => return Err(ErrorKind::Unsupported.into()),
+            Ok(0..0x20 | b'<' | b'>' | b'"' | b'|' | b'?' | b'*' | b'/' | b'\\') => {
+                return Err(ErrorKind::InvalidFilename.into());
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
 }
 
 /// Write a path from the root of a volume.
@@ -568,6 +607,7 @@ fn verbatim<'a>(path: &'a [u16], rest: &'a [u16]) -> io::Result<(Anchor<&'a [u16
         slash: false,
         literal: true,
         trim: false,
+        dot: false,
         rooted: true,
     };
 
