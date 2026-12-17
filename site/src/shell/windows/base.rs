@@ -20,6 +20,7 @@ Things to try:
   tree /f Projects                 the project, as a tree
   echo hello > hello.txt           make a file
   move Documents\Budget.csv .      move something
+  ren readme.txt ReadMe.txt        rename, changing only the case
   mklink /d garden Projects\garden link to a directory
   rd /s Projects                   remove a directory and all in it
   status                           what is staged, one line per path

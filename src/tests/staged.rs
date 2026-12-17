@@ -1976,3 +1976,37 @@ fn open_files_are_known_as_staged() {
     let after = file.stat().unwrap();
     assert_eq!((after.id(), after.len()), (before.id(), before.len()));
 }
+
+/// Names that differ only by case are the same on Windows. What is in the base
+/// and renamed to such a name, however it is written, is one thing with that
+/// name, as when it is renamed in the base itself.
+#[test]
+fn names_that_differ_only_by_case_on_windows() {
+    let step = |what, a: &str, b: &str| Do::Step(what, a.into(), b.into());
+    let (mkdir, create, rename) = (0, 2, 9);
+
+    let cases = [
+        vec![step(rename, "d/README.txt", "d/ReadMe.txt")],
+        vec![step(rename, "d/readme.txt", "d/ReadMe.txt")],
+        vec![
+            step(rename, "d/README.txt", "d/other.txt"),
+            step(rename, "d/other.txt", "d/ReadMe.txt"),
+        ],
+        vec![step(rename, "d", "D"), step(rename, "D/sub", "D/SUB")],
+    ];
+
+    for case in cases {
+        let mut log = vec![
+            step(mkdir, "d/sub", ""),
+            step(create, "d/README.txt", "readme"),
+            step(create, "d/sub/file", "file"),
+            Do::Apply,
+        ];
+
+        log.extend(case);
+
+        if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
+            panic!("{log:?}\n{error}");
+        }
+    }
+}

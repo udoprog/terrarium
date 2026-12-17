@@ -303,6 +303,7 @@ tests!(
     building_directories,
     links,
     renaming,
+    renaming_by_case,
     directory_times,
     exchanging,
     removing,
@@ -834,6 +835,45 @@ fn renaming(env: &Env) {
     let left = env.either(Ok(String::from("new")), Err(NotFound));
     assert_eq!(env.read("a.txt"), left);
     assert_eq!(env.read("b.txt").as_deref(), Ok("new"));
+}
+
+/// Names that differ only by case are the same on Windows, where something
+/// that is renamed to one of them is given that name, however the name that it
+/// had is written.
+fn renaming_by_case(env: &Env) {
+    if !env.windows {
+        return;
+    }
+
+    let cases: [&[(&str, &str)]; 3] = [
+        &[("README.txt", "ReadMe.txt")],
+        &[("readme.txt", "ReadMe.txt")],
+        &[("README.txt", "other.txt"), ("other.txt", "ReadMe.txt")],
+    ];
+
+    for (n, renames) in cases.into_iter().enumerate() {
+        let path = |name: &str| format!("{n}/{name}");
+        env.mkdir(&n.to_string()).unwrap();
+        env.write(&path("README.txt"), "readme");
+
+        for (from, to) in renames {
+            env.rename(&path(from), &path(to)).unwrap();
+        }
+
+        assert_eq!(
+            env.list(&n.to_string()),
+            Ok(Vec::from([String::from("ReadMe.txt")]))
+        );
+        assert_eq!(env.read(&path("README.TXT")).as_deref(), Ok("readme"));
+    }
+
+    env.mkdir("dir/sub").unwrap();
+    env.write("dir/sub/file", "file");
+    env.rename("dir", "Dir").unwrap();
+    env.rename("Dir/sub", "dir/SUB").unwrap();
+    assert!(env.list("").unwrap().contains(&String::from("Dir")));
+    assert_eq!(env.list("Dir"), Ok(Vec::from([String::from("SUB")])));
+    assert_eq!(env.read("dir/sub/file").as_deref(), Ok("file"));
 }
 
 fn exchanging(env: &Env) {

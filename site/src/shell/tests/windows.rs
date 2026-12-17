@@ -445,6 +445,23 @@ fn applying() {
 }
 
 #[test]
+fn renaming_by_case() {
+    let mut shell = shell();
+    ok(&mut shell, "ren readme.txt ReadMe.txt");
+    assert_eq!(names(&mut shell, "*.txt"), "ReadMe.txt\n");
+    assert!(ok(&mut shell, "type README.TXT").starts_with("Welcome"));
+    let status = ok(&mut shell, "status");
+    assert!(
+        status.contains(" -> C:\\Users\\guest\\ReadMe.txt\n"),
+        "{status}"
+    );
+
+    ok(&mut shell, "apply");
+    assert_eq!(ok(&mut shell, "status"), "nothing staged\n");
+    assert_eq!(names(&mut shell, "*.txt"), "ReadMe.txt\n");
+}
+
+#[test]
 fn completion() {
     let shell = shell();
 
