@@ -2474,3 +2474,33 @@ fn windows_short_names_below() {
         "{error:?}"
     );
 }
+
+/// What is staged is on a device of its own until it is applied, and what is
+/// not staged is where it is below.
+#[test]
+fn staged_devices() {
+    let base = Arc::new(unix::Memory::new());
+    base.put(b"/below", b"hello").unwrap();
+    let fs = unix::Staged::new(base.clone());
+    fs.create(b"/file").unwrap().write_all(b"hello").unwrap();
+    fs.hard_link(b"/file", b"/link").unwrap();
+
+    let below = base.metadata(b"/below").unwrap();
+    assert_eq!(
+        (
+            fs.metadata(b"/below").unwrap().dev(),
+            fs.metadata(b"/below").unwrap().ino()
+        ),
+        (below.dev(), below.ino())
+    );
+
+    let file = fs.metadata(b"/file").unwrap();
+    assert_eq!(file.dev(), u64::MAX);
+    assert_ne!(file.dev(), below.dev());
+    assert_eq!(fs.metadata(b"/link").unwrap().ino(), file.ino());
+
+    fs.apply().unwrap();
+    let applied = base.metadata(b"/file").unwrap();
+    assert_eq!(fs.metadata(b"/file").unwrap().dev(), applied.dev());
+    assert_eq!(base.metadata(b"/link").unwrap().ino(), applied.ino());
+}

@@ -75,7 +75,26 @@ impl FileId {
     pub(crate) const fn file(self) -> u64 {
         self.file
     }
+
+    /// The device it is on, like `st_dev`. What is staged is on one of its
+    /// own, [`STAGED_DEVICE`].
+    pub(crate) const fn dev(self) -> u64 {
+        if self.staged {
+            STAGED_DEVICE
+        } else {
+            self.device
+        }
+    }
+
+    /// What it is on its device, like `st_ino`.
+    pub(crate) const fn ino(self) -> u64 {
+        self.file
+    }
 }
+
+/// The device that what is staged says that it is on, which no real one is
+/// expected to be.
+pub(crate) const STAGED_DEVICE: u64 = u64::MAX;
 
 struct FileVTable {
     drop: fn(NonNull<()>),

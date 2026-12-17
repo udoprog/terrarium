@@ -68,7 +68,8 @@ pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
 
-/// The permission bits of [`Metadata`](crate::Metadata), which only Unix has, like
+/// What only Unix has about [`Metadata`](crate::Metadata), its permission
+/// bits and its device and inode number, like
 /// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
 /// this crate.
 ///
@@ -125,6 +126,54 @@ pub trait MetadataExt: ext::Sealed {
     /// ```
     #[must_use]
     fn executable(&self) -> bool;
+
+    /// The device it is on, like [`std::os::unix::fs::MetadataExt::dev`],
+    /// see [`Metadata::dev`]. Unlike [`Metadata::id`](crate::Metadata::id),
+    /// it says the same from one build to the next, so it can be saved.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::dev`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.dev
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.put("/other", b"hello")?;
+    /// let dev = fs.metadata(Path::new("/file"))?.dev();
+    /// assert_eq!(fs.metadata(Path::new("/other"))?.dev(), dev);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn dev(&self) -> u64;
+
+    /// The inode number, like [`std::os::unix::fs::MetadataExt::ino`], see
+    /// [`Metadata::ino`]. It is the same for every hard link to a file and
+    /// different for every other file on the same [`Self::dev`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::ino`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.ino
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.put("/other", b"hello")?;
+    /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
+    /// let ino = fs.metadata(Path::new("/file"))?.ino();
+    /// assert_eq!(fs.metadata(Path::new("/link"))?.ino(), ino);
+    /// assert_ne!(fs.metadata(Path::new("/other"))?.ino(), ino);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn ino(&self) -> u64;
 }
 
 #[cfg(unix)]
@@ -137,6 +186,16 @@ impl MetadataExt for crate::Metadata {
     #[inline]
     fn executable(&self) -> bool {
         self.0.executable()
+    }
+
+    #[inline]
+    fn dev(&self) -> u64 {
+        self.0.dev()
+    }
+
+    #[inline]
+    fn ino(&self) -> u64 {
+        self.0.ino()
     }
 }
 

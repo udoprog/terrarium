@@ -309,6 +309,7 @@ tests!(
     entries,
     changes,
     identity,
+    inode_numbers,
     copying,
     directories,
     building_directories,
@@ -579,6 +580,37 @@ fn identity(env: &Env) {
     );
     assert!(after.changed() > before.changed());
     drop(open);
+}
+
+/// Hard links have the same device and inode number, and other files another
+/// inode number, whichever way they are looked at.
+fn inode_numbers(env: &Env) {
+    let Some(unix) = env.unix() else {
+        return;
+    };
+
+    let look = |path: &str| {
+        let metadata = unix.metadata(&paths::unix(&env.path(path)).unwrap());
+        let metadata = metadata.unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+
+    env.write("a", "one");
+    env.write("other", "two");
+    env.fs.hard_link(&env.path("a"), &env.path("b")).unwrap();
+    let (dev, ino) = look("a");
+    assert_eq!(look("b"), (dev, ino));
+    assert_ne!(look("other").1, ino);
+
+    #[cfg(unix)]
+    {
+        let native = env.fs.metadata(&env.path("b")).unwrap();
+        assert_eq!((native.dev(), native.ino()), (dev, ino));
+    }
+
+    // Under its other name, once the first is gone.
+    env.fs.remove_file(&env.path("a")).unwrap();
+    assert_eq!(look("b"), (dev, ino));
 }
 
 fn copying(env: &Env) {

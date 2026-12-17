@@ -173,6 +173,61 @@ impl Metadata {
     pub const fn id(&self) -> FileId {
         self.id
     }
+
+    /// The device it is on, like [`std::os::unix::fs::MetadataExt::dev`].
+    /// Together with [`Self::ino`] it is what it is, and it can be saved:
+    /// unlike [`Self::id`], it says the same from one build to the next.
+    ///
+    /// Real ones give `st_dev`, and those in memory `0`. Something that is
+    /// staged and not yet applied is on a device of its own, `u64::MAX`,
+    /// which no real filesystem has; what is not staged says what is below.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.put(b"/other", b"hello")?;
+    /// assert_eq!(fs.metadata(b"/file")?.dev(), fs.metadata(b"/other")?.dev());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// [`std::os::unix::fs::MetadataExt::dev`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.dev
+    #[must_use]
+    pub const fn dev(&self) -> u64 {
+        self.id.dev()
+    }
+
+    /// The inode number, like [`std::os::unix::fs::MetadataExt::ino`], which
+    /// is the same for every hard link to a file and different for every
+    /// other file on the same [`Self::dev`]. Like a real one, it can be used
+    /// again once nothing has it.
+    ///
+    /// Something that is staged and not yet applied has one which only means
+    /// something while it is staged, and becomes the one of what it is applied
+    /// as.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.put(b"/other", b"hello")?;
+    /// fs.hard_link(b"/file", b"/link")?;
+    /// assert_eq!(fs.metadata(b"/file")?.ino(), fs.metadata(b"/link")?.ino());
+    /// assert_ne!(fs.metadata(b"/file")?.ino(), fs.metadata(b"/other")?.ino());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// [`std::os::unix::fs::MetadataExt::ino`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.ino
+    #[must_use]
+    pub const fn ino(&self) -> u64 {
+        self.id.ino()
+    }
 }
 
 impl From<Metadata> for Stat {
