@@ -240,7 +240,9 @@ impl<P> Operation<P> {
     pub const fn name(&self) -> &'static str {
         match &self.kind {
             OperationKind::CreateDir { .. } => "create_dir",
+            OperationKind::CreateDirWithMode { .. } => "create_dir_with_mode",
             OperationKind::Create { .. } => "create",
+            OperationKind::CreateWithMode { .. } => "create_with_mode",
             OperationKind::SetMode { .. } => "set_mode",
             OperationKind::Symlink { .. } => "symlink",
             OperationKind::HardLink { .. } => "hard_link",
@@ -259,7 +261,9 @@ impl<P> Operation<P> {
     {
         match &self.kind {
             OperationKind::CreateDir { path, .. }
+            | OperationKind::CreateDirWithMode { path, .. }
             | OperationKind::Create { path, .. }
+            | OperationKind::CreateWithMode { path, .. }
             | OperationKind::SetMode { path, .. }
             | OperationKind::Symlink { path, .. }
             | OperationKind::HardLink { path, .. }
@@ -295,10 +299,10 @@ impl<P> Operation<P> {
         }
     }
 
-    /// The permission bits that are set, if this sets them. Something that is
-    /// created gets what the filesystem gives it, and is then given the
-    /// permission bits that are staged for it by an operation of its own. Only
-    /// those on Unix have this.
+    /// The permission bits that something is created with, which the umask
+    /// can take some of away, or that are set. Something that is created
+    /// without any gets what the filesystem gives it. Only those on Unix have
+    /// this.
     ///
     /// # Examples
     ///
@@ -318,7 +322,9 @@ impl<P> Operation<P> {
     #[must_use]
     pub fn mode(&self) -> Option<u32> {
         match &self.kind {
-            OperationKind::SetMode { mode, .. } => Some(*mode),
+            OperationKind::CreateDirWithMode { mode, .. }
+            | OperationKind::CreateWithMode { mode, .. }
+            | OperationKind::SetMode { mode, .. } => Some(*mode),
             _ => None,
         }
     }
@@ -691,6 +697,10 @@ macro_rules! display {
                 match &self.kind {
                     OperationKind::CreateDir { path, .. } | OperationKind::Create { path, .. } => {
                         write!(f, "creating {}", ($show)(path))
+                    }
+                    OperationKind::CreateDirWithMode { path, mode }
+                    | OperationKind::CreateWithMode { path, mode } => {
+                        write!(f, "creating {} with mode {mode:o}", ($show)(path))
                     }
                     OperationKind::SetMode { path, mode } => {
                         write!(f, "setting the mode of {} to {mode:o}", ($show)(path))

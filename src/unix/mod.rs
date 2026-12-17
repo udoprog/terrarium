@@ -16,8 +16,9 @@
 //!
 //! When this is built for Unix, `MetadataExt` and `FileTypeExt` say what
 //! only Unix has about what is in a filesystem with paths, like
-//! [`std::os::unix::fs::MetadataExt`] does, and `OpenOptionsExt` gives files
-//! that are created their permission bits.
+//! [`std::os::unix::fs::MetadataExt`] does, and `OpenOptionsExt` and
+//! `DirBuilderExt` give files and directories that are created their
+//! permission bits.
 //!
 //! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
 //!
@@ -32,6 +33,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod dir_builder;
 pub(crate) mod file_type;
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -53,6 +55,7 @@ pub(crate) mod real;
 #[cfg(feature = "staged")]
 pub(crate) mod staged;
 
+pub use self::dir_builder::DirBuilder;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
@@ -237,6 +240,41 @@ impl OpenOptionsExt for crate::OpenOptions {
     }
 }
 
+/// What only Unix has for creating directories, for
+/// [`DirBuilder`](crate::DirBuilder), like
+/// [`std::os::unix::fs::DirBuilderExt`]. It can't be implemented outside of
+/// this crate.
+///
+/// [`std::os::unix::fs::DirBuilderExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.DirBuilderExt.html
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{DirBuilder, Filesystem, MemoryFs};
+/// use terrarium::unix::{DirBuilderExt, MetadataExt};
+///
+/// let fs = MemoryFs::new();
+/// fs.create_dir_with(Path::new("/private"), DirBuilder::new().mode(0o700))?;
+/// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait DirBuilderExt: ext::Sealed {
+    /// The permission bits (`0o7777`) that each directory which is created
+    /// gets, less what the umask takes away, see [`DirBuilder::mode`].
+    fn mode(&mut self, mode: u32) -> &mut Self;
+}
+
+#[cfg(unix)]
+impl DirBuilderExt for crate::DirBuilder {
+    #[inline]
+    fn mode(&mut self, mode: u32) -> &mut Self {
+        self.0.mode(mode);
+        self
+    }
+}
+
 #[cfg(unix)]
 mod ext {
     /// What only this crate can implement.
@@ -244,4 +282,5 @@ mod ext {
     impl Sealed for crate::Metadata {}
     impl Sealed for crate::FileType {}
     impl Sealed for crate::OpenOptions {}
+    impl Sealed for crate::DirBuilder {}
 }

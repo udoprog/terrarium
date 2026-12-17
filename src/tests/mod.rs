@@ -300,6 +300,7 @@ tests!(
     identity,
     copying,
     directories,
+    building_directories,
     links,
     renaming,
     directory_times,
@@ -638,6 +639,58 @@ fn directories(env: &Env) {
     // The same as for what the link leads to.
     assert_eq!(env.mkdir("link/file"), Err(AlreadyExists));
     assert_eq!(env.mkdir("link/file/b"), Err(through));
+}
+
+/// A directory is created by itself unless the builder is recursive, and is
+/// given permission bits as it is created on Unix.
+fn building_directories(env: &Env) {
+    let create = |path: &str, builder: &crate::DirBuilder| {
+        let result = env.fs.create_dir_with(&env.path(path), builder);
+        result.map_err(|e| e.kind())
+    };
+
+    let one = crate::DirBuilder::new();
+    let all = crate::DirBuilder::new().recursive(true).clone();
+
+    create("dir", &one).unwrap();
+    assert_eq!(env.kind("dir"), Ok(Kind::Dir));
+    assert_eq!(create("dir", &one), Err(AlreadyExists));
+    assert_eq!(create("missing/dir", &one), Err(NotFound));
+    assert_eq!(env.kind("missing"), Err(NotFound));
+    create("dir", &all).unwrap();
+    create("a/b/c", &all).unwrap();
+    assert_eq!(env.kind("a/b/c"), Ok(Kind::Dir));
+
+    env.write("file", "");
+    assert_eq!(create("file", &one), Err(AlreadyExists));
+    assert_eq!(create("file", &all), Err(AlreadyExists));
+
+    // What a link leads to is not created, and what is through one is.
+    env.symlink("missing", "dangling");
+    env.symlink("dir", "link");
+    assert_eq!(create("dangling", &one), Err(AlreadyExists));
+    assert_eq!(env.kind("missing"), Err(NotFound));
+    create("link/inside", &one).unwrap();
+    assert_eq!(env.kind("dir/inside"), Ok(Kind::Dir));
+
+    let Some(fs) = env.unix() else {
+        return;
+    };
+
+    let path = |path: &str| paths::unix(&env.path(path)).unwrap();
+    let mode = |name: &str| fs.metadata(&path(name)).unwrap().mode();
+
+    // Every directory that is created gets them, less the umask, which leaves
+    // those of the owner, and those that are there keep their own.
+    let private = unix::DirBuilder::new().mode(0o700).clone();
+    fs.create_dir_with(&path("private"), &private).unwrap();
+    assert_eq!(mode("private"), 0o700);
+    let deeper = private.clone().recursive(true).clone();
+    fs.create_dir_with(&path("a/deeper/still"), &deeper)
+        .unwrap();
+    assert_eq!(mode("a/deeper"), 0o700);
+    assert_eq!(mode("a/deeper/still"), 0o700);
+    assert_eq!(mode("a"), mode("dir"));
 }
 
 fn links(env: &Env) {

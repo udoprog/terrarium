@@ -30,6 +30,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod dir_builder;
 mod file_type;
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -51,6 +52,7 @@ pub(crate) mod real;
 #[cfg(feature = "staged")]
 pub(crate) mod staged;
 
+pub use self::dir_builder::DirBuilder;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]

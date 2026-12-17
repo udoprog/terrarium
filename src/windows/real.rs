@@ -873,6 +873,14 @@ impl windows::Filesystem for Real {
         create_dir_all(path)
     }
 
+    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+        if builder.recursive {
+            create_dir_all(path)
+        } else {
+            create_dir(path)
+        }
+    }
+
     fn open(&self, path: &[u16]) -> io::Result<File> {
         // Which is denied for a directory, since that needs a flag that std
         // does not give either.

@@ -484,6 +484,36 @@ mod public {
             self.inner.create_dir_all(path)
         }
 
+        /// Create a directory as `builder` says, like
+        /// [`std::fs::DirBuilder::create`]. Only the directory is created
+        /// unless the builder is recursive, and it is an error if it is there
+        /// already. What is created gets the permission bits of the builder
+        /// less `0o022`, which is the umask in memory.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed,
+        /// with [`io::ErrorKind::NotFound`] if what it is to be in is not there
+        /// and the builder is not recursive, and with
+        /// [`io::ErrorKind::AlreadyExists`] if something is there and the
+        /// builder is not recursive.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// let mut builder = unix::DirBuilder::new();
+        /// assert!(fs.create_dir_with(b"/a/b", builder.mode(0o700)).is_err());
+        /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
+        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+            self.inner.create_dir_with(path, builder)
+        }
+
         /// Set the permission bits (`0o7777`) of what a path leads to, following
         /// symbolic links. Nothing is denied by them.
         ///

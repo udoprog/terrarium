@@ -1410,15 +1410,26 @@ impl Emit<'_> {
 
         let order = match what {
             What::Dir { mode } => {
+                // A directory is created with no more than its permission
+                // bits, so that nobody else can put anything in it or go
+                // through it, but with what its owner needs to put what goes
+                // in it there.
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    (OperationKind::CreateDir { path }, Action::CreateDir)
+                    let operation = match mode {
+                        Some(mode) => OperationKind::CreateDirWithMode {
+                            path,
+                            mode: mode | OWNER_FILLS,
+                        },
+                        None => OperationKind::CreateDir { path },
+                    };
+
+                    (operation, Action::CreateDir)
                 });
 
-                // A directory gets its permission bits before anything goes
-                // in it, so that nothing in it can be reached by those who
-                // are not to reach it, unless they keep its owner from putting
-                // anything there, in which case it gets them once everything
-                // in it is there. An empty directory has nothing to be reached.
+                // It then gets exactly them, which the umask could have taken
+                // some of away, at once unless they keep its owner from
+                // putting anything there, in which case once everything in it
+                // is there.
                 if let Some(mode) = mode {
                     if mode & OWNER_FILLS == OWNER_FILLS {
                         let operation = OperationKind::SetMode {
@@ -1436,14 +1447,23 @@ impl Emit<'_> {
             What::File(file) => {
                 let mode = guard(&file).mode;
 
+                // A file that is not to have what creating one gives it is
+                // created with no more than its permission bits, so that
+                // nobody else can open it before it has them.
+                let mode = mode.filter(|&mode| mode != mode::FILE);
+
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    (OperationKind::Create { path }, Action::Create(file))
+                    let operation = match mode {
+                        Some(mode) => OperationKind::CreateWithMode { path, mode },
+                        None => OperationKind::Create { path },
+                    };
+
+                    (operation, Action::Create(file))
                 });
 
-                // It is created with no more than its permission bits, which
-                // the umask can take some of away, so they are set again unless
-                // they are what creating a file gives it.
-                if let Some(mode) = mode.filter(|&mode| mode != mode::FILE) {
+                // It then gets exactly them, which the umask could have taken
+                // some of away.
+                if let Some(mode) = mode {
                     self.modes.push((path, mode, None));
                 }
 
@@ -1888,16 +1908,24 @@ impl<'a> Apply<'a> {
 
         match (&step.action, &step.operation) {
             (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
+            (Action::CreateDir, OperationKind::CreateDirWithMode { path, mode }) => {
+                base.create_dir_with(path, unix::DirBuilder::new().mode(*mode))
+            }
             (Action::Create(file), OperationKind::Create { path }) => {
+                // Never more open than what was shown, whatever the umask is.
                 let mut options = unix::OpenOptions::new();
                 options.write(true).create_new(true);
 
-                // Nobody else can open it before it has its permission bits,
-                // since it never has more of them than it is to have.
                 if let Some(mode) = guard(file).mode {
                     options.mode(mode);
                 }
 
+                let mut out = base.open_with(path, &options)?;
+                common::write_out(file, &mut out)
+            }
+            (Action::Create(file), OperationKind::CreateWithMode { path, mode }) => {
+                let mut options = unix::OpenOptions::new();
+                options.write(true).create_new(true).mode(*mode);
                 let mut out = base.open_with(path, &options)?;
                 common::write_out(file, &mut out)
             }
@@ -2377,6 +2405,37 @@ impl Staged {
     /// ```
     pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         self.memory.create_dir_all(&self.absolute(path)?)
+    }
+
+    /// Stage a directory as `builder` says, like
+    /// [`std::fs::DirBuilder::create`]. Only the directory is staged unless the
+    /// builder is recursive, and it is an error if it is there already. What
+    /// is staged gets the permission bits of the builder less `0o022`, and is
+    /// created with them when it is applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, with
+    /// [`io::ErrorKind::NotFound`] if what it is to be in is not there and the
+    /// builder is not recursive, and with [`io::ErrorKind::AlreadyExists`] if
+    /// something is there and the builder is not recursive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::unix;
+    ///
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
+    /// staged.create_dir_with(b"/private", unix::DirBuilder::new().mode(0o700))?;
+    /// assert_eq!(staged.metadata(b"/private")?.mode(), 0o700);
+    /// staged.apply()?;
+    /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        self.memory.create_dir_with(&self.absolute(path)?, builder)
     }
 
     /// Stage other permission bits (`0o7777`) for what a path leads to,

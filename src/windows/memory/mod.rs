@@ -545,6 +545,40 @@ mod public {
             self.inner.create_dir_all(path)
         }
 
+        /// Create a directory as `builder` says, like
+        /// [`std::fs::DirBuilder::create`]. Only the directory is created
+        /// unless the builder is recursive, and it is an error if it is there
+        /// already.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed,
+        /// with [`io::ErrorKind::NotFound`] if what it is to be in is not there
+        /// and the builder is not recursive, and with
+        /// [`io::ErrorKind::AlreadyExists`] if something is there and the
+        /// builder is not recursive.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// let mut builder = windows::DirBuilder::new();
+        /// assert!(fs.create_dir_with(&w(r"C:\a\b"), &builder).is_err());
+        /// fs.create_dir_with(&w(r"C:\a\b"), builder.recursive(true))?;
+        /// assert!(fs.metadata(&w(r"C:\a\b")).is_ok());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn create_dir_with(
+            &self,
+            path: &[u16],
+            builder: &windows::DirBuilder,
+        ) -> io::Result<()> {
+            self.inner.create_dir_with(path, builder)
+        }
+
         /// Open a file to read it, which reads what is in it at the time.
         ///
         /// # Errors

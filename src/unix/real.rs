@@ -776,6 +776,16 @@ impl unix::Filesystem for Real {
         create_dir_all(path, 0o777)
     }
 
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        let mode = permissions(builder.mode)?;
+
+        if builder.recursive {
+            create_dir_all(path, mode)
+        } else {
+            mkdir(path, mode)
+        }
+    }
+
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         let mode = permissions(mode)?;
 

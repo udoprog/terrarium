@@ -97,6 +97,15 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()>;
 
+    /// Create a directory as `builder` says, like
+    /// [`std::fs::DirBuilder::create`]. Only the directory is created unless
+    /// the builder is recursive, and it is an error if it is there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()>;
+
     /// Open a file to read it.
     ///
     /// # Errors
@@ -257,6 +266,10 @@ impl Filesystem for windows::Memory {
         windows::Memory::create_dir_all(self, path)
     }
 
+    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+        windows::Memory::create_dir_with(self, path, builder)
+    }
+
     fn open(&self, path: &[u16]) -> io::Result<File> {
         windows::Memory::open(self, path)
     }
@@ -357,6 +370,10 @@ impl Filesystem for windows::Staged {
 
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
         windows::Staged::create_dir_all(self, path)
+    }
+
+    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+        windows::Staged::create_dir_with(self, path, builder)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

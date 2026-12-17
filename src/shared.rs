@@ -76,6 +76,11 @@ pub(super) mod mode {
     pub(crate) const UMASK: u32 = 0o022;
     /// What `0o666` less the umask gives.
     pub(crate) const FILE: u32 = 0o644;
+
+    /// What a directory made with `mode` gets.
+    pub(crate) const fn dir(mode: u32) -> u32 {
+        mode & 0o1777 & !UMASK
+    }
     /// What `0o777` less the umask gives.
     pub(crate) const DIR: u32 = 0o755;
     pub(crate) const LINK: u32 = 0o777;

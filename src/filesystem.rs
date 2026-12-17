@@ -806,6 +806,42 @@ impl OpenOptions {
     }
 }
 
+/// Options for creating directories through [`Filesystem::create_dir_with`],
+/// like [`std::fs::DirBuilder`]. The permission bits of what is created are
+/// there through `unix::DirBuilderExt`, which is only there on Unix.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{DirBuilder, Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// assert!(fs.create_dir_with(Path::new("/a/b"), &DirBuilder::new()).is_err());
+/// fs.create_dir_with(Path::new("/a/b"), DirBuilder::new().recursive(true))?;
+/// assert!(fs.metadata(Path::new("/a/b")).is_ok());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirBuilder(pub(crate) crate::native::NativeDirBuilder);
+
+impl DirBuilder {
+    /// Options which create one directory, whose parent has to be there, see
+    /// [`std::fs::DirBuilder::new`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(crate::native::NativeDirBuilder::new())
+    }
+
+    /// Whether the directories that lead to it are created too if they are
+    /// not there, in which case it is no error if it is there already, like
+    /// [`std::fs::DirBuilder::recursive`].
+    pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
+        self.0.recursive(recursive);
+        self
+    }
+}
+
 /// Holds a lock for as long as it is kept around.
 ///
 /// The wrapped value is dropped with the [`Lock`], allowing its destructor to
@@ -1100,6 +1136,12 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
 
     /// Create a directory and all missing parent directories.
     ///
+    /// What is created gets the permission bits that the filesystem gives it,
+    /// which on Unix is `0o777` less the umask. To create directories with
+    /// others, use [`Self::create_dir_with`] with `unix::DirBuilderExt::mode`
+    /// rather than setting them afterwards, which leaves a moment where others
+    /// can put something in them.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -1116,6 +1158,31 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    /// Create a directory as `builder` says, like [`std::fs::DirBuilder::create`].
+    /// Only the directory is created unless the builder is recursive, and it
+    /// is an error if it is there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, with
+    /// [`io::ErrorKind::NotFound`] if what it is to be in is not there and the
+    /// builder is not recursive, and with [`io::ErrorKind::AlreadyExists`] if
+    /// something is there and the builder is not recursive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{DirBuilder, Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_with(Path::new("/one"), &DirBuilder::new())?;
+    /// assert!(fs.create_dir_with(Path::new("/one"), &DirBuilder::new()).is_err());
+    /// assert!(fs.metadata(Path::new("/one")).is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn create_dir_with(&self, path: &Path, builder: &DirBuilder) -> io::Result<()>;
 
     /// Set the permission bits (`0o7777`) of what a path leads to, following
     /// symbolic links, like [`std::fs::set_permissions`]. Only Unix has this.

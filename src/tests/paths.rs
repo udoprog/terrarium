@@ -197,8 +197,30 @@ fn windows_options(options: &OpenOptions) -> crate::windows::OpenOptions {
     };
 }
 
+/// The builder for this platform as it is on Unix, exactly so if this is
+/// Unix.
+fn unix_builder(builder: &crate::DirBuilder) -> crate::unix::DirBuilder {
+    #[cfg(unix)]
+    return builder.0.clone();
+    #[cfg(not(unix))]
+    return crate::unix::DirBuilder::new()
+        .recursive(builder.0.recursive)
+        .clone();
+}
+
+/// The builder for this platform as it is on Windows, exactly so if this is
+/// Windows.
+fn windows_builder(builder: &crate::DirBuilder) -> crate::windows::DirBuilder {
+    #[cfg(windows)]
+    return builder.0.clone();
+    #[cfg(not(windows))]
+    return crate::windows::DirBuilder::new()
+        .recursive(builder.0.recursive)
+        .clone();
+}
+
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $options:ident, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
             $($extra)*
 
@@ -228,6 +250,10 @@ macro_rules! paths {
 
             fn create_dir_all(&self, path: &Path) -> io::Result<()> {
                 self.0.create_dir_all(&$units(path)?)
+            }
+
+            fn create_dir_with(&self, path: &Path, builder: &crate::DirBuilder) -> io::Result<()> {
+                self.0.create_dir_with(&$units(path)?, &$builder(builder))
             }
 
             fn open(&self, path: &Path) -> io::Result<File> {
@@ -285,7 +311,7 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path, unix_options, {
+paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
     #[cfg(unix)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
@@ -317,35 +343,42 @@ paths!(Unix, unix_units, unix_path, unix_options, {
         self.0.set_mode(&unix_units(path)?, mode)
     }
 });
-paths!(Windows, windows_units, windows_path, windows_options, {
-    #[cfg(windows)]
-    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))
-    }
+paths!(
+    Windows,
+    windows_units,
+    windows_path,
+    windows_options,
+    windows_builder,
+    {
+        #[cfg(windows)]
+        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+            Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))
+        }
 
-    /// Names are turned into those of this platform as they are read, which
-    /// fails for those that are not text.
-    #[cfg(not(windows))]
-    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
-            let (name, kind) = entry?.into_parts();
-            let name = windows_path(name.into_vec())?;
-            let file_type = crate::native::NativeFileType::from_kind(kind);
-            Ok((Box::from(&*crate::native::units(&name)), file_type))
-        });
+        /// Names are turned into those of this platform as they are read, which
+        /// fails for those that are not text.
+        #[cfg(not(windows))]
+        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+            let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
+                let (name, kind) = entry?.into_parts();
+                let name = windows_path(name.into_vec())?;
+                let file_type = crate::native::NativeFileType::from_kind(kind);
+                Ok((Box::from(&*crate::native::units(&name)), file_type))
+            });
 
-        let lookup = Across(Windows(self.0.clone()));
-        let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
-        Ok(ReadDir::new(entries))
-    }
+            let lookup = Across(Windows(self.0.clone()));
+            let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+            Ok(ReadDir::new(entries))
+        }
 
-    #[cfg(unix)]
-    fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
-        Ok(crate::Capabilities::NONE)
-    }
+        #[cfg(unix)]
+        fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
+            Ok(crate::Capabilities::NONE)
+        }
 
-    #[cfg(unix)]
-    fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+        #[cfg(unix)]
+        fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
-});
+);

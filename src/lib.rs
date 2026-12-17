@@ -183,6 +183,8 @@ compile_error!("Only Unix and Windows are supported.");
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod dir_builder;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod file_type;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
@@ -227,7 +229,7 @@ pub use self::staged::{
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::file_type::FileType;
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{File, FileId, Filesystem, Kind, Lock, OpenOptions};
+pub use self::filesystem::{DirBuilder, File, FileId, Filesystem, Kind, Lock, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::metadata::Metadata;
 #[cfg(all(feature = "std", feature = "alloc"))]

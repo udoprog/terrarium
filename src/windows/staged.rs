@@ -2195,6 +2195,35 @@ impl Staged {
         self.memory.create_dir_all(&self.absolute(path)?)
     }
 
+    /// Stage a directory as `builder` says, like
+    /// [`std::fs::DirBuilder::create`]. Only the directory is staged unless the
+    /// builder is recursive, and it is an error if it is there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, with
+    /// [`io::ErrorKind::NotFound`] if what it is to be in is not there and the
+    /// builder is not recursive, and with [`io::ErrorKind::AlreadyExists`] if
+    /// something is there and the builder is not recursive.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let base = Arc::new(windows::Memory::new());
+    /// let staged = windows::Staged::new(base.clone());
+    /// staged.create_dir_with(&w(r"C:\dir"), &windows::DirBuilder::new())?;
+    /// assert!(staged.metadata(&w(r"C:\dir")).is_ok());
+    /// assert!(base.metadata(&w(r"C:\dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+        self.memory.create_dir_with(&self.absolute(path)?, builder)
+    }
+
     /// Open a file to read it, which is what is staged or what is below.
     ///
     /// # Errors

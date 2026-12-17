@@ -1286,6 +1286,13 @@ where
     /// if `parent`, like `create_dir_all` does, which fails if anything else
     /// is in the way. What is not there is made on the way to where symbolic
     /// links lead as well, but not where a link leads to nothing.
+    /// Make one directory in a directory that is there, where nothing is.
+    fn create_dir(&mut self, path: &[u16]) -> io::Result<()> {
+        let (parent, name) = self.vacant(path)?;
+        let id = self.insert(dir(common::next_id(), parent, None));
+        self.name(parent, name.name().into(), id)
+    }
+
     fn create_dirs(&mut self, path: &[u16], parent: bool) -> io::Result<()> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
         let mut current = root;
@@ -1654,6 +1661,20 @@ where
         path::read(path)?;
         self.change()?;
         guard(&self.state).create_dirs(path, false)
+    }
+
+    pub(crate) fn create_dir_with(
+        &self,
+        path: &[u16],
+        builder: &windows::DirBuilder,
+    ) -> io::Result<()> {
+        if builder.recursive {
+            return self.create_dir_all(path);
+        }
+
+        path::read(path)?;
+        self.change()?;
+        guard(&self.state).create_dir(path)
     }
 
     /// Which a directory can't be.

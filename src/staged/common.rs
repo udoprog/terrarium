@@ -19,15 +19,50 @@ pub(crate) type Id = FileId;
 /// What is done to the base when applying, at paths written as `P`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OperationKind<P> {
-    CreateDir { path: P },
-    Create { path: P },
-    SetMode { path: P, mode: u32 },
-    Symlink { target: P, path: P },
-    HardLink { original: P, path: P },
-    Copy { from: P, to: P },
-    Rename { from: P, to: P },
-    RemoveFile { path: P },
-    RemoveDir { path: P },
+    CreateDir {
+        path: P,
+    },
+    /// A directory created with no more than `mode`, less the umask, which
+    /// only those on Unix have.
+    CreateDirWithMode {
+        path: P,
+        mode: u32,
+    },
+    Create {
+        path: P,
+    },
+    /// A file created with no more than `mode`, less the umask, which only
+    /// those on Unix have.
+    CreateWithMode {
+        path: P,
+        mode: u32,
+    },
+    SetMode {
+        path: P,
+        mode: u32,
+    },
+    Symlink {
+        target: P,
+        path: P,
+    },
+    HardLink {
+        original: P,
+        path: P,
+    },
+    Copy {
+        from: P,
+        to: P,
+    },
+    Rename {
+        from: P,
+        to: P,
+    },
+    RemoveFile {
+        path: P,
+    },
+    RemoveDir {
+        path: P,
+    },
 }
 
 impl<P> OperationKind<P> {
@@ -35,7 +70,9 @@ impl<P> OperationKind<P> {
     pub(crate) fn path(&self) -> &P {
         match self {
             Self::CreateDir { path, .. }
+            | Self::CreateDirWithMode { path, .. }
             | Self::Create { path, .. }
+            | Self::CreateWithMode { path, .. }
             | Self::SetMode { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
@@ -50,7 +87,15 @@ impl<P> OperationKind<P> {
     pub(crate) fn map<Q>(self, mut f: impl FnMut(P) -> Q) -> OperationKind<Q> {
         match self {
             Self::CreateDir { path } => OperationKind::CreateDir { path: f(path) },
+            Self::CreateDirWithMode { path, mode } => OperationKind::CreateDirWithMode {
+                path: f(path),
+                mode,
+            },
             Self::Create { path } => OperationKind::Create { path: f(path) },
+            Self::CreateWithMode { path, mode } => OperationKind::CreateWithMode {
+                path: f(path),
+                mode,
+            },
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,

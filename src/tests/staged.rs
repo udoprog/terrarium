@@ -411,6 +411,10 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().create_dir_all(path)
     }
 
+    fn create_dir_with(&self, path: &Path, builder: &crate::DirBuilder) -> io::Result<()> {
+        self.fs().create_dir_with(path, builder)
+    }
+
     #[cfg(unix)]
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.fs().set_mode(path, mode)
@@ -884,8 +888,8 @@ fn detects_mode_conflicts() {
 }
 
 /// What is staged as private is never more open below while it is applied:
-/// a file is created with no more than its permission bits, and a directory
-/// gets them before anything goes in it.
+/// files and directories are created with no more than their permission
+/// bits.
 #[test]
 fn applies_private_things_privately() {
     /// What is below after each change: the permission bits of the file and
@@ -924,10 +928,100 @@ fn applies_private_things_privately() {
 
     for &(secret, private, filled) in seen.iter() {
         assert!(matches!(secret, None | Some(0o600)), "{seen:?}");
-        assert!(!filled || private == Some(0o700), "{seen:?}");
+        assert!(matches!(private, None | Some(0o700)), "{seen:?}");
+        assert!(!filled || private.is_some(), "{seen:?}");
     }
 
     assert_eq!(seen.last(), Some(&(Some(0o600), Some(0o700), true)));
+}
+
+/// Files that are opened to be staged with permission bits get them, less the
+/// umask, if they are created, and keep their own if they are there below.
+/// Where one takes the place of something below, what is in it is never more
+/// open while it is applied than it is to be.
+#[test]
+fn stages_files_opened_with_a_mode() {
+    /// What is in each file below and its permission bits, after each change.
+    type Seen = Arc<Mutex<Vec<(Vec<u8>, u32)>>>;
+
+    fn read(fs: &unix::Memory, path: &[u8]) -> io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        fs.open(path)?.read_to_end(&mut data)?;
+        Ok(data)
+    }
+
+    fn watch(fs: &unix::Memory, seen: Seen) {
+        for path in fs.list(b"/") {
+            if let Ok(data) = read(fs, &path) {
+                let mode = fs.metadata(&path).unwrap().mode();
+                seen.lock().unwrap().push((data, mode));
+            }
+        }
+
+        fs.later(0, move |fs| watch(fs, seen));
+    }
+
+    let base = Arc::new(unix::Memory::new());
+    base.put(b"/replaced", b"old").unwrap();
+    base.put(b"/kept", b"old").unwrap();
+    base.set_mode(b"/kept", 0o640).unwrap();
+
+    let fs = unix::Staged::new(base.clone());
+    let open = |path: &[u8], mode: u32, new: bool| {
+        let mut options = unix::OpenOptions::new();
+        options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .create_new(new)
+            .mode(mode);
+        fs.open_with(path, &options)
+            .unwrap()
+            .write_all(path)
+            .unwrap();
+    };
+
+    fs.remove_file(b"/replaced").unwrap();
+    open(b"/replaced", 0o600, true);
+    open(b"/kept", 0o600, false);
+    open(b"/wide", 0o777, false);
+
+    let mode = |fs: &dyn unix::Filesystem, path: &[u8]| fs.metadata(path).unwrap().mode();
+    assert_eq!(mode(&fs, b"/replaced"), 0o600);
+    assert_eq!(mode(&fs, b"/kept"), 0o640);
+    assert_eq!(mode(&fs, b"/wide"), 0o755);
+
+    let seen = Seen::default();
+    base.later(0, {
+        let seen = seen.clone();
+        move |fs| watch(fs, seen)
+    });
+    fs.apply().unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|(data, _)| data == b"/replaced"),
+        "{seen:?}"
+    );
+
+    for (data, found) in seen.iter() {
+        let most = match data.as_slice() {
+            b"/replaced" => 0o600,
+            b"/kept" | b"old" => 0o644,
+            _ => 0o755,
+        };
+
+        assert_eq!(found & !most, 0, "{} is {found:o}", data.escape_ascii());
+    }
+
+    assert_eq!(mode(&*base, b"/replaced"), 0o600);
+    assert_eq!(mode(&*base, b"/kept"), 0o640);
+    assert_eq!(mode(&*base, b"/wide"), 0o755);
+    assert_eq!(base.list(b"/").len(), 3);
+
+    for path in [b"/replaced".as_slice(), b"/kept", b"/wide"] {
+        assert_eq!(read(&base, path).unwrap(), path);
+    }
 }
 
 /// Permission bits are shown, and are set last, so that nothing that is done
@@ -1008,13 +1102,13 @@ fn stages_modes() {
         operations,
         [
             "rename /moved",
-            "create /other",
+            "create_with_mode /other 604",
             "create_dir /plain",
-            "create_dir /private",
+            "create_dir_with_mode /private 700",
             "set_mode /private 700",
-            "create_dir /private/deeper",
+            "create_dir_with_mode /private/deeper 700",
             "set_mode /private/deeper 700",
-            "create /secret",
+            "create_with_mode /secret 600",
             "copy /copy",
             "set_mode /dir/a 600",
             "set_mode /copy 640",

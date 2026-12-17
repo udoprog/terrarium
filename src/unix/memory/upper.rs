@@ -187,6 +187,17 @@ where
     }
 }
 
+/// A directory that is made in `parent`, with `mode` if it is given one.
+fn made_dir<O>(parent: NodeId, mode: Option<u32>) -> Node<O> {
+    let mut node = dir(common::next_id(), parent, None);
+
+    if let Node::Dir(created) = &mut node {
+        created.mode = mode;
+    }
+
+    node
+}
+
 fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
     Node::Dir(Dir {
         id,
@@ -1104,9 +1115,23 @@ where
         }
     }
 
-    /// Make the directories that a path leads through. Those that are not there are made, on the way to where
+    /// Make one directory, with `mode` if it is given one, in a directory
+    /// that is there, where nothing is.
+    fn create_dir(&mut self, path: &[u8], mode: Option<u32>) -> io::Result<()> {
+        let (parent, name, _) = self.parent(path, ErrorKind::AlreadyExists)?;
+
+        if self.lookup(parent, name, true)?.is_some() {
+            return error(ErrorKind::AlreadyExists);
+        }
+
+        let id = self.insert(made_dir(parent, mode));
+        self.name(parent, name.into(), id)
+    }
+
+    /// Make the directories that a path leads through, with `mode` if they are
+    /// given one. Those that are not there are made, on the way to where
     /// symbolic links lead as well, but not where a link leads to nothing.
-    fn create_dirs(&mut self, path: &[u8]) -> io::Result<()> {
+    fn create_dirs(&mut self, path: &[u8], mode: Option<u32>) -> io::Result<()> {
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
@@ -1157,8 +1182,7 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let created = dir(common::next_id(), current, None);
-                    let id = self.insert(created);
+                    let id = self.insert(made_dir(current, mode));
                     self.name(current, name.into(), id)?;
                     current = id;
                 }
@@ -1249,7 +1273,7 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(leading)?;
+        state.create_dirs(leading, None)?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1472,7 +1496,26 @@ where
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         path::check(path)?;
         self.change()?;
-        guard(&self.state).create_dirs(path)
+        guard(&self.state).create_dirs(path, None)
+    }
+
+    pub(crate) fn create_dir_with(
+        &self,
+        path: &[u8],
+        builder: &unix::DirBuilder,
+    ) -> io::Result<()> {
+        path::check(path)?;
+        self.change()?;
+
+        // What the umask leaves of the default is what is given anyway.
+        let mode = (builder.mode != 0o777).then(|| mode::dir(builder.mode));
+        let mut state = guard(&self.state);
+
+        if builder.recursive {
+            state.create_dirs(path, mode)
+        } else {
+            state.create_dir(path, mode)
+        }
     }
 
     pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {

@@ -13,17 +13,17 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 pub(crate) use crate::{
-    unix::DirEntry as NativeDirEntry, unix::FileType as NativeFileType,
-    unix::Filesystem as NativeFilesystem, unix::Metadata as NativeMetadata,
-    unix::OpenOptions as NativeOpenOptions, unix::ReadDir as NativeReadDir,
-    unix::Real as NativeReal,
+    unix::DirBuilder as NativeDirBuilder, unix::DirEntry as NativeDirEntry,
+    unix::FileType as NativeFileType, unix::Filesystem as NativeFilesystem,
+    unix::Metadata as NativeMetadata, unix::OpenOptions as NativeOpenOptions,
+    unix::ReadDir as NativeReadDir, unix::Real as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
-    windows::DirEntry as NativeDirEntry, windows::FileType as NativeFileType,
-    windows::Filesystem as NativeFilesystem, windows::Metadata as NativeMetadata,
-    windows::OpenOptions as NativeOpenOptions, windows::ReadDir as NativeReadDir,
-    windows::Real as NativeReal,
+    windows::DirBuilder as NativeDirBuilder, windows::DirEntry as NativeDirEntry,
+    windows::FileType as NativeFileType, windows::Filesystem as NativeFilesystem,
+    windows::Metadata as NativeMetadata, windows::OpenOptions as NativeOpenOptions,
+    windows::ReadDir as NativeReadDir, windows::Real as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
@@ -204,6 +204,18 @@ macro_rules! impl_filesystem {
 
             fn create_dir_all(&$this, path: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeFilesystem::create_dir_all($inner, &$crate::native::units(path))
+            }
+
+            fn create_dir_with(
+                &$this,
+                path: &std::path::Path,
+                builder: &$crate::DirBuilder,
+            ) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::create_dir_with(
+                    $inner,
+                    &$crate::native::units(path),
+                    &builder.0,
+                )
             }
 
             #[cfg(unix)]

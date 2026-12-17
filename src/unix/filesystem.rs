@@ -99,10 +99,25 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Create a directory along with those that lead to it, unless it is there
     /// already.
     ///
+    /// What is created gets `0o777` less the umask. To create directories with
+    /// other permission bits, use [`Self::create_dir_with`] with
+    /// [`DirBuilder::mode`](unix::DirBuilder::mode) rather than setting them
+    /// afterwards, which leaves a moment where others can put something in
+    /// them.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
+
+    /// Create a directory as `builder` says, like
+    /// [`std::fs::DirBuilder::create`]. Only the directory is created unless
+    /// the builder is recursive, and it is an error if it is there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()>;
 
     /// Set the permission bits of what a path leads to, following symbolic
     /// links.
@@ -252,6 +267,10 @@ impl Filesystem for unix::Memory {
         unix::Memory::create_dir_all(self, path)
     }
 
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        unix::Memory::create_dir_with(self, path, builder)
+    }
+
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         unix::Memory::set_mode(self, path, mode)
     }
@@ -345,6 +364,10 @@ impl Filesystem for unix::Staged {
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         unix::Staged::create_dir_all(self, path)
+    }
+
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        unix::Staged::create_dir_with(self, path, builder)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
