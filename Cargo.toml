@@ -11,6 +11,9 @@ license = "MIT OR Apache-2.0"
 keywords = ["filesystem", "fs", "in-memory", "real"]
 categories = ["filesystem"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["std", "alloc", "staged", "memory"]
 std = []

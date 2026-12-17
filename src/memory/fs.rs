@@ -273,6 +273,10 @@ impl MemoryFs {
     /// then.
     ///
     /// [`Read::read`]: std::io::Read::read
+    /// [`Filesystem::open`]: crate::Filesystem::open
+    /// [`Filesystem::open_with`]: crate::Filesystem::open_with
+    /// [`Filesystem::read_dir`]: crate::Filesystem::read_dir
+    /// [`Filesystem::read_link`]: crate::Filesystem::read_link
     ///
     /// # Examples
     ///

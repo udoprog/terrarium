@@ -41,6 +41,15 @@ jobs:
     - run: cargo build --lib --no-default-features --features alloc,std,memory
     - run: cargo build --lib --no-default-features --features alloc,std,staged
 
+  docs:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: --cfg docsrs -D warnings
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@nightly
+    - run: cargo doc --workspace --all-features --no-deps
+
   msrv:
     runs-on: ubuntu-latest
     steps:

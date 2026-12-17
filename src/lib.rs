@@ -100,6 +100,8 @@
 //! [`Path`]: std::path::Path
 
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(docsrs, doc(auto_cfg))]
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
