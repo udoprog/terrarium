@@ -294,11 +294,74 @@ impl MetadataExt for crate::Metadata {
     }
 }
 
+/// What only Unix can say about the type of something in a directory, for
+/// [`FileType`](crate::FileType), like [`std::os::unix::fs::FileTypeExt`].
+/// It can't be implemented outside of this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::unix::FileTypeExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+/// assert!(!file_type.is_block_device());
+/// assert!(!file_type.is_char_device());
+/// assert!(!file_type.is_fifo());
+/// assert!(!file_type.is_socket());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait FileTypeExt: ext::Sealed {
+    /// Whether it is a block device.
+    #[must_use]
+    fn is_block_device(&self) -> bool;
+
+    /// Whether it is a character device.
+    #[must_use]
+    fn is_char_device(&self) -> bool;
+
+    /// Whether it is a named pipe.
+    #[must_use]
+    fn is_fifo(&self) -> bool;
+
+    /// Whether it is a socket.
+    #[must_use]
+    fn is_socket(&self) -> bool;
+}
+
+#[cfg(unix)]
+impl FileTypeExt for crate::FileType {
+    #[inline]
+    fn is_block_device(&self) -> bool {
+        self.0.is_block_device()
+    }
+
+    #[inline]
+    fn is_char_device(&self) -> bool {
+        self.0.is_char_device()
+    }
+
+    #[inline]
+    fn is_fifo(&self) -> bool {
+        self.0.is_fifo()
+    }
+
+    #[inline]
+    fn is_socket(&self) -> bool {
+        self.0.is_socket()
+    }
+}
+
 #[cfg(unix)]
 mod ext {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::Metadata {}
+    impl Sealed for crate::FileType {}
 }
 
 pub(crate) mod sealed {

@@ -100,7 +100,15 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
             let path = entry.path();
             let metadata = fs.symlink_metadata(&path)?;
             let kind = metadata.kind();
-            assert_eq!(entry.file_type()?, crate::FileType(kind));
+            let file_type = entry.file_type()?;
+            assert_eq!(
+                (
+                    file_type.is_file(),
+                    file_type.is_dir(),
+                    file_type.is_symlink()
+                ),
+                (kind == Kind::File, kind == Kind::Dir, kind == Kind::Symlink)
+            );
             assert_eq!(entry.metadata()?.kind(), kind);
 
             let data = match kind {

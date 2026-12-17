@@ -381,3 +381,66 @@ fn locks() {
     assert!(lock.is_some());
     assert!(fs.try_lock(&path).unwrap().is_none());
 }
+
+/// What only Unix has is told apart as a directory is read, both where paths
+/// are bytes and where they are paths.
+#[test]
+fn special_file_types() {
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+
+    use crate::unix::FileTypeExt;
+    use crate::{Filesystem, RealFs};
+
+    let (dir, root) = root();
+    let fs = UnixReal;
+
+    let fifo = std::ffi::CString::new(join(&root, b"fifo")).unwrap();
+    // SAFETY: The path is ended.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let _listener = UnixListener::bind(dir.path().join("socket")).unwrap();
+    fs.create(&join(&root, b"file")).unwrap();
+
+    let mut types = fs
+        .read_dir(&root)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name().to_vec(), entry.file_type().unwrap())
+        })
+        .collect::<Vec<_>>();
+    types.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let [(_, fifo), (_, file), (_, socket)] = &types[..] else {
+        panic!("{types:?}");
+    };
+
+    assert!(file.is_file() && !file.is_fifo() && !file.is_socket());
+    assert!(fifo.is_fifo() && !fifo.is_file() && !fifo.is_socket());
+    assert!(socket.is_socket() && !socket.is_file() && !socket.is_fifo());
+    assert!(![file, fifo, socket].iter().any(|t| t.is_block_device()));
+
+    // The same is said through what is native, by what std has.
+    let file_type = |name: &str| {
+        RealFs
+            .read_dir(dir.path())
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.file_name() == name)
+            .unwrap()
+            .file_type()
+            .unwrap()
+    };
+
+    assert!(file_type("fifo").is_fifo());
+    assert!(file_type("socket").is_socket());
+    assert!(!file_type("file").is_char_device());
+
+    let null = RealFs
+        .read_dir(Path::new("/dev"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_name() == "null")
+        .unwrap();
+    assert!(null.file_type().unwrap().is_char_device());
+}

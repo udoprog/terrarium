@@ -68,7 +68,7 @@ impl<L> Iterator for ReadDir<L>
 where
     L: Lower<Unit = u8>,
 {
-    type Item = io::Result<(Name, Kind)>;
+    type Item = io::Result<(Name, crate::UnixFileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.dir?;
@@ -80,7 +80,7 @@ where
         };
 
         self.after = Some(name.clone());
-        Some(Ok((name, kind)))
+        Some(Ok((name, crate::UnixFileType::from_kind(kind))))
     }
 }
 

@@ -216,6 +216,60 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()>;
 }
 
+/// What only Windows can say about the type of something in a directory,
+/// for [`FileType`](crate::FileType), like
+/// `std::os::windows::fs::FileTypeExt`. It can't be implemented outside of
+/// this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::windows::FileTypeExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.create_dir_all(Path::new(r"C:\dir"))?;
+/// fs.symlink(Path::new(r"C:\dir"), Path::new(r"C:\link"))?;
+/// let link = fs
+///     .read_dir(Path::new(r"C:\"))?
+///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
+///     .unwrap()?;
+/// assert!(link.file_type()?.is_symlink_dir());
+/// assert!(!link.file_type()?.is_symlink_file());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(windows)]
+pub trait FileTypeExt: ext::Sealed {
+    /// Whether it is a symbolic link that is made to be to a directory.
+    #[must_use]
+    fn is_symlink_dir(&self) -> bool;
+
+    /// Whether it is a symbolic link that is made to be to a file.
+    #[must_use]
+    fn is_symlink_file(&self) -> bool;
+}
+
+#[cfg(windows)]
+impl FileTypeExt for crate::FileType {
+    #[inline]
+    fn is_symlink_dir(&self) -> bool {
+        self.0.is_symlink_dir()
+    }
+
+    #[inline]
+    fn is_symlink_file(&self) -> bool {
+        self.0.is_symlink_file()
+    }
+}
+
+#[cfg(windows)]
+mod ext {
+    /// What only this crate can implement.
+    pub trait Sealed {}
+    impl Sealed for crate::FileType {}
+}
+
 pub(crate) mod sealed {
     /// What only this crate can implement.
     pub trait Sealed {}

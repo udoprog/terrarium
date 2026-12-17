@@ -17,8 +17,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::UnixReadDir;
+use crate::file_type::UnixKind;
 use crate::{File, FileId, Kind, Lock, UnixFilesystem, UnixMetadata, UnixOpenOptions};
+use crate::{UnixFileType, UnixReadDir};
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -119,12 +120,21 @@ where
 }
 
 fn kind(mode: libc::mode_t) -> Kind {
-    match mode & libc::S_IFMT {
-        libc::S_IFLNK => Kind::Symlink,
-        libc::S_IFDIR => Kind::Dir,
-        libc::S_IFREG => Kind::File,
-        _ => Kind::Other,
-    }
+    file_type(mode).kind()
+}
+
+/// What type something is, by the bits of its mode that say so.
+fn file_type(mode: libc::mode_t) -> UnixFileType {
+    UnixFileType(match mode & libc::S_IFMT {
+        libc::S_IFLNK => UnixKind::Symlink,
+        libc::S_IFDIR => UnixKind::Dir,
+        libc::S_IFREG => UnixKind::File,
+        libc::S_IFBLK => UnixKind::BlockDevice,
+        libc::S_IFCHR => UnixKind::CharDevice,
+        libc::S_IFIFO => UnixKind::Fifo,
+        libc::S_IFSOCK => UnixKind::Socket,
+        _ => UnixKind::Other,
+    })
 }
 
 /// Nanoseconds since the Unix epoch.
@@ -248,16 +258,15 @@ unsafe impl Sync for Dir {}
 struct ReadDir(Option<Dir>);
 
 impl Iterator for ReadDir {
-    type Item = io::Result<(Box<[u8]>, Kind)>;
+    type Item = io::Result<(Box<[u8]>, UnixFileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.0.as_mut()?;
         let fd = dir.fd();
 
         let entry = match dir.next() {
-            Ok(Some(entry)) => {
-                entry_kind(fd, &entry).map(|kind| (Box::from(entry.name.to_bytes()), kind))
-            }
+            Ok(Some(entry)) => entry_type(fd, &entry)
+                .map(|file_type| (Box::from(entry.name.to_bytes()), file_type)),
             // Reading on after the stream failed could fail the same way for
             // ever, which is why it ends like std does.
             Ok(None) => {
@@ -411,7 +420,7 @@ fn clear_errno() -> bool {
 }
 
 /// What is in a directory, without following it if it is a link.
-fn entry_kind(dir: RawFd, entry: &Entry<'_>) -> io::Result<Kind> {
+fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<UnixFileType> {
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
@@ -422,11 +431,20 @@ fn entry_kind(dir: RawFd, entry: &Entry<'_>) -> io::Result<Kind> {
         target_os = "openbsd",
     ))]
     match entry.ty {
+        // The filesystem does not say, so it is looked up.
         libc::DT_UNKNOWN => {}
-        libc::DT_LNK => return Ok(Kind::Symlink),
-        libc::DT_DIR => return Ok(Kind::Dir),
-        libc::DT_REG => return Ok(Kind::File),
-        _ => return Ok(Kind::Other),
+        ty => {
+            return Ok(UnixFileType(match ty {
+                libc::DT_LNK => UnixKind::Symlink,
+                libc::DT_DIR => UnixKind::Dir,
+                libc::DT_REG => UnixKind::File,
+                libc::DT_BLK => UnixKind::BlockDevice,
+                libc::DT_CHR => UnixKind::CharDevice,
+                libc::DT_FIFO => UnixKind::Fifo,
+                libc::DT_SOCK => UnixKind::Socket,
+                _ => UnixKind::Other,
+            }));
+        }
     }
 
     let stat = stat_with(|out| {
@@ -435,7 +453,7 @@ fn entry_kind(dir: RawFd, entry: &Entry<'_>) -> io::Result<Kind> {
         unsafe { fstatat(dir, entry.name.as_ptr(), out, libc::AT_SYMLINK_NOFOLLOW) }
     })?;
 
-    Ok(kind(stat.st_mode))
+    Ok(file_type(stat.st_mode))
 }
 
 fn mkdir(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
@@ -507,8 +525,8 @@ fn remove_contents(fd: OwnedFd) -> io::Result<()> {
     let parent = dir.fd();
 
     while let Some(entry) = dir.next()? {
-        let result = match entry_kind(parent, &entry) {
-            Ok(Kind::Dir) => remove_child_dir(parent, entry.name),
+        let result = match entry_type(parent, &entry) {
+            Ok(file_type) if file_type.is_dir() => remove_child_dir(parent, entry.name),
             Ok(..) => unlinkat(parent, entry.name, 0),
             Err(e) => Err(e),
         };

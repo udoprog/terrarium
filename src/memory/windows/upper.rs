@@ -73,19 +73,19 @@ impl<L> Iterator for ReadDir<L>
 where
     L: Lower<Unit = u16>,
 {
-    type Item = io::Result<(Name, Kind)>;
+    type Item = io::Result<(Name, crate::WindowsFileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.dir?;
         let next = guard(&self.upper.state).next_child(dir, self.after.as_deref());
 
-        let Some((name, kind)) = next else {
+        let Some((name, file_type)) = next else {
             self.dir = None;
             return None;
         };
 
         self.after = Some(name.clone());
-        Some(Ok((name, kind)))
+        Some(Ok((name, file_type)))
     }
 }
 
@@ -705,14 +705,24 @@ where
     /// The name and kind of what comes after `after` in a directory, in the
     /// order that names are kept in, without looking at the lower layer. A
     /// directory that is no longer there has nothing in it.
-    fn next_child(&self, dir: NodeId, after: Option<&[u16]>) -> Option<(Name, Kind)> {
+    /// What is after `after` in a directory, and what type it is, where a
+    /// link is to a directory if it was made to be one.
+    fn next_child(
+        &self,
+        dir: NodeId,
+        after: Option<&[u16]>,
+    ) -> Option<(Name, crate::WindowsFileType)> {
         let dir = self.dir(dir).ok()?;
         let start = after.map_or(Bound::Unbounded, Bound::Excluded);
 
         dir.entries
             .range::<[u16], _>((start, Bound::Unbounded))
             .find_map(|(name, slot)| match slot {
-                Slot::At(id) => Some((name.clone(), self.nodes.get(id)?.kind())),
+                Slot::At(id) => {
+                    let kind = self.nodes.get(id)?.kind();
+                    let file_type = crate::WindowsFileType::new(kind, self.is_dir_like(*id));
+                    Some((name.clone(), file_type))
+                }
                 Slot::Gone => None,
             })
     }

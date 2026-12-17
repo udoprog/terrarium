@@ -132,6 +132,8 @@ compile_error!("Only Unix and Windows are supported.");
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod file_type;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
@@ -187,7 +189,9 @@ pub use self::unix::UnixFilesystem;
 pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{File, FileId, FileType, Filesystem, Kind, Lock, OpenOptions};
+pub use self::file_type::{FileType, UnixFileType, WindowsFileType};
+#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::filesystem::{File, FileId, Filesystem, Kind, Lock, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};
 

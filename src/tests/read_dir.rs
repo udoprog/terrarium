@@ -149,3 +149,60 @@ fn dropping_part_way_releases_nothing_shared() {
     assert_eq!(one.count(), 1);
     assert_eq!(two.count(), 1);
 }
+
+/// Links on Windows are to a directory or a file by how they were made, which
+/// is what is read, also where they are in the layer below what is staged.
+#[test]
+fn windows_links_are_to_directories_or_files() {
+    let check = |fs: &dyn WindowsFilesystem| {
+        let mut types = fs
+            .read_dir(&windows("/"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name().to_vec(), entry.file_type().unwrap())
+            })
+            .collect::<Vec<_>>();
+        types.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let names = types
+            .iter()
+            .map(|(name, _)| alloc::string::String::from_utf16(name).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["dir", "file", "to_dir", "to_file"]);
+
+        let [(_, dir), (_, file), (_, to_dir), (_, to_file)] = &types[..] else {
+            unreachable!();
+        };
+
+        assert!(dir.is_dir() && !dir.is_symlink_dir());
+        assert!(file.is_file() && !file.is_symlink_file());
+        assert!(to_dir.is_symlink() && to_dir.is_symlink_dir() && !to_dir.is_symlink_file());
+        assert!(!to_dir.is_dir());
+        assert!(to_file.is_symlink() && to_file.is_symlink_file() && !to_file.is_symlink_dir());
+    };
+
+    let base = WindowsMemory::new();
+    base.create_dir_all(&windows("/dir")).unwrap();
+    base.put(&windows("/file"), b"").unwrap();
+    base.symlink(&windows("/dir"), &windows("/to_dir")).unwrap();
+    base.symlink(&windows("/file"), &windows("/to_file"))
+        .unwrap();
+    check(&base);
+
+    // Where they are below what is staged.
+    let staged = WindowsStaged::new(Arc::new(base));
+    check(&staged);
+
+    // Where they are made in what is staged.
+    let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    staged.create_dir_all(&windows("/dir")).unwrap();
+    staged.create(&windows("/file")).unwrap();
+    staged
+        .symlink(&windows("/dir"), &windows("/to_dir"))
+        .unwrap();
+    staged
+        .symlink(&windows("/file"), &windows("/to_file"))
+        .unwrap();
+    check(&staged);
+}

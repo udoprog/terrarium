@@ -39,8 +39,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::WindowsReadDir;
 use crate::{File, FileId, Kind, Lock, WindowsFilesystem, WindowsMetadata, WindowsOpenOptions};
+use crate::{WindowsFileType, WindowsReadDir};
 
 /// The filesystem of the operating system on Windows, which is given paths as
 /// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
@@ -577,7 +577,7 @@ struct ReadDir {
 }
 
 impl Iterator for ReadDir {
-    type Item = io::Result<(Box<[u16]>, Kind)>;
+    type Item = io::Result<(Box<[u16]>, WindowsFileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -617,10 +617,14 @@ impl Iterator for ReadDir {
                 continue;
             }
 
-            return Some(Ok((
-                Box::from(name),
+            // A link is to a directory if it was made to be one, which is
+            // what its attributes say, like std reads it.
+            let file_type = WindowsFileType::new(
                 kind(data.dwFileAttributes, data.dwReserved0),
-            )));
+                data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            );
+
+            return Some(Ok((Box::from(name), file_type)));
         }
     }
 }
@@ -684,7 +688,8 @@ fn remove_dir_all(path: &[u16]) -> io::Result<()> {
         // is not changed under it, and one search is open at a time.
         let entries = read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
 
-        for (name, kind) in entries {
+        for (name, file_type) in entries {
+            let kind = file_type.kind();
             let len = path.len();
             path.push(u16::from(b'\\'));
             path.extend_from_slice(&name);

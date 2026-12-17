@@ -21,8 +21,8 @@ use core::iter::FusedIterator;
 use core::ptr::NonNull;
 
 use crate::native::{self, NativeDirEntry, NativeReadDir};
-use crate::{FileType, Kind, Metadata, UnixFilesystem, UnixMetadata};
-use crate::{WindowsFilesystem, WindowsMetadata};
+use crate::{FileType, Kind, Metadata, UnixFileType, UnixFilesystem, UnixMetadata};
+use crate::{WindowsFileType, WindowsFilesystem, WindowsMetadata};
 
 /// An iterator over the entries in a directory, returned by [`Filesystem::read_dir`].
 ///
@@ -178,7 +178,7 @@ impl DirEntry {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_type(&self) -> io::Result<FileType> {
-        self.0.file_type()
+        self.0.file_type().map(FileType)
     }
 }
 
@@ -188,25 +188,25 @@ impl fmt::Debug for DirEntry {
     }
 }
 
-/// The name of an entry in a directory, made of `U`, and its kind.
-type Entry<U> = io::Result<(Box<[U]>, Kind)>;
+/// The name of an entry in a directory, made of `U`, and its type `F`.
+type Entry<U, F> = io::Result<(Box<[U]>, F)>;
 
-struct EntriesVTable<U> {
+struct EntriesVTable<U, F> {
     drop: fn(NonNull<()>),
-    next: fn(NonNull<()>) -> Option<Entry<U>>,
+    next: fn(NonNull<()>) -> Option<Entry<U, F>>,
 }
 
 /// The name and kind of each entry in a directory, read by whatever the
 /// filesystem reads it with.
-struct Entries<U> {
+struct Entries<U, F> {
     pointer: NonNull<()>,
-    vtable: EntriesVTable<U>,
+    vtable: EntriesVTable<U, F>,
 }
 
-impl<U> Entries<U> {
+impl<U, F> Entries<U, F> {
     fn new<T>(entries: T) -> Self
     where
-        T: FusedIterator<Item = Entry<U>> + Send + 'static,
+        T: FusedIterator<Item = Entry<U, F>> + Send + 'static,
     {
         let pointer = NonNull::from(Box::leak(Box::new(entries))).cast();
 
@@ -228,12 +228,12 @@ impl<U> Entries<U> {
     }
 
     #[inline]
-    fn next(&mut self) -> Option<Entry<U>> {
+    fn next(&mut self) -> Option<Entry<U, F>> {
         (self.vtable.next)(self.pointer)
     }
 }
 
-impl<U> Drop for Entries<U> {
+impl<U, F> Drop for Entries<U, F> {
     #[inline]
     fn drop(&mut self) {
         (self.vtable.drop)(self.pointer);
@@ -243,8 +243,8 @@ impl<U> Drop for Entries<U> {
 // SAFETY: The erased value is required to be `Send` by its constructor, and is
 // only reached through an exclusive reference, so a shared reference to it
 // gives other threads nothing to use it with.
-unsafe impl<U> Send for Entries<U> {}
-unsafe impl<U> Sync for Entries<U> {}
+unsafe impl<U, F> Send for Entries<U, F> {}
+unsafe impl<U, F> Sync for Entries<U, F> {}
 
 /// What is known about a name in a directory, without following it if it is a
 /// symbolic link.
@@ -335,8 +335,8 @@ fn join_windows(dir: &[u16], name: &[u16]) -> Vec<u16> {
 
 macro_rules! read_dir {
     (
-        $name:ident, $entry:ident, $unit:ty, $metadata:ident, $filesystem:ident,
-        $join:ident, $platform:ident, $example:literal
+        $name:ident, $entry:ident, $unit:ty, $file_type:ident, $metadata:ident,
+        $filesystem:ident, $join:ident, $platform:ident, $example:literal
     ) => {
         #[doc = concat!("Directory entries returned by [`", stringify!($filesystem), "`](crate::", stringify!($filesystem), ").")]
         ///
@@ -345,7 +345,7 @@ macro_rules! read_dir {
         /// filesystem as the iterator advances, and can fail individually while
         /// being read. This iterator can be used on every host platform.
         pub struct $name {
-            entries: Entries<$unit>,
+            entries: Entries<$unit, $file_type>,
             dir: Arc<Directory<$unit, $metadata>>,
         }
 
@@ -359,7 +359,7 @@ macro_rules! read_dir {
             )]
             pub(crate) fn new<T, L>(path: &[$unit], entries: T, lookup: L) -> Self
             where
-                T: FusedIterator<Item = Entry<$unit>> + Send + 'static,
+                T: FusedIterator<Item = Entry<$unit, $file_type>> + Send + 'static,
                 L: Lookup<$unit, $metadata>,
             {
                 Self {
@@ -377,10 +377,10 @@ macro_rules! read_dir {
 
             #[inline]
             fn next(&mut self) -> Option<Self::Item> {
-                let entry = self.entries.next()?.map(|(name, kind)| $entry {
+                let entry = self.entries.next()?.map(|(name, file_type)| $entry {
                     dir: self.dir.clone(),
                     name,
-                    file_type: FileType(kind),
+                    file_type,
                 });
 
                 Some(entry)
@@ -410,7 +410,7 @@ macro_rules! read_dir {
         pub struct $entry {
             dir: Arc<Directory<$unit, $metadata>>,
             name: Box<[$unit]>,
-            file_type: FileType,
+            file_type: $file_type,
         }
 
         impl $entry {
@@ -445,7 +445,7 @@ macro_rules! read_dir {
             ///
             /// This is known as the directory is read, so it does not fail, but
             /// it returns a result like [`std::fs::DirEntry::file_type`] does.
-            pub fn file_type(&self) -> io::Result<FileType> {
+            pub fn file_type(&self) -> io::Result<$file_type> {
                 Ok(self.file_type)
             }
 
@@ -455,7 +455,7 @@ macro_rules! read_dir {
                 allow(dead_code, reason = "what is staged reads what is below with it")
             )]
             pub(crate) fn into_parts(self) -> (Box<[$unit]>, Kind) {
-                (self.name, self.file_type.0)
+                (self.name, self.file_type.kind())
             }
         }
 
@@ -474,6 +474,7 @@ read_dir!(
     UnixReadDir,
     UnixDirEntry,
     u8,
+    UnixFileType,
     UnixMetadata,
     UnixFilesystem,
     join_unix,
@@ -484,6 +485,7 @@ read_dir!(
     WindowsReadDir,
     WindowsDirEntry,
     u16,
+    WindowsFileType,
     WindowsMetadata,
     WindowsFilesystem,
     join_windows,

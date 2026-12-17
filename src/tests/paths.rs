@@ -277,7 +277,8 @@ paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
         let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
             let (name, kind) = entry?.into_parts();
             let name = unix_path(name.into_vec())?;
-            Ok((Box::from(&*crate::native::units(&name)), kind))
+            let file_type = crate::native::NativeFileType::new(kind, false);
+            Ok((Box::from(&*crate::native::units(&name)), file_type))
         });
 
         let lookup = Across(Unix(self.0.clone()));
@@ -313,7 +314,8 @@ paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
         let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
             let (name, kind) = entry?.into_parts();
             let name = windows_path(name.into_vec())?;
-            Ok((Box::from(&*crate::native::units(&name)), kind))
+            let file_type = crate::native::NativeFileType::from_kind(kind);
+            Ok((Box::from(&*crate::native::units(&name)), file_type))
         });
 
         let lookup = Across(Windows(self.0.clone()));

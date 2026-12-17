@@ -13,15 +13,16 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 pub(crate) use crate::{
-    UnixDirEntry as NativeDirEntry, UnixFilesystem as NativeFilesystem,
-    UnixMetadata as NativeMetadata, UnixOpenOptions as NativeOpenOptions,
-    UnixReadDir as NativeReadDir, UnixReal as NativeReal,
+    UnixDirEntry as NativeDirEntry, UnixFileType as NativeFileType,
+    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata,
+    UnixOpenOptions as NativeOpenOptions, UnixReadDir as NativeReadDir, UnixReal as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
-    WindowsDirEntry as NativeDirEntry, WindowsFilesystem as NativeFilesystem,
-    WindowsMetadata as NativeMetadata, WindowsOpenOptions as NativeOpenOptions,
-    WindowsReadDir as NativeReadDir, WindowsReal as NativeReal,
+    WindowsDirEntry as NativeDirEntry, WindowsFileType as NativeFileType,
+    WindowsFilesystem as NativeFilesystem, WindowsMetadata as NativeMetadata,
+    WindowsOpenOptions as NativeOpenOptions, WindowsReadDir as NativeReadDir,
+    WindowsReal as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
