@@ -1271,7 +1271,7 @@ impl Emit<'_> {
         let order = match what {
             What::Dir => {
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    let operation = OperationKind::CreateDir { path, mode: None };
+                    let operation = OperationKind::CreateDir { path };
                     (operation, Action::CreateDir)
                 });
 
@@ -1279,7 +1279,7 @@ impl Emit<'_> {
             }
             What::File(file) => {
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    let operation = OperationKind::Create { path, mode: None };
+                    let operation = OperationKind::Create { path };
                     (operation, Action::Create(file))
                 });
 

@@ -1520,20 +1520,22 @@ fn modes(env: &Env) {
     assert_eq!(set("dangling", 0o600).unwrap_err().kind(), NotFound);
     assert_eq!(set("missing", 0o600).unwrap_err().kind(), NotFound);
 
-    // Every directory that is made gets them, and those that are there keep
-    // what they have.
-    let private = |path: &str, mode: u32| {
-        let result = fs.create_dir_all_with_mode(&paths::unix(&env.path(path)).unwrap(), mode);
+    // Directories are made with what the filesystem gives them, and each is
+    // given others on its own. Those that are there keep what they have.
+    let create_dir_all = |path: &str| {
+        let result = fs.create_dir_all(&paths::unix(&env.path(path)).unwrap());
         result.map_err(|e| e.kind())
     };
 
-    private("private/deeper", 0o700).unwrap();
+    create_dir_all("private/deeper").unwrap();
+    set("private", 0o700).unwrap();
+    set("private/deeper", 0o700).unwrap();
     assert_eq!(mode("private"), 0o700);
     assert_eq!(mode("private/deeper"), 0o700);
     assert_eq!(look("private/deeper").kind(), Kind::Dir);
-    private("dir", 0o755).unwrap();
+    create_dir_all("dir").unwrap();
     assert_eq!(mode("dir"), 0o700);
-    assert_eq!(private("file", 0o700), Err(AlreadyExists));
+    assert_eq!(create_dir_all("file"), Err(AlreadyExists));
 
     // They go with the file, whatever it is called.
     env.fs

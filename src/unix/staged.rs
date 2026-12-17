@@ -1407,9 +1407,14 @@ impl Emit<'_> {
         let order = match what {
             What::Dir { mode } => {
                 self.put(&path, parent, occupant, Vec::new(), true, |path| {
-                    let operation = OperationKind::CreateDir { path, mode };
-                    (operation, Action::CreateDir)
+                    (OperationKind::CreateDir { path }, Action::CreateDir)
                 });
+
+                // A directory that is given permission bits gets them once
+                // everything that goes in it is there.
+                if let Some(mode) = mode {
+                    self.modes.push((path, mode, None));
+                }
 
                 return None;
             }
@@ -1417,9 +1422,13 @@ impl Emit<'_> {
                 let mode = guard(&file).mode;
 
                 self.put(&path, parent, occupant, Vec::new(), false, |path| {
-                    let operation = OperationKind::Create { path, mode };
-                    (operation, Action::Create(file))
+                    (OperationKind::Create { path }, Action::Create(file))
                 });
+
+                // What creating a file gives it is not set again.
+                if let Some(mode) = mode.filter(|&mode| mode != mode::FILE) {
+                    self.modes.push((path, mode, None));
+                }
 
                 return None;
             }
@@ -1861,34 +1870,9 @@ impl<'a> Apply<'a> {
         let base = self.base;
 
         match (&step.action, &step.operation) {
-            (Action::CreateDir, OperationKind::CreateDir { path, mode }) => {
-                let Some(mode) = *mode else {
-                    return base.create_dir_all(path);
-                };
-
-                // What is staged is not what the umask leaves.
-                base.create_dir_all_with_mode(path, mode)?;
-                base.set_mode(path, mode)
-            }
-            (Action::Create(file), OperationKind::Create { path, mode }) => {
-                let mut out = match *mode {
-                    None => base.create(path)?,
-                    Some(mode @ (mode::FILE | mode::EXECUTABLE)) => {
-                        base.create_at_most(path, mode)?
-                    }
-                    // Nobody else can open it before it has its permission
-                    // bits.
-                    Some(mode) => {
-                        let out = base.create_at_most(path, mode::PRIVATE)?;
-
-                        if mode != mode::PRIVATE {
-                            base.set_mode(path, mode)?;
-                        }
-
-                        out
-                    }
-                };
-
+            (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
+            (Action::Create(file), OperationKind::Create { path }) => {
+                let mut out = base.create(path)?;
                 common::write_out(file, &mut out)
             }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
@@ -1950,15 +1934,7 @@ pub struct Staged {
     base: Paths,
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Staged {
-    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
-        self.memory.create_with(
-            &self.absolute(path)?,
-            MemoryData::Memory(Arc::new(Vec::new())),
-            mode,
-        )
-    }
-}
+impl crate::unix::filesystem::sealed::Sealed for Staged {}
 
 impl Staged {
     /// Construct one with nothing staged, on top of `base`, which has to behave
@@ -2048,38 +2024,8 @@ impl Staged {
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
-        self.memory.create_with(&path, data, mode::FILE)?;
+        self.memory.create_with(&path, data)?;
 
-        Ok(())
-    }
-
-    /// Stage a file that can be executed, like [`Self::create_from`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::AlreadyExists`] if something is there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use terrarium::unix;
-    ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
-    /// staged.create_from_executable(b"/program", 6, Arc::new(|| Ok::<_, std::io::Error>(b"binary".to_vec())))?;
-    /// assert!(staged.metadata(b"/program")?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create_from_executable(
-        &self,
-        path: &[u8],
-        size: u64,
-        read: Elsewhere,
-    ) -> io::Result<()> {
-        let path = self.absolute(path)?;
-        let data = MemoryData::Elsewhere(read, size);
-        self.memory.create_with(&path, data, mode::EXECUTABLE)?;
         Ok(())
     }
 
@@ -2405,33 +2351,6 @@ impl Staged {
     /// ```
     pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         self.memory.create_dir_all(&self.absolute(path)?)
-    }
-
-    /// Stage directories like [`Self::create_dir_all`], where those that are
-    /// made get `mode` less `0o022`, which is the umask in memory. They are
-    /// made with those permission bits when applied.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or if
-    /// something other than a directory is in the way.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use terrarium::unix;
-    ///
-    /// let base = Arc::new(unix::Memory::new());
-    /// let staged = unix::Staged::new(base.clone());
-    /// staged.create_dir_all_with_mode(b"/private", 0o700)?;
-    /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        self.memory
-            .create_dir_all_with_mode(&self.absolute(path)?, mode)
     }
 
     /// Stage other permission bits (`0o7777`) for what a path leads to,

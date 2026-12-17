@@ -412,11 +412,6 @@ impl<S: Staging> Filesystem for Stepwise<S> {
     }
 
     #[cfg(unix)]
-    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.fs().create_dir_all_with_mode(path, mode)
-    }
-
-    #[cfg(unix)]
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.fs().set_mode(path, mode)
     }
@@ -656,10 +651,9 @@ fn reads_from_elsewhere() {
     };
 
     base.put("/archive", b"data").unwrap();
-    #[cfg(unix)]
-    fs.create_from_executable(p("/a"), 4, read).unwrap();
-    #[cfg(not(unix))]
     fs.create_from(p("/a"), 4, read).unwrap();
+    #[cfg(unix)]
+    fs.set_mode(p("/a"), 0o755).unwrap();
     let metadata = fs.metadata(p("/a")).unwrap();
     #[cfg(unix)]
     assert!(metadata.executable());
@@ -905,8 +899,9 @@ fn stages_modes() {
     fs.set_mode(b"/c", 0o644).unwrap();
     fs.copy(b"/c", b"/copy").unwrap();
     fs.set_mode(b"/copy", 0o640).unwrap();
-    fs.create_dir_all_with_mode(b"/private/deeper", 0o700)
-        .unwrap();
+    fs.create_dir_all(b"/private/deeper").unwrap();
+    fs.set_mode(b"/private", 0o700).unwrap();
+    fs.set_mode(b"/private/deeper", 0o700).unwrap();
     fs.create_dir_all(b"/plain").unwrap();
     drop(fs.create(b"/secret").unwrap());
     fs.set_mode(b"/secret", 0o600).unwrap();
@@ -966,16 +961,20 @@ fn stages_modes() {
         operations,
         [
             "rename /moved",
-            "create /other 604",
+            "create /other",
             "create_dir /plain",
-            "create_dir /private 700",
-            "create_dir /private/deeper 700",
-            "create /secret 600",
+            "create_dir /private",
+            "create_dir /private/deeper",
+            "create /secret",
             "copy /copy",
             "set_mode /dir/a 600",
+            "set_mode /private/deeper 700",
             "set_mode /copy 640",
             "set_mode /dir 500",
             "set_mode /moved 755",
+            "set_mode /other 604",
+            "set_mode /private 700",
+            "set_mode /secret 600",
         ]
     );
 

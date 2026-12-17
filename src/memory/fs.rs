@@ -165,30 +165,6 @@ impl MemoryFs {
         self.inner.put(&units(path.as_ref()), data)
     }
 
-    /// Change whether a file can be executed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/program", b"binary")?;
-    /// fs.set_executable("/program", true)?;
-    /// assert!(fs.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
-        self.inner.set_executable(&units(path.as_ref()), executable)
-    }
-
     /// Give capabilities to a file by their names, like `setcap` does. There can
     /// be none of them.
     ///

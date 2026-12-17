@@ -295,19 +295,10 @@ impl<P> Operation<P> {
         }
     }
 
-    /// Whether a created file is executable, where it has permission bits,
-    /// which only those on Unix do.
-    #[must_use]
-    pub fn executable(&self) -> Option<bool> {
-        match &self.kind {
-            OperationKind::Create { mode, .. } => mode.map(|mode| mode & 0o100 != 0),
-            _ => None,
-        }
-    }
-
-    /// The permission bits that something is created with, or that are set.
-    /// A directory that is not given any gets those that the filesystem gives
-    /// it. Only those on Unix have this.
+    /// The permission bits that are set, if this sets them. Something that is
+    /// created gets what the filesystem gives it, and is then given the
+    /// permission bits that are staged for it by an operation of its own. Only
+    /// those on Unix have this.
     ///
     /// # Examples
     ///
@@ -327,7 +318,6 @@ impl<P> Operation<P> {
     #[must_use]
     pub fn mode(&self) -> Option<u32> {
         match &self.kind {
-            OperationKind::CreateDir { mode, .. } | OperationKind::Create { mode, .. } => *mode,
             OperationKind::SetMode { mode, .. } => Some(*mode),
             _ => None,
         }

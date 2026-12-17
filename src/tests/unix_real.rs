@@ -279,11 +279,12 @@ fn created_modes_are_less_the_umask() {
     assert_eq!(fs.metadata(executable).unwrap().mode(), 0o755);
 }
 
-/// Applying what is staged gives no more than what was shown, even where the
-/// umask would allow it.
+/// Applying what is staged creates files like creating them does, which is
+/// less the umask, and then gives those that were given permission bits what
+/// they were given, whatever the umask is.
 #[test]
 #[cfg(all(target_os = "linux", feature = "staged"))]
-fn staged_modes_are_not_widened() {
+fn staged_modes_are_set_after_creating() {
     use std::sync::Arc;
 
     use crate::unix;
@@ -303,8 +304,8 @@ fn staged_modes_are_not_widened() {
     staged.apply().unwrap();
 
     let umask = umask();
-    assert_eq!(base.metadata(&replaced).unwrap().mode(), 0o644 & !umask);
-    assert_eq!(base.metadata(&executable).unwrap().mode(), 0o755 & !umask);
+    assert_eq!(base.metadata(&replaced).unwrap().mode(), 0o666 & !umask);
+    assert_eq!(base.metadata(&executable).unwrap().mode(), 0o755);
 }
 
 #[test]

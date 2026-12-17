@@ -104,14 +104,6 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
 
-    /// Create a directory like [`Self::create_dir_all`], where those that are
-    /// made get `mode` less what the umask takes away.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
-
     /// Set the permission bits of what a path leads to, following symbolic
     /// links.
     ///
@@ -218,17 +210,8 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
 }
 
 pub(crate) mod sealed {
-    use std::io;
-
-    use crate::File;
-
     /// What only this crate can implement.
-    pub trait Sealed {
-        /// Create a file which gets no more than `mode` after the umask.
-        /// This is for applying what is staged,
-        /// where the real filesystem would otherwise allow more than was shown.
-        fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File>;
-    }
+    pub trait Sealed {}
 }
 
 #[cfg(feature = "memory")]
@@ -267,10 +250,6 @@ impl Filesystem for unix::Memory {
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         unix::Memory::create_dir_all(self, path)
-    }
-
-    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        unix::Memory::create_dir_all_with_mode(self, path, mode)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -366,10 +345,6 @@ impl Filesystem for unix::Staged {
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         unix::Staged::create_dir_all(self, path)
-    }
-
-    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        unix::Staged::create_dir_all_with_mode(self, path, mode)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {

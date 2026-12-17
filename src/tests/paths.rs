@@ -290,11 +290,6 @@ paths!(Unix, unix_units, unix_path, unix, {
     }
 
     #[cfg(unix)]
-    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.0.create_dir_all_with_mode(&unix_units(path)?, mode)
-    }
-
-    #[cfg(unix)]
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.0.set_mode(&unix_units(path)?, mode)
     }
@@ -324,11 +319,6 @@ paths!(Windows, windows_units, windows_path, windows, {
     #[cfg(unix)]
     fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
         Ok(crate::Capabilities::NONE)
-    }
-
-    #[cfg(unix)]
-    fn create_dir_all_with_mode(&self, _: &Path, _: u32) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
     }
 
     #[cfg(unix)]

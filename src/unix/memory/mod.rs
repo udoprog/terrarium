@@ -54,12 +54,7 @@ mod public {
         inner: Upper,
     }
 
-    impl crate::unix::filesystem::sealed::Sealed for Memory {
-        fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
-            self.inner
-                .create_with(path, crate::memory::file::memory(Vec::new()), mode)
-        }
-    }
+    impl crate::unix::filesystem::sealed::Sealed for Memory {}
 
     impl Memory {
         /// Construct a filesystem with nothing in it but its root.
@@ -116,27 +111,6 @@ mod public {
         /// ```
         pub fn put(&self, path: &[u8], data: &[u8]) -> io::Result<()> {
             self.inner.put(path, data)
-        }
-
-        /// Change whether a file can be executed.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::unix;
-        ///
-        /// let fs = unix::Memory::new();
-        /// fs.put(b"/program", b"binary")?;
-        /// fs.set_executable(b"/program", true)?;
-        /// assert!(fs.metadata(b"/program")?.executable());
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn set_executable(&self, path: &[u8], executable: bool) -> io::Result<()> {
-            self.inner.set_executable(path, executable)
         }
 
         /// Give capabilities to a file by their names, like `setcap` does. There can be
@@ -508,28 +482,6 @@ mod public {
         /// ```
         pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
             self.inner.create_dir_all(path)
-        }
-
-        /// Create a directory like [`Self::create_dir_all`], where those that are
-        /// made get `mode` less `0o022`, which is the umask in memory.
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed, or if
-        /// something other than a directory is in the way.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::unix;
-        ///
-        /// let fs = unix::Memory::new();
-        /// fs.create_dir_all_with_mode(b"/a/b", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-            self.inner.create_dir_all_with_mode(path, mode)
         }
 
         /// Set the permission bits (`0o7777`) of what a path leads to, following

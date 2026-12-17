@@ -104,39 +104,6 @@ impl StagedFs {
         self.inner.create_from(&units(path), size, read)
     }
 
-    /// The same as [`StagedFs::create_from`], for a file that its owner is
-    /// allowed to execute. Only Unix has this.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the file cannot be staged.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Elsewhere, Filesystem, MemoryFs, StagedFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let base = Arc::new(MemoryFs::new());
-    /// let staged = StagedFs::new(base.clone());
-    /// let read: Elsewhere = Arc::new(|| Ok(b"binary".to_vec()));
-    /// staged.create_from_executable(Path::new("/program"), 6, read)?;
-    /// staged.apply()?;
-    /// assert!(base.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn create_from_executable(
-        &self,
-        path: &Path,
-        size: u64,
-        read: Elsewhere,
-    ) -> io::Result<()> {
-        self.inner.create_from_executable(&units(path), size, read)
-    }
-
     /// What applying everything that is staged would change, by path. This is how
     /// things would end up, and not what is done to get there.
     ///

@@ -19,42 +19,15 @@ pub(crate) type Id = FileId;
 /// What is done to the base when applying, at paths written as `P`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OperationKind<P> {
-    CreateDir {
-        path: P,
-        /// What it is given, rather than what the filesystem gives it.
-        mode: Option<u32>,
-    },
-    Create {
-        path: P,
-        /// What it is given, which only those on Unix have.
-        mode: Option<u32>,
-    },
-    SetMode {
-        path: P,
-        mode: u32,
-    },
-    Symlink {
-        target: P,
-        path: P,
-    },
-    HardLink {
-        original: P,
-        path: P,
-    },
-    Copy {
-        from: P,
-        to: P,
-    },
-    Rename {
-        from: P,
-        to: P,
-    },
-    RemoveFile {
-        path: P,
-    },
-    RemoveDir {
-        path: P,
-    },
+    CreateDir { path: P },
+    Create { path: P },
+    SetMode { path: P, mode: u32 },
+    Symlink { target: P, path: P },
+    HardLink { original: P, path: P },
+    Copy { from: P, to: P },
+    Rename { from: P, to: P },
+    RemoveFile { path: P },
+    RemoveDir { path: P },
 }
 
 impl<P> OperationKind<P> {
@@ -76,14 +49,8 @@ impl<P> OperationKind<P> {
     /// The same, with paths written in another way.
     pub(crate) fn map<Q>(self, mut f: impl FnMut(P) -> Q) -> OperationKind<Q> {
         match self {
-            Self::CreateDir { path, mode } => OperationKind::CreateDir {
-                path: f(path),
-                mode,
-            },
-            Self::Create { path, mode } => OperationKind::Create {
-                path: f(path),
-                mode,
-            },
+            Self::CreateDir { path } => OperationKind::CreateDir { path: f(path) },
+            Self::Create { path } => OperationKind::Create { path: f(path) },
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,

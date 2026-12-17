@@ -207,15 +207,6 @@ macro_rules! impl_filesystem {
             }
 
             #[cfg(unix)]
-            fn create_dir_all_with_mode(&$this, path: &std::path::Path, mode: u32) -> std::io::Result<()> {
-                $crate::native::NativeFilesystem::create_dir_all_with_mode(
-                    $inner,
-                    &$crate::native::units(path),
-                    mode,
-                )
-            }
-
-            #[cfg(unix)]
             fn set_mode(&$this, path: &std::path::Path, mode: u32) -> std::io::Result<()> {
                 $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
             }

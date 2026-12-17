@@ -147,15 +147,6 @@ pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
     Ok(())
 }
 
-/// Change whether a file that is there can be executed, which only those on
-/// Unix have.
-pub(crate) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
-    let mut file = guard(file);
-    let mode = file.mode.unwrap_or(mode::FILE);
-    file.mode = Some(mode::set_executable(mode, executable));
-    file.changed = now();
-}
-
 /// Change the permission bits of a file that is there, which only those on
 /// Unix have.
 pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {

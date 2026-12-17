@@ -1117,32 +1117,6 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// ```
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
 
-    /// Create a directory and all missing parent directories, like
-    /// [`Self::create_dir_all`], where those that are created get `mode` less
-    /// what the umask takes away, like [`std::os::unix::fs::DirBuilderExt`].
-    /// The umask is `0o022` in memory. Directories that are already there are
-    /// left as they are. Only Unix has this.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.create_dir_all_with_mode(Path::new("/private/dir"), 0o700)?;
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
-    /// assert_eq!(fs.metadata(Path::new("/private/dir"))?.mode(), 0o700);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
-
     /// Set the permission bits (`0o7777`) of what a path leads to, following
     /// symbolic links, like [`std::fs::set_permissions`]. Only Unix has this.
     ///

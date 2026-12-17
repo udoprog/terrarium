@@ -681,11 +681,7 @@ fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Real {
-    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
-        create(path, self::mode(permissions(mode)?))
-    }
-}
+impl crate::unix::filesystem::sealed::Sealed for Real {}
 
 impl unix::Filesystem for Real {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
@@ -778,10 +774,6 @@ impl unix::Filesystem for Real {
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         create_dir_all(path, 0o777)
-    }
-
-    fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        create_dir_all(path, permissions(mode)?)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {

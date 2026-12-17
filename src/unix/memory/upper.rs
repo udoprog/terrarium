@@ -1104,10 +1104,9 @@ where
         }
     }
 
-    /// Make the directories that a path leads through, with `mode` if they are
-    /// given one. Those that are not there are made, on the way to where
+    /// Make the directories that a path leads through. Those that are not there are made, on the way to where
     /// symbolic links lead as well, but not where a link leads to nothing.
-    fn create_dirs(&mut self, path: &[u8], mode: Option<u32>) -> io::Result<()> {
+    fn create_dirs(&mut self, path: &[u8]) -> io::Result<()> {
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
@@ -1158,12 +1157,7 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let mut created = dir(common::next_id(), current, None);
-
-                    if let Node::Dir(created) = &mut created {
-                        created.mode = mode;
-                    }
-
+                    let created = dir(common::next_id(), current, None);
                     let id = self.insert(created);
                     self.name(current, name.into(), id)?;
                     current = id;
@@ -1255,7 +1249,7 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(leading, None)?;
+        state.create_dirs(leading)?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1274,13 +1268,6 @@ impl Upper {
             state.name(dir, name.into(), id)?;
         }
 
-        Ok(())
-    }
-
-    pub(crate) fn set_executable(&self, path: &[u8], executable: bool) -> io::Result<()> {
-        let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
-        file::set_executable(state.file(id)?, executable);
         Ok(())
     }
 
@@ -1485,13 +1472,7 @@ where
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
         path::check(path)?;
         self.change()?;
-        guard(&self.state).create_dirs(path, None)
-    }
-
-    pub(crate) fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        path::check(path)?;
-        self.change()?;
-        guard(&self.state).create_dirs(path, Some(mode::dir(mode)))
+        guard(&self.state).create_dirs(path)
     }
 
     pub(crate) fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
@@ -1536,16 +1517,11 @@ where
     }
 
     /// Create a file with something in it, which can be written to after.
-    pub(crate) fn create_with(
-        &self,
-        path: &[u8],
-        data: MemoryData<L::Origin>,
-        mode: u32,
-    ) -> io::Result<File> {
+    pub(crate) fn create_with(&self, path: &[u8], data: MemoryData<L::Origin>) -> io::Result<File> {
         self.change()?;
         let file = guard(&self.state).made(path, data)?;
 
-        guard(&file).mode = Some(mode);
+        guard(&file).mode = Some(mode::FILE);
 
         let id = file::file_id(&file);
         Ok(file::handle(
@@ -1615,7 +1591,7 @@ where
     }
 
     pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(path, file::memory(Vec::new()), mode::FILE)
+        self.create_with(path, file::memory(Vec::new()))
     }
 
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
