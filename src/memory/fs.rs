@@ -13,7 +13,9 @@ use crate::native::{self, NativeMemory, units};
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
 /// each with a current directory, and paths are made whole before anything
-/// looks at them.
+/// looks at them. To begin with it is set up like the filesystem that the
+/// platform usually has, so on macOS names that only differ by case are the
+/// same name, like they are on APFS.
 ///
 /// Clones refer to the same filesystem. Open files read the current contents
 /// of the shared underlying file.
@@ -29,9 +31,22 @@ use crate::native::{self, NativeMemory, units};
 /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct MemoryFs {
     inner: NativeMemory,
+}
+
+impl Default for MemoryFs {
+    fn default() -> Self {
+        let inner = NativeMemory::new();
+
+        // What macOS usually has does not tell names apart by case.
+        if cfg!(target_vendor = "apple") {
+            inner.case_sensitive(false);
+        }
+
+        Self { inner }
+    }
 }
 
 impl MemoryFs {
@@ -109,7 +124,8 @@ impl MemoryFs {
     /// Configure whether names that differ only by case are different ones.
     ///
     /// To begin with they are like on the filesystems that are usually used on
-    /// this platform: different on Unix, and the same on Windows.
+    /// this platform: different on Linux and other Unix, and the same on macOS
+    /// and Windows.
     ///
     /// # Examples
     ///

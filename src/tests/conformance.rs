@@ -35,11 +35,11 @@ struct Profile {
 
 impl Profile {
     /// Find out how the filesystem that `root` is in behaves.
-    fn of(root: &Path) -> Self {
+    fn of(fs: &dyn Filesystem, root: &Path) -> Self {
         let probe = root.join("CaseProbe");
-        RealFs.create(&probe).unwrap();
-        let case_sensitive = RealFs.symlink_metadata(&root.join("caseprobe")).is_err();
-        RealFs.remove_file(&probe).unwrap();
+        fs.create(&probe).unwrap();
+        let case_sensitive = fs.symlink_metadata(&root.join("caseprobe")).is_err();
+        fs.remove_file(&probe).unwrap();
         Self { case_sensitive }
     }
 }
@@ -157,7 +157,7 @@ fn memory(profile: Profile) -> (Arc<MemoryFs>, PathBuf) {
 /// Everything that a script is compared on, with the real filesystem first.
 fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
-    let profile = Profile::of(&root);
+    let profile = Profile::of(&RealFs, &root);
 
     let mut out = Vec::from([Subject {
         name: "real",
@@ -222,6 +222,24 @@ fn check(scripts: &[(&str, &[&str])]) {
     }
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// What is in memory is set up like the real filesystem to begin with, as far
+/// as that can be told.
+#[test]
+fn set_up_like_what_is_real() {
+    let (_dir, root) = real_root();
+    let real = Profile::of(&RealFs, &root);
+
+    let fs = MemoryFs::new();
+    let root = fs.current_dir().unwrap().join("tmp");
+    fs.create_dir_all(&root).unwrap();
+    let memory = Profile::of(&fs, &root);
+
+    assert_eq!(
+        memory.case_sensitive, real.case_sensitive,
+        "whether case matters, in memory and on what is real"
+    );
 }
 
 #[test]
