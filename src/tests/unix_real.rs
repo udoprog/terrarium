@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use alloc::vec::Vec;
 
 use crate::Kind;
+use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::{self, Filesystem as _};
 
 /// A directory to work in, and the bytes of its path.
@@ -22,6 +23,30 @@ fn join(base: &[u8], name: &[u8]) -> Vec<u8> {
     path.push(b'/');
     path.extend_from_slice(name);
     path
+}
+
+/// What the last name of a path is called, which where case is ignored is how
+/// it is stored there, whatever case it is looked up by.
+#[test]
+fn file_names() {
+    let (_dir, root) = root();
+    let fs = unix::Real;
+    let (file, link) = (join(&root, b"ReadMe.txt"), join(&root, b"Link"));
+    fs.create(&file).unwrap();
+    fs.symlink(b"nowhere", &link).unwrap();
+
+    assert_eq!(fs.file_name(&file).unwrap(), b"ReadMe.txt");
+    assert_eq!(fs.file_name(&link).unwrap(), b"Link");
+    let missing = fs.file_name(&join(&root, b"missing")).unwrap_err();
+    assert_eq!(missing.kind(), NotFound);
+    assert_eq!(fs.file_name(b"/").unwrap_err().kind(), InvalidInput);
+    let up = fs.file_name(&join(&root, b"..")).unwrap_err();
+    assert_eq!(up.kind(), InvalidInput);
+
+    if fs.ignores_case() {
+        let other = join(&root, b"README.TXT");
+        assert_eq!(fs.file_name(&other).unwrap(), b"ReadMe.txt");
+    }
 }
 
 #[test]

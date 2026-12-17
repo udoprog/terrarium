@@ -98,6 +98,31 @@ fn unix_compares_names_without_case() {
     assert!(!unix::same_name(b"\xff", b"\xfe"));
 }
 
+/// Names are folded to the same thing exactly when they are the same name
+/// where case does not matter, so that they sort and hash alike.
+#[cfg(feature = "staged")]
+#[test]
+fn unix_folds_names_like_it_compares_them() {
+    let names: [&[u8]; 9] = [
+        b"File",
+        b"fILE",
+        "ÄÖ".as_bytes(),
+        "äö".as_bytes(),
+        b"\xffA",
+        b"\xffa",
+        b"\xfe",
+        b"a",
+        b"b",
+    ];
+
+    for a in names {
+        for b in names {
+            let folded = unix::fold(a) == unix::fold(b);
+            assert_eq!(folded, unix::same_name(a, b), "{a:?} {b:?}");
+        }
+    }
+}
+
 #[test]
 fn windows_anchors() {
     assert_eq!(parse(r"C:\a").anchor, drive(b'C'));

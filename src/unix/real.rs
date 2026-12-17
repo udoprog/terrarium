@@ -695,6 +695,77 @@ fn ignores_case() -> bool {
     false
 }
 
+/// What the last name of a path is called in its directory.
+fn file_name(path: &[u8]) -> io::Result<Vec<u8>> {
+    let end = path
+        .iter()
+        .rposition(|byte| *byte != b'/')
+        .map_or(0, |at| at.saturating_add(1));
+    let path = path.get(..end).unwrap_or_default();
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+
+    if matches!(name, b"" | b"." | b"..") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let name = name.to_vec();
+    stat_path(path, false)?;
+    stored_name(path, name)
+}
+
+/// What a name is stored as, which on macOS can differ by case from how it was
+/// looked up.
+#[cfg(target_vendor = "apple")]
+fn stored_name(path: &[u8], _: Vec<u8>) -> io::Result<Vec<u8>> {
+    let mut list = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_NAME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+
+    // How long what is written is, where the name is from the reference to it
+    // and how long it is, and the name, which a name of any length fits in.
+    let mut buf = [0u8; 4096];
+
+    with_path(path, |path| {
+        // SAFETY: The path is ended, and as much is written to the buffer as
+        // it is said to hold.
+        cvt(unsafe {
+            libc::getattrlist(
+                path,
+                ptr::from_mut(&mut list).cast(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                libc::FSOPT_NOFOLLOW,
+            )
+        })
+    })?;
+
+    let word = |at: usize| -> Option<[u8; 4]> { buf.get(at..at.checked_add(4)?)?.try_into().ok() };
+
+    let name = (|| {
+        let offset = usize::try_from(i32::from_ne_bytes(word(4)?)).ok()?;
+        let len = usize::try_from(u32::from_ne_bytes(word(8)?)).ok()?;
+        let start = offset.checked_add(4)?;
+        let name = buf.get(start..start.checked_add(len)?)?;
+        name.split(|byte| *byte == 0).next()
+    })();
+
+    name.map(<[u8]>::to_vec)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// Elsewhere it is the name that it was looked up by.
+#[cfg(not(target_vendor = "apple"))]
+#[allow(clippy::unnecessary_wraps, reason = "the same as on macOS")]
+fn stored_name(_: &[u8], name: Vec<u8>) -> io::Result<Vec<u8>> {
+    Ok(name)
+}
+
 impl crate::unix::filesystem::sealed::Sealed for Real {
     fn ignores_case(&self) -> bool {
         ignores_case()
@@ -735,6 +806,10 @@ impl unix::Filesystem for Real {
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         Ok(metadata(&stat_path(path, false)?))
+    }
+
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        file_name(path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {

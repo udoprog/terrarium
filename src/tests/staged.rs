@@ -1330,16 +1330,26 @@ struct Random {
     names: &'static [&'static str],
 }
 
+/// A few names that paths are made of.
+const PLAIN: &[&str] = &["a", "b", "c", "d"];
+
+/// Like [`PLAIN`], with some that differ from others only by case.
+const CASED: &[&str] = &["a", "b", "c", "d", "A", "B"];
+
+/// The names paths are made of where it behaves like on Windows, where case
+/// is ignored, or elsewhere.
+fn names<S: Staging>() -> &'static [&'static str] {
+    match S::WINDOWS {
+        true => CASED,
+        false => PLAIN,
+    }
+}
+
 impl Random {
-    /// Paths are made of a few names, and on Windows also of some that differ
-    /// from others only by case.
-    fn new<S: Staging>(seed: u64) -> Self {
+    fn new(seed: u64, names: &'static [&'static str]) -> Self {
         Self {
             state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
-            names: match S::WINDOWS {
-                true => &["a", "b", "c", "d", "A", "B"],
-                false => &["a", "b", "c", "d"],
-            },
+            names,
         }
     }
 
@@ -1421,8 +1431,8 @@ enum Do {
 }
 
 /// What is done for a seed.
-fn generate<S: Staging>(seed: u64) -> Vec<Do> {
-    let mut random = Random::new::<S>(seed);
+fn generate(seed: u64, names: &'static [&'static str]) -> Vec<Do> {
+    let mut random = Random::new(seed, names);
     let mut log = Vec::new();
 
     for _ in 0..steps() {
@@ -1622,7 +1632,12 @@ fn shrink(mut log: Vec<Do>, fails: impl Fn(&[Do]) -> bool) -> Vec<Do> {
 /// of another one, which is applied now and then. What fails is made as short
 /// as it can be, which says more panics than the one that counts.
 fn random<S: Staging>(seed: u64, exact: bool, run: fn(Run)) {
-    let log = generate::<S>(seed);
+    random_with::<S>(seed, names::<S>(), exact, run);
+}
+
+/// Like [`random`], with paths made of `names`.
+fn random_with<S: Staging>(seed: u64, names: &'static [&'static str], exact: bool, run: fn(Run)) {
+    let log = generate(seed, names);
 
     let Err(error) = check::<S>(&log, exact, run) else {
         return;
@@ -1652,10 +1667,27 @@ fn random_meanwhile_windows() {
     meanwhile::<windows::Staged>(|f| windows_memory(f));
 }
 
+/// Like [`random_meanwhile_unix`] over a base that ignores case, with names
+/// that differ only by case, where giving something another case below is a
+/// change to it.
+#[test]
+fn random_meanwhile_unix_ignoring_case() {
+    meanwhile_with::<unix::Staged>(CASED, |f| {
+        let fs = unix::Memory::new();
+        fs.case_sensitive(false);
+        in_memory(Arc::new(paths::Unix(Arc::new(fs))), f);
+    });
+}
+
 /// Something that is run with a new filesystem.
 type Base = fn(&mut dyn FnMut(Arc<dyn Filesystem>, &Path));
 
 fn meanwhile<S: Staging>(base: Base) {
+    meanwhile_with::<S>(names::<S>(), base);
+}
+
+/// Like [`meanwhile`], with paths made of `names`.
+fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
     let (mut applied, mut failed) = (0, 0);
     let seeds = seeds(300);
     let count = seeds.end.saturating_sub(seeds.start);
@@ -1664,7 +1696,7 @@ fn meanwhile<S: Staging>(base: Base) {
         let _seed = Seed(seed);
 
         base(&mut |fs, root| {
-            let mut random = Random::new::<S>(seed);
+            let mut random = Random::new(seed, names);
             let staged = S::stage(fs.clone());
 
             let base = env::<S>(fs, root);
@@ -1750,6 +1782,25 @@ fn random_windows() {
 fn random_windows_by_case() {
     for seed in [5, 7, 12, 20, 25, 39] {
         random::<windows::Staged>(seed, true, windows_memories);
+    }
+}
+
+/// Like [`random_unix`] over a base that ignores case, as on macOS, with names
+/// that differ only by case.
+#[test]
+fn random_unix_ignoring_case() {
+    for seed in seeds(100) {
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_ignoring_case);
+    }
+}
+
+/// Seeds where something below is written by another case than it is called
+/// there, on a Unix base that ignores case: removing what was renamed from by
+/// how it was typed, and the like.
+#[test]
+fn random_unix_by_case() {
+    for seed in [5, 7, 12, 21, 25, 36, 39, 56, 61, 75, 78, 81, 95, 98, 99] {
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_ignoring_case);
     }
 }
 
@@ -2092,6 +2143,23 @@ fn names_below_by_another_case() {
         if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
             panic!("{log:?}\n{error}");
         }
+
+        if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
+            panic!("{log:?}\n{error}");
+        }
+    }
+
+    // What is renamed away is removed from under the name the base has it by,
+    // where what is made in its place is called by another case.
+    let log = [
+        step(mkdir, "B/a/a", ""),
+        Do::Apply,
+        step(rename, "b", "c"),
+        step(mkdir, "b/b/c", ""),
+    ];
+
+    if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
+        panic!("{log:?}\n{error}");
     }
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
@@ -2107,4 +2175,19 @@ fn names_below_by_another_case() {
     assert_eq!(changes[0].path, w(r"C:\d\ReadMe.txt"));
     assert_eq!(changes[0].change, ChangeKind::Moved(w(r"C:\d\README.txt")));
     assert_eq!(staged.file_name(&w(r"C:\D")).unwrap(), w("d"));
+
+    let base = Arc::new(unix::Memory::new());
+    base.case_sensitive(false);
+    base.put(b"/d/README.txt", b"readme").unwrap();
+    let staged = unix::Staged::new(base);
+    staged.rename(b"/D/readme.txt", b"/D/ReadMe.txt").unwrap();
+
+    let changes = staged.changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, b"/d/ReadMe.txt");
+    assert_eq!(
+        changes[0].change,
+        ChangeKind::Moved(b"/d/README.txt".to_vec())
+    );
+    assert_eq!(staged.file_name(b"/D").unwrap(), b"d");
 }

@@ -373,6 +373,32 @@ mod public {
             self.inner.symlink_metadata(path).map(unix::Metadata::from)
         }
 
+        /// What the last name of a path is called in the directory that it is
+        /// in, which can differ by case from how `path` writes it if case is
+        /// ignored, see [`Memory::case_sensitive`]. It is not followed if it
+        /// is a symbolic link.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed, or
+        /// with [`io::ErrorKind::InvalidInput`] if the path does not end in a
+        /// name.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.case_sensitive(false);
+        /// fs.put(b"/Dir/README.txt", b"hello")?;
+        /// assert_eq!(fs.file_name(b"/dir/readme.TXT")?, b"README.txt");
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+            self.inner.file_name(path)
+        }
+
         /// Where a symbolic link leads, as it was made.
         ///
         /// # Errors

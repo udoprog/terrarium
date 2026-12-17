@@ -28,6 +28,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 
+use core::cmp::Ordering;
+use core::hash::{Hash, Hasher};
+use core::ops::Deref;
+
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -57,7 +61,77 @@ fn stat(metadata: io::Result<unix::Metadata>) -> io::Result<Stat> {
     metadata.map(Stat::from)
 }
 
-type Name = Box<[u8]>;
+/// A name as a directory has it.
+type Units = Box<[u8]>;
+
+/// A name in where something is. Where the base ignores case, it is the same
+/// as any that differs from it only by case, since that is how the base finds
+/// things. How it is written is kept, which is how it is called when anything
+/// is done to it.
+#[derive(Clone, Debug)]
+struct Name {
+    units: Units,
+    ignores_case: bool,
+}
+
+impl Name {
+    fn folds(&self, other: &Self) -> bool {
+        self.ignores_case || other.ignores_case
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        if self.folds(other) {
+            path::same_name(&self.units, &other.units)
+        } else {
+            self.units == other.units
+        }
+    }
+}
+
+impl Eq for Name {}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self.folds(other) {
+            path::fold(&self.units).cmp(&path::fold(&other.units))
+        } else {
+            self.units.cmp(&other.units)
+        }
+    }
+}
+
+impl Hash for Name {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if self.ignores_case {
+            path::fold(&self.units).hash(state);
+        } else {
+            self.units.hash(state);
+        }
+    }
+}
+
+impl Deref for Name {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.units
+    }
+}
+
+impl AsRef<[u8]> for Name {
+    fn as_ref(&self) -> &[u8] {
+        &self.units
+    }
+}
+
 /// Where something is, as the names that lead there from the root.
 type Loc = Vec<Name>;
 type Key = NodeId;
@@ -72,11 +146,20 @@ fn write(loc: &[Name]) -> Vec<u8> {
     path::write(loc)
 }
 
-/// Something in a directory.
-fn join(loc: &[Name], name: &[u8]) -> Loc {
-    let mut out = loc.to_vec();
-    out.push(name.into());
-    out
+/// Whether two places are written the same, which they can be found by
+/// without being.
+fn spelled(a: &[Name], b: &[Name]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.units == b.units)
+}
+
+/// The names of a place as they are written.
+fn written(loc: &[Name]) -> impl Iterator<Item = &Units> {
+    loc.iter().map(|name| &name.units)
+}
+
+/// Whether the last names of two places are written the same.
+fn same_last(a: &[Name], b: &[Name]) -> bool {
+    a.last().map(|name| &name.units) == b.last().map(|name| &name.units)
 }
 
 /// Where something is, and everything that it is in.
@@ -89,7 +172,7 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
     loc.split_last().map(|(_, parent)| parent)
 }
 
-fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
+fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Units>> {
     let entries = base.read_dir(&write(dir))?;
     entries
         .map(|entry| entry.map(|entry| entry.into_parts().0))
@@ -114,7 +197,7 @@ pub(crate) struct Found(usize);
 struct Seen {
     /// The directory that it was found in. Only the root is not in one.
     parent: Option<Found>,
-    name: Name,
+    name: Units,
     kind: Kind,
     /// What it was found to be, which is only looked at once something has
     /// looked it up rather than listed it.
@@ -124,9 +207,9 @@ struct Seen {
     /// date with it.
     depended: bool,
     /// What was in it, if what is staged relies on that.
-    listing: Option<BTreeSet<Name>>,
+    listing: Option<BTreeSet<Units>>,
     /// What was found not to be in it, where something has been made.
-    vacant: BTreeSet<Name>,
+    vacant: BTreeSet<Units>,
 }
 
 /// The lower layer of what is staged, which is the filesystem below along with
@@ -159,23 +242,40 @@ impl Staging {
         &self.seen[found.0]
     }
 
-    /// Whether two names are the same one below.
-    fn same_name(&self, a: &[u8], b: &[u8]) -> bool {
-        a == b || self.ignores_case && path::same_name(a, b)
+    /// A name in where something is, which is the same as any that differs
+    /// from it only by case if the base ignores case.
+    fn name(&self, name: &[u8]) -> Name {
+        Name {
+            units: name.into(),
+            ignores_case: self.ignores_case,
+        }
     }
 
-    /// Whether two places are the same one below.
-    fn same_loc(&self, a: &[Name], b: &[Name]) -> bool {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same_name(a, b))
+    /// Something in a directory.
+    fn join(&self, loc: &[Name], name: &[u8]) -> Loc {
+        let mut out = loc.to_vec();
+        out.push(self.name(name));
+        out
+    }
+
+    /// What the base calls the last name of a path, if it ignores case and it
+    /// is written there the same as `name` but for case.
+    fn stored_name(&self, path: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+        if !self.ignores_case {
+            return None;
+        }
+
+        let stored = self.base.file_name(path).ok()?;
+        path::same_name(&stored, name).then_some(stored)
     }
 
     /// What a directory has by a name, which can be written with another case
     /// where case does not matter below.
     fn entry<'e>(
         &self,
-        entries: &'e BTreeMap<Name, Slot>,
+        entries: &'e BTreeMap<Units, Slot>,
         name: &[u8],
-    ) -> Option<(&'e Name, Slot)> {
+    ) -> Option<(&'e Units, Slot)> {
         let entry = entries.get_key_value(name).or_else(|| {
             let mut entries = entries.iter().filter(|_| self.ignores_case);
             entries.find(|(entry, _)| path::same_name(entry, name))
@@ -188,9 +288,9 @@ impl Staging {
     /// case.
     fn merge_names(
         &self,
-        names: &mut BTreeSet<Name>,
-        entries: &BTreeMap<Name, Slot>,
-        more: BTreeSet<Name>,
+        names: &mut BTreeSet<Units>,
+        entries: &BTreeMap<Units, Slot>,
+        more: BTreeSet<Units>,
     ) {
         names.extend(
             more.into_iter()
@@ -206,7 +306,7 @@ impl Staging {
     fn remember(
         &mut self,
         parent: Option<Found>,
-        name: Name,
+        name: Units,
         kind: Kind,
         metadata: Option<Stat>,
     ) -> Found {
@@ -229,7 +329,7 @@ impl Staging {
         let mut at = self.seen(found);
 
         while let Some(parent) = at.parent {
-            names.push(at.name.clone());
+            names.push(self.name(&at.name));
             at = self.seen(parent);
         }
 
@@ -335,7 +435,7 @@ impl Lower for Staging {
 
         Ok(Some(self.remember(
             None,
-            Name::default(),
+            Units::default(),
             Kind::Dir,
             Some(metadata),
         )))
@@ -348,11 +448,21 @@ impl Lower for Staging {
             return Ok(None);
         };
 
-        let found = self.remember(Some(dir), name.into(), metadata.kind(), Some(metadata));
+        // What it is called there, which can differ by case.
+        let name = match self.stored_name(&path, name) {
+            Some(stored) => stored.into(),
+            None => name.into(),
+        };
+
+        let found = self.remember(Some(dir), name, metadata.kind(), Some(metadata));
         Ok(Some((found, metadata.kind())))
     }
 
-    fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
+    fn name(&self, node: Found) -> Option<&[u8]> {
+        Some(&self.seen(node).name)
+    }
+
+    fn list(&mut self, dir: Found) -> io::Result<Vec<(Units, Kind)>> {
         let path = self.written(dir, None);
         match absent(self.base.read_dir(&path))? {
             Some(entries) => entries
@@ -387,7 +497,13 @@ impl Lower for Staging {
             return Ok(Fresh::Same);
         }
 
-        let (parent, name) = (seen.parent, seen.name.clone());
+        let (parent, mut name) = (seen.parent, seen.name.clone());
+
+        // What is there now can be called by another case.
+        if let Some(stored) = self.stored_name(&self.written(node, None), &name) {
+            name = stored.into();
+        }
+
         let found = self.remember(parent, name, now.kind(), Some(now));
         Ok(Fresh::Other(found, now.kind()))
     }
@@ -529,6 +645,20 @@ impl<'a> State<'a> {
         self.get(key)?.origin()
     }
 
+    /// Where something in the base is, with its last name written the way
+    /// that the base has it.
+    fn stored(&self, mut loc: Loc) -> Loc {
+        if let Some(last) = loc.last()
+            && let Some(name) = self.lower.stored_name(&write(&loc), last)
+        {
+            let name = self.lower.name(&name);
+            loc.pop();
+            loc.push(name);
+        }
+
+        loc
+    }
+
     fn thing(&self, key: Key) -> io::Result<Thing> {
         Ok(Thing {
             key,
@@ -616,13 +746,15 @@ impl<'a> State<'a> {
         for name in loc {
             at = match at {
                 Place::Gone => return Place::Gone,
-                Place::Implicit(loc) => Place::Implicit(join(&loc, name)),
+                Place::Implicit(loc) => Place::Implicit(self.lower.join(&loc, name)),
                 Place::Node(key) => match self.get(key) {
                     Some(Node::Dir(dir)) => match self.lower.entry(&dir.entries, name) {
                         Some((_, Slot::At(key))) => Place::Node(key),
                         Some((_, Slot::Gone)) => return Place::Gone,
                         None => match dir.origin {
-                            Some(origin) => Place::Implicit(join(&self.base_path(origin), name)),
+                            Some(origin) => {
+                                Place::Implicit(self.lower.join(&self.base_path(origin), name))
+                            }
                             None => return Place::Gone,
                         },
                     },
@@ -651,7 +783,7 @@ impl<'a> State<'a> {
 
             for (name, slot) in &dir.entries {
                 if let Slot::At(child) = slot {
-                    let loc = join(loc, name);
+                    let loc = state.lower.join(loc, name);
                     out.push((loc.clone(), *child, inside.clone()));
                     visit(state, &loc, *child, out);
                 }
@@ -683,7 +815,7 @@ impl<'a> State<'a> {
 
             // Where it would be if it had not been moved by itself.
             let home = match (inside, loc.last()) {
-                (Some(inside), Some(name)) => join(&inside, name) == origin,
+                (Some(inside), Some(name)) => spelled(&self.lower.join(&inside, name), &origin),
                 _ => false,
             };
 
@@ -732,7 +864,7 @@ impl<'a> State<'a> {
                 .map(|origin| self.base_path(origin));
 
             let same = match (&origin, &base) {
-                (Some(origin), Some(base)) => origin == base,
+                (Some(origin), Some(base)) => spelled(origin, base),
                 _ => false,
             };
 
@@ -759,7 +891,7 @@ impl<'a> State<'a> {
 
                 let before = match base {
                     Some(base) => absent(stat(self.base.symlink_metadata(&write(&base))))?
-                        .map(|metadata| (base, metadata)),
+                        .map(|metadata| (self.stored(base), metadata)),
                     None => None,
                 };
 
@@ -775,9 +907,17 @@ impl<'a> State<'a> {
                 let is_new = matches!(self.node(after.key)?, Node::Dir(Dir { origin: None, .. }));
 
                 match before {
-                    // It is what is in them that matters.
+                    // It is what is in them that matters, other than that it
+                    // is given the name that it has here, which goes with the
+                    // permission bits that it has here.
                     Some((base, metadata)) if is_new && metadata.kind() == Kind::Dir => {
-                        out.extend(self.mode_change(&loc, &base, Some(metadata), after)?);
+                        if same_last(&base, &loc) {
+                            out.extend(self.mode_change(&loc, &base, Some(metadata), after)?);
+                        } else {
+                            let contents = self.contents(after)?;
+                            let moved = Diff::Moved(base.clone());
+                            out.push((loc.clone(), moved, None, Some(contents)));
+                        }
 
                         let more = absent(self::names(self.base, &base))?.unwrap_or_default();
                         let none = BTreeMap::new();
@@ -786,19 +926,8 @@ impl<'a> State<'a> {
                         inside = Some(base);
                     }
                     before => {
-                        let before = before.map(|(base, metadata)| base_contents(&base, metadata));
-                        let contents = self.contents(after)?;
-
-                        let change = match (origin, &before) {
-                            (Some(from), _) if moved.contains(&loc) => Some(Diff::Moved(from)),
-                            (_, Some(before)) if self.is_same(before, &contents) => None,
-                            (_, Some(..)) => Some(Diff::Changed),
-                            (_, None) => Some(Diff::Created),
-                        };
-
-                        if let Some(change) = change {
-                            out.push((loc.clone(), change, before, Some(contents)));
-                        }
+                        let from = origin.filter(|_| moved.contains(&loc));
+                        self.changed(&loc, after, before, from, &mut out)?;
                     }
                 }
             }
@@ -812,13 +941,14 @@ impl<'a> State<'a> {
                         _ => None,
                     };
 
-                    let inside = inside.as_ref().map(|dir| join(dir, &name));
-                    queue.push((join(&loc, &name), child, inside));
+                    let inside = inside.as_ref().map(|dir| self.lower.join(dir, &name));
+                    queue.push((self.lower.join(&loc, &name), child, inside));
                 }
             }
         }
 
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        // In the order of how they are written.
+        out.sort_by(|a, b| written(&a.0).cmp(written(&b.0)));
 
         let out = out.into_iter().map(|(loc, change, before, after)| Change {
             path: write(&loc),
@@ -837,6 +967,43 @@ impl<'a> State<'a> {
 }
 
 impl State<'_> {
+    /// What has changed where `after` is, which the base has `before` at, and
+    /// `from` where it was moved from. What the base has there by another case
+    /// is not replaced but gone, since what is there is called something else.
+    fn changed(
+        &self,
+        loc: &Loc,
+        after: Thing,
+        before: Option<(Loc, Stat)>,
+        from: Option<Loc>,
+        out: &mut Vec<Out>,
+    ) -> io::Result<()> {
+        let before = match before {
+            Some((base, metadata)) if !same_last(&base, loc) => {
+                let before = base_contents(&base, metadata);
+                out.push((base, Diff::Removed, Some(before), None));
+                None
+            }
+            before => before,
+        };
+
+        let before = before.map(|(base, metadata)| base_contents(&base, metadata));
+        let contents = self.contents(after)?;
+
+        let change = match (from, &before) {
+            (Some(from), _) => Some(Diff::Moved(from)),
+            (_, Some(before)) if self.is_same(before, &contents) => None,
+            (_, Some(..)) => Some(Diff::Changed),
+            (_, None) => Some(Diff::Created),
+        };
+
+        if let Some(change) = change {
+            out.push((loc.clone(), change, before, Some(contents)));
+        }
+
+        Ok(())
+    }
+
     /// That something which is where it is in the base has other permission
     /// bits than what is there, which is `before` if it has been looked at.
     fn mode_change(
@@ -1034,7 +1201,7 @@ impl Planner<'_> {
     /// was at `from` written with another case, which is then only given
     /// another name.
     fn occupy_other(&mut self, virt: Option<&Loc>, from: &[Name]) {
-        if !virt.is_some_and(|virt| self.state.lower.same_loc(virt, from)) {
+        if virt.is_none_or(|virt| virt != from) {
             self.occupy(virt);
         }
     }
@@ -1071,8 +1238,8 @@ impl Planner<'_> {
         }
 
         for name in all {
-            let at = join(path, &name);
-            let virt = inside.map(|inside| join(inside, &name));
+            let at = state.lower.join(path, &name);
+            let virt = inside.map(|inside| state.lower.join(inside, &name));
 
             match dir.entries.get(&name) {
                 Some(Slot::At(child)) => self.node(at, *child, virt, dir.origin),
@@ -1100,7 +1267,7 @@ impl Planner<'_> {
                     self.mode(&at, origin);
                     let from = state.base_path(origin);
 
-                    if virt.as_ref() == Some(&from) {
+                    if virt.as_ref().is_some_and(|virt| spelled(virt, &from)) {
                         self.inplace.insert(from.clone());
                     } else {
                         self.occupy_other(virt.as_ref(), &from);
@@ -1124,7 +1291,18 @@ impl Planner<'_> {
                     });
 
                 if let Some(merge) = merge {
-                    let merge = merge.clone();
+                    let merge = state.stored(merge.clone());
+
+                    // Which is given the name that it has here, if the base
+                    // has it by another case.
+                    if !same_last(&merge, &at) {
+                        self.moves
+                            .entry(merge.clone())
+                            .or_default()
+                            .push(at.clone());
+                        let what = What::Base(merge.clone(), Kind::Dir);
+                        self.place(at.clone(), parent, what, Some(merge.clone()));
+                    }
 
                     // It has the permission bits that it is shown with.
                     let mode = dir.mode.unwrap_or(mode::DIR);
@@ -1151,7 +1329,7 @@ impl Planner<'_> {
                 self.mode(&at, *origin);
                 let from = state.base_path(*origin);
 
-                if virt.as_ref() == Some(&from) {
+                if virt.as_ref().is_some_and(|virt| spelled(virt, &from)) {
                     self.inplace.insert(from);
                 } else {
                     self.occupy_other(virt.as_ref(), &from);
@@ -1262,10 +1440,12 @@ impl Planner<'_> {
                 || spare.iter().any(|spare| spare.starts_with(from))
                 // Something else is put where it is, or inside of it.
                 || ancestors(from).any(|above| above != to.as_slice() && placed.contains(above))
+                // Other than what is put in it when it is only given another
+                // case.
                 || placed
                     .range(from.clone()..)
                     .take_while(|loc| loc.starts_with(from))
-                    .any(|loc| loc != to);
+                    .any(|loc| loc != to && !(from == to && loc.starts_with(to)));
 
             if conflict {
                 evacuate.push(from.clone());
@@ -1684,7 +1864,7 @@ impl Emit<'_> {
     fn temporary(&mut self, dir: &[Name]) -> Loc {
         loop {
             let name = alloc::format!(".terrarium-{}", self.count);
-            let loc = join(dir, name.as_bytes());
+            let loc = self.state.lower.join(dir, name.as_bytes());
             self.count = self.count.saturating_add(1);
 
             if !self.taken.contains(&loc)
@@ -1811,7 +1991,7 @@ impl Emit<'_> {
                 .flatten()
                 .unwrap_or_default()
             {
-                self.remove_tree(&join(loc, &name));
+                self.remove_tree(&self.state.lower.join(loc, &name));
             }
 
             let path = write(&now);
@@ -1892,6 +2072,17 @@ impl<'a> Apply<'a> {
                 changed.push(loc.clone());
             }
 
+            // Which is also changed if it has been given another case.
+            if seen.parent.is_some()
+                && self.state.lower.ignores_case
+                && self
+                    .base
+                    .file_name(&write(&loc))
+                    .is_ok_and(|name| *name != *seen.name)
+            {
+                changed.push(loc.clone());
+            }
+
             if let Some(had) = &seen.listing
                 && absent(names(self.base, &loc)).is_ok_and(|names| names.as_ref() != Some(had))
             {
@@ -1899,7 +2090,7 @@ impl<'a> Apply<'a> {
             }
 
             for name in &seen.vacant {
-                let loc = join(&loc, name);
+                let loc = self.state.lower.join(&loc, name);
 
                 if absent(stat(self.base.symlink_metadata(&write(&loc))))
                     .is_ok_and(|found| found.is_some())
@@ -2024,7 +2215,18 @@ impl<'a> Apply<'a> {
                     && over.kind() != Kind::Dir
                     && stat(base.symlink_metadata(from))?.id() == over.id()
                 {
-                    return base.remove_file(from);
+                    let name = to.rsplit(|unit| *unit == b'/').next();
+
+                    if !self.state.lower.ignores_case
+                        || base.file_name(to)?.as_slice() == name.unwrap_or_default()
+                    {
+                        return base.remove_file(from);
+                    }
+
+                    // Unless it is to be called by another case, which it is
+                    // once the other name is gone. Nothing is lost in between,
+                    // since what is moved is another name of it.
+                    base.remove_file(to)?;
                 }
 
                 base.rename(from, to)
@@ -2387,6 +2589,34 @@ impl Staged {
         self.memory
             .symlink_metadata(&self.absolute(path)?)
             .map(unix::Metadata::from)
+    }
+
+    /// What the last name of a path is called in the directory that it is in,
+    /// which can differ by case from how `path` writes it where the base
+    /// ignores case. It is not followed if it is a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or
+    /// with [`io::ErrorKind::InvalidInput`] if the path does not end in a name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::unix;
+    ///
+    /// let base = Arc::new(unix::Memory::new());
+    /// base.case_sensitive(false);
+    /// base.put(b"/README.txt", b"hello")?;
+    /// let staged = unix::Staged::new(base);
+    /// staged.create_dir_all(b"/New")?;
+    /// assert_eq!(staged.file_name(b"/readme.txt")?, b"README.txt");
+    /// assert_eq!(staged.file_name(b"/NEW")?, b"New");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        self.memory.file_name(&self.absolute(path)?)
     }
 
     /// Where a symbolic link leads.

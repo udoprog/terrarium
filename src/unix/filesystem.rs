@@ -66,6 +66,16 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
 
+    /// What the last name of a path is called in the directory that it is
+    /// in, which can differ by case from how `path` writes it where case is
+    /// ignored, as on macOS. It is not followed if it is a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// the path does not end in a name.
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+
     /// Where a symbolic link leads.
     ///
     /// # Errors
@@ -251,6 +261,10 @@ impl Filesystem for unix::Memory {
         unix::Memory::symlink_metadata(self, path)
     }
 
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        unix::Memory::file_name(self, path)
+    }
+
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
         unix::Memory::read_link(self, path)
     }
@@ -348,6 +362,10 @@ impl Filesystem for unix::Staged {
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         unix::Staged::symlink_metadata(self, path)
+    }
+
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        unix::Staged::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {

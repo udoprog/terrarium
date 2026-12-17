@@ -3,6 +3,10 @@
 
 use std::io::{self, ErrorKind};
 
+#[cfg(feature = "staged")]
+use alloc::borrow::Cow;
+#[cfg(feature = "staged")]
+use alloc::string::String;
 #[cfg(any(test, feature = "staged"))]
 use alloc::vec::Vec;
 
@@ -173,6 +177,20 @@ pub(crate) fn write<N: AsRef<[u8]>>(names: &[N]) -> Vec<u8> {
     }
 
     out
+}
+
+/// What a name is compared by where case does not matter, which is the same
+/// for two names exactly when [`same_name`] says that they are.
+#[cfg(feature = "staged")]
+pub(crate) fn fold(name: &[u8]) -> Cow<'_, [u8]> {
+    match str::from_utf8(name) {
+        Ok(text) if !name.is_ascii() => {
+            let lower = text.chars().flat_map(char::to_lowercase);
+            Cow::Owned(lower.collect::<String>().into_bytes())
+        }
+        _ if name.iter().any(u8::is_ascii_uppercase) => Cow::Owned(name.to_ascii_lowercase()),
+        _ => Cow::Borrowed(name),
+    }
 }
 
 /// Whether two names are the same where case does not matter, which like on
