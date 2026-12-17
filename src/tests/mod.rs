@@ -1505,6 +1505,18 @@ fn modes(env: &Env) {
     set("program", 0o755).unwrap();
     assert!(look("program").executable());
 
+    // A file can be created with no more than some permission bits, less the
+    // umask, which leaves those of its owner. One that is there keeps its own.
+    let mut private = unix::OpenOptions::new();
+    private.write(true).create(true).mode(0o600);
+    let mut file = fs.open_with(&path("hidden"), &private).unwrap();
+    file.write_all(b"hidden").unwrap();
+    drop(file);
+    assert_eq!(mode("hidden"), 0o600);
+    assert_eq!(env.read("hidden").as_deref(), Ok("hidden"));
+    drop(fs.open_with(&path("file"), &private).unwrap());
+    assert_eq!(mode("file"), 0o750);
+
     env.mkdir("dir").unwrap();
     set("dir", 0o700).unwrap();
     assert_eq!(mode("dir"), 0o700);

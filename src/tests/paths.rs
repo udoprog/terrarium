@@ -174,8 +174,31 @@ where
     metadata.map(|metadata| Metadata::from(Stat::from(metadata)))
 }
 
+/// The options for this platform as they are on Unix, exactly so if this is
+/// Unix.
+fn unix_options(options: &OpenOptions) -> crate::unix::OpenOptions {
+    #[cfg(unix)]
+    return options.0.clone();
+    #[cfg(not(unix))]
+    return crate::unix::OpenOptions {
+        flags: options.0.flags,
+        ..crate::unix::OpenOptions::new()
+    };
+}
+
+/// The options for this platform as they are on Windows, exactly so if this
+/// is Windows.
+fn windows_options(options: &OpenOptions) -> crate::windows::OpenOptions {
+    #[cfg(windows)]
+    return options.0.clone();
+    #[cfg(not(windows))]
+    return crate::windows::OpenOptions {
+        flags: options.0.flags,
+    };
+}
+
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $platform:ident, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $options:ident, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
             $($extra)*
 
@@ -212,7 +235,7 @@ macro_rules! paths {
             }
 
             fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
-                self.0.open_with(&$units(path)?, &crate::$platform::OpenOptions { flags: options.0.flags })
+                self.0.open_with(&$units(path)?, &$options(options))
             }
 
             fn create(&self, path: &Path) -> io::Result<File> {
@@ -262,7 +285,7 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path, unix, {
+paths!(Unix, unix_units, unix_path, unix_options, {
     #[cfg(unix)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
@@ -294,7 +317,7 @@ paths!(Unix, unix_units, unix_path, unix, {
         self.0.set_mode(&unix_units(path)?, mode)
     }
 });
-paths!(Windows, windows_units, windows_path, windows, {
+paths!(Windows, windows_units, windows_path, windows_options, {
     #[cfg(windows)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))

@@ -883,6 +883,53 @@ fn detects_mode_conflicts() {
     );
 }
 
+/// What is staged as private is never more open below while it is applied:
+/// a file is created with no more than its permission bits, and a directory
+/// gets them before anything goes in it.
+#[test]
+fn applies_private_things_privately() {
+    /// What is below after each change: the permission bits of the file and
+    /// of the directory, and whether anything is in the directory.
+    type Seen = Arc<Mutex<Vec<(Option<u32>, Option<u32>, bool)>>>;
+
+    fn watch(fs: &unix::Memory, seen: Seen) {
+        let mode = |path: &[u8]| fs.metadata(path).ok().map(|metadata| metadata.mode());
+        let filled = fs.metadata(b"/private/file").is_ok();
+        seen.lock()
+            .unwrap()
+            .push((mode(b"/secret"), mode(b"/private"), filled));
+        fs.later(0, move |fs| watch(fs, seen));
+    }
+
+    let base = Arc::new(unix::Memory::new());
+    let fs = unix::Staged::new(base.clone());
+    fs.create(b"/secret").unwrap().write_all(b"hidden").unwrap();
+    fs.set_mode(b"/secret", 0o600).unwrap();
+    fs.create_dir_all(b"/private").unwrap();
+    fs.set_mode(b"/private", 0o700).unwrap();
+    fs.create(b"/private/file")
+        .unwrap()
+        .write_all(b"hidden")
+        .unwrap();
+
+    let seen = Seen::default();
+    base.later(0, {
+        let seen = seen.clone();
+        move |fs| watch(fs, seen)
+    });
+    fs.apply().unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() >= 4, "{seen:?}");
+
+    for &(secret, private, filled) in seen.iter() {
+        assert!(matches!(secret, None | Some(0o600)), "{seen:?}");
+        assert!(!filled || private == Some(0o700), "{seen:?}");
+    }
+
+    assert_eq!(seen.last(), Some(&(Some(0o600), Some(0o700), true)));
+}
+
 /// Permission bits are shown, and are set last, so that nothing that is done
 /// before relies on them.
 #[test]
@@ -964,16 +1011,16 @@ fn stages_modes() {
             "create /other",
             "create_dir /plain",
             "create_dir /private",
+            "set_mode /private 700",
             "create_dir /private/deeper",
+            "set_mode /private/deeper 700",
             "create /secret",
             "copy /copy",
             "set_mode /dir/a 600",
-            "set_mode /private/deeper 700",
             "set_mode /copy 640",
             "set_mode /dir 500",
             "set_mode /moved 755",
             "set_mode /other 604",
-            "set_mode /private 700",
             "set_mode /secret 600",
         ]
     );

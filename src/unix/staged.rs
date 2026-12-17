@@ -63,6 +63,10 @@ type Loc = Vec<Name>;
 type Key = NodeId;
 type Shared = SharedFile<Found>;
 
+/// The permission bits that the owner of a directory needs to put something
+/// in it, which are to write to it and to go through it.
+const OWNER_FILLS: u32 = 0o300;
+
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> Vec<u8> {
     path::write(loc)
@@ -1410,10 +1414,21 @@ impl Emit<'_> {
                     (OperationKind::CreateDir { path }, Action::CreateDir)
                 });
 
-                // A directory that is given permission bits gets them once
-                // everything that goes in it is there.
+                // A directory gets its permission bits before anything goes
+                // in it, so that nothing in it can be reached by those who
+                // are not to reach it, unless they keep its owner from putting
+                // anything there, in which case it gets them once everything
+                // in it is there. An empty directory has nothing to be reached.
                 if let Some(mode) = mode {
-                    self.modes.push((path, mode, None));
+                    if mode & OWNER_FILLS == OWNER_FILLS {
+                        let operation = OperationKind::SetMode {
+                            path: write(&path),
+                            mode,
+                        };
+                        self.push(operation, Action::SetMode, Vec::new());
+                    } else {
+                        self.modes.push((path, mode, None));
+                    }
                 }
 
                 return None;
@@ -1425,7 +1440,9 @@ impl Emit<'_> {
                     (OperationKind::Create { path }, Action::Create(file))
                 });
 
-                // What creating a file gives it is not set again.
+                // It is created with no more than its permission bits, which
+                // the umask can take some of away, so they are set again unless
+                // they are what creating a file gives it.
                 if let Some(mode) = mode.filter(|&mode| mode != mode::FILE) {
                     self.modes.push((path, mode, None));
                 }
@@ -1872,7 +1889,16 @@ impl<'a> Apply<'a> {
         match (&step.action, &step.operation) {
             (Action::CreateDir, OperationKind::CreateDir { path }) => base.create_dir_all(path),
             (Action::Create(file), OperationKind::Create { path }) => {
-                let mut out = base.create(path)?;
+                let mut options = unix::OpenOptions::new();
+                options.write(true).create_new(true);
+
+                // Nobody else can open it before it has its permission bits,
+                // since it never has more of them than it is to have.
+                if let Some(mode) = guard(file).mode {
+                    options.mode(mode);
+                }
+
+                let mut out = base.open_with(path, &options)?;
                 common::write_out(file, &mut out)
             }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),

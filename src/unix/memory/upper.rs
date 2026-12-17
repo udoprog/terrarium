@@ -1552,8 +1552,14 @@ where
             state.creatable(path, options.creates_new())?;
         }
 
-        let (id, file) = if options.creates_new() {
+        let made = |state: &mut State<L>| {
             let file = state.made(path, file::memory(Vec::new()))?;
+            guard(&file).mode = Some(options.mode & mode::BITS & !mode::UMASK);
+            Ok::<_, io::Error>(file)
+        };
+
+        let (id, file) = if options.creates_new() {
+            let file = made(&mut state)?;
             (file::file_id(&file), Some(file))
         } else if let Some(id) = state.walk(path, true, &mut ())? {
             if options.truncates() {
@@ -1564,7 +1570,7 @@ where
                 (id, state.ready(id)?)
             }
         } else if options.creates() {
-            let file = state.made(path, file::memory(Vec::new()))?;
+            let file = made(&mut state)?;
             (file::file_id(&file), Some(file))
         } else {
             return error(ErrorKind::NotFound);

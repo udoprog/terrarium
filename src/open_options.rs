@@ -1,16 +1,25 @@
 //! Options for opening files, which [`options!`] makes into `OpenOptions` in
 //! the module of each platform.
 
-/// Define `OpenOptions` for the platform module `$platform`.
+/// Define `OpenOptions` for the platform module `$platform`, with what else
+/// that platform has as fields, each with what it is unless it is set.
 macro_rules! options {
-    ($platform:ident) => {
+    ($platform:ident { $($field:ident: $ty:ty = $default:expr),* $(,)? }) => {
         #[doc = concat!("Options for opening files through [`Filesystem`](crate::", stringify!($platform), "::Filesystem).")]
         ///
         /// These options work on every host platform. They follow the access,
         /// creation, append, and truncation rules of [`std::fs::OpenOptions`].
-        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct OpenOptions {
             pub(crate) flags: u8,
+            $(pub(crate) $field: $ty,)*
+        }
+
+        impl Default for OpenOptions {
+            #[inline]
+            fn default() -> Self {
+                Self::new()
+            }
         }
 
         #[cfg_attr(
@@ -21,7 +30,10 @@ macro_rules! options {
             /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
             #[must_use]
             pub const fn new() -> Self {
-                Self { flags: 0 }
+                Self {
+                    flags: 0,
+                    $($field: $default,)*
+                }
             }
 
             /// Whether the file can be read from.

@@ -71,6 +71,9 @@ pub(super) fn now() -> i64 {
 pub(super) mod mode {
     /// What can be set.
     pub(crate) const BITS: u32 = 0o7777;
+    /// What is taken away from the permission bits that something is made
+    /// with.
+    pub(crate) const UMASK: u32 = 0o022;
     /// What `0o666` less the umask gives.
     pub(crate) const FILE: u32 = 0o644;
     /// What `0o777` less the umask gives.

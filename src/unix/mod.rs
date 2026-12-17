@@ -16,7 +16,8 @@
 //!
 //! When this is built for Unix, `MetadataExt` and `FileTypeExt` say what
 //! only Unix has about what is in a filesystem with paths, like
-//! [`std::os::unix::fs::MetadataExt`] does.
+//! [`std::os::unix::fs::MetadataExt`] does, and `OpenOptionsExt` gives files
+//! that are created their permission bits.
 //!
 //! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
 //!
@@ -198,10 +199,49 @@ impl FileTypeExt for crate::FileType {
     }
 }
 
+/// What only Unix has for opening files, for
+/// [`OpenOptions`](crate::OpenOptions), like
+/// [`std::os::unix::fs::OpenOptionsExt`]. It can't be implemented outside of
+/// this crate.
+///
+/// [`std::os::unix::fs::OpenOptionsExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.OpenOptionsExt.html
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Write;
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs, OpenOptions};
+/// use terrarium::unix::{MetadataExt, OpenOptionsExt};
+///
+/// let fs = MemoryFs::new();
+/// let mut options = OpenOptions::new();
+/// options.write(true).create_new(true).mode(0o600);
+/// fs.open_with(Path::new("/secret"), &options)?.write_all(b"hidden")?;
+/// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait OpenOptionsExt: ext::Sealed {
+    /// The permission bits (`0o7777`) that a file which is created gets, less
+    /// what the umask takes away, see [`OpenOptions::mode`].
+    fn mode(&mut self, mode: u32) -> &mut Self;
+}
+
+#[cfg(unix)]
+impl OpenOptionsExt for crate::OpenOptions {
+    #[inline]
+    fn mode(&mut self, mode: u32) -> &mut Self {
+        self.0.mode(mode);
+        self
+    }
+}
+
 #[cfg(unix)]
 mod ext {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::Metadata {}
     impl Sealed for crate::FileType {}
+    impl Sealed for crate::OpenOptions {}
 }

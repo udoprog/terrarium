@@ -820,7 +820,7 @@ impl unix::Filesystem for Real {
             }
         }
 
-        let fd = open_path(path, flags, 0o666)?;
+        let fd = open_path(path, flags, mode(permissions(options.mode)?))?;
         Ok(File::from_std(StdFile::from(fd)))
     }
 
