@@ -146,24 +146,6 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create(&self, path: &[u8]) -> io::Result<File>;
 
-    /// Create a file like [`Self::create`], which only its owner can read or
-    /// write where that can be said.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        self.create(path)
-    }
-
-    /// Create a file like [`Self::create`], with `0o777` less what the umask
-    /// takes away.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn create_executable(&self, path: &[u8]) -> io::Result<File>;
-
     /// Make a symbolic link at `path` that leads to `target`.
     ///
     /// # Errors
@@ -288,7 +270,8 @@ pub trait MetadataExt: ext::Sealed {
     /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = MemoryFs::new();
-    /// drop(fs.create_executable(Path::new("/program"))?);
+    /// drop(fs.create(Path::new("/program"))?);
+    /// fs.set_mode(Path::new("/program"), 0o755)?;
     /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -323,21 +306,10 @@ pub(crate) mod sealed {
 
     /// What only this crate can implement.
     pub trait Sealed {
-        /// Create a file which gets no more than `mode`, which is one of those
-        /// that files are given in memory. This is for applying what is staged,
+        /// Create a file which gets no more than `mode` after the umask.
+        /// This is for applying what is staged,
         /// where the real filesystem would otherwise allow more than was shown.
         fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File>;
-    }
-}
-
-#[cfg(feature = "memory")]
-impl sealed::Sealed for crate::UnixMemory {
-    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
-        if mode == crate::shared::mode::EXECUTABLE {
-            self.create_executable(path)
-        } else {
-            self.create(path)
-        }
     }
 }
 
@@ -399,14 +371,6 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::create(self, path)
     }
 
-    fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixMemory::create_private(self, path)
-    }
-
-    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixMemory::create_executable(self, path)
-    }
-
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
         crate::UnixMemory::symlink(self, target, path)
     }
@@ -445,17 +409,6 @@ impl UnixFilesystem for crate::UnixMemory {
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
         crate::UnixMemory::lock(self, path)
-    }
-}
-
-#[cfg(feature = "staged")]
-impl sealed::Sealed for crate::UnixStaged {
-    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
-        if mode == crate::shared::mode::EXECUTABLE {
-            self.create_executable(path)
-        } else {
-            self.create(path)
-        }
     }
 }
 
@@ -515,14 +468,6 @@ impl UnixFilesystem for crate::UnixStaged {
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
         crate::UnixStaged::create(self, path)
-    }
-
-    fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixStaged::create_private(self, path)
-    }
-
-    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixStaged::create_executable(self, path)
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {

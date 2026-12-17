@@ -48,13 +48,14 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 /// # Examples
 ///
 /// ```
+/// use std::io::Write;
 /// use std::path::Path;
 /// use terrarium::{Filesystem, RealFs};
 ///
 /// let dir = tempfile::tempdir()?;
 /// let path = dir.path().join("file");
 /// let fs = RealFs;
-/// (&fs as &dyn Filesystem).write_new(&path, b"hello")?;
+/// fs.create(&path)?.write_all(b"hello")?;
 /// assert_eq!((&fs as &dyn Filesystem).read(&path)?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```

@@ -60,7 +60,9 @@ pub(super) mod mode {
     /// What `0o666` less the umask gives.
     pub(crate) const FILE: u32 = 0o644;
     /// What `0o777` less the umask gives.
+    #[cfg(feature = "staged")]
     pub(crate) const EXECUTABLE: u32 = 0o755;
+    #[cfg(feature = "staged")]
     pub(crate) const PRIVATE: u32 = 0o600;
     pub(crate) const DIR: u32 = 0o755;
     pub(crate) const LINK: u32 = 0o777;

@@ -954,7 +954,7 @@ pub struct DirEntry {
 /// let fs = MemoryFs::new();
 /// let path = Path::new("/hello.txt");
 /// fs.create_dir_all(Path::new("/"))?;
-/// (&fs as &dyn Filesystem).write_new(path, b"hello")?;
+/// fs.create(path)?.write_all(b"hello")?;
 /// assert_eq!((&fs as &dyn Filesystem).read_to_string(path)?, "hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -1357,63 +1357,6 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
         self.native().create(&units(path))
     }
 
-    /// Create a file that its owner is allowed to execute, failing if something
-    /// is already at the path. Only Unix has this, like
-    /// [`std::os::unix::fs::OpenOptionsExt::mode`].
-    ///
-    /// It gets `0o777` less what the umask takes away. The umask is `0o022` in
-    /// memory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = MemoryFs::new();
-    /// drop(fs.create_executable(Path::new("/program"))?);
-    /// assert!(fs.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    fn create_executable(&self, path: &Path) -> io::Result<File> {
-        self.native().create_executable(&units(path))
-    }
-
-    /// Create a file readable and writable only by its owner (`0o600`).
-    ///
-    /// This fails if something is already at the path. On Windows, which has no
-    /// permission bits, this is the same as [`Filesystem::create`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Write;
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    ///
-    /// let fs = MemoryFs::new();
-    /// let mut file = fs.create_private(Path::new("/private"))?;
-    /// file.write_all(b"secret")?;
-    /// # #[cfg(unix)] {
-    /// use terrarium::unix::MetadataExt;
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o600);
-    /// # }
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    fn create_private(&self, path: &Path) -> io::Result<File> {
-        self.native().create_private(&units(path))
-    }
-
     /// Create a symbolic link at `path` which leads to `target`.
     ///
     /// # Errors
@@ -1740,54 +1683,5 @@ impl dyn Filesystem {
         let mut out = String::new();
         self.open(path)?.read_to_string(&mut out)?;
         Ok(out)
-    }
-
-    /// Create a file with the given contents.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    ///
-    /// let fs = MemoryFs::new();
-    /// (&fs as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
-    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn write_new(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        let mut file = self.create(path)?;
-        file.write_all(data)?;
-        file.flush()
-    }
-
-    /// Create a file with the given contents, which its owner is allowed to
-    /// execute. Only Unix has this.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs: &dyn Filesystem = &MemoryFs::new();
-    /// fs.write_new_executable(Path::new("/program"), b"binary")?;
-    /// assert!(fs.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn write_new_executable(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        let mut file = self.create_executable(path)?;
-        file.write_all(data)?;
-        file.flush()
     }
 }

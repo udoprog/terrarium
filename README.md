@@ -29,7 +29,7 @@ Here something is staged on top of a filesystem in memory, and the same
 `install` would work just as well with `&RealFs`.
 
 ```rust
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,10 +39,13 @@ use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
 fn install(fs: &dyn Filesystem, dir: &Path) -> io::Result<()> {
     fs.create_dir_all(dir)?;
 
-    match fs.write_new(&dir.join("config.toml"), b"verbose = true\n") {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        result => result,
-    }
+    let mut file = match fs.create(&dir.join("config.toml")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    file.write_all(b"verbose = true\n")?;
+    file.flush()
 }
 
 let base = Arc::new(MemoryFs::new());

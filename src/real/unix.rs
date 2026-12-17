@@ -782,14 +782,6 @@ impl UnixFilesystem for UnixReal {
         create(path, 0o666)
     }
 
-    fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        create(path, 0o777)
-    }
-
-    fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        create(path, 0o600)
-    }
-
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
         with_paths(target, path, |target, path| {
             // SAFETY: Both paths are ended.

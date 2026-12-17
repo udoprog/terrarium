@@ -26,15 +26,6 @@ mod unix_real;
 #[cfg(unix)]
 use crate::unix::MetadataExt;
 
-/// Whether the owner of something can execute it, which only Unix says.
-#[cfg_attr(not(unix), allow(unused_variables))]
-fn executable(metadata: &crate::Metadata) -> bool {
-    #[cfg(unix)]
-    return metadata.executable();
-    #[cfg(not(unix))]
-    false
-}
-
 struct Env<'a> {
     fs: Arc<dyn Filesystem>,
     root: &'a Path,
@@ -52,21 +43,47 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Whether files can be made executable through [`Filesystem`], which
-    /// only those that behave like on Unix can, and only when this is built
-    /// for Unix, since that is the only place where it has a way to.
+    /// The Unix abstraction, including when it is being tested on Windows.
+    fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+        if self.windows {
+            return None;
+        }
+
+        if let Some(fs) = self.fs.unix() {
+            return Some(fs);
+        }
+
+        #[cfg(unix)]
+        return Some(self.fs.to_native());
+        #[cfg(not(unix))]
+        panic!("a Unix test filesystem must expose its Unix abstraction");
+    }
+
     fn executables(&self) -> bool {
-        cfg!(unix) && !self.windows
+        !self.windows
+    }
+
+    fn executable(&self, path: &str) -> bool {
+        self.unix().is_some_and(|fs| {
+            fs.metadata(&paths::unix(&self.path(path)).unwrap())
+                .unwrap()
+                .executable()
+        })
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> std::io::Result<()> {
+        self.unix().unwrap().set_mode(&paths::unix(path)?, mode)
     }
 
     /// Create a file which can be executed if [`Self::executables`].
-    fn create_executable(&self, path: &str) -> crate::File {
-        #[cfg(unix)]
+    fn executable_file(&self, path: &str) -> crate::File {
+        let file = self.fs.create(&self.path(path)).unwrap();
+
         if self.executables() {
-            return self.fs.create_executable(&self.path(path)).unwrap();
+            self.set_mode(&self.path(path), 0o755).unwrap();
         }
 
-        self.fs.create(&self.path(path)).unwrap()
+        file
     }
 
     /// What is expected on Unix, or on Windows.
@@ -88,7 +105,9 @@ impl<'a> Env<'a> {
 
     fn write(&self, path: &str, data: &str) {
         let data = data.as_bytes();
-        self.fs.write_new(&self.path(path), data).unwrap();
+        let mut file = self.fs.create(&self.path(path)).unwrap();
+        file.write_all(data).unwrap();
+        file.flush().unwrap();
     }
 
     fn read(&self, path: &str) -> Result<String, ErrorKind> {
@@ -343,16 +362,16 @@ fn files(env: &Env) {
 
     let metadata = env.fs.metadata(&path).unwrap();
     assert_eq!(metadata.len(), 5);
-    assert!(!executable(&metadata));
+    assert!(!env.executable("a"));
 
-    let mut file = env.create_executable("b");
+    let mut file = env.executable_file("b");
     file.write_all(b"one").unwrap();
     file.write_all(b"two").unwrap();
     file.flush().unwrap();
 
     let metadata = env.fs.metadata(&env.path("b")).unwrap();
     assert_eq!(metadata.len(), 6);
-    assert_eq!(executable(&metadata), env.executables());
+    assert_eq!(env.executable("b"), env.executables());
 
     let mut file = env.fs.open(&env.path("b")).unwrap();
     let mut text = String::new();
@@ -493,7 +512,7 @@ fn copying(env: &Env) {
 
     env.mkdir("dir").unwrap();
     env.write("a", "one");
-    drop(env.create_executable("run"));
+    drop(env.executable_file("run"));
     env.symlink("a", "link");
     env.symlink("missing", "dangling");
 
@@ -503,8 +522,8 @@ fn copying(env: &Env) {
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
     assert_eq!(env.kind("dir/link"), Ok(Kind::File));
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
-    assert_eq!(executable(&look("dir/run")), env.executables());
-    assert!(!executable(&look("dir/a")));
+    assert_eq!(env.executable("dir/run"), env.executables());
+    assert!(!env.executable("dir/a"));
     assert_ne!(look("a").id(), look("dir/a").id());
 
     // They have nothing to do with each other.
@@ -1346,22 +1365,15 @@ fn opening_with_invalid_options(env: &Env) {
     assert_eq!(text, "hello");
 }
 
-/// Permission bits, which only Unix has.
+/// Permission bits of the Unix abstraction, on every host platform.
 fn modes(env: &Env) {
-    #[cfg(unix)]
-    if !env.windows {
-        unix_modes(env);
-    }
-
-    #[cfg(not(unix))]
-    let _ = env;
-}
-
-#[cfg(unix)]
-fn unix_modes(env: &Env) {
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let Some(fs) = env.unix() else {
+        return;
+    };
+    let path = |path: &str| paths::unix(&env.path(path)).unwrap();
+    let look = |name: &str| fs.metadata(&path(name)).unwrap();
     let mode = |path: &str| look(path).mode();
-    let set = |path: &str, mode: u32| env.fs.set_mode(&env.path(path), mode);
+    let set = |path: &str, mode: u32| env.set_mode(&env.path(path), mode);
 
     env.write("file", "hello");
     set("file", 0o640).unwrap();
@@ -1372,7 +1384,8 @@ fn unix_modes(env: &Env) {
     assert!(look("file").executable());
     assert_eq!(env.read("file").as_deref(), Ok("hello"));
 
-    drop(env.fs.create_private(&env.path("secret")).unwrap());
+    drop(env.fs.create(&env.path("secret")).unwrap());
+    set("secret", 0o600).unwrap();
     assert_eq!(mode("secret"), 0o600);
 
     // Writing to a file keeps them, and opening to create gives what creating
@@ -1387,7 +1400,8 @@ fn unix_modes(env: &Env) {
     drop(env.fs.open_with(&env.path("opened"), &create).unwrap());
     drop(env.fs.create(&env.path("created")).unwrap());
     assert_eq!(mode("opened"), mode("created"));
-    drop(env.fs.create_executable(&env.path("program")).unwrap());
+    drop(env.fs.create(&env.path("program")).unwrap());
+    set("program", 0o755).unwrap();
     assert!(look("program").executable());
 
     env.mkdir("dir").unwrap();
@@ -1408,7 +1422,7 @@ fn unix_modes(env: &Env) {
     // Every directory that is made gets them, and those that are there keep
     // what they have.
     let private = |path: &str, mode: u32| {
-        let result = env.fs.create_dir_all_with_mode(&env.path(path), mode);
+        let result = fs.create_dir_all_with_mode(&paths::unix(&env.path(path)).unwrap(), mode);
         result.map_err(|e| e.kind())
     };
 

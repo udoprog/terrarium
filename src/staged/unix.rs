@@ -1868,7 +1868,7 @@ impl<'a> Apply<'a> {
                     // Nobody else can open it before it has its permission
                     // bits.
                     Some(mode) => {
-                        let out = base.create_private(path)?;
+                        let out = base.create_at_most(path, mode::PRIVATE)?;
 
                         if mode != mode::PRIVATE {
                             base.set_mode(path, mode)?;
@@ -1937,6 +1937,16 @@ impl<'a> Apply<'a> {
 pub struct UnixStaged {
     memory: Upper<Staging>,
     base: Paths,
+}
+
+impl crate::unix::sealed::Sealed for UnixStaged {
+    fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
+        self.memory.create_with(
+            &self.absolute(path)?,
+            MemoryData::Memory(Arc::new(Vec::new())),
+            mode,
+        )
+    }
 }
 
 impl UnixStaged {
@@ -2515,53 +2525,6 @@ impl UnixStaged {
     /// ```
     pub fn create(&self, path: &[u8]) -> io::Result<File> {
         self.memory.create(&self.absolute(path)?)
-    }
-
-    /// Stage a file that can be executed, like [`Self::create`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::AlreadyExists`] if something is there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Write;
-    /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
-    ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
-    /// staged.create_executable(b"/program")?.write_all(b"binary")?;
-    /// assert!(staged.metadata(b"/program")?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        self.memory.create_executable(&self.absolute(path)?)
-    }
-
-    /// Stage a file that only its owner can read or write (`0o600`), like
-    /// [`Self::create`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::AlreadyExists`] if something is there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Write;
-    /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
-    ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
-    /// staged.create_private(b"/secret")?.write_all(b"hello")?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        self.memory.create_private(&self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`, which does not have

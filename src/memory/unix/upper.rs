@@ -1493,14 +1493,6 @@ where
         self.create_with(path, file::memory(Vec::new()), mode::FILE)
     }
 
-    pub(crate) fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(path, file::memory(Vec::new()), mode::EXECUTABLE)
-    }
-
-    pub(crate) fn create_private(&self, path: &[u8]) -> io::Result<File> {
-        self.create_with(path, file::memory(Vec::new()), mode::PRIVATE)
-    }
-
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
         unix::check(target)?;
         self.change()?;

@@ -118,16 +118,6 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create(&self, path: &[u16]) -> io::Result<File>;
 
-    /// Create a file like [`Self::create`], which only its owner can read or
-    /// write where that can be said.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn create_private(&self, path: &[u16]) -> io::Result<File> {
-        self.create(path)
-    }
-
     /// Make a symbolic link at `path` that leads to `target`.
     ///
     /// # Errors

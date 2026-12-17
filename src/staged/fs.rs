@@ -27,13 +27,14 @@ use super::windows::WindowsStaged as Native;
 /// # Examples
 ///
 /// ```
+/// use std::io::Write;
 /// use std::path::Path;
 /// use std::sync::Arc;
 /// use terrarium::{Filesystem, MemoryFs, StagedFs};
 ///
 /// let base = Arc::new(MemoryFs::new());
 /// let staged = StagedFs::new(base.clone());
-/// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+/// staged.create(Path::new("/file"))?.write_all(b"hello")?;
 /// assert!((&*base as &dyn Filesystem).read(Path::new("/file")).is_err());
 /// staged.apply()?;
 /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
@@ -154,12 +155,13 @@ impl StagedFs {
     ///
     /// ```
     /// # #[cfg(unix)] {
+    /// use std::io::Write;
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
     /// # }
@@ -170,12 +172,13 @@ impl StagedFs {
     ///
     /// ```
     /// # #[cfg(windows)] {
+    /// use std::io::Write;
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-    /// (&staged as &dyn Filesystem).write_new(Path::new(r"C:\file"), b"hello")?;
+    /// staged.create(Path::new(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new(r"C:\file"));
     /// # }
@@ -193,12 +196,13 @@ impl StagedFs {
     /// # Examples
     ///
     /// ```
+    /// use std::io::Write;
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations.len(), 1);
     /// assert_eq!(operations[0].name(), "create");
@@ -227,13 +231,14 @@ impl StagedFs {
     /// # Examples
     ///
     /// ```
+    /// use std::io::Write;
     /// use std::path::Path;
     /// use std::sync::Arc;
     /// use terrarium::{Filesystem, MemoryFs, StagedFs};
     ///
     /// let base = Arc::new(MemoryFs::new());
     /// let staged = StagedFs::new(base.clone());
-    /// (&staged as &dyn Filesystem).write_new(Path::new("/file"), b"hello")?;
+    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!((&*base as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
     /// assert!(staged.operations().is_empty());

@@ -305,6 +305,10 @@ impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
     fn to_native(&self) -> Arc<dyn crate::native::Native> {
         self.fs().to_native()
     }
+
+    fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+        self.fs().unix()
+    }
 }
 
 impl<S: Staging> Stepwise<S> {
@@ -423,13 +427,6 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         Ok(File::new(Writing { file, _open }))
     }
 
-    #[cfg(unix)]
-    fn create_executable(&self, path: &Path) -> io::Result<File> {
-        let file = self.fs().create_executable(path)?;
-        let _open = self.open.clone();
-        Ok(File::new(Writing { file, _open }))
-    }
-
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         self.fs().symlink(target, path)
     }
@@ -507,7 +504,9 @@ fn changes<S: Staging>(fs: &S) -> Vec<String> {
 }
 
 fn write(fs: &dyn Filesystem, path: &str, data: &str) {
-    fs.write_new(p(path), data.as_bytes()).unwrap();
+    let mut file = fs.create(p(path)).unwrap();
+    file.write_all(data.as_bytes()).unwrap();
+    file.flush().unwrap();
 }
 
 #[test]
@@ -877,29 +876,36 @@ fn detects_mode_conflicts() {
 
 /// Permission bits are shown, and are set last, so that nothing that is done
 /// before relies on them.
-#[cfg(unix)]
 #[test]
 fn stages_modes() {
-    let (base, fs) = with(&["/dir/a", "/b", "/c"]);
-    fs.set_mode(p("/dir/a"), 0o600).unwrap();
-    fs.set_mode(p("/dir"), 0o500).unwrap();
-    fs.rename(p("/b"), p("/moved")).unwrap();
-    fs.set_mode(p("/moved"), 0o755).unwrap();
-    fs.set_mode(p("/c"), 0o644).unwrap();
-    fs.copy(p("/c"), p("/copy")).unwrap();
-    fs.set_mode(p("/copy"), 0o640).unwrap();
-    fs.create_dir_all_with_mode(p("/private/deeper"), 0o700)
+    let base = Arc::new(UnixMemory::new());
+    for path in [b"/dir/a".as_slice(), b"/b", b"/c"] {
+        base.put(path, path).unwrap();
+    }
+    let fs = UnixStaged::new(base.clone());
+    fs.set_mode(b"/dir/a", 0o600).unwrap();
+    fs.set_mode(b"/dir", 0o500).unwrap();
+    fs.rename(b"/b", b"/moved").unwrap();
+    fs.set_mode(b"/moved", 0o755).unwrap();
+    fs.set_mode(b"/c", 0o644).unwrap();
+    fs.copy(b"/c", b"/copy").unwrap();
+    fs.set_mode(b"/copy", 0o640).unwrap();
+    fs.create_dir_all_with_mode(b"/private/deeper", 0o700)
         .unwrap();
-    fs.create_dir_all(p("/plain")).unwrap();
-    drop(fs.create_private(p("/secret")).unwrap());
-    write(&fs, "/other", "");
-    fs.set_mode(p("/other"), 0o604).unwrap();
+    fs.create_dir_all(b"/plain").unwrap();
+    drop(fs.create(b"/secret").unwrap());
+    fs.set_mode(b"/secret", 0o600).unwrap();
+    drop(fs.create(b"/other").unwrap());
+    fs.set_mode(b"/other", 0o604).unwrap();
 
-    assert_eq!(base.metadata(p("/dir/a")).unwrap().mode(), 0o644);
-    assert_eq!(base.metadata(p("/dir")).unwrap().mode(), 0o755);
+    assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o644);
+    assert_eq!(base.metadata(b"/dir").unwrap().mode(), 0o755);
 
     assert_eq!(
-        changes(&fs),
+        changes(&fs)
+            .into_iter()
+            .map(|line| line.replace('\\', "/"))
+            .collect::<Vec<_>>(),
         [
             "+ /copy",
             "~ /dir",
@@ -917,9 +923,10 @@ fn stages_modes() {
     let modes = |path: &str| {
         let change = changed
             .iter()
-            .find(|change| change.path == p(path))
+            .find(|change| change.path == path.as_bytes())
             .unwrap();
-        let mode = |contents: &Option<Contents>| contents.as_ref().map(|c| c.metadata().mode());
+        let mode =
+            |contents: &Option<Contents<Vec<u8>>>| contents.as_ref().map(|c| c.metadata().mode());
         (mode(&change.before), mode(&change.after))
     };
 
@@ -932,7 +939,11 @@ fn stages_modes() {
         .iter()
         .map(|op| {
             let mode = op.mode().map_or(String::new(), |mode| format!(" {mode:o}"));
-            format!("{} {}{mode}", op.name(), op.path().display())
+            format!(
+                "{} {}{mode}",
+                op.name(),
+                std::str::from_utf8(op.path()).unwrap()
+            )
         })
         .collect::<Vec<_>>();
 
@@ -967,7 +978,11 @@ fn stages_modes() {
         ("/secret", 0o600),
         ("/other", 0o604),
     ] {
-        assert_eq!(base.metadata(p(path)).unwrap().mode(), mode, "{path}");
+        assert_eq!(
+            base.metadata(path.as_bytes()).unwrap().mode(),
+            mode,
+            "{path}"
+        );
     }
 
     assert!(fs.operations().is_empty());
@@ -1181,9 +1196,14 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
 
     let result = match what {
         0 | 1 => fs.create_dir_all(&x),
-        #[cfg(unix)]
-        2..=4 if b.len() == 1 && env.executables() => fs.write_new_executable(&x, b.as_bytes()),
-        2..=4 => fs.write_new(&x, b.as_bytes()),
+        2..=4 => (|| {
+            let mut file = fs.create(&x)?;
+            if b.len() == 1 && env.executables() {
+                env.set_mode(&x, 0o755)?;
+            }
+            file.write_all(b.as_bytes())?;
+            file.flush()
+        })(),
         5 => fs.symlink(&link_target(b), &x),
         6 | 7 => fs.hard_link(&x, &y),
         8 => fs.copy(&x, &y),
@@ -1191,8 +1211,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         13 | 14 => fs.exchange(&x, &y),
         15 => fs.remove_file(&x),
         16 => fs.remove_dir(&x),
-        #[cfg(unix)]
-        18 if !env.windows => fs.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
+        18 if !env.windows => env.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
         _ => fs.remove_dir_all(&x),
     };
 

@@ -231,10 +231,6 @@ macro_rules! paths {
                 self.0.create(&$units(path)?)
             }
 
-            fn create_private(&self, path: &Path) -> io::Result<File> {
-                self.0.create_private(&$units(path)?)
-            }
-
             fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
                 self.0.symlink(&$units(target)?, &$units(path)?)
             }

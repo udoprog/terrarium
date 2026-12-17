@@ -230,7 +230,8 @@ fn created_modes_are_less_the_umask() {
         .unwrap();
     fs.open_with(create_new, OpenOptions::new().write(true).create_new(true))
         .unwrap();
-    fs.create_executable(executable).unwrap();
+    fs.create(executable).unwrap();
+    fs.set_mode(executable, 0o755).unwrap();
 
     let umask = umask();
 
@@ -238,7 +239,7 @@ fn created_modes_are_less_the_umask() {
         assert_eq!(fs.metadata(path).unwrap().mode(), 0o666 & !umask);
     }
 
-    assert_eq!(fs.metadata(executable).unwrap().mode(), 0o777 & !umask);
+    assert_eq!(fs.metadata(executable).unwrap().mode(), 0o755);
 }
 
 /// Applying what is staged gives no more than what was shown, even where the
@@ -260,7 +261,8 @@ fn staged_modes_are_not_widened() {
     let staged = UnixStaged::new(base.clone());
     staged.remove_file(&replaced).unwrap();
     staged.create(&replaced).unwrap();
-    staged.create_executable(&executable).unwrap();
+    staged.create(&executable).unwrap();
+    staged.set_mode(&executable, 0o755).unwrap();
     staged.apply().unwrap();
 
     let umask = umask();
@@ -274,10 +276,8 @@ fn copy() {
     let fs = UnixReal;
 
     let from = join(&root, b"from");
-    fs.create_executable(&from)
-        .unwrap()
-        .write_all(&[7; 100_000])
-        .unwrap();
+    fs.create(&from).unwrap().write_all(&[7; 100_000]).unwrap();
+    fs.set_mode(&from, 0o755).unwrap();
 
     let to = join(&root, b"to");
     fs.copy(&from, &to).unwrap();

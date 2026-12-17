@@ -54,6 +54,13 @@ mod public {
         inner: Upper,
     }
 
+    impl crate::unix::sealed::Sealed for UnixMemory {
+        fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
+            self.inner
+                .create_with(path, crate::memory::file::memory(Vec::new()), mode)
+        }
+    }
+
     impl UnixMemory {
         /// Construct a filesystem with nothing in it but its root.
         ///
@@ -611,51 +618,6 @@ mod public {
         /// ```
         pub fn create(&self, path: &[u8]) -> io::Result<File> {
             self.inner.create(path)
-        }
-
-        /// Create a file that can be executed, like [`Self::create`].
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed, or with
-        /// [`io::ErrorKind::AlreadyExists`] if something is there.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::UnixMemory;
-        /// use std::io::Write;
-        ///
-        /// let fs = UnixMemory::new();
-        /// fs.create_executable(b"/program")?.write_all(b"binary")?;
-        /// assert!(fs.metadata(b"/program")?.executable());
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn create_executable(&self, path: &[u8]) -> io::Result<File> {
-            self.inner.create_executable(path)
-        }
-
-        /// Create a file that only its owner can read or write (`0o600`), like
-        /// [`Self::create`].
-        ///
-        /// # Errors
-        ///
-        /// Returns an error if the filesystem operation cannot be completed, or with
-        /// [`io::ErrorKind::AlreadyExists`] if something is there.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::UnixMemory;
-        /// use std::io::Write;
-        ///
-        /// let fs = UnixMemory::new();
-        /// fs.create_private(b"/secret")?.write_all(b"hello")?;
-        /// assert_eq!(fs.metadata(b"/secret")?.mode(), 0o600);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn create_private(&self, path: &[u8]) -> io::Result<File> {
-            self.inner.create_private(path)
         }
 
         /// Make a symbolic link at `path` that leads to `target`, which does not have
