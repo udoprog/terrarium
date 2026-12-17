@@ -113,8 +113,12 @@ platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 On a target that is neither Unix nor Windows, such as
 `wasm32-unknown-unknown`, there is only what is in [`unix`] and
 [`windows`], without a `Real`, since there is no [`Path`] there that units
-can be turned into and back. Where there is no clock, as on
-`wasm32-unknown-unknown`, the times kept in memory start at the Unix epoch.
+can be turned into and back.
+
+The filesystems in memory get the time from a [`Clock`], which goes by the
+time of the system unless it is given another one, such as one that only
+moves when a test moves it. Where there is no clock to read, as on
+`wasm32-unknown-unknown`, it starts at the Unix epoch.
 
 <br>
 
@@ -129,6 +133,7 @@ All of these are enabled by default.
 * `staged`, which enables [`StagedFs`], [`unix::Staged`] and
   [`windows::Staged`].
 
+[`Clock`]: https://docs.rs/terrarium/latest/terrarium/struct.Clock.html
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
 [`MemoryFs::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail_reads
 [`MemoryFs::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail
