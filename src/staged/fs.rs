@@ -1,6 +1,7 @@
 //! [`StagedFs`], which stages changes the way that is done on this platform,
 //! with paths.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
@@ -58,6 +59,34 @@ impl StagedFs {
             inner: NativeStaged::new(base.to_native()),
             base,
         }
+    }
+
+    /// Use `prefix` followed by a number for temporary names, instead of
+    /// `.terrarium-`.
+    ///
+    /// Anything under such a name is left behind if applying is interrupted.
+    /// Most of it is new, but what has to be moved out of the way first, such as
+    /// one of two files that are swapped, might not be anywhere else.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `prefix` cannot be part of a name, such as if it has
+    /// a separator in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::{MemoryFs, StagedFs};
+    ///
+    /// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+    /// let staged = staged.with_temporary_prefix(".example-")?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn with_temporary_prefix(mut self, prefix: impl AsRef<OsStr>) -> io::Result<Self> {
+        let prefix = units(Path::new(prefix.as_ref()));
+        self.inner = self.inner.with_temporary_prefix(&prefix)?;
+        Ok(self)
     }
 
     /// The filesystem below.

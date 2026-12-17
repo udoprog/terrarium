@@ -742,6 +742,113 @@ fn replaces_at_once() {
 }
 
 #[test]
+fn temporary_names_take_a_prefix() {
+    let (base, fs) = with(&["/dir/a", "/dir/.own-0"]);
+    let fs = fs.with_temporary_prefix(".own-").unwrap();
+    fs.remove_file(p("/dir/a")).unwrap();
+    write(&fs, "/dir/a", "new");
+    // Staged rather than below, which takes the name all the same.
+    write(&fs, "/dir/.own-1", "staged");
+
+    let shown = fs
+        .operations()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        shown,
+        natives([
+            "creating /dir/.own-1",
+            "creating /dir/.own-2",
+            "moving /dir/.own-2 to /dir/a",
+        ])
+    );
+
+    fs.apply().unwrap();
+
+    let base: &dyn Filesystem = &base;
+    assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "new");
+    assert_eq!(
+        base.read_to_string(p("/dir/.own-0")).unwrap(),
+        "/dir/.own-0"
+    );
+    assert_eq!(base.read_to_string(p("/dir/.own-1")).unwrap(), "staged");
+    assert!(base.metadata(p("/dir/.own-2")).is_err());
+}
+
+#[test]
+fn unix_temporary_names_take_a_prefix() {
+    let base = unix::Memory::new();
+    base.create(b"/a").unwrap();
+    base.create(b"/.own\xff0").unwrap();
+
+    let staged = unix::Staged::new(Arc::new(base.clone()))
+        .with_temporary_prefix(b".own\xff")
+        .unwrap();
+    staged.remove_file(b"/a").unwrap();
+    staged.create(b"/a").unwrap().write_all(b"new").unwrap();
+
+    let operations = staged.operations();
+    assert_eq!(operations[0].path(), b"/.own\xff1".to_vec());
+    staged.apply().unwrap();
+    assert_eq!(base.metadata(b"/a").unwrap().len(), 3);
+    assert_eq!(base.metadata(b"/.own\xff0").unwrap().len(), 0);
+    assert!(base.metadata(b"/.own\xff1").is_err());
+
+    for prefix in [&b"a/"[..], b"../", b"a\0"] {
+        let staged = unix::Staged::new(Arc::new(base.clone()));
+        let Err(error) = staged.with_temporary_prefix(prefix) else {
+            panic!("{prefix:?} is not part of a name");
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn windows_temporary_names_take_a_prefix() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    // Not valid UTF-16, which is kept as it is.
+    let prefix = [0x2e, 0xd800];
+    let numbered = |n: &str| [w(r"C:\"), prefix.to_vec(), w(n)].concat();
+
+    let base = windows::Memory::new();
+    base.create(&w(r"C:\a")).unwrap();
+    base.create(&numbered("0")).unwrap();
+
+    let staged = windows::Staged::new(Arc::new(base.clone()))
+        .with_temporary_prefix(&prefix)
+        .unwrap();
+    staged.remove_file(&w(r"C:\a")).unwrap();
+    staged
+        .create(&w(r"C:\a"))
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
+
+    assert_eq!(staged.operations()[0].path(), numbered("1"));
+    staged.apply().unwrap();
+    assert_eq!(base.metadata(&w(r"C:\a")).unwrap().len(), 3);
+    assert_eq!(base.metadata(&numbered("0")).unwrap().len(), 0);
+    assert!(base.metadata(&numbered("1")).is_err());
+
+    for (prefix, kind) in [
+        (r"a\", ErrorKind::InvalidFilename),
+        ("a/", ErrorKind::InvalidFilename),
+        ("a:", ErrorKind::Unsupported),
+    ] {
+        let staged = windows::Staged::new(Arc::new(base.clone()));
+        let Err(error) = staged.with_temporary_prefix(&w(prefix)) else {
+            panic!("{prefix:?} is not part of a name");
+        };
+        assert_eq!(error.kind(), kind);
+    }
+}
+
+#[test]
 fn writes_to_what_is_below() {
     let (base, fs) = with(&["/dir/a", "/dir/b"]);
     let append = OpenOptions::new().append(true).clone();

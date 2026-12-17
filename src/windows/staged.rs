@@ -26,7 +26,7 @@ use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard, now};
 use crate::windows;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
-use crate::windows::path::{fold, same_name};
+use crate::windows::path::{self, fold, same_name};
 use crate::{File, FileId, Kind, Lock};
 
 use crate::staged::common::{
@@ -99,6 +99,9 @@ type Key = NodeId;
 type Shared = SharedFile<Found>;
 
 const BACKSLASH: u16 = 0x5c;
+
+/// What temporary names start with, unless something else is asked for.
+const TEMPORARY_PREFIX: &str = ".terrarium-";
 
 /// Write where something is as a path, where the first name is the root of a
 /// volume, like `C:` or `\\server\share`.
@@ -997,9 +1000,10 @@ enum What {
 ///
 /// Things are done in an order where as little as possible is lost if it
 /// stops part of the way, see [`Emit`].
-fn plan(state: &State<'_>) -> Vec<Planned> {
+fn plan(state: &State<'_>, temporary_prefix: &[u16]) -> Vec<Planned> {
     let mut planner = Planner {
         state,
+        temporary_prefix,
         base: state.base,
         origins: HashSet::new(),
         registry: HashMap::new(),
@@ -1040,6 +1044,7 @@ fn plan(state: &State<'_>) -> Vec<Planned> {
 
 struct Planner<'a> {
     state: &'a State<'a>,
+    temporary_prefix: &'a [u16],
     base: &'a Paths,
     /// Everything in the base that something that is staged refers to.
     origins: HashSet<Loc>,
@@ -1357,6 +1362,7 @@ impl Planner<'_> {
             located: BTreeMap::new(),
             pending: HashMap::new(),
             taken: HashSet::new(),
+            temporary_prefix: self.temporary_prefix,
             count: 0,
             removed: HashSet::new(),
             ops: Vec::new(),
@@ -1420,6 +1426,7 @@ struct Emit<'a> {
     /// Where what is put in place is until it replaces something.
     pending: HashMap<Loc, Loc>,
     taken: HashSet<Loc>,
+    temporary_prefix: &'a [u16],
     count: u64,
     /// What in the base has been removed or replaced already.
     removed: HashSet<Loc>,
@@ -1641,8 +1648,8 @@ impl Emit<'_> {
     /// Somewhere in a directory that nothing is going to be at.
     fn temporary(&mut self, dir: &[Name]) -> Loc {
         loop {
-            let name = alloc::format!(".terrarium-{}", self.count);
-            let name = name.encode_utf16().collect::<Vec<_>>();
+            let mut name = self.temporary_prefix.to_vec();
+            name.extend(alloc::format!("{}", self.count).encode_utf16());
             let loc = join(dir, &name);
             self.count = self.count.saturating_add(1);
 
@@ -2039,6 +2046,7 @@ impl<'a> Apply<'a> {
 pub struct Staged {
     memory: Upper<Staging>,
     base: Paths,
+    temporary_prefix: Arc<[u16]>,
 }
 
 impl Staged {
@@ -2062,7 +2070,48 @@ impl Staged {
         let memory = Upper::on(Staging::new(base.clone()));
         let rules = base.rules();
         memory.rules(|own| *own = rules);
-        Self { memory, base }
+        let temporary_prefix = TEMPORARY_PREFIX.encode_utf16().collect::<Vec<_>>();
+
+        Self {
+            memory,
+            base,
+            temporary_prefix: temporary_prefix.into(),
+        }
+    }
+
+    /// Use `prefix` followed by a number for temporary names, instead of
+    /// `.terrarium-`.
+    ///
+    /// Anything under such a name is left behind if applying is interrupted.
+    /// Most of it is new, but what has to be moved out of the way first, such as
+    /// one of two files that are swapped, might not be anywhere else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidFilename`] if `prefix` is longer than a
+    /// name can be or has something in it that a name can't, such as a
+    /// separator, and [`io::ErrorKind::Unsupported`] if it has a colon in it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::sync::Arc;
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let base = Arc::new(windows::Memory::new());
+    /// base.create(&w(r"C:\file"))?;
+    /// let staged = windows::Staged::new(base).with_temporary_prefix(&w(".example-"))?;
+    /// staged.remove_file(&w(r"C:\file"))?;
+    /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// assert_eq!(staged.operations()[0].path(), w(r"C:\.example-0"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn with_temporary_prefix(mut self, prefix: &[u16]) -> io::Result<Self> {
+        path::check_name(prefix)?;
+        self.temporary_prefix = prefix.into();
+        Ok(self)
     }
 
     /// Where a path is, which is where the filesystem below is if it is
@@ -2190,7 +2239,7 @@ impl Staged {
     #[must_use]
     pub fn operations(&self) -> Vec<types::Operation<Vec<u16>>> {
         self.memory.inspect(|overlay| {
-            plan(&State::new(overlay))
+            plan(&State::new(overlay), &self.temporary_prefix)
                 .into_iter()
                 .map(|step| types::Operation::new(step.operation))
                 .collect()
@@ -2229,7 +2278,7 @@ impl Staged {
         // Held until the end, so that nobody sees half of it.
         let fresh = Staging::new(self.base.clone());
         self.memory
-            .restart(fresh, apply)
+            .restart(fresh, |overlay| apply(overlay, &self.temporary_prefix))
             .map_err(types::ApplyError::new)
     }
 
@@ -2856,13 +2905,13 @@ impl Staged {
 }
 
 /// Make the filesystem below what is staged.
-fn apply(overlay: Overlay<'_, Staging>) -> Result<(), Failure<Vec<u16>>> {
+fn apply(overlay: Overlay<'_, Staging>, temporary_prefix: &[u16]) -> Result<(), Failure<Vec<u16>>> {
     for file in overlay.files() {
         guard(file).applied = true;
     }
 
     let staged = State::new(overlay);
-    let planned = plan(&staged);
+    let planned = plan(&staged, temporary_prefix);
     let mut apply = Apply::new(&staged);
 
     if let Some(loc) = apply.conflict() {
