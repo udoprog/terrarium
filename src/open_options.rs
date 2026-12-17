@@ -1,15 +1,15 @@
-//! Platform-specific options for opening files.
+//! Options for opening files, which [`options!`] makes into `OpenOptions` in
+//! the module of each platform.
 
-use std::io;
-
+/// Define `OpenOptions` for the platform module `$platform`.
 macro_rules! options {
-    ($name:ident, $filesystem:ident, $platform:meta) => {
-        #[doc = concat!("Options for opening files through [`", stringify!($filesystem), "`](crate::", stringify!($filesystem), ").")]
+    ($platform:ident) => {
+        #[doc = concat!("Options for opening files through [`Filesystem`](crate::", stringify!($platform), "::Filesystem).")]
         ///
         /// These options work on every host platform. They follow the access,
         /// creation, append, and truncation rules of [`std::fs::OpenOptions`].
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
-        pub struct $name {
+        pub struct OpenOptions {
             pub(crate) flags: u8,
         }
 
@@ -17,7 +17,7 @@ macro_rules! options {
             not(any($platform, feature = "memory", feature = "staged")),
             allow(dead_code, reason = "only the corresponding platform backends inspect options")
         )]
-        impl $name {
+        impl OpenOptions {
             /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
             #[must_use]
             pub const fn new() -> Self {
@@ -88,7 +88,7 @@ macro_rules! options {
             }
 
             /// Whether this asks for something that can be done, like std does.
-            pub(crate) fn check(&self) -> io::Result<()> {
+            pub(crate) fn check(&self) -> ::std::io::Result<()> {
                 let valid = if self.writes() {
                     !self.appends() || !self.truncates() || self.creates_new()
                 } else {
@@ -98,12 +98,11 @@ macro_rules! options {
                 if valid {
                     Ok(())
                 } else {
-                    Err(io::ErrorKind::InvalidInput.into())
+                    Err(::std::io::ErrorKind::InvalidInput.into())
                 }
             }
         }
     };
 }
 
-options!(UnixOpenOptions, UnixFilesystem, unix);
-options!(WindowsOpenOptions, WindowsFilesystem, windows);
+pub(crate) use options;

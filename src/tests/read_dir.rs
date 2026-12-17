@@ -6,8 +6,8 @@ use std::io;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::{Kind, UnixFilesystem, UnixMemory, UnixStaged, WindowsFilesystem};
-use crate::{WindowsMemory, WindowsStaged};
+use crate::windows;
+use crate::{Kind, unix};
 
 fn unix(path: &str) -> Vec<u8> {
     path.as_bytes().to_vec()
@@ -93,47 +93,47 @@ macro_rules! check {
 
 #[test]
 fn unix_memory_reads_as_it_goes() {
-    check!(UnixMemory::new(), unix);
+    check!(unix::Memory::new(), unix);
 }
 
 #[test]
 fn windows_memory_reads_as_it_goes() {
-    check!(WindowsMemory::new(), windows);
+    check!(windows::Memory::new(), windows);
 }
 
 #[test]
 fn unix_staged_reads_as_it_goes() {
     // What is below is listed when the directory is opened, and is changed
     // in the staged layer while it is read.
-    let base = UnixMemory::new();
+    let base = unix::Memory::new();
     base.create_dir_all(b"/dir/sub").unwrap();
     base.put(b"/dir/a", b"").unwrap();
     base.put(b"/dir/b", b"").unwrap();
-    check!(UnixStaged::new(Arc::new(base)), unix);
+    check!(unix::Staged::new(Arc::new(base)), unix);
 }
 
 #[test]
 fn windows_staged_reads_as_it_goes() {
-    let base = WindowsMemory::new();
+    let base = windows::Memory::new();
     base.create_dir_all(&windows("/dir/sub")).unwrap();
     base.put(&windows("/dir/a"), b"").unwrap();
     base.put(&windows("/dir/b"), b"").unwrap();
-    check!(WindowsStaged::new(Arc::new(base)), windows);
+    check!(windows::Staged::new(Arc::new(base)), windows);
 }
 
 #[test]
 fn staged_stacks_read_as_they_go() {
-    let base = UnixMemory::new();
+    let base = unix::Memory::new();
     base.create_dir_all(b"/dir").unwrap();
     base.put(b"/dir/a", b"").unwrap();
-    let middle: Arc<dyn UnixFilesystem> = Arc::new(UnixStaged::new(Arc::new(base)));
+    let middle: Arc<dyn unix::Filesystem> = Arc::new(unix::Staged::new(Arc::new(base)));
     middle.create(b"/dir/b").unwrap();
-    check!(UnixStaged::new(middle), unix);
+    check!(unix::Staged::new(middle), unix);
 }
 
 #[test]
 fn dropping_part_way_releases_nothing_shared() {
-    let fs: Arc<dyn WindowsFilesystem> = Arc::new(WindowsMemory::new());
+    let fs: Arc<dyn windows::Filesystem> = Arc::new(windows::Memory::new());
     fs.create_dir_all(&windows("/dir")).unwrap();
     fs.create(&windows("/dir/a")).unwrap();
     fs.create(&windows("/dir/b")).unwrap();
@@ -154,7 +154,7 @@ fn dropping_part_way_releases_nothing_shared() {
 /// is what is read, also where they are in the layer below what is staged.
 #[test]
 fn windows_links_are_to_directories_or_files() {
-    let check = |fs: &dyn WindowsFilesystem| {
+    let check = |fs: &dyn windows::Filesystem| {
         let mut types = fs
             .read_dir(&windows("/"))
             .unwrap()
@@ -182,7 +182,7 @@ fn windows_links_are_to_directories_or_files() {
         assert!(to_file.is_symlink() && to_file.is_symlink_file() && !to_file.is_symlink_dir());
     };
 
-    let base = WindowsMemory::new();
+    let base = windows::Memory::new();
     base.create_dir_all(&windows("/dir")).unwrap();
     base.put(&windows("/file"), b"").unwrap();
     base.symlink(&windows("/dir"), &windows("/to_dir")).unwrap();
@@ -191,11 +191,11 @@ fn windows_links_are_to_directories_or_files() {
     check(&base);
 
     // Where they are below what is staged.
-    let staged = WindowsStaged::new(Arc::new(base));
+    let staged = windows::Staged::new(Arc::new(base));
     check(&staged);
 
     // Where they are made in what is staged.
-    let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
     staged.create_dir_all(&windows("/dir")).unwrap();
     staged.create(&windows("/file")).unwrap();
     staged
@@ -211,20 +211,20 @@ fn windows_links_are_to_directories_or_files() {
 /// is written after the drive with nothing between them, like std does.
 #[test]
 fn windows_drives_are_their_current_directories() {
-    let base = WindowsMemory::new();
+    let base = windows::Memory::new();
     base.create_dir_all(&windows("/dir")).unwrap();
     base.put(&windows("/dir/inner"), b"").unwrap();
     base.put(&windows("/top"), b"").unwrap();
     base.set_current_dir(&windows("/dir")).unwrap();
 
-    let read = |fs: &dyn WindowsFilesystem| {
+    let read = |fs: &dyn windows::Filesystem| {
         fs.read_dir(&windows(""))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>()
     };
 
-    let staged = WindowsStaged::new(Arc::new(base.clone()));
+    let staged = windows::Staged::new(Arc::new(base.clone()));
     assert_eq!(read(&base), [windows("inner")]);
     assert_eq!(read(&staged), [windows("inner")]);
 }

@@ -85,7 +85,7 @@ pub(crate) type SharedFile<O> = Arc<Mutex<MemoryFile<O>>>;
 impl<O> MemoryFile<O> {
     /// Has to come after what is in it has been changed, which also takes away
     /// what it was allowed to do.
-    pub(super) fn written(&mut self, now: i64) {
+    pub(crate) fn written(&mut self, now: i64) {
         self.capabilities = Capabilities::NONE;
         self.modified = now;
         self.changed = now;
@@ -93,22 +93,22 @@ impl<O> MemoryFile<O> {
 }
 
 /// A new file.
-pub(super) fn new_file<O>(id: FileId, data: MemoryData<O>, platform: Platform) -> SharedFile<O> {
+pub(crate) fn new_file<O>(id: FileId, data: MemoryData<O>, platform: Platform) -> SharedFile<O> {
     Arc::new(Mutex::new(MemoryFile::new(id, data, now(), platform)))
 }
 
 /// What is in memory.
-pub(super) fn memory<O>(data: Vec<u8>) -> MemoryData<O> {
+pub(crate) fn memory<O>(data: Vec<u8>) -> MemoryData<O> {
     MemoryData::Memory(Arc::new(data))
 }
 
 /// The node that a file is.
-pub(super) fn file_id<O>(file: &SharedFile<O>) -> NodeId {
+pub(crate) fn file_id<O>(file: &SharedFile<O>) -> NodeId {
     NodeId(guard(file).id.file())
 }
 
 /// Replace what is in a file.
-pub(super) fn replace<O>(file: &SharedFile<O>, data: &[u8]) {
+pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8]) {
     let mut file = guard(file);
     file.data = memory(data.to_vec());
     file.written(now());
@@ -116,11 +116,11 @@ pub(super) fn replace<O>(file: &SharedFile<O>, data: &[u8]) {
 
 /// Has to come after a file has got or lost a name, since how many it has
 /// also is something about it.
-pub(super) fn renamed<O>(file: &SharedFile<O>) {
+pub(crate) fn renamed<O>(file: &SharedFile<O>) {
     guard(file).changed = now();
 }
 
-pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
+pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
     let file = guard(file);
 
     Stat {
@@ -134,7 +134,7 @@ pub(super) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
 }
 
 /// Change what a file that is there is allowed to do when it runs.
-pub(super) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::Result<()> {
+pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::Result<()> {
     let capabilities = match names {
         [] => Capabilities::NONE,
         names => Capabilities::parse(names.iter().copied())
@@ -149,7 +149,7 @@ pub(super) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
 
 /// Change whether a file that is there can be executed, which only those on
 /// Unix have.
-pub(super) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
+pub(crate) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
     let mut file = guard(file);
     let mode = file.mode.unwrap_or(mode::FILE);
     file.mode = Some(mode::set_executable(mode, executable));
@@ -158,14 +158,14 @@ pub(super) fn set_executable<O>(file: &SharedFile<O>, executable: bool) {
 
 /// Change the permission bits of a file that is there, which only those on
 /// Unix have.
-pub(super) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
+pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
     let mut file = guard(file);
     file.mode = Some(mode & mode::BITS);
     file.changed = now();
 }
 
 /// Read a file, where what is in it can be in the lower layer.
-pub(super) fn open<L: Lower>(
+pub(crate) fn open<L: Lower>(
     file: &SharedFile<L::Origin>,
     lower: &L,
     platform: Platform,
@@ -190,7 +190,7 @@ pub(super) fn open<L: Lower>(
 
 /// A directory that is open, as one can be on Unix: it can be synced, but not
 /// read.
-pub(super) fn directory<M>(metadata: M) -> File
+pub(crate) fn directory<M>(metadata: M) -> File
 where
     M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
 {
@@ -212,7 +212,7 @@ impl Source for Directory {
 /// A file which asks `check` whether it can be read each time that it is,
 /// so that reads fail when the filesystem it is from has been told to make
 /// them.
-pub(super) fn checked<C>(file: File, check: C) -> File
+pub(crate) fn checked<C>(file: File, check: C) -> File
 where
     C: Fn() -> io::Result<()> + Send + Sync + 'static,
 {
@@ -277,7 +277,7 @@ fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
 
 /// What a file that is open to write to needs from the filesystem that it is
 /// in, which is where it is until it is written to.
-pub(super) trait Backing: Send + Sync + 'static {
+pub(crate) trait Backing: Send + Sync + 'static {
     /// What something in the lower layer is.
     type Origin: Send + 'static;
 
@@ -303,7 +303,7 @@ pub(super) trait Backing: Send + Sync + 'static {
 /// Write to a file, and read it as well if `read`, as on `platform`.
 /// Everything that is written goes at the end if `append`. A file which is not
 /// in memory yet is when it is first written to.
-pub(super) fn handle<B: Backing>(
+pub(crate) fn handle<B: Backing>(
     file: Option<SharedFile<B::Origin>>,
     read: bool,
     append: bool,
@@ -331,7 +331,7 @@ pub(super) fn handle<B: Backing>(
 
 /// Make sure that what is in a file is in memory, so that it can be written
 /// to. It is read from where it is unless it is not to be `kept`.
-pub(super) fn own<L: Lower>(file: &SharedFile<L::Origin>, lower: &L, kept: bool) -> io::Result<()> {
+pub(crate) fn own<L: Lower>(file: &SharedFile<L::Origin>, lower: &L, kept: bool) -> io::Result<()> {
     let data = guard(file).data.clone();
 
     let data = match data {
@@ -347,7 +347,7 @@ pub(super) fn own<L: Lower>(file: &SharedFile<L::Origin>, lower: &L, kept: bool)
 
 /// A file which is in memory, with what is in a file in the lower layer unless
 /// it is not to be `kept`.
-pub(super) fn copy_up<L: Lower>(
+pub(crate) fn copy_up<L: Lower>(
     id: FileId,
     origin: L::Origin,
     lower: &L,
@@ -375,7 +375,7 @@ pub(super) fn copy_up<L: Lower>(
 }
 
 /// The file, if what is in it is in memory.
-pub(super) fn ready<O>(file: &SharedFile<O>) -> Option<SharedFile<O>> {
+pub(crate) fn ready<O>(file: &SharedFile<O>) -> Option<SharedFile<O>> {
     matches!(guard(file).data, MemoryData::Memory(..)).then(|| file.clone())
 }
 
@@ -386,7 +386,7 @@ fn read_all(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 /// Empty a file which is opened to write to it.
-pub(super) fn truncate<O>(file: &SharedFile<O>) -> io::Result<()> {
+pub(crate) fn truncate<O>(file: &SharedFile<O>) -> io::Result<()> {
     let mut file = guard(file);
 
     if file.applied {

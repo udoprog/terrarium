@@ -1,5 +1,5 @@
 //! The filesystem in memory that behaves like one on Windows, see
-//! [`WindowsMemory`].
+//! [`Memory`].
 
 mod upper;
 
@@ -8,7 +8,7 @@ pub(crate) use self::upper::Upper;
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
 
 #[cfg(feature = "memory")]
-pub use self::public::WindowsMemory;
+pub use self::public::Memory;
 
 #[cfg(feature = "memory")]
 mod public {
@@ -16,9 +16,9 @@ mod public {
 
     use alloc::vec::Vec;
 
-    use crate::WindowsReadDir;
-    use crate::path::windows::{self, Anchor, Volume};
-    use crate::{File, Lock, WindowsMetadata, WindowsOpenOptions};
+    use crate::windows;
+    use crate::windows::path::{self, Anchor, Volume};
+    use crate::{File, Lock};
 
     use super::Upper;
 
@@ -27,7 +27,7 @@ mod public {
     /// be valid UTF-16, there are volumes like drives that each have a root,
     /// each drive has a current directory, and paths are made whole before
     /// anything looks at them. Names that differ by case are the same unless
-    /// that is changed with [`WindowsMemory::case_sensitive`].
+    /// that is changed with [`Memory::case_sensitive`].
     ///
     /// Names are what NTFS allows: no longer than 255 units, without `<`, `>`,
     /// `"`, `|`, `?`, `*` or control characters, which fail with
@@ -49,10 +49,10 @@ mod public {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::WindowsMemory;
+    /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = WindowsMemory::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\dir\file"), b"hello")?;
     /// fs.set_current_dir(&w(r"C:\dir"))?;
     ///
@@ -62,20 +62,20 @@ mod public {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[derive(Clone, Default)]
-    pub struct WindowsMemory {
+    pub struct Memory {
         inner: Upper,
     }
 
-    impl WindowsMemory {
+    impl Memory {
         /// Construct a filesystem with nothing in it but drive `C`.
         ///
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// assert!(fs.list(&w(r"C:\")).is_empty());
         /// ```
         #[must_use]
@@ -93,10 +93,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// assert!(fs.put(&w(r"D:\file"), b"on d").is_err());
         /// fs.add_drive(b'd')?;
         /// fs.put(&w(r"D:\file"), b"on d")?;
@@ -131,17 +131,17 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.add_root(&w(r"\\server\share\"))?;
         /// fs.put(&w(r"\\server\share\file"), b"shared")?;
         /// assert_eq!(fs.metadata(&w(r"\\?\UNC\SERVER\share\file"))?.len(), 6);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn add_root(&self, path: &[u16]) -> io::Result<()> {
-            let (Anchor::Absolute(volume), _) = windows::read(path)? else {
+            let (Anchor::Absolute(volume), _) = path::read(path)? else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the path does not start from a volume",
@@ -160,10 +160,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.case_sensitive(false);
         /// fs.put(&w(r"C:\File"), b"hello")?;
         /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
@@ -183,10 +183,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\nested\file"), b"hello")?;
         /// assert_eq!(fs.metadata(&w(r"C:\nested\file"))?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
@@ -200,10 +200,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\a"), b"one")?;
         /// fs.put(&w(r"C:\b\c"), b"two")?;
         /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\a"), w(r"C:\b\c")]);
@@ -220,10 +220,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.basic(true);
         /// assert!(fs.hard_link(&w(r"C:\file"), &w(r"C:\link")).is_err());
@@ -241,10 +241,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// let _ = fs.fail(0, 1);
         /// assert!(fs.create_dir_all(&w(r"C:\dir")).is_err());
         /// fs.create_dir_all(&w(r"C:\dir"))?;
@@ -257,10 +257,10 @@ mod public {
         }
 
         /// Make `times` reads from the filesystem fail with an error of `kind`, once
-        /// `after` more of them have been made. Opening a file with [`WindowsMemory::open`] or
-        /// [`WindowsMemory::open_with`] is a read, also when it is opened to write to it, and so is each
-        /// call to [`Read::read`] on a file opened that way, [`WindowsMemory::read_dir`] and
-        /// [`WindowsMemory::read_link`]. Looking at metadata is not, so something that can't be read can
+        /// `after` more of them have been made. Opening a file with [`Memory::open`] or
+        /// [`Memory::open_with`] is a read, also when it is opened to write to it, and so is each
+        /// call to [`Read::read`] on a file opened that way, [`Memory::read_dir`] and
+        /// [`Memory::read_link`]. Looking at metadata is not, so something that can't be read can
         /// still be seen to be there. This replaces what was previously set, so zero
         /// `times` makes everything work again. Returns whether any have failed since
         /// then.
@@ -271,10 +271,10 @@ mod public {
         ///
         /// ```
         /// use std::io::{ErrorKind, Read};
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// let _ = fs.fail_reads(1, 1, ErrorKind::InvalidData);
         /// let mut file = fs.open(&w(r"C:\file"))?;
@@ -295,10 +295,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.later(0, |fs| fs.put(&w(r"C:\meanwhile"), b"hello").unwrap());
         /// fs.create_dir_all(&w(r"C:\dir"))?;
         /// assert_eq!(fs.metadata(&w(r"C:\meanwhile"))?.len(), 5);
@@ -317,10 +317,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.open(&w(r"C:\file"))?;
         /// assert_eq!(fs.opened(), [w(r"C:\file")]);
@@ -338,10 +338,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.metadata(&w(r"C:\file"))?;
         /// assert_eq!(fs.looked(), 1);
@@ -359,10 +359,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// assert_eq!(fs.current_dir(), w(r"C:\"));
         /// ```
         #[must_use]
@@ -382,10 +382,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\dir\file"), b"hello")?;
         /// fs.set_current_dir(&w(r"C:\dir"))?;
         /// assert_eq!(fs.metadata(&w(r"file"))?.len(), 5);
@@ -404,18 +404,18 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         /// use terrarium::Kind;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
         /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
-            self.inner.metadata(path).map(WindowsMetadata::from)
+        pub fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+            self.inner.metadata(path).map(windows::Metadata::from)
         }
 
         /// What is known about what is at a path, which is not followed if it is a
@@ -428,18 +428,20 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         /// use terrarium::Kind;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
         /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
-            self.inner.symlink_metadata(path).map(WindowsMetadata::from)
+        pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+            self.inner
+                .symlink_metadata(path)
+                .map(windows::Metadata::from)
         }
 
         /// Where a symbolic link leads, as it was made, other than that what does not
@@ -453,10 +455,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.symlink(&w(r"target"), &w(r"C:\link"))?;
         /// assert_eq!(fs.read_link(&w(r"C:\link"))?, w(r"target"));
         /// # Ok::<(), std::io::Error>(())
@@ -476,10 +478,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\dir\file"), b"hello")?;
         /// fs.symlink(&w(r"dir"), &w(r"C:\link"))?;
         /// assert_eq!(fs.canonicalize(&w(r"C:\link\file"))?, w(r"\\?\C:\dir\file"));
@@ -499,10 +501,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\dir\file"), b"hello")?;
         /// fs.create_dir_all(&w(r"C:\dir\sub"))?;
         /// let entries = fs.read_dir(&w(r"C:\dir"))?;
@@ -510,12 +512,12 @@ mod public {
         /// assert_eq!(entries, [(w(r"file"), false), (w(r"sub"), true)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
+        pub fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
             let entries = self.inner.read_dir(path)?;
-            Ok(WindowsReadDir::new(
+            Ok(windows::ReadDir::new(
                 path,
                 entries,
-                crate::read_dir::ByWindows(self.clone()),
+                crate::windows::read_dir::By(self.clone()),
             ))
         }
 
@@ -530,11 +532,11 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         /// use terrarium::Kind;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.create_dir_all(&w(r"C:\a\b"))?;
         /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
@@ -553,11 +555,11 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         /// use std::io::Read;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// let mut data = String::new();
         /// fs.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
@@ -568,7 +570,7 @@ mod public {
             self.inner.open(path)
         }
 
-        /// Open a file as `options` say, see [`WindowsOpenOptions`].
+        /// Open a file as `options` say, see [`windows::OpenOptions`].
         ///
         /// # Errors
         ///
@@ -578,17 +580,17 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::{WindowsOpenOptions, WindowsMemory};
+        /// use terrarium::windows;
         /// use std::io::Write;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\log"), b"one\n")?;
-        /// fs.open_with(&w(r"C:\log"), WindowsOpenOptions::new().append(true))?.write_all(b"two\n")?;
+        /// fs.open_with(&w(r"C:\log"), windows::OpenOptions::new().append(true))?.write_all(b"two\n")?;
         /// assert_eq!(fs.metadata(&w(r"C:\log"))?.len(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
+        pub fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
             self.inner.open_with(path, options)
         }
 
@@ -602,11 +604,11 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         /// use std::io::Write;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
         /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
         /// assert!(fs.create(&w(r"C:\file")).is_err());
@@ -628,10 +630,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
         /// assert_eq!(fs.metadata(&w(r"C:\link"))?.len(), 5);
@@ -652,10 +654,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
         /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\other"))?.id());
@@ -675,10 +677,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
         /// assert_ne!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\copy"))?.id());
@@ -699,10 +701,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\a"), b"one")?;
         /// fs.put(&w(r"C:\b"), b"two")?;
         /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
@@ -723,10 +725,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\a"), b"a")?;
         /// fs.put(&w(r"C:\b"), b"bb")?;
         /// let error = fs.exchange(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
@@ -746,10 +748,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.remove_file(&w(r"C:\file"))?;
         /// assert!(fs.metadata(&w(r"C:\file")).is_err());
@@ -769,10 +771,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.create_dir_all(&w(r"C:\dir"))?;
         /// fs.remove_dir(&w(r"C:\dir"))?;
         /// assert!(fs.metadata(&w(r"C:\dir")).is_err());
@@ -793,10 +795,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\dir\sub\file"), b"hello")?;
         /// fs.remove_dir_all(&w(r"C:\dir"))?;
         /// assert!(fs.list(&w(r"C:\")).is_empty());
@@ -816,10 +818,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// let lock = fs.try_lock(&w(r"C:\lock"))?;
         /// assert!(lock.is_some());
         /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
@@ -841,10 +843,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::WindowsMemory;
+        /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = WindowsMemory::new();
+        /// let fs = windows::Memory::new();
         /// let lock = fs.lock(&w(r"C:\lock"))?;
         /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
         /// drop(lock);
@@ -855,19 +857,19 @@ mod public {
         }
     }
 
-    impl WindowsMemory {
+    impl Memory {
         /// Whether something is a symbolic link to a directory, see
-        /// [`WindowsFilesystem::is_symlink_dir`].
+        /// [`windows::Filesystem::is_symlink_dir`].
         ///
-        /// [`WindowsFilesystem::is_symlink_dir`]: crate::WindowsFilesystem::is_symlink_dir
+        /// [`windows::Filesystem::is_symlink_dir`]: crate::windows::Filesystem::is_symlink_dir
         pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
             self.inner.is_dir_link(path)
         }
 
         /// Make a link that is to a directory or not, see
-        /// [`WindowsFilesystem::symlink_dir`].
+        /// [`windows::Filesystem::symlink_dir`].
         ///
-        /// [`WindowsFilesystem::symlink_dir`]: crate::WindowsFilesystem::symlink_dir
+        /// [`windows::Filesystem::symlink_dir`]: crate::windows::Filesystem::symlink_dir
         pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
             self.inner.symlink_as(target, path, dir)
         }

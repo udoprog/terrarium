@@ -13,27 +13,28 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 pub(crate) use crate::{
-    UnixDirEntry as NativeDirEntry, UnixFileType as NativeFileType,
-    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata,
-    UnixOpenOptions as NativeOpenOptions, UnixReadDir as NativeReadDir, UnixReal as NativeReal,
+    unix::DirEntry as NativeDirEntry, unix::FileType as NativeFileType,
+    unix::Filesystem as NativeFilesystem, unix::Metadata as NativeMetadata,
+    unix::OpenOptions as NativeOpenOptions, unix::ReadDir as NativeReadDir,
+    unix::Real as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
-    WindowsDirEntry as NativeDirEntry, WindowsFileType as NativeFileType,
-    WindowsFilesystem as NativeFilesystem, WindowsMetadata as NativeMetadata,
-    WindowsOpenOptions as NativeOpenOptions, WindowsReadDir as NativeReadDir,
-    WindowsReal as NativeReal,
+    windows::DirEntry as NativeDirEntry, windows::FileType as NativeFileType,
+    windows::Filesystem as NativeFilesystem, windows::Metadata as NativeMetadata,
+    windows::OpenOptions as NativeOpenOptions, windows::ReadDir as NativeReadDir,
+    windows::Real as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
-pub(crate) use crate::UnixMemory as NativeMemory;
+pub(crate) use crate::unix::Memory as NativeMemory;
 #[cfg(all(windows, feature = "memory"))]
-pub(crate) use crate::WindowsMemory as NativeMemory;
+pub(crate) use crate::windows::Memory as NativeMemory;
 
 #[cfg(all(unix, feature = "staged"))]
-pub(crate) use crate::UnixStaged as NativeStaged;
+pub(crate) use crate::unix::Staged as NativeStaged;
 #[cfg(all(windows, feature = "staged"))]
-pub(crate) use crate::WindowsStaged as NativeStaged;
+pub(crate) use crate::windows::Staged as NativeStaged;
 
 /// What paths are made of on this platform.
 #[cfg(unix)]

@@ -34,27 +34,26 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::UnixMetadata;
-use crate::UnixReadDir;
 use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
-use crate::memory::unix::{Dir, Node, Overlay, Slot, Upper};
 use crate::metadata::Stat;
-use crate::path::unix;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, FileId, Kind, Lock, UnixFilesystem, UnixOpenOptions};
+use crate::unix;
+use crate::unix::memory::{Dir, Node, Overlay, Slot, Upper};
+use crate::unix::path;
+use crate::{File, FileId, Kind, Lock};
 
-use super::common::{
+use crate::staged::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
     is_same_thing, is_unchanged,
 };
-use super::types::{self, Below};
+use crate::staged::types::{self, Below};
 
 /// What the base says, the way that everything here goes by.
-fn stat(metadata: io::Result<UnixMetadata>) -> io::Result<Stat> {
+fn stat(metadata: io::Result<unix::Metadata>) -> io::Result<Stat> {
     metadata.map(Stat::from)
 }
 
@@ -66,7 +65,7 @@ type Shared = SharedFile<Found>;
 
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> Vec<u8> {
-    unix::write(loc)
+    path::write(loc)
 }
 
 /// Something in a directory.
@@ -94,7 +93,7 @@ fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
 }
 
 /// The filesystem below.
-type Paths = Arc<dyn UnixFilesystem>;
+type Paths = Arc<dyn unix::Filesystem>;
 
 /// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -311,7 +310,7 @@ impl Lower for Staging {
         let path = self.written(dir, None);
         match absent(self.base.read_dir(&path))? {
             Some(entries) => entries
-                .map(|entry| entry.map(crate::UnixDirEntry::into_parts))
+                .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
                 .collect(),
             None => Ok(Vec::new()),
         }
@@ -1923,7 +1922,7 @@ impl<'a> Apply<'a> {
 /// A filesystem on top of another one which behaves like on Unix, where
 /// changes are staged in memory until they are applied, the way that is done
 /// on Unix. Paths are bytes, which are given as they are to the filesystem
-/// below, a [`UnixFilesystem`]. [`StagedFs`] is this one on Unix, with paths.
+/// below, a [`unix::Filesystem`]. [`StagedFs`] is this one on Unix, with paths.
 ///
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
@@ -1935,10 +1934,10 @@ impl<'a> Apply<'a> {
 /// ```
 /// use std::io::Write;
 /// use std::sync::Arc;
-/// use terrarium::{UnixMemory, UnixStaged};
+/// use terrarium::unix;
 ///
-/// let base = Arc::new(UnixMemory::new());
-/// let staged = UnixStaged::new(base.clone());
+/// let base = Arc::new(unix::Memory::new());
+/// let staged = unix::Staged::new(base.clone());
 /// staged.create(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
 /// staged.apply()?;
@@ -1946,12 +1945,12 @@ impl<'a> Apply<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
-pub struct UnixStaged {
+pub struct Staged {
     memory: Upper<Staging>,
     base: Paths,
 }
 
-impl crate::unix::sealed::Sealed for UnixStaged {
+impl crate::unix::filesystem::sealed::Sealed for Staged {
     fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
         self.memory.create_with(
             &self.absolute(path)?,
@@ -1961,7 +1960,7 @@ impl crate::unix::sealed::Sealed for UnixStaged {
     }
 }
 
-impl UnixStaged {
+impl Staged {
     /// Construct one with nothing staged, on top of `base`, which has to behave
     /// like on Unix.
     ///
@@ -1969,14 +1968,14 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base);
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base);
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
-    pub fn new(base: Arc<dyn UnixFilesystem>) -> Self {
+    pub fn new(base: Arc<dyn unix::Filesystem>) -> Self {
         Self {
             memory: Upper::on(Staging::new(base.clone())),
             base,
@@ -2010,16 +2009,16 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixFilesystem, UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_all(b"/dir")?;
     /// assert!(staged.base().metadata(b"/dir").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn base(&self) -> &Arc<dyn UnixFilesystem> {
+    pub fn base(&self) -> &Arc<dyn unix::Filesystem> {
         &self.base
     }
 
@@ -2036,9 +2035,9 @@ impl UnixStaged {
     /// ```
     /// use std::io::Read;
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.create_from(b"/file", 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
     /// let mut data = String::new();
     /// staged.open(b"/file")?.read_to_string(&mut data)?;
@@ -2065,9 +2064,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.create_from_executable(b"/program", 6, Arc::new(|| Ok::<_, std::io::Error>(b"binary".to_vec())))?;
     /// assert!(staged.metadata(b"/program")?.executable());
     /// # Ok::<(), std::io::Error>(())
@@ -2099,9 +2098,9 @@ impl UnixStaged {
     /// use std::io::Write;
     /// use std::sync::Arc;
     /// use terrarium::ChangeKind;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, b"/file".to_vec());
@@ -2132,9 +2131,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.create_dir_all(b"/dir")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
@@ -2168,10 +2167,10 @@ impl UnixStaged {
     /// ```
     /// use std::io::Write;
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(b"/file")?.len(), 5);
@@ -2196,10 +2195,10 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2219,11 +2218,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.create_dir_all(b"/dir")?;
-    /// let staged = UnixStaged::new(base.clone());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.set_current_dir(b"/dir")?;
     /// assert_eq!(base.current_dir(), b"/dir".to_vec());
     /// # Ok::<(), std::io::Error>(())
@@ -2243,12 +2242,12 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/program", b"binary")?;
     /// base.set_capabilities(b"/program", &["net_raw"])?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2267,19 +2266,19 @@ impl UnixStaged {
     /// ```
     /// use std::sync::Arc;
     /// use terrarium::Kind;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+    pub fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         self.memory
             .metadata(&self.absolute(path)?)
-            .map(UnixMetadata::from)
+            .map(unix::Metadata::from)
     }
 
     /// What is known about what is at a path, which is not followed if it is a
@@ -2294,17 +2293,17 @@ impl UnixStaged {
     /// ```
     /// use std::sync::Arc;
     /// use terrarium::Kind;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         self.memory
             .symlink_metadata(&self.absolute(path)?)
-            .map(UnixMetadata::from)
+            .map(unix::Metadata::from)
     }
 
     /// Where a symbolic link leads.
@@ -2318,9 +2317,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.symlink(b"target", b"/link")?;
     /// assert_eq!(staged.read_link(b"/link")?, b"target".to_vec());
     /// # Ok::<(), std::io::Error>(())
@@ -2340,9 +2339,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// staged.create_dir_all(b"/dir")?;
     /// staged.symlink(b"dir", b"/link")?;
     /// assert_eq!(staged.canonicalize(b"/link")?, b"/dir".to_vec());
@@ -2363,23 +2362,23 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/dir/below", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.create_dir_all(b"/dir/staged")?;
     /// let entries = staged.read_dir(b"/dir")?;
     /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
     /// assert_eq!(entries, [(b"below".to_vec(), false), (b"staged".to_vec(), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
+    pub fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
-        Ok(UnixReadDir::new(
+        Ok(unix::ReadDir::new(
             path,
             entries,
-            crate::read_dir::ByUnix(self.clone()),
+            crate::unix::read_dir::By(self.clone()),
         ))
     }
 
@@ -2395,10 +2394,10 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_all(b"/a/b")?;
     /// assert!(staged.metadata(b"/a/b").is_ok());
     /// assert!(base.metadata(b"/a/b").is_err());
@@ -2421,10 +2420,10 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_all_with_mode(b"/private", 0o700)?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
@@ -2447,11 +2446,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/secret", b"hello")?;
-    /// let staged = UnixStaged::new(base.clone());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
     /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
     /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o644);
@@ -2475,11 +2474,11 @@ impl UnixStaged {
     /// ```
     /// use std::io::Read;
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// let mut data = String::new();
     /// staged.open(b"/file")?.read_to_string(&mut data)?;
     /// assert_eq!(data, "hello");
@@ -2489,7 +2488,7 @@ impl UnixStaged {
         self.memory.open(&self.absolute(path)?)
     }
 
-    /// Open a file as `options` say, see [`UnixOpenOptions`]. Writing to a file
+    /// Open a file as `options` say, see [`unix::OpenOptions`]. Writing to a file
     /// that is in the filesystem below stages a copy of it with what is
     /// written, which is read from below when it is first written to.
     ///
@@ -2503,17 +2502,17 @@ impl UnixStaged {
     /// ```
     /// use std::io::Write;
     /// use std::sync::Arc;
-    /// use terrarium::{UnixOpenOptions, UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/log", b"one\n")?;
-    /// let staged = UnixStaged::new(base.clone());
-    /// staged.open_with(b"/log", UnixOpenOptions::new().append(true))?.write_all(b"two\n")?;
+    /// let staged = unix::Staged::new(base.clone());
+    /// staged.open_with(b"/log", unix::OpenOptions::new().append(true))?.write_all(b"two\n")?;
     /// assert_eq!(staged.metadata(b"/log")?.len(), 8);
     /// assert_eq!(base.metadata(b"/log")?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
+    pub fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
         self.memory.open_with(&self.absolute(path)?, options)
     }
 
@@ -2530,10 +2529,10 @@ impl UnixStaged {
     /// ```
     /// use std::io::Write;
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
-    /// let staged = UnixStaged::new(base.clone());
+    /// let base = Arc::new(unix::Memory::new());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(b"/file")?.len(), 5);
     /// assert!(base.metadata(b"/file").is_err());
@@ -2555,11 +2554,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -2580,11 +2579,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.hard_link(b"/file", b"/other")?;
     /// assert_eq!(staged.metadata(b"/file")?.id(), staged.metadata(b"/other")?.id());
     /// # Ok::<(), std::io::Error>(())
@@ -2606,11 +2605,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.copy(b"/file", b"/copy")?;
     /// assert_eq!(staged.metadata(b"/copy")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -2630,11 +2629,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/a", b"one")?;
-    /// let staged = UnixStaged::new(base.clone());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.rename(b"/a", b"/b")?;
     /// assert!(staged.metadata(b"/a").is_err());
     /// assert!(base.metadata(b"/a").is_ok());
@@ -2656,12 +2655,12 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/a", b"a")?;
     /// base.put(b"/b", b"bb")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.exchange(b"/a", b"/b")?;
     /// assert_eq!(staged.metadata(b"/a")?.len(), 2);
     /// # Ok::<(), std::io::Error>(())
@@ -2680,11 +2679,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/file", b"hello")?;
-    /// let staged = UnixStaged::new(base.clone());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.remove_file(b"/file")?;
     /// assert!(staged.metadata(b"/file").is_err());
     /// assert!(base.metadata(b"/file").is_ok());
@@ -2705,11 +2704,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.create_dir_all(b"/dir")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.remove_dir(b"/dir")?;
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
@@ -2730,11 +2729,11 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/dir/sub/file", b"hello")?;
-    /// let staged = UnixStaged::new(base.clone());
+    /// let staged = unix::Staged::new(base.clone());
     /// staged.remove_dir_all(b"/dir")?;
     /// assert!(staged.metadata(b"/dir").is_err());
     /// assert_eq!(base.metadata(b"/dir/sub/file")?.len(), 5);
@@ -2756,9 +2755,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// let lock = staged.try_lock(b"/lock")?;
     /// assert!(lock.is_some());
     /// assert!(staged.try_lock(b"/lock")?.is_none());
@@ -2780,9 +2779,9 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// let lock = staged.lock(b"/lock")?;
     /// assert!(staged.try_lock(b"/lock")?.is_none());
     /// drop(lock);

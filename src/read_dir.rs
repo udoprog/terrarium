@@ -1,5 +1,6 @@
-//! Directory iterators for native paths and for either platform's path units,
-//! and the entries that they read.
+//! The directory iterator for native paths and the entries that it reads, and
+//! what the iterators of each platform share, which [`read_dir!`] makes into
+//! `ReadDir` and `DirEntry` in the module of that platform.
 //!
 //! None of them keep a listing of their own. Each one is what the filesystem
 //! that is read reads a directory with, such as a directory stream of the
@@ -14,15 +15,12 @@ use std::io;
 use std::path::PathBuf;
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::fmt;
 use core::iter::FusedIterator;
 use core::ptr::NonNull;
 
 use crate::native::{self, NativeDirEntry, NativeReadDir};
-use crate::{FileType, Kind, Metadata, UnixFileType, UnixFilesystem, UnixMetadata};
-use crate::{WindowsFileType, WindowsFilesystem, WindowsMetadata};
+use crate::{FileType, Metadata};
 
 /// An iterator over the entries in a directory, returned by [`Filesystem::read_dir`].
 ///
@@ -70,8 +68,11 @@ impl Iterator for ReadDir {
 impl FusedIterator for ReadDir {}
 
 /// Something in a directory, read by [`ReadDir`], like
-/// [`std::fs::DirEntry`]. It is what a [`UnixDirEntry`] or a
-/// [`WindowsDirEntry`] is, whichever this is built for.
+/// [`std::fs::DirEntry`]. It is what a [`unix::DirEntry`] or a
+/// [`windows::DirEntry`] is, whichever this is built for.
+///
+/// [`unix::DirEntry`]: crate::unix::DirEntry
+/// [`windows::DirEntry`]: crate::windows::DirEntry
 ///
 /// # Examples
 ///
@@ -189,7 +190,7 @@ impl fmt::Debug for DirEntry {
 }
 
 /// The name of an entry in a directory, made of `U`, and its type `F`.
-type Entry<U, F> = io::Result<(Box<[U]>, F)>;
+pub(crate) type Entry<U, F> = io::Result<(Box<[U]>, F)>;
 
 struct EntriesVTable<U, F> {
     drop: fn(NonNull<()>),
@@ -198,13 +199,13 @@ struct EntriesVTable<U, F> {
 
 /// The name and kind of each entry in a directory, read by whatever the
 /// filesystem reads it with.
-struct Entries<U, F> {
+pub(crate) struct Entries<U, F> {
     pointer: NonNull<()>,
     vtable: EntriesVTable<U, F>,
 }
 
 impl<U, F> Entries<U, F> {
-    fn new<T>(entries: T) -> Self
+    pub(crate) fn new<T>(entries: T) -> Self
     where
         T: FusedIterator<Item = Entry<U, F>> + Send + 'static,
     {
@@ -228,7 +229,7 @@ impl<U, F> Entries<U, F> {
     }
 
     #[inline]
-    fn next(&mut self) -> Option<Entry<U, F>> {
+    pub(crate) fn next(&mut self) -> Option<Entry<U, F>> {
         (self.vtable.next)(self.pointer)
     }
 }
@@ -252,111 +253,29 @@ pub(crate) trait Lookup<U, M>: Send + Sync + 'static {
     fn symlink_metadata(&self, path: &[U]) -> io::Result<M>;
 }
 
-/// Looks up what is in a directory through a filesystem that behaves like
-/// one on Unix, which is a cheap clone of the one that read it.
-#[cfg_attr(
-    not(any(unix, feature = "memory", feature = "staged")),
-    allow(
-        dead_code,
-        reason = "only the corresponding platform backends read directories"
-    )
-)]
-pub(crate) struct ByUnix<F>(pub(crate) F);
-
-impl<F> Lookup<u8, UnixMetadata> for ByUnix<F>
-where
-    F: UnixFilesystem,
-{
-    #[inline]
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
-        self.0.symlink_metadata(path)
-    }
-}
-
-/// Looks up what is in a directory through a filesystem that behaves like
-/// one on Windows, which is a cheap clone of the one that read it.
-#[cfg_attr(
-    not(any(windows, feature = "memory", feature = "staged")),
-    allow(
-        dead_code,
-        reason = "only the corresponding platform backends read directories"
-    )
-)]
-pub(crate) struct ByWindows<F>(pub(crate) F);
-
-impl<F> Lookup<u16, WindowsMetadata> for ByWindows<F>
-where
-    F: WindowsFilesystem,
-{
-    #[inline]
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
-        self.0.symlink_metadata(path)
-    }
-}
-
 /// The directory that entries were read from, which they share.
-struct Directory<U, M> {
+pub(crate) struct Directory<U, M> {
     /// The path that the directory was read with.
-    path: Box<[U]>,
-    lookup: Box<dyn Lookup<U, M>>,
+    pub(crate) path: Box<[U]>,
+    pub(crate) lookup: Box<dyn Lookup<U, M>>,
 }
 
-/// The path of a name in a directory on Unix.
-fn join_unix(dir: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
-    path.extend_from_slice(dir);
-
-    if dir.last().is_some_and(|&unit| unit != b'/') {
-        path.push(b'/');
-    }
-
-    path.extend_from_slice(name);
-    path
-}
-
-/// The path of a name in a directory on Windows, which is written like
-/// [`Path::join`] writes it, so `C:` and a name is `C:name`.
-///
-/// [`Path::join`]: std::path::Path::join
-#[cfg_attr(
-    not(any(windows, feature = "memory", feature = "staged")),
-    allow(
-        dead_code,
-        reason = "only the corresponding platform backends read directories"
-    )
-)]
-pub(crate) fn join_windows(dir: &[u16], name: &[u16]) -> Vec<u16> {
-    let separator = |unit: u16| unit == u16::from(b'\\') || unit == u16::from(b'/');
-    let drive = matches!(dir, [letter, colon] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == u16::from(b':'));
-
-    let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
-    path.extend_from_slice(dir);
-
-    if !drive && dir.last().is_some_and(|&unit| !separator(unit)) {
-        path.push(u16::from(b'\\'));
-    }
-
-    path.extend_from_slice(name);
-    path
-}
-
+/// Define `ReadDir` and `DirEntry` for the platform module `$platform`, whose
+/// paths are made of `$unit` and joined with `$join`.
 macro_rules! read_dir {
-    (
-        $name:ident, $entry:ident, $unit:ty, $file_type:ident, $metadata:ident,
-        $filesystem:ident, $join:ident, $platform:ident, $example:literal
-    ) => {
-        #[doc = concat!("Directory entries returned by [`", stringify!($filesystem), "`](crate::", stringify!($filesystem), ").")]
+    ($platform:ident, $unit:ty, $join:ident, $example:literal) => {
+        #[doc = concat!("Directory entries returned by [`Filesystem`](crate::", stringify!($platform), "::Filesystem).")]
         ///
-        #[doc = concat!("Each is a [`", stringify!($entry), "`], whose name is in the platform's path")]
+        /// Each is a [`DirEntry`], whose name is in the platform's path
         /// units. Entries are yielded in no particular order, are read from the
         /// filesystem as the iterator advances, and can fail individually while
         /// being read. This iterator can be used on every host platform.
-        pub struct $name {
-            entries: Entries<$unit, $file_type>,
-            dir: Arc<Directory<$unit, $metadata>>,
+        pub struct ReadDir {
+            entries: $crate::read_dir::Entries<$unit, $crate::$platform::FileType>,
+            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$unit, $crate::$platform::Metadata>>,
         }
 
-        impl $name {
+        impl ReadDir {
             /// Read the directory at `path` with `entries`, which ends for
             /// good once it has ended. What is known about each entry is
             /// looked up with `lookup`.
@@ -366,25 +285,25 @@ macro_rules! read_dir {
             )]
             pub(crate) fn new<T, L>(path: &[$unit], entries: T, lookup: L) -> Self
             where
-                T: FusedIterator<Item = Entry<$unit, $file_type>> + Send + 'static,
-                L: Lookup<$unit, $metadata>,
+                T: ::core::iter::FusedIterator<Item = $crate::read_dir::Entry<$unit, $crate::$platform::FileType>> + Send + 'static,
+                L: $crate::read_dir::Lookup<$unit, $crate::$platform::Metadata>,
             {
                 Self {
-                    entries: Entries::new(entries),
-                    dir: Arc::new(Directory {
+                    entries: $crate::read_dir::Entries::new(entries),
+                    dir: ::alloc::sync::Arc::new($crate::read_dir::Directory {
                         path: path.into(),
-                        lookup: Box::new(lookup),
+                        lookup: ::alloc::boxed::Box::new(lookup),
                     }),
                 }
             }
         }
 
-        impl Iterator for $name {
-            type Item = io::Result<$entry>;
+        impl Iterator for ReadDir {
+            type Item = ::std::io::Result<DirEntry>;
 
             #[inline]
             fn next(&mut self) -> Option<Self::Item> {
-                let entry = self.entries.next()?.map(|(name, file_type)| $entry {
+                let entry = self.entries.next()?.map(|(name, file_type)| DirEntry {
                     dir: self.dir.clone(),
                     name,
                     file_type,
@@ -394,15 +313,15 @@ macro_rules! read_dir {
             }
         }
 
-        impl FusedIterator for $name {}
+        impl ::core::iter::FusedIterator for ReadDir {}
 
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+        impl ::core::fmt::Debug for ReadDir {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("ReadDir").finish_non_exhaustive()
             }
         }
 
-        #[doc = concat!("Something in a directory, read by [`", stringify!($name), "`], like")]
+        /// Something in a directory, read by [`ReadDir`], like
         /// [`std::fs::DirEntry`] but with a name and path made of what they are
         /// made of on the platform. It keeps what it needs to look itself up, so
         /// it can be used after what read it is gone. It can be used on every
@@ -414,17 +333,17 @@ macro_rules! read_dir {
         #[doc = $example]
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub struct $entry {
-            dir: Arc<Directory<$unit, $metadata>>,
-            name: Box<[$unit]>,
-            file_type: $file_type,
+        pub struct DirEntry {
+            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$unit, $crate::$platform::Metadata>>,
+            name: ::alloc::boxed::Box<[$unit]>,
+            file_type: $crate::$platform::FileType,
         }
 
-        impl $entry {
+        impl DirEntry {
             /// The path of the entry, which is the path of the directory that
             /// was read with the name of the entry after it.
             #[must_use]
-            pub fn path(&self) -> Vec<$unit> {
+            pub fn path(&self) -> ::alloc::vec::Vec<$unit> {
                 $join(&self.dir.path, &self.name)
             }
 
@@ -441,7 +360,7 @@ macro_rules! read_dir {
             ///
             /// Returns an error if the entry can't be looked up, such as if it
             /// has been removed since it was read.
-            pub fn metadata(&self) -> io::Result<$metadata> {
+            pub fn metadata(&self) -> ::std::io::Result<$crate::$platform::Metadata> {
                 self.dir.lookup.symlink_metadata(&self.path())
             }
 
@@ -452,7 +371,7 @@ macro_rules! read_dir {
             ///
             /// This is known as the directory is read, so it does not fail, but
             /// it returns a result like [`std::fs::DirEntry::file_type`] does.
-            pub fn file_type(&self) -> io::Result<$file_type> {
+            pub fn file_type(&self) -> ::std::io::Result<$crate::$platform::FileType> {
                 Ok(self.file_type)
             }
 
@@ -461,14 +380,14 @@ macro_rules! read_dir {
                 not(feature = "staged"),
                 allow(dead_code, reason = "what is staged reads what is below with it")
             )]
-            pub(crate) fn into_parts(self) -> (Box<[$unit]>, Kind) {
+            pub(crate) fn into_parts(self) -> (::alloc::boxed::Box<[$unit]>, $crate::Kind) {
                 (self.name, self.file_type.kind())
             }
         }
 
-        impl fmt::Debug for $entry {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($entry))
+        impl ::core::fmt::Debug for DirEntry {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("DirEntry")
                     .field("path", &self.path())
                     .field("file_type", &self.file_type)
                     .finish()
@@ -477,25 +396,4 @@ macro_rules! read_dir {
     };
 }
 
-read_dir!(
-    UnixReadDir,
-    UnixDirEntry,
-    u8,
-    UnixFileType,
-    UnixMetadata,
-    UnixFilesystem,
-    join_unix,
-    unix,
-    "use terrarium::UnixMemory;\n\nlet fs = UnixMemory::new();\nfs.put(b\"/dir/file\", b\"hello\")?;\nlet entry = fs.read_dir(b\"/dir\")?.next().unwrap()?;\nassert_eq!(entry.path(), b\"/dir/file\");\nassert_eq!(entry.file_name(), b\"file\");\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
-);
-read_dir!(
-    WindowsReadDir,
-    WindowsDirEntry,
-    u16,
-    WindowsFileType,
-    WindowsMetadata,
-    WindowsFilesystem,
-    join_windows,
-    windows,
-    "use terrarium::WindowsMemory;\n\nlet units = |path: &str| path.encode_utf16().collect::<Vec<_>>();\nlet fs = WindowsMemory::new();\nfs.put(&units(\"C:\\\\dir\\\\file\"), b\"hello\")?;\nlet entry = fs.read_dir(&units(\"C:\\\\dir\"))?.next().unwrap()?;\nassert_eq!(entry.path(), units(\"C:\\\\dir\\\\file\"));\nassert_eq!(entry.file_name(), units(\"file\"));\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
-);
+pub(crate) use read_dir;

@@ -22,9 +22,9 @@ use core::iter::FusedIterator;
 use core::ops::Bound;
 
 use crate::metadata::Stat;
-use crate::path::windows::{self, Anchor, At, Cursor, Volume};
 use crate::shared::{Platform, error, filesystem_loop, guard, now};
-use crate::{File, Kind, Lock, WindowsOpenOptions};
+use crate::windows::path::{self, Anchor, At, Cursor, Volume};
+use crate::{File, Kind, Lock, windows};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
@@ -73,7 +73,7 @@ impl<L> Iterator for ReadDir<L>
 where
     L: Lower<Unit = u16>,
 {
-    type Item = io::Result<(Name, crate::WindowsFileType)>;
+    type Item = io::Result<(Name, crate::windows::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.dir?;
@@ -116,7 +116,7 @@ impl Location {
     }
 
     pub(crate) fn write(&self) -> Vec<u16> {
-        windows::write(&self.volume, &self.names)
+        path::write(&self.volume, &self.names)
     }
 }
 
@@ -542,7 +542,7 @@ where
         let entries = &mut self.dir_mut(dir)?.entries;
 
         if entries.remove(name).is_none() && !case_sensitive {
-            entries.retain(|entry, _| !windows::same_name(entry, name));
+            entries.retain(|entry, _| !path::same_name(entry, name));
         }
 
         Ok(())
@@ -556,7 +556,7 @@ where
         } else {
             dir.entries
                 .iter()
-                .find(|(entry, _)| windows::same_name(entry, name))
+                .find(|(entry, _)| path::same_name(entry, name))
         };
 
         entry.map(|(name, slot)| (name, *slot))
@@ -606,7 +606,7 @@ where
     /// there, which is looked at again in the lower layer unless something
     /// relies on it.
     fn lookup(&mut self, dir: NodeId, name: &[u16], last: bool) -> io::Result<Option<NodeId>> {
-        windows::check_name(name)?;
+        path::check_name(name)?;
         let found = self.dir(dir)?;
         let inside = found.origin;
 
@@ -712,7 +712,7 @@ where
         &self,
         dir: NodeId,
         after: Option<&[u16]>,
-    ) -> Option<(Name, crate::WindowsFileType)> {
+    ) -> Option<(Name, crate::windows::FileType)> {
         let dir = self.dir(dir).ok()?;
         let start = after.map_or(Bound::Unbounded, Bound::Excluded);
 
@@ -721,7 +721,7 @@ where
             .find_map(|(name, slot)| match slot {
                 Slot::At(id) => {
                     let kind = self.nodes.get(id)?.kind();
-                    let file_type = crate::WindowsFileType::new(kind, self.is_dir_like(*id));
+                    let file_type = crate::windows::FileType::new(kind, self.is_dir_like(*id));
                     Some((name.clone(), file_type))
                 }
                 Slot::Gone => None,
@@ -749,7 +749,7 @@ where
             return Ok(*id);
         }
 
-        let Some(origin) = self.lower.root(&windows::write::<_, Name>(volume, &[]))? else {
+        let Some(origin) = self.lower.root(&path::write::<_, Name>(volume, &[]))? else {
             return error(ErrorKind::NotFound);
         };
 
@@ -860,7 +860,7 @@ where
         path: &'p [u16],
         trail: &mut impl Trail,
     ) -> io::Result<(NodeId, Walking<'p>)> {
-        let (anchor, cursor) = windows::read(path)?;
+        let (anchor, cursor) = path::read(path)?;
         let ups = cursor.parents(path);
         let (root, current) = self.anchored(&anchor, ups, None, trail)?;
 
@@ -886,7 +886,7 @@ where
         steps: &mut Walking<'_>,
         trail: &mut impl Trail,
     ) -> io::Result<()> {
-        let (anchor, cursor) = windows::read_link(&target)?;
+        let (anchor, cursor) = path::read_link(&target)?;
 
         if anchor == Anchor::Relative {
             steps
@@ -1051,7 +1051,7 @@ where
 
     /// Where a path is, made whole, without looking at what is there.
     fn locate(&self, path: &[u16]) -> io::Result<Location> {
-        let (anchor, cursor) = windows::read(path)?;
+        let (anchor, cursor) = path::read(path)?;
         Ok(self.locate_at(path, &anchor, cursor))
     }
 
@@ -1435,7 +1435,7 @@ impl Upper {
     }
 
     pub(crate) fn put(&self, path: &[u16], data: &[u8]) -> io::Result<()> {
-        windows::read(path)?;
+        path::read(path)?;
         self.change()?;
 
         let mut state = guard(&self.state);
@@ -1625,7 +1625,7 @@ where
 
     pub(crate) fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
         let (at, _) = guard(&self.state).resolve_traced(path, true)?;
-        Ok(windows::canonical(&at.volume, &at.names))
+        Ok(path::canonical(&at.volume, &at.names))
     }
 
     /// Start reading a directory, whose entries are looked up in the
@@ -1651,7 +1651,7 @@ where
     }
 
     pub(crate) fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        windows::read(path)?;
+        path::read(path)?;
         self.change()?;
         guard(&self.state).create_dirs(path, false)
     }
@@ -1693,14 +1693,18 @@ where
 
     /// Open a file as `options` say. What is in a file is copied into memory
     /// when it is written to, from the lower layer if that is where it is.
-    pub(crate) fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
+    pub(crate) fn open_with(
+        &self,
+        path: &[u16],
+        options: &windows::OpenOptions,
+    ) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
             return self.open(path);
         }
 
-        windows::read(path)?;
+        path::read(path)?;
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
@@ -1759,7 +1763,7 @@ where
     }
 
     fn symlink_with(&self, target: &[u16], path: &[u16], as_dir: Option<bool>) -> io::Result<()> {
-        let (anchor, cursor) = windows::read_link(target)?;
+        let (anchor, cursor) = path::read_link(target)?;
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant(path)?;

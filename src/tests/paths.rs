@@ -17,15 +17,13 @@ use alloc::vec::Vec;
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::metadata::Stat;
 use crate::native::{NativeFilesystem, NativeReadDir};
-use crate::{
-    File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, UnixFilesystem, WindowsFilesystem,
-};
+use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
-/// A [`UnixFilesystem`] given paths.
-pub(super) struct Unix(pub(super) Arc<dyn UnixFilesystem>);
+/// A [`unix::Filesystem`] given paths.
+pub(super) struct Unix(pub(super) Arc<dyn unix::Filesystem>);
 
-/// A [`WindowsFilesystem`] given paths.
-pub(super) struct Windows(pub(super) Arc<dyn WindowsFilesystem>);
+/// A [`windows::Filesystem`] given paths.
+pub(super) struct Windows(pub(super) Arc<dyn windows::Filesystem>);
 
 /// Looks up what is in a directory of a filesystem of the other platform, by
 /// how it is given paths here.
@@ -145,7 +143,7 @@ impl FilesystemSealed for Unix {
         unreachable!("this is only staged by what behaves like on Unix")
     }
 
-    fn unix(&self) -> Option<Arc<dyn UnixFilesystem>> {
+    fn unix(&self) -> Option<Arc<dyn unix::Filesystem>> {
         Some(self.0.clone())
     }
 }
@@ -161,7 +159,7 @@ impl FilesystemSealed for Windows {
         unreachable!("this is only staged by what behaves like on Windows")
     }
 
-    fn windows(&self) -> Option<Arc<dyn WindowsFilesystem>> {
+    fn windows(&self) -> Option<Arc<dyn windows::Filesystem>> {
         Some(self.0.clone())
     }
 }
@@ -177,7 +175,7 @@ where
 }
 
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $options:ident, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $platform:ident, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
             $($extra)*
 
@@ -214,7 +212,7 @@ macro_rules! paths {
             }
 
             fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
-                self.0.open_with(&$units(path)?, &crate::$options { flags: options.0.flags })
+                self.0.open_with(&$units(path)?, &crate::$platform::OpenOptions { flags: options.0.flags })
             }
 
             fn create(&self, path: &Path) -> io::Result<File> {
@@ -264,7 +262,7 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
+paths!(Unix, unix_units, unix_path, unix, {
     #[cfg(unix)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
@@ -301,7 +299,7 @@ paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
         self.0.set_mode(&unix_units(path)?, mode)
     }
 });
-paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
+paths!(Windows, windows_units, windows_path, windows, {
     #[cfg(windows)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))

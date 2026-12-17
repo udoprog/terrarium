@@ -1513,14 +1513,14 @@ pub(crate) mod sealed {
         /// The filesystem that behaves like on Unix that this is, which is
         /// how tests stage on top of it on any platform.
         #[cfg(test)]
-        fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+        fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
             None
         }
 
         /// The filesystem that behaves like on Windows that this is, see
         /// [`Self::unix`].
         #[cfg(test)]
-        fn windows(&self) -> Option<Arc<dyn crate::WindowsFilesystem>> {
+        fn windows(&self) -> Option<Arc<dyn crate::windows::Filesystem>> {
             None
         }
     }

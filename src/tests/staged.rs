@@ -311,7 +311,7 @@ impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
         self.fs().to_native()
     }
 
-    fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
         self.fs().unix()
     }
 }
@@ -893,11 +893,11 @@ fn detects_mode_conflicts() {
 /// before relies on them.
 #[test]
 fn stages_modes() {
-    let base = Arc::new(UnixMemory::new());
+    let base = Arc::new(unix::Memory::new());
     for path in [b"/dir/a".as_slice(), b"/b", b"/c"] {
         base.put(path, path).unwrap();
     }
-    let fs = UnixStaged::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.set_mode(b"/dir/a", 0o600).unwrap();
     fs.set_mode(b"/dir", 0o500).unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
@@ -1470,12 +1470,12 @@ fn random_meanwhile() {
 
 #[test]
 fn random_meanwhile_unix() {
-    meanwhile::<UnixStaged>(|f| unix_memory(f));
+    meanwhile::<unix::Staged>(|f| unix_memory(f));
 }
 
 #[test]
 fn random_meanwhile_windows() {
-    meanwhile::<WindowsStaged>(|f| windows_memory(f));
+    meanwhile::<windows::Staged>(|f| windows_memory(f));
 }
 
 /// Something that is run with a new filesystem.
@@ -1558,14 +1558,14 @@ fn random_memory() {
 #[test]
 fn random_unix() {
     for seed in seeds(100) {
-        random::<UnixStaged>(seed, true, unix_memories);
+        random::<unix::Staged>(seed, true, unix_memories);
     }
 }
 
 #[test]
 fn random_windows() {
     for seed in seeds(100) {
-        random::<WindowsStaged>(seed, true, windows_memories);
+        random::<windows::Staged>(seed, true, windows_memories);
     }
 }
 
@@ -1603,8 +1603,15 @@ macro_rules! staging {
     };
 }
 
-staging!(UnixStaged, false, Unix, unix, unix, from_unix);
-staging!(WindowsStaged, true, Windows, windows, windows, from_windows);
+staging!(unix::Staged, false, Unix, unix, unix, from_unix);
+staging!(
+    windows::Staged,
+    true,
+    Windows,
+    windows,
+    windows,
+    from_windows
+);
 
 #[test]
 fn random_real() {
@@ -1622,13 +1629,13 @@ fn random_both() {
 
 #[test]
 fn capabilities_go_with_the_file() {
-    let base = Arc::new(UnixMemory::new());
+    let base = Arc::new(unix::Memory::new());
     let path = b"/a";
     base.put(path, b"a").unwrap();
     base.set_capabilities(path, &["cap_net_raw"]).unwrap();
     let raw = Capabilities::named("cap_net_raw").unwrap();
 
-    let fs = UnixStaged::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     let (linked, copied) = (b"/b", b"/c");
     fs.hard_link(path, linked).unwrap();
     fs.copy(path, copied).unwrap();
@@ -1765,11 +1772,11 @@ fn what_is_read_is_read_only() {
         assert_eq!(file.set_len(0).map_err(|e| e.kind()), Err(resized));
     };
 
-    let unix = UnixStaged::new(Arc::new(UnixMemory::new()));
+    let unix = unix::Staged::new(Arc::new(unix::Memory::new()));
     unix.create(b"/a").unwrap();
     unix.create_from(b"/b", 4, read.clone()).unwrap();
 
-    let windows = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    let windows = windows::Staged::new(Arc::new(windows::Memory::new()));
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     windows.create(&w(r"C:\a")).unwrap();
     windows.create_from(&w(r"C:\b"), 4, read).unwrap();
@@ -1796,12 +1803,12 @@ fn what_is_read_is_read_only() {
 /// gone.
 #[test]
 fn open_files_are_known_as_staged() {
-    let base = Arc::new(UnixMemory::new());
+    let base = Arc::new(unix::Memory::new());
     base.put(b"/below", b"below").unwrap();
     base.put(b"/moded", b"moded").unwrap();
     base.put(b"/linked", b"linked").unwrap();
 
-    let fs = UnixStaged::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.set_mode(b"/moded", 0o600).unwrap();
     fs.hard_link(b"/linked", b"/link").unwrap();
     let read: crate::Elsewhere = Arc::new(|| Ok(b"data".to_vec()));

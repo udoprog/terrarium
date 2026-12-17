@@ -1,19 +1,9 @@
-//! The filesystem of the operating system: `UnixReal` and `WindowsReal`,
+//! The filesystem of the operating system: `unix::Real` and `windows::Real`,
 //! which are given paths made of what they are made of there, and [`RealFs`],
 //! which is the one for this platform with paths.
 
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
-
 #[cfg(feature = "staged")]
 use alloc::sync::Arc;
-
-#[cfg(unix)]
-pub use self::unix::UnixReal;
-#[cfg(windows)]
-pub use self::windows::WindowsReal;
 
 use crate::metadata::Stat;
 use crate::native::NativeReal;
@@ -22,9 +12,9 @@ use crate::native::NativeReal;
 /// filesystems go by, which is what [`NativeReal`] says about its path.
 pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
     #[cfg(unix)]
-    return self::unix::file_metadata(file).map(Stat::from);
+    return crate::unix::real::file_metadata(file).map(Stat::from);
     #[cfg(windows)]
-    return self::windows::file_metadata(file).map(Stat::from);
+    return crate::windows::real::file_metadata(file).map(Stat::from);
 }
 
 /// Read a file of the operating system from `offset`, as the platform does.
@@ -37,7 +27,7 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 
 /// The filesystem of the operating system, with paths.
 ///
-/// This is `UnixReal` on Unix and `WindowsReal` on Windows, given what paths
+/// This is `unix::Real` on Unix and `windows::Real` on Windows, given what paths
 /// are made of there, which is never lost along the way.
 ///
 /// # Examples

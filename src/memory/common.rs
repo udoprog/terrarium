@@ -17,14 +17,14 @@ use crate::{FileId, Kind, Lock};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct NodeId(pub(crate) u64);
 
-pub(super) fn next_id() -> NodeId {
+pub(crate) fn next_id() -> NodeId {
     static COUNT: AtomicU64 = AtomicU64::new(1);
     NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// What is known about a directory, which has permission bits on Unix, and
 /// which was last changed at `time`.
-pub(super) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64) -> Stat {
+pub(crate) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64) -> Stat {
     Stat {
         kind: Kind::Dir,
         len: 0,
@@ -37,7 +37,7 @@ pub(super) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64) -> Stat {
 
 /// What is known about a symbolic link, which has every permission bit on
 /// Unix, and which was made at `time`.
-pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64) -> Stat {
+pub(crate) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64) -> Stat {
     Stat {
         kind: Kind::Symlink,
         len,
@@ -53,13 +53,13 @@ pub(super) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64)
 
 /// Something that can be locked.
 #[derive(Default)]
-pub(super) struct Locked {
+pub(crate) struct Locked {
     held: Mutex<bool>,
     released: Condvar,
 }
 
 /// Take a lock if nothing else holds it.
-pub(super) fn try_lock(locked: Arc<Locked>) -> Option<Lock> {
+pub(crate) fn try_lock(locked: Arc<Locked>) -> Option<Lock> {
     if core::mem::replace(&mut *guard(&locked.held), true) {
         return None;
     }
@@ -68,7 +68,7 @@ pub(super) fn try_lock(locked: Arc<Locked>) -> Option<Lock> {
 }
 
 /// Take a lock once nothing else holds it.
-pub(super) fn lock(locked: Arc<Locked>) -> Lock {
+pub(crate) fn lock(locked: Arc<Locked>) -> Lock {
     {
         let mut held = guard(&locked.held);
 
@@ -96,7 +96,7 @@ impl Drop for Held {
 }
 
 /// What is to happen to `T` later.
-pub(super) type Later<T> = Box<dyn FnOnce(&T) + Send>;
+pub(crate) type Later<T> = Box<dyn FnOnce(&T) + Send>;
 
 /// Some of what is done which is made to fail, once some more has been done.
 struct Failing {
@@ -147,7 +147,7 @@ impl Failing {
 
 /// Changes and reads that are made to fail, and what happens after some
 /// changes.
-pub(super) struct Faults<T> {
+pub(crate) struct Faults<T> {
     changes: Failing,
     reads: Failing,
     /// What is to happen once this many more changes have been made.
@@ -166,22 +166,22 @@ impl<T> Default for Faults<T> {
 
 impl<T> Faults<T> {
     /// Make changes fail, and whether any have since the last time.
-    pub(super) fn fail(&mut self, after: usize, times: usize) -> bool {
+    pub(crate) fn fail(&mut self, after: usize, times: usize) -> bool {
         self.changes.set(after, times, ErrorKind::StorageFull)
     }
 
     /// Make reads fail with `kind`, and whether any have since the last time.
-    pub(super) fn fail_reads(&mut self, after: usize, times: usize, kind: ErrorKind) -> bool {
+    pub(crate) fn fail_reads(&mut self, after: usize, times: usize, kind: ErrorKind) -> bool {
         self.reads.set(after, times, kind)
     }
 
-    pub(super) fn later(&mut self, after: usize, later: Later<T>) {
+    pub(crate) fn later(&mut self, after: usize, later: Later<T>) {
         self.later = Some((after, later));
     }
 
     /// What is to happen as one more change is made, which has to be done
     /// before [`Faults::check`].
-    pub(super) fn due(&mut self) -> Option<Later<T>> {
+    pub(crate) fn due(&mut self) -> Option<Later<T>> {
         match self.later.take() {
             Some((0, later)) => Some(later),
             Some((after, later)) => {
@@ -193,12 +193,12 @@ impl<T> Faults<T> {
     }
 
     /// Whether one more change can be made.
-    pub(super) fn check(&mut self) -> io::Result<()> {
+    pub(crate) fn check(&mut self) -> io::Result<()> {
         self.changes.check()
     }
 
     /// Whether one more read can be made.
-    pub(super) fn read(&mut self) -> io::Result<()> {
+    pub(crate) fn read(&mut self) -> io::Result<()> {
         self.reads.check()
     }
 }

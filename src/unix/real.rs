@@ -1,4 +1,4 @@
-//! [`UnixReal`], which is given paths as the bytes that they are on Unix.
+//! [`Real`], which is given paths as the bytes that they are on Unix.
 //!
 //! These are given to the C library as they are: a path is only copied to the
 //! stack to put the NUL after it that the C library wants, or to the heap when
@@ -17,9 +17,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::file_type::UnixKind;
-use crate::{File, FileId, Kind, Lock, UnixFilesystem, UnixMetadata, UnixOpenOptions};
-use crate::{UnixFileType, UnixReadDir};
+use crate::unix;
+use crate::unix::file_type::RawKind;
+use crate::{File, FileId, Kind, Lock};
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -40,19 +40,20 @@ use libc::{
 ///
 /// ```
 /// use std::os::unix::ffi::OsStrExt;
-/// use terrarium::{Kind, UnixFilesystem, UnixReal};
+/// use terrarium::Kind;
+/// use terrarium::unix::{self, Filesystem};
 ///
 /// let dir = tempfile::tempdir()?;
 /// let mut path = dir.path().as_os_str().as_bytes().to_vec();
 /// path.extend_from_slice(b"/dir");
 ///
-/// let fs = UnixReal;
+/// let fs = unix::Real;
 /// fs.create_dir_all(&path)?;
 /// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct UnixReal;
+pub struct Real;
 
 /// The longest path which is ended on the stack, with what ends it.
 const STACK: usize = 512;
@@ -124,16 +125,16 @@ fn kind(mode: libc::mode_t) -> Kind {
 }
 
 /// What type something is, by the bits of its mode that say so.
-fn file_type(mode: libc::mode_t) -> UnixFileType {
-    UnixFileType(match mode & libc::S_IFMT {
-        libc::S_IFLNK => UnixKind::Symlink,
-        libc::S_IFDIR => UnixKind::Dir,
-        libc::S_IFREG => UnixKind::File,
-        libc::S_IFBLK => UnixKind::BlockDevice,
-        libc::S_IFCHR => UnixKind::CharDevice,
-        libc::S_IFIFO => UnixKind::Fifo,
-        libc::S_IFSOCK => UnixKind::Socket,
-        _ => UnixKind::Other,
+fn file_type(mode: libc::mode_t) -> unix::FileType {
+    unix::FileType(match mode & libc::S_IFMT {
+        libc::S_IFLNK => RawKind::Symlink,
+        libc::S_IFDIR => RawKind::Dir,
+        libc::S_IFREG => RawKind::File,
+        libc::S_IFBLK => RawKind::BlockDevice,
+        libc::S_IFCHR => RawKind::CharDevice,
+        libc::S_IFIFO => RawKind::Fifo,
+        libc::S_IFSOCK => RawKind::Socket,
+        _ => RawKind::Other,
     })
 }
 
@@ -150,7 +151,7 @@ fn nanos(seconds: i64, nanos: i64) -> i64 {
     clippy::useless_conversion,
     reason = "what these are differs between platforms, and this is what std does"
 )]
-fn metadata(stat: &stat) -> UnixMetadata {
+fn metadata(stat: &stat) -> unix::Metadata {
     #[cfg(not(target_os = "netbsd"))]
     let (changed, modified) = (
         nanos(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
@@ -163,7 +164,7 @@ fn metadata(stat: &stat) -> UnixMetadata {
         nanos(stat.st_mtime as i64, stat.st_mtimensec as i64),
     );
 
-    UnixMetadata {
+    unix::Metadata {
         kind: kind(stat.st_mode),
         len: stat.st_size as u64,
         mode: (stat.st_mode & 0o7777) as u32,
@@ -202,7 +203,7 @@ fn stat_fd(fd: &impl AsRawFd) -> io::Result<stat> {
 }
 
 /// What is known about an open file.
-pub(super) fn file_metadata(file: &StdFile) -> io::Result<UnixMetadata> {
+pub(crate) fn file_metadata(file: &StdFile) -> io::Result<unix::Metadata> {
     Ok(metadata(&stat_fd(file)?))
 }
 
@@ -258,7 +259,7 @@ unsafe impl Sync for Dir {}
 struct ReadDir(Option<Dir>);
 
 impl Iterator for ReadDir {
-    type Item = io::Result<(Box<[u8]>, UnixFileType)>;
+    type Item = io::Result<(Box<[u8]>, unix::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.0.as_mut()?;
@@ -420,7 +421,7 @@ fn clear_errno() -> bool {
 }
 
 /// What is in a directory, without following it if it is a link.
-fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<UnixFileType> {
+fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<unix::FileType> {
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
@@ -434,15 +435,15 @@ fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<UnixFileType> {
         // The filesystem does not say, so it is looked up.
         libc::DT_UNKNOWN => {}
         ty => {
-            return Ok(UnixFileType(match ty {
-                libc::DT_LNK => UnixKind::Symlink,
-                libc::DT_DIR => UnixKind::Dir,
-                libc::DT_REG => UnixKind::File,
-                libc::DT_BLK => UnixKind::BlockDevice,
-                libc::DT_CHR => UnixKind::CharDevice,
-                libc::DT_FIFO => UnixKind::Fifo,
-                libc::DT_SOCK => UnixKind::Socket,
-                _ => UnixKind::Other,
+            return Ok(unix::FileType(match ty {
+                libc::DT_LNK => RawKind::Symlink,
+                libc::DT_DIR => RawKind::Dir,
+                libc::DT_REG => RawKind::File,
+                libc::DT_BLK => RawKind::BlockDevice,
+                libc::DT_CHR => RawKind::CharDevice,
+                libc::DT_FIFO => RawKind::Fifo,
+                libc::DT_SOCK => RawKind::Socket,
+                _ => RawKind::Other,
             }));
         }
     }
@@ -680,13 +681,13 @@ fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
-impl crate::unix::sealed::Sealed for UnixReal {
+impl crate::unix::filesystem::sealed::Sealed for Real {
     fn create_at_most(&self, path: &[u8], mode: u32) -> io::Result<File> {
         create(path, self::mode(permissions(mode)?))
     }
 }
 
-impl UnixFilesystem for UnixReal {
+impl unix::Filesystem for Real {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
         grow(|buf| {
             // SAFETY: `buf` has room for as much as is given.
@@ -714,11 +715,11 @@ impl UnixFilesystem for UnixReal {
         })
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         Ok(metadata(&stat_path(path, true)?))
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
         Ok(metadata(&stat_path(path, false)?))
     }
 
@@ -762,12 +763,12 @@ impl UnixFilesystem for UnixReal {
         })
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
         let entries = ReadDir(Some(Dir::open(path)?));
-        Ok(UnixReadDir::new(
+        Ok(unix::ReadDir::new(
             path,
             entries,
-            crate::read_dir::ByUnix(Self),
+            crate::unix::read_dir::By(Self),
         ))
     }
 
@@ -798,7 +799,7 @@ impl UnixFilesystem for UnixReal {
         Ok(File::from_std(StdFile::from(fd)))
     }
 
-    fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {

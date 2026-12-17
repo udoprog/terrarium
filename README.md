@@ -22,7 +22,7 @@ then given whichever filesystem fits:
   changed by something else in the meantime.
 
 The filesystems in memory try to be accurate rather than just convenient,
-and the one for Windows is there on every platform. [`WindowsMemory`]
+and the one for Windows is there on every platform. [`windows::Memory`]
 behaves like Windows does:
 
 * A path can start from a drive, a share or a device, and each drive has a
@@ -41,8 +41,8 @@ behaves like Windows does:
   directory is being denied rather than told that it already exists.
 * There are no permission bits.
 
-[`UnixMemory`] does the same for Unix, where `..` after a symbolic link goes
-to the parent of what it leads to, and files have permission bits.
+[`unix::Memory`] does the same for Unix, where `..` after a symbolic link
+goes to the parent of what it leads to, and files have permission bits.
 
 This matters because most code is written and tested on one platform, and
 how the others differ is found by those who use it there. With these, it
@@ -52,12 +52,12 @@ checked by running the same tests against them and against the real
 filesystem of each platform.
 
 ```rust
-use terrarium::WindowsMemory;
+use terrarium::windows;
 
 let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 
 // This is Windows, wherever it runs.
-let fs = WindowsMemory::new();
+let fs = windows::Memory::new();
 fs.put(&w(r"C:\Projects\Notes.txt"), b"hello")?;
 fs.set_current_dir(&w(r"C:\projects"))?;
 
@@ -122,15 +122,17 @@ valid either. [`Path`] is only used by [`RealFs`], [`MemoryFs`] and
 [`StagedFs`], which turn it into what it is made of on the platform that this
 is built for, and back, without anything being lost.
 
-Below them are [`UnixFilesystem`], which is given paths as `&[u8]`, and
-[`WindowsFilesystem`], which is given them as `&[u16]`. Those are what the
-filesystems for each platform are:
+Below them is everything for one platform, in a module of its own:
+[`unix`], where paths are `&[u8]`, and [`windows`], where they are
+`&[u16]`. Each has a `Filesystem` which is what the filesystems for that
+platform are, along with the `Metadata`, `FileType`, `ReadDir` and
+`OpenOptions` that go with it:
 
-* [`UnixMemory`] and [`WindowsMemory`] are in memory, and [`UnixStaged`] and
-  [`WindowsStaged`] stage changes. These are there on every platform, so how
-  something behaves on Windows can be tested on Linux, and the other way
-  around.
-* `UnixReal` and `WindowsReal` are the real ones, and are only there on
+* [`unix::Memory`] and [`windows::Memory`] are in memory, and
+  [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
+  every platform, so how something behaves on Windows can be tested on
+  Linux, and the other way around.
+* `unix::Real` and `windows::Real` are the real ones, and are only there on
   their own platform. They call the C library and the Windows API directly,
   so that a path does not have to be allocated to be used.
 
@@ -142,9 +144,10 @@ All of these are enabled by default.
 
 * `std` and `alloc`, which are required. [`RealFs`] and the traits are
   always there.
-* `memory`, which enables [`MemoryFs`], [`UnixMemory`] and
-  [`WindowsMemory`].
-* `staged`, which enables [`StagedFs`], [`UnixStaged`] and [`WindowsStaged`].
+* `memory`, which enables [`MemoryFs`], [`unix::Memory`] and
+  [`windows::Memory`].
+* `staged`, which enables [`StagedFs`], [`unix::Staged`] and
+  [`windows::Staged`].
 
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
 [`MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html
@@ -154,9 +157,9 @@ All of these are enabled by default.
 [`StagedFs::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.changes
 [`StagedFs::operations`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.operations
 [`StagedFs`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html
-[`UnixFilesystem`]: https://docs.rs/terrarium/latest/terrarium/unix/trait.UnixFilesystem.html
-[`UnixMemory`]: https://docs.rs/terrarium/latest/terrarium/struct.UnixMemory.html
-[`UnixStaged`]: https://docs.rs/terrarium/latest/terrarium/struct.UnixStaged.html
-[`WindowsFilesystem`]: https://docs.rs/terrarium/latest/terrarium/windows/trait.WindowsFilesystem.html
-[`WindowsMemory`]: https://docs.rs/terrarium/latest/terrarium/struct.WindowsMemory.html
-[`WindowsStaged`]: https://docs.rs/terrarium/latest/terrarium/struct.WindowsStaged.html
+[`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
+[`unix::Staged`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html
+[`unix`]: https://docs.rs/terrarium/latest/terrarium/unix/index.html
+[`windows::Memory`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html
+[`windows::Staged`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html
+[`windows`]: https://docs.rs/terrarium/latest/terrarium/windows/index.html

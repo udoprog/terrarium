@@ -19,10 +19,10 @@ use core::ops::Bound;
 
 use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
-use crate::path::unix::{self, Last, Step};
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard, now};
-use crate::{File, Kind, Lock, UnixOpenOptions};
+use crate::unix::path::{self, Last, Step};
+use crate::{File, Kind, Lock, unix};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
@@ -68,7 +68,7 @@ impl<L> Iterator for ReadDir<L>
 where
     L: Lower<Unit = u8>,
 {
-    type Item = io::Result<(Name, crate::UnixFileType)>;
+    type Item = io::Result<(Name, crate::unix::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.dir?;
@@ -80,7 +80,7 @@ where
         };
 
         self.after = Some(name.clone());
-        Some(Ok((name, crate::UnixFileType::from_kind(kind))))
+        Some(Ok((name, crate::unix::FileType::from_kind(kind))))
     }
 }
 
@@ -234,7 +234,7 @@ impl<'p> Walking<'p> {
     fn new(path: &'p [u8], current: &Arc<[u8]>) -> Self {
         Self {
             links: Vec::new(),
-            current: (!unix::is_absolute(path)).then(|| (current.clone(), 0)),
+            current: (!path::is_absolute(path)).then(|| (current.clone(), 0)),
             path,
         }
     }
@@ -249,11 +249,11 @@ impl<'p> Walking<'p> {
     }
 
     fn shared((path, at): &mut (Arc<[u8]>, usize)) -> Option<Next<'p>> {
-        let (start, end) = unix::next(&path[*at..])?;
+        let (start, end) = path::next(&path[*at..])?;
         let (start, end) = (*at + start, *at + end);
         *at = end;
 
-        Some(match unix::step(&path[start..end])?.0 {
+        Some(match path::step(&path[start..end])?.0 {
             Step::Name(..) => Next::Name(Here::Shared(path.clone(), start, end)),
             Step::Parent => Next::Parent,
             Step::Current => Next::Current,
@@ -275,7 +275,7 @@ impl<'p> Walking<'p> {
             }
         }
 
-        let (step, rest) = unix::step(self.path)?;
+        let (step, rest) = path::step(self.path)?;
         self.path = rest;
 
         Some(match step {
@@ -287,10 +287,10 @@ impl<'p> Walking<'p> {
 
     /// Whether there are steps left.
     fn more(&self) -> bool {
-        let shared = |(path, at): &(Arc<[u8]>, usize)| unix::next(&path[*at..]).is_some();
+        let shared = |(path, at): &(Arc<[u8]>, usize)| path::next(&path[*at..]).is_some();
         self.links.iter().any(shared)
             || self.current.as_ref().is_some_and(shared)
-            || unix::next(self.path).is_some()
+            || path::next(self.path).is_some()
     }
 
     /// Follow a symbolic link, which leads on from where it is.
@@ -480,7 +480,7 @@ where
         let entries = &mut self.dir_mut(dir)?.entries;
 
         if entries.remove(name).is_none() && !case_sensitive {
-            entries.retain(|entry, _| !unix::same_name(entry, name));
+            entries.retain(|entry, _| !path::same_name(entry, name));
         }
 
         Ok(())
@@ -494,7 +494,7 @@ where
         } else {
             dir.entries
                 .iter()
-                .find(|(entry, _)| unix::same_name(entry, name))
+                .find(|(entry, _)| path::same_name(entry, name))
         };
 
         entry.map(|(name, slot)| (name, *slot))
@@ -694,7 +694,7 @@ where
 
         // Separators after the last name say that it is a directory, which
         // a link there is followed to see.
-        let directory = unix::trailing(path);
+        let directory = path::trailing(path);
         let walking = Walking::new(path, &self.current);
         let found = self.walk_from(root, walking, follow || directory, 0, trail)?;
 
@@ -720,7 +720,7 @@ where
     ) -> io::Result<Option<NodeId>> {
         let root = self.root()?;
 
-        let mut current = if steps.current.is_some() || unix::is_absolute(steps.path) {
+        let mut current = if steps.current.is_some() || path::is_absolute(steps.path) {
             root
         } else {
             start
@@ -762,11 +762,11 @@ where
                 }
 
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
-                unix::check(&target)?;
+                path::check(&target)?;
 
                 // What is relative is from the directory that the link is in,
                 // which is where this is.
-                if unix::is_absolute(&target) {
+                if path::is_absolute(&target) {
                     current = root;
                     trail.clear();
                 }
@@ -789,7 +789,7 @@ where
 
     /// What a path leads to.
     fn resolve(&mut self, path: &[u8], follow: bool) -> io::Result<NodeId> {
-        unix::check(path)?;
+        path::check(path)?;
 
         match self.walk(path, follow, &mut ())? {
             Some(id) => Ok(id),
@@ -800,7 +800,7 @@ where
     /// What a path leads to, and where that is without links, written from the
     /// root, which is empty for the root.
     fn resolve_traced(&mut self, path: &[u8], follow: bool) -> io::Result<(Vec<u8>, NodeId)> {
-        unix::check(path)?;
+        path::check(path)?;
         let mut trail = Vec::new();
 
         match self.walk(path, follow, &mut trail)? {
@@ -812,7 +812,7 @@ where
     /// The directory that the last part of a path is in, what that part is,
     /// and whether separators come after it.
     fn ending<'p>(&mut self, path: &'p [u8]) -> io::Result<(NodeId, Last<'p>, bool)> {
-        let (leading, last, slash) = unix::last(path)?;
+        let (leading, last, slash) = path::last(path)?;
 
         let dir = if leading.is_empty() {
             self.walk(b".", true, &mut ())?
@@ -1141,7 +1141,7 @@ where
                 Some(id) if self.is_link(id) => {
                     let found = self.target(id).and_then(|target| {
                         let target = target.ok_or(ErrorKind::InvalidInput)?;
-                        unix::check(&target)?;
+                        path::check(&target)?;
                         self.walk_from(current, Walking::from_here(&target), true, 1, &mut ())
                     });
 
@@ -1250,8 +1250,8 @@ impl Upper {
     }
 
     pub(crate) fn put(&self, path: &[u8], data: &[u8]) -> io::Result<()> {
-        unix::check(path)?;
-        let (leading, _) = unix::split_last(path)?;
+        path::check(path)?;
+        let (leading, _) = path::split_last(path)?;
         self.change()?;
 
         let mut state = guard(&self.state);
@@ -1303,7 +1303,7 @@ impl Upper {
     }
 
     fn locked(&self, path: &[u8]) -> io::Result<Arc<Locked>> {
-        unix::check(path)?;
+        path::check(path)?;
         let mut state = guard(&self.state);
 
         let id = if let Some(id) = state.walk(path, true, &mut ())? {
@@ -1483,13 +1483,13 @@ where
     }
 
     pub(crate) fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        unix::check(path)?;
+        path::check(path)?;
         self.change()?;
         guard(&self.state).create_dirs(path, None)
     }
 
     pub(crate) fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        unix::check(path)?;
+        path::check(path)?;
         self.change()?;
         guard(&self.state).create_dirs(path, Some(mode::dir(mode)))
     }
@@ -1559,14 +1559,14 @@ where
 
     /// Open a file as `options` say. What is in a file is copied into memory
     /// when it is written to, from the lower layer if that is where it is.
-    pub(crate) fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
+    pub(crate) fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
             return self.open(path);
         }
 
-        unix::check(path)?;
+        path::check(path)?;
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
@@ -1619,7 +1619,7 @@ where
     }
 
     pub(crate) fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        unix::check(target)?;
+        path::check(target)?;
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant(path)?;
@@ -1647,7 +1647,7 @@ where
     }
 
     pub(crate) fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        unix::check(to)?;
+        path::check(to)?;
         self.change()?;
         let mut state = guard(&self.state);
 

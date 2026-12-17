@@ -10,10 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{
-    Filesystem, Kind, MemoryFs, OpenOptions, RealFs, UnixMemory, UnixStaged, WindowsMemory,
-    WindowsStaged,
-};
+use super::{Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
 mod conformance;
@@ -48,7 +45,7 @@ impl<'a> Env<'a> {
     }
 
     /// The Unix abstraction, including when it is being tested on Windows.
-    fn unix(&self) -> Option<Arc<dyn crate::UnixFilesystem>> {
+    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
         if self.windows {
             return None;
         }
@@ -171,11 +168,11 @@ macro_rules! tests {
         tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ unix_tests, unix_memory, as_unix, $($name),*);
-        tests!(@ unix_staged_tests, unix_memory, staged::staged::<UnixStaged>, $($name),*);
-        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<UnixStaged>, $($name),*);
+        tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::Staged>, $($name),*);
+        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::Staged>, $($name),*);
         tests!(@ windows_tests, windows_memory, as_windows, $($name),*);
-        tests!(@ windows_staged_tests, windows_memory, staged::staged::<WindowsStaged>, $($name),*);
-        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<WindowsStaged>, $($name),*);
+        tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::Staged>, $($name),*);
+        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::Staged>, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -213,12 +210,15 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
 fn unix_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(Arc::new(paths::Unix(Arc::new(UnixMemory::new()))), f);
+    in_memory(Arc::new(paths::Unix(Arc::new(unix::Memory::new()))), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
 fn windows_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(Arc::new(paths::Windows(Arc::new(WindowsMemory::new()))), f);
+    in_memory(
+        Arc::new(paths::Windows(Arc::new(windows::Memory::new()))),
+        f,
+    );
 }
 
 fn in_memory(fs: Arc<dyn Filesystem>, f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {

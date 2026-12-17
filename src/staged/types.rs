@@ -1,10 +1,10 @@
 //! What is staged, and what is done when it is applied, with paths written
-//! as `P`. That is [`PathBuf`] for [`StagedFs`], bytes for [`UnixStaged`] and
-//! 16-bit units for [`WindowsStaged`].
+//! as `P`. That is [`PathBuf`] for [`StagedFs`], bytes for [`unix::Staged`] and
+//! 16-bit units for [`windows::Staged`].
 //!
 //! [`StagedFs`]: crate::StagedFs
-//! [`UnixStaged`]: crate::UnixStaged
-//! [`WindowsStaged`]: crate::WindowsStaged
+//! [`unix::Staged`]: crate::unix::Staged
+//! [`windows::Staged`]: crate::windows::Staged
 
 use std::io;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ use core::ops::Deref;
 
 use crate::metadata::Stat;
 use crate::shared::{Platform, error};
-use crate::{File, Kind, Metadata, UnixMetadata, WindowsMetadata};
+use crate::{File, Kind, Metadata, unix, windows};
 
 use super::common::{self, Diff, OperationKind, Source};
 
@@ -313,11 +313,11 @@ impl<P> Operation<P> {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{UnixMemory, UnixStaged};
+    /// use terrarium::unix;
     ///
-    /// let base = Arc::new(UnixMemory::new());
+    /// let base = Arc::new(unix::Memory::new());
     /// base.put(b"/secret", b"hello")?;
-    /// let staged = UnixStaged::new(base);
+    /// let staged = unix::Staged::new(base);
     /// staged.set_mode(b"/secret", 0o600)?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "set_mode");
@@ -498,17 +498,17 @@ impl Contents<PathBuf> {
 }
 
 impl Contents<Vec<u8>> {
-    /// What is known about it, staged by a [`UnixStaged`].
+    /// What is known about it, staged by a [`unix::Staged`].
     ///
-    /// [`UnixStaged`]: crate::UnixStaged
+    /// [`unix::Staged`]: crate::unix::Staged
     ///
     /// # Examples
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{Kind, UnixFilesystem, UnixMemory, UnixStaged};
+    /// use terrarium::{Kind, unix};
     ///
-    /// let staged = UnixStaged::new(Arc::new(UnixMemory::new()));
+    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
     /// drop(staged.create(b"/program")?);
     /// staged.set_mode(b"/program", 0o755)?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
@@ -517,32 +517,32 @@ impl Contents<Vec<u8>> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn metadata(&self) -> UnixMetadata {
-        UnixMetadata::from(self.metadata)
+    pub fn metadata(&self) -> unix::Metadata {
+        unix::Metadata::from(self.metadata)
     }
 }
 
 impl Contents<Vec<u16>> {
-    /// What is known about it, staged by a [`WindowsStaged`].
+    /// What is known about it, staged by a [`windows::Staged`].
     ///
-    /// [`WindowsStaged`]: crate::WindowsStaged
+    /// [`windows::Staged`]: crate::windows::Staged
     ///
     /// # Examples
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::{Kind, WindowsMemory, WindowsStaged};
+    /// use terrarium::{Kind, windows};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = WindowsStaged::new(Arc::new(WindowsMemory::new()));
+    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind(), Kind::Dir);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn metadata(&self) -> WindowsMetadata {
-        WindowsMetadata::from(self.metadata)
+    pub fn metadata(&self) -> windows::Metadata {
+        windows::Metadata::from(self.metadata)
     }
 }
 

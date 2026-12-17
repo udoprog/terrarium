@@ -1,0 +1,207 @@
+//! Everything for filesystems that behave like they do on Unix, whose paths
+//! are bytes.
+//!
+//! [`Filesystem`] is what each of them implements:
+//!
+//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
+//!   another one until they are applied. Both of them are there on every
+//!   platform, so how something behaves on Unix can be tested anywhere.
+//! * `Real` is the filesystem of the operating system, which is only there
+//!   when this is built for Unix. It calls the C library directly, so that a
+//!   path does not have to be allocated to be used.
+//!
+//! What they say about what is in them is a [`Metadata`], a [`FileType`], a
+//! [`ReadDir`] and a [`DirEntry`], and files are opened with
+//! [`OpenOptions`].
+//!
+//! When this is built for Unix, `MetadataExt` and `FileTypeExt` say what
+//! only Unix has about what is in a filesystem with paths, like
+//! [`std::os::unix::fs::MetadataExt`] does.
+//!
+//! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
+//!
+//! # Examples
+//!
+//! ```
+//! use terrarium::unix;
+//!
+//! let fs = unix::Memory::new();
+//! fs.put(b"/dir/file", b"hello")?;
+//! assert_eq!(fs.metadata(b"/dir/file")?.len(), 5);
+//! # Ok::<(), std::io::Error>(())
+//! ```
+
+pub(crate) mod file_type;
+pub(crate) mod filesystem;
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(
+    not(all(feature = "staged", feature = "memory")),
+    allow(
+        dead_code,
+        reason = "only staging is on top of something, and only plain memory is on top of nothing"
+    )
+)]
+pub(crate) mod memory;
+mod metadata;
+mod open_options;
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) mod path;
+pub(crate) mod read_dir;
+#[cfg(unix)]
+pub(crate) mod real;
+#[cfg(feature = "staged")]
+pub(crate) mod staged;
+
+pub use self::file_type::FileType;
+pub use self::filesystem::Filesystem;
+#[cfg(feature = "memory")]
+pub use self::memory::Memory;
+pub use self::metadata::Metadata;
+pub use self::open_options::OpenOptions;
+pub use self::read_dir::{DirEntry, ReadDir};
+#[cfg(unix)]
+pub use self::real::Real;
+#[cfg(feature = "staged")]
+pub use self::staged::Staged;
+
+/// The permission bits of [`Metadata`](crate::Metadata), which only Unix has, like
+/// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
+/// this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::unix::MetadataExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait MetadataExt: ext::Sealed {
+    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
+    /// the kind. They are kept in memory, but nothing is denied by them
+    /// there.
+    ///
+    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn mode(&self) -> u32;
+
+    /// Whether the owner of a file is allowed to execute it, which is the
+    /// owner's execute bit of [`Self::mode`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = MemoryFs::new();
+    /// drop(fs.create(Path::new("/program"))?);
+    /// fs.set_mode(Path::new("/program"), 0o755)?;
+    /// assert!(fs.metadata(Path::new("/program"))?.executable());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn executable(&self) -> bool;
+}
+
+#[cfg(unix)]
+impl MetadataExt for crate::Metadata {
+    #[inline]
+    fn mode(&self) -> u32 {
+        self.0.mode()
+    }
+
+    #[inline]
+    fn executable(&self) -> bool {
+        self.0.executable()
+    }
+}
+
+/// What only Unix can say about the type of something in a directory, for
+/// [`FileType`](crate::FileType), like [`std::os::unix::fs::FileTypeExt`].
+/// It can't be implemented outside of this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::unix::FileTypeExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+/// assert!(!file_type.is_block_device());
+/// assert!(!file_type.is_char_device());
+/// assert!(!file_type.is_fifo());
+/// assert!(!file_type.is_socket());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait FileTypeExt: ext::Sealed {
+    /// Whether it is a block device.
+    #[must_use]
+    fn is_block_device(&self) -> bool;
+
+    /// Whether it is a character device.
+    #[must_use]
+    fn is_char_device(&self) -> bool;
+
+    /// Whether it is a named pipe.
+    #[must_use]
+    fn is_fifo(&self) -> bool;
+
+    /// Whether it is a socket.
+    #[must_use]
+    fn is_socket(&self) -> bool;
+}
+
+#[cfg(unix)]
+impl FileTypeExt for crate::FileType {
+    #[inline]
+    fn is_block_device(&self) -> bool {
+        self.0.is_block_device()
+    }
+
+    #[inline]
+    fn is_char_device(&self) -> bool {
+        self.0.is_char_device()
+    }
+
+    #[inline]
+    fn is_fifo(&self) -> bool {
+        self.0.is_fifo()
+    }
+
+    #[inline]
+    fn is_socket(&self) -> bool {
+        self.0.is_socket()
+    }
+}
+
+#[cfg(unix)]
+mod ext {
+    /// What only this crate can implement.
+    pub trait Sealed {}
+    impl Sealed for crate::Metadata {}
+    impl Sealed for crate::FileType {}
+}

@@ -1,17 +1,12 @@
-//! What is about Unix: [`UnixFilesystem`], which is a filesystem whose paths
-//! are made of what they are made of on Unix, and when this is built for
-//! Unix, `MetadataExt`, which says what only Unix has about what is in a
-//! filesystem, like [`std::os::unix::fs::MetadataExt`] does.
-//!
-//! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
+//! The filesystem that behaves like one on Unix, and what implements it.
 
 use std::io;
 
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::UnixReadDir;
-use crate::{File, Lock, UnixMetadata, UnixOpenOptions};
+use crate::unix;
+use crate::{File, Lock};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -19,29 +14,29 @@ use crate::{File, Lock, UnixMetadata, UnixOpenOptions};
 /// fine. Unless mentioned, symbolic links are followed everywhere except for
 /// in the last name of a path.
 ///
-/// It is implemented by `UnixMemory` and `UnixStaged` on every platform,
-/// and by `UnixReal` on Unix. It can't be implemented outside of
+/// It is implemented by `unix::Memory` and `unix::Staged` on every platform,
+/// and by `unix::Real` on Unix. It can't be implemented outside of
 /// this crate.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::sync::Arc;
-/// use terrarium::{Kind, UnixFilesystem, UnixMemory, UnixStaged};
+/// use terrarium::{Kind, unix};
 ///
 /// # fn units(path: &str) -> Vec<u8> { path.as_bytes().to_vec() }
-/// fn make(fs: &dyn UnixFilesystem) -> std::io::Result<Kind> {
+/// fn make(fs: &dyn unix::Filesystem) -> std::io::Result<Kind> {
 ///     fs.create_dir_all(&units("/dir"))?;
 ///     Ok(fs.metadata(&units("/dir"))?.kind())
 /// }
 ///
-/// let base = Arc::new(UnixMemory::new());
-/// assert_eq!(make(&UnixStaged::new(base.clone()))?, Kind::Dir);
+/// let base = Arc::new(unix::Memory::new());
+/// assert_eq!(make(&unix::Staged::new(base.clone()))?, Kind::Dir);
 /// assert!(base.metadata(&units("/dir")).is_err());
 /// assert_eq!(make(&*base)?, Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
+pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// The current directory, which relative paths are from.
     ///
     /// # Errors
@@ -61,7 +56,7 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata>;
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
 
     /// What is known about what is at a path, which is not followed if it is a
     /// symbolic link.
@@ -69,7 +64,7 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata>;
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
 
     /// Where a symbolic link leads.
     ///
@@ -92,7 +87,7 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir>;
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir>;
 
     /// The capabilities that a file gives what runs it.
     ///
@@ -133,12 +128,12 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn open(&self, path: &[u8]) -> io::Result<File>;
 
-    /// Open a file as `options` say, see [`UnixOpenOptions`].
+    /// Open a file as `options` say, see [`unix::OpenOptions`].
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File>;
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File>;
 
     /// Create a file to write to, which nothing can be at already, with
     /// `0o666` less what the umask takes away.
@@ -222,148 +217,6 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     fn lock(&self, path: &[u8]) -> io::Result<Lock>;
 }
 
-/// The permission bits of [`Metadata`](crate::Metadata), which only Unix has, like
-/// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
-/// this crate.
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
-/// use terrarium::unix::MetadataExt;
-///
-/// let fs = MemoryFs::new();
-/// fs.put("/file", b"hello")?;
-/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(unix)]
-pub trait MetadataExt: ext::Sealed {
-    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
-    /// the kind. They are kept in memory, but nothing is denied by them
-    /// there.
-    ///
-    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn mode(&self) -> u32;
-
-    /// Whether the owner of a file is allowed to execute it, which is the
-    /// owner's execute bit of [`Self::mode`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = MemoryFs::new();
-    /// drop(fs.create(Path::new("/program"))?);
-    /// fs.set_mode(Path::new("/program"), 0o755)?;
-    /// assert!(fs.metadata(Path::new("/program"))?.executable());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn executable(&self) -> bool;
-}
-
-#[cfg(unix)]
-impl MetadataExt for crate::Metadata {
-    #[inline]
-    fn mode(&self) -> u32 {
-        self.0.mode()
-    }
-
-    #[inline]
-    fn executable(&self) -> bool {
-        self.0.executable()
-    }
-}
-
-/// What only Unix can say about the type of something in a directory, for
-/// [`FileType`](crate::FileType), like [`std::os::unix::fs::FileTypeExt`].
-/// It can't be implemented outside of this crate.
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
-/// use terrarium::unix::FileTypeExt;
-///
-/// let fs = MemoryFs::new();
-/// fs.put("/file", b"hello")?;
-/// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
-/// assert!(!file_type.is_block_device());
-/// assert!(!file_type.is_char_device());
-/// assert!(!file_type.is_fifo());
-/// assert!(!file_type.is_socket());
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(unix)]
-pub trait FileTypeExt: ext::Sealed {
-    /// Whether it is a block device.
-    #[must_use]
-    fn is_block_device(&self) -> bool;
-
-    /// Whether it is a character device.
-    #[must_use]
-    fn is_char_device(&self) -> bool;
-
-    /// Whether it is a named pipe.
-    #[must_use]
-    fn is_fifo(&self) -> bool;
-
-    /// Whether it is a socket.
-    #[must_use]
-    fn is_socket(&self) -> bool;
-}
-
-#[cfg(unix)]
-impl FileTypeExt for crate::FileType {
-    #[inline]
-    fn is_block_device(&self) -> bool {
-        self.0.is_block_device()
-    }
-
-    #[inline]
-    fn is_char_device(&self) -> bool {
-        self.0.is_char_device()
-    }
-
-    #[inline]
-    fn is_fifo(&self) -> bool {
-        self.0.is_fifo()
-    }
-
-    #[inline]
-    fn is_socket(&self) -> bool {
-        self.0.is_socket()
-    }
-}
-
-#[cfg(unix)]
-mod ext {
-    /// What only this crate can implement.
-    pub trait Sealed {}
-    impl Sealed for crate::Metadata {}
-    impl Sealed for crate::FileType {}
-}
-
 pub(crate) mod sealed {
     use std::io;
 
@@ -379,199 +232,199 @@ pub(crate) mod sealed {
 }
 
 #[cfg(feature = "memory")]
-impl UnixFilesystem for crate::UnixMemory {
+impl Filesystem for unix::Memory {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(crate::UnixMemory::current_dir(self))
+        Ok(unix::Memory::current_dir(self))
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::set_current_dir(self, path)
+        unix::Memory::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
-        crate::UnixMemory::metadata(self, path)
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        unix::Memory::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
-        crate::UnixMemory::symlink_metadata(self, path)
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        unix::Memory::symlink_metadata(self, path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        crate::UnixMemory::read_link(self, path)
+        unix::Memory::read_link(self, path)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        crate::UnixMemory::canonicalize(self, path)
+        unix::Memory::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-        crate::UnixMemory::read_dir(self, path)
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+        unix::Memory::read_dir(self, path)
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        crate::UnixMemory::capabilities(self, path)
+        unix::Memory::capabilities(self, path)
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::create_dir_all(self, path)
+        unix::Memory::create_dir_all(self, path)
     }
 
     fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        crate::UnixMemory::create_dir_all_with_mode(self, path, mode)
+        unix::Memory::create_dir_all_with_mode(self, path, mode)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        crate::UnixMemory::set_mode(self, path, mode)
+        unix::Memory::set_mode(self, path, mode)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixMemory::open(self, path)
+        unix::Memory::open(self, path)
     }
 
-    fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
-        crate::UnixMemory::open_with(self, path, options)
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+        unix::Memory::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixMemory::create(self, path)
+        unix::Memory::create(self, path)
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::symlink(self, target, path)
+        unix::Memory::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::hard_link(self, original, path)
+        unix::Memory::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::copy(self, from, to)
+        unix::Memory::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::rename(self, from, to)
+        unix::Memory::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::exchange(self, a, b)
+        unix::Memory::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::remove_file(self, path)
+        unix::Memory::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::remove_dir(self, path)
+        unix::Memory::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixMemory::remove_dir_all(self, path)
+        unix::Memory::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        crate::UnixMemory::try_lock(self, path)
+        unix::Memory::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        crate::UnixMemory::lock(self, path)
+        unix::Memory::lock(self, path)
     }
 }
 
 #[cfg(feature = "staged")]
-impl UnixFilesystem for crate::UnixStaged {
+impl Filesystem for unix::Staged {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        crate::UnixStaged::current_dir(self)
+        unix::Staged::current_dir(self)
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::set_current_dir(self, path)
+        unix::Staged::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
-        crate::UnixStaged::metadata(self, path)
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        unix::Staged::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<UnixMetadata> {
-        crate::UnixStaged::symlink_metadata(self, path)
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        unix::Staged::symlink_metadata(self, path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        crate::UnixStaged::read_link(self, path)
+        unix::Staged::read_link(self, path)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        crate::UnixStaged::canonicalize(self, path)
+        unix::Staged::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-        crate::UnixStaged::read_dir(self, path)
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+        unix::Staged::read_dir(self, path)
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        crate::UnixStaged::capabilities(self, path)
+        unix::Staged::capabilities(self, path)
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::create_dir_all(self, path)
+        unix::Staged::create_dir_all(self, path)
     }
 
     fn create_dir_all_with_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        crate::UnixStaged::create_dir_all_with_mode(self, path, mode)
+        unix::Staged::create_dir_all_with_mode(self, path, mode)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        crate::UnixStaged::set_mode(self, path, mode)
+        unix::Staged::set_mode(self, path, mode)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixStaged::open(self, path)
+        unix::Staged::open(self, path)
     }
 
-    fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
-        crate::UnixStaged::open_with(self, path, options)
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+        unix::Staged::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        crate::UnixStaged::create(self, path)
+        unix::Staged::create(self, path)
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::symlink(self, target, path)
+        unix::Staged::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::hard_link(self, original, path)
+        unix::Staged::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::copy(self, from, to)
+        unix::Staged::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::rename(self, from, to)
+        unix::Staged::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::exchange(self, a, b)
+        unix::Staged::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::remove_file(self, path)
+        unix::Staged::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::remove_dir(self, path)
+        unix::Staged::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        crate::UnixStaged::remove_dir_all(self, path)
+        unix::Staged::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        crate::UnixStaged::try_lock(self, path)
+        unix::Staged::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        crate::UnixStaged::lock(self, path)
+        unix::Staged::lock(self, path)
     }
 }

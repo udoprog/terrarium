@@ -1,4 +1,4 @@
-//! [`WindowsReal`], which is given paths as the 16-bit units that they are on
+//! [`Real`], which is given paths as the 16-bit units that they are on
 //! Windows, which are given to the functions of Windows that take them.
 //!
 //! A path is copied to the stack to end it the way Windows wants, unless it is
@@ -40,8 +40,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::{File, FileId, Kind, Lock, WindowsFilesystem, WindowsMetadata, WindowsOpenOptions};
-use crate::{WindowsFileType, WindowsReadDir};
+use crate::windows;
+use crate::{File, FileId, Kind, Lock};
 
 /// The filesystem of the operating system on Windows, which is given paths as
 /// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
@@ -53,19 +53,20 @@ use crate::{WindowsFileType, WindowsReadDir};
 ///
 /// ```
 /// use std::os::windows::ffi::OsStrExt;
-/// use terrarium::{Kind, WindowsFilesystem, WindowsReal};
+/// use terrarium::Kind;
+/// use terrarium::windows::{self, Filesystem};
 ///
 /// let dir = tempfile::tempdir()?;
 /// let mut path = dir.path().as_os_str().encode_wide().collect::<Vec<_>>();
 /// path.extend(r"\dir".encode_utf16());
 ///
-/// let fs = WindowsReal;
+/// let fs = windows::Real;
 /// fs.create_dir_all(&path)?;
 /// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct WindowsReal;
+pub struct Real;
 
 /// The difference between when Windows counts from, which is 1601, and the
 /// Unix epoch, in the 100 nanoseconds that it counts in.
@@ -268,7 +269,7 @@ fn nanos(time: i64) -> i64 {
 
 /// What is known about what a handle is, and its reparse tag if it is a
 /// reparse point.
-fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(WindowsMetadata, Option<u32>)> {
+fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Option<u32>)> {
     let handle = handle.as_raw_handle();
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
@@ -290,7 +291,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(WindowsMetadata, Option
     let size = u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow);
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
 
-    let metadata = WindowsMetadata {
+    let metadata = windows::Metadata {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         len: size,
         changed: nanos(basic.ChangeTime),
@@ -302,11 +303,11 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(WindowsMetadata, Option
 }
 
 /// What is known about an open file.
-pub(super) fn file_metadata(file: &StdFile) -> io::Result<WindowsMetadata> {
+pub(crate) fn file_metadata(file: &StdFile) -> io::Result<windows::Metadata> {
     Ok(metadata_of(file)?.0)
 }
 
-fn metadata(path: &[u16], follow: bool) -> io::Result<WindowsMetadata> {
+fn metadata(path: &[u16], follow: bool) -> io::Result<windows::Metadata> {
     let (metadata, tag) = metadata_of(&open_attributes(path, follow)?)?;
 
     // What is another name for something is what is looked at, while what is
@@ -578,7 +579,7 @@ struct ReadDir {
 }
 
 impl Iterator for ReadDir {
-    type Item = io::Result<(Box<[u16]>, WindowsFileType)>;
+    type Item = io::Result<(Box<[u16]>, windows::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -620,7 +621,7 @@ impl Iterator for ReadDir {
 
             // A link is to a directory if it was made to be one, which is
             // what its attributes say, like std reads it.
-            let file_type = WindowsFileType::new(
+            let file_type = windows::FileType::new(
                 kind(data.dwFileAttributes, data.dwReserved0),
                 data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             );
@@ -645,7 +646,7 @@ fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
     // Written like the path of what is found in it is, so that `C:` is
     // searched as `C:*`, which is in the current directory of the drive, and
     // not as `C:\*`, which is in its root.
-    let pattern = crate::read_dir::join_windows(path, &[u16::from(b'*')]);
+    let pattern = crate::windows::read_dir::join(path, &[u16::from(b'*')]);
 
     let mut data = WIN32_FIND_DATAW::default();
 
@@ -743,9 +744,9 @@ fn lock_file(path: &[u16]) -> io::Result<StdFile> {
     Ok(StdFile::from(handle))
 }
 
-impl crate::windows::sealed::Sealed for WindowsReal {}
+impl crate::windows::filesystem::sealed::Sealed for Real {}
 
-impl WindowsFilesystem for WindowsReal {
+impl windows::Filesystem for Real {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
         let mut stack = [0u16; STACK];
         let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);
@@ -795,11 +796,11 @@ impl WindowsFilesystem for WindowsReal {
         })
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
+    fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
         metadata(path, true)
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<WindowsMetadata> {
+    fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
         metadata(path, false)
     }
 
@@ -860,11 +861,11 @@ impl WindowsFilesystem for WindowsReal {
         }
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
-        Ok(WindowsReadDir::new(
+    fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
+        Ok(windows::ReadDir::new(
             path,
             read_dir(path)?,
-            crate::read_dir::ByWindows(Self),
+            crate::windows::read_dir::By(Self),
         ))
     }
 
@@ -879,7 +880,7 @@ impl WindowsFilesystem for WindowsReal {
         Ok(File::from_std(StdFile::from(handle)))
     }
 
-    fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
         options.check()?;
 
         // Appending is writing without being allowed to write anywhere but at

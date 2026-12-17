@@ -1,0 +1,118 @@
+//! Everything for filesystems that behave like they do on Windows, whose paths
+//! are 16-bit units which do not have to be valid UTF-16.
+//!
+//! [`Filesystem`] is what each of them implements:
+//!
+//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
+//!   another one until they are applied. Both of them are there on every
+//!   platform, so how something behaves on Windows can be tested anywhere.
+//! * `Real` is the filesystem of the operating system, which is only there
+//!   when this is built for Windows. It calls the Windows API directly, so
+//!   that a path does not have to be allocated to be used.
+//!
+//! What they say about what is in them is a [`Metadata`], a [`FileType`], a
+//! [`ReadDir`] and a [`DirEntry`], and files are opened with
+//! [`OpenOptions`].
+//!
+//! When this is built for Windows, `FileTypeExt` says what only Windows has
+//! about the type of something in a filesystem with paths.
+//!
+//! # Examples
+//!
+//! ```
+//! use terrarium::windows;
+//!
+//! let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+//!
+//! let fs = windows::Memory::new();
+//! fs.put(&w(r"C:\Dir\File"), b"hello")?;
+//! assert_eq!(fs.metadata(&w(r"c:\dir\file"))?.len(), 5);
+//! # Ok::<(), std::io::Error>(())
+//! ```
+
+mod file_type;
+pub(crate) mod filesystem;
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(
+    not(all(feature = "staged", feature = "memory")),
+    allow(
+        dead_code,
+        reason = "only staging is on top of something, and only plain memory is on top of nothing"
+    )
+)]
+pub(crate) mod memory;
+mod metadata;
+mod open_options;
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) mod path;
+pub(crate) mod read_dir;
+#[cfg(windows)]
+pub(crate) mod real;
+#[cfg(feature = "staged")]
+pub(crate) mod staged;
+
+pub use self::file_type::FileType;
+pub use self::filesystem::Filesystem;
+#[cfg(feature = "memory")]
+pub use self::memory::Memory;
+pub use self::metadata::Metadata;
+pub use self::open_options::OpenOptions;
+pub use self::read_dir::{DirEntry, ReadDir};
+#[cfg(windows)]
+pub use self::real::Real;
+#[cfg(feature = "staged")]
+pub use self::staged::Staged;
+
+/// What only Windows can say about the type of something in a directory,
+/// for [`FileType`](crate::FileType), like
+/// `std::os::windows::fs::FileTypeExt`. It can't be implemented outside of
+/// this crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::windows::FileTypeExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.create_dir_all(Path::new(r"C:\dir"))?;
+/// fs.symlink(Path::new(r"C:\dir"), Path::new(r"C:\link"))?;
+/// let link = fs
+///     .read_dir(Path::new(r"C:\"))?
+///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
+///     .unwrap()?;
+/// assert!(link.file_type()?.is_symlink_dir());
+/// assert!(!link.file_type()?.is_symlink_file());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(windows)]
+pub trait FileTypeExt: ext::Sealed {
+    /// Whether it is a symbolic link that is made to be to a directory.
+    #[must_use]
+    fn is_symlink_dir(&self) -> bool;
+
+    /// Whether it is a symbolic link that is made to be to a file.
+    #[must_use]
+    fn is_symlink_file(&self) -> bool;
+}
+
+#[cfg(windows)]
+impl FileTypeExt for crate::FileType {
+    #[inline]
+    fn is_symlink_dir(&self) -> bool {
+        self.0.is_symlink_dir()
+    }
+
+    #[inline]
+    fn is_symlink_file(&self) -> bool {
+        self.0.is_symlink_file()
+    }
+}
+
+#[cfg(windows)]
+mod ext {
+    /// What only this crate can implement.
+    pub trait Sealed {}
+    impl Sealed for crate::FileType {}
+}

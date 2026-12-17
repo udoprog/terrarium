@@ -1,4 +1,4 @@
-//! What only [`UnixReal`] does, since it calls the C library itself.
+//! What only [`unix::Real`] does, since it calls the C library itself.
 
 use std::io::ErrorKind::*;
 use std::io::{Read, Write};
@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use alloc::vec::Vec;
 
-use crate::{Kind, UnixFilesystem, UnixReal};
+use crate::Kind;
+use crate::unix::{self, Filesystem as _};
 
 /// A directory to work in, and the bytes of its path.
 fn root() -> (tempfile::TempDir, Vec<u8>) {
@@ -26,7 +27,7 @@ fn join(base: &[u8], name: &[u8]) -> Vec<u8> {
 #[test]
 fn long_paths() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     // Longer than what is ended on the stack, which is put on the heap.
     let mut path = root.clone();
@@ -49,7 +50,7 @@ fn long_paths() {
     let names = fs
         .read_dir(&path)
         .unwrap()
-        .map(|entry| entry.map(crate::UnixDirEntry::into_parts))
+        .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
         .collect::<std::io::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(names, [(b"file"[..].into(), Kind::File)]);
@@ -62,7 +63,7 @@ fn long_paths() {
 #[test]
 fn nul_in_path() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let short = join(&root, b"a\0b");
     assert_eq!(fs.metadata(&short).unwrap_err().kind(), InvalidInput);
@@ -80,7 +81,7 @@ fn nul_in_path() {
 #[test]
 fn create_dir_all() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     for path in [&b"a//b/"[..], b"a/b/c/.", b"d/../e", b"f///"] {
         fs.create_dir_all(&join(&root, path)).unwrap();
@@ -103,7 +104,7 @@ fn create_dir_all() {
 #[test]
 fn read_link_grows() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     // Exactly as long as what is first read into, and longer.
     for len in [255, 256, 257, 1000] {
@@ -118,7 +119,7 @@ fn read_link_grows() {
 #[test]
 fn canonicalize_and_current_dir() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let real = fs.canonicalize(&root).unwrap();
     fs.create_dir_all(&join(&real, b"a/b")).unwrap();
@@ -146,7 +147,7 @@ fn canonicalize_and_current_dir() {
 #[test]
 fn read_dir_kinds() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     fs.create_dir_all(&join(&root, b"dir")).unwrap();
     fs.create(&join(&root, b"file")).unwrap();
@@ -155,7 +156,7 @@ fn read_dir_kinds() {
     let mut names = fs
         .read_dir(&root)
         .unwrap()
-        .map(|entry| entry.map(crate::UnixDirEntry::into_parts))
+        .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
         .collect::<std::io::Result<Vec<_>>>()
         .unwrap();
     names.sort_by(|a, b| a.0.cmp(&b.0));
@@ -182,7 +183,7 @@ fn read_dir_kinds() {
 #[test]
 fn read_dir_streams_and_ends() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     for n in 0..100_u8 {
         fs.create(&join(&root, &[b'a', n / 10 + b'0', n % 10 + b'0']))
@@ -208,7 +209,7 @@ fn read_dir_streams_and_ends() {
 #[test]
 fn remove_dir_all_does_not_follow_links() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let outside = join(&root, b"outside");
     fs.create_dir_all(&outside).unwrap();
@@ -253,10 +254,10 @@ fn umask() -> u32 {
 #[test]
 #[cfg(target_os = "linux")]
 fn created_modes_are_less_the_umask() {
-    use crate::UnixOpenOptions as OpenOptions;
+    use crate::unix::OpenOptions;
 
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let paths = [b"a", b"b", b"c", b"d"].map(|name| join(&root, name));
     let [create, open_with, create_new, executable] = &paths;
@@ -285,16 +286,16 @@ fn created_modes_are_less_the_umask() {
 fn staged_modes_are_not_widened() {
     use std::sync::Arc;
 
-    use crate::UnixStaged;
+    use crate::unix;
 
     let (_dir, root) = root();
-    let base = Arc::new(UnixReal);
+    let base = Arc::new(unix::Real);
     let replaced = join(&root, b"replaced");
     let executable = join(&root, b"executable");
     base.create(&replaced).unwrap();
     base.set_mode(&replaced, 0o644).unwrap();
 
-    let staged = UnixStaged::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
     staged.remove_file(&replaced).unwrap();
     staged.create(&replaced).unwrap();
     staged.create(&executable).unwrap();
@@ -309,7 +310,7 @@ fn staged_modes_are_not_widened() {
 #[test]
 fn copy() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let from = join(&root, b"from");
     fs.create(&from).unwrap().write_all(&[7; 100_000]).unwrap();
@@ -351,7 +352,7 @@ fn copy() {
 #[test]
 fn exchange() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let a = join(&root, b"a");
     let b = join(&root, b"b");
@@ -370,7 +371,7 @@ fn exchange() {
 #[test]
 fn locks() {
     let (_dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
     let path = join(&root, b"lock");
 
     let lock = fs.lock(&path).unwrap();
@@ -393,7 +394,7 @@ fn special_file_types() {
     use crate::{Filesystem, RealFs};
 
     let (dir, root) = root();
-    let fs = UnixReal;
+    let fs = unix::Real;
 
     let fifo = std::ffi::CString::new(join(&root, b"fifo")).unwrap();
     // SAFETY: The path is ended.
