@@ -21,6 +21,49 @@ then given whichever filesystem fits:
   [`StagedFs::apply`]. Nothing is done at all if the filesystem below was
   changed by something else in the meantime.
 
+The filesystems in memory try to be accurate rather than just convenient,
+and the one for Windows is there on every platform. [`WindowsMemory`]
+behaves like Windows does:
+
+* A path can start from a drive, a share or a device, and each drive has a
+  current directory of its own, so `C:file` is in that directory and not in
+  the root of `C:`.
+* Both `\` and `/` separate names, and `..` takes away the name before it
+  before anything is looked up, unless the path starts with `\\?\`.
+* Names that only differ by case are the same name.
+* A symbolic link is made to be to a file or to a directory, and is removed
+  like what it is to.
+* What fails, fails like it does there, such as creating a file where a
+  directory is being denied rather than told that it already exists.
+* There are no permission bits.
+
+[`UnixMemory`] does the same for Unix, where `..` after a symbolic link goes
+to the parent of what it leads to, and files have permission bits.
+
+This matters because most code is written and tested on one platform, and
+how the others differ is found by those who use it there. With these, it
+can be found by an ordinary test, on any machine, in no time, without a
+Windows machine to run it on. How close they are to the real thing is
+checked by running the same tests against them and against the real
+filesystem of each platform.
+
+```rust
+use terrarium::WindowsMemory;
+
+let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+
+// This is Windows, wherever it runs.
+let fs = WindowsMemory::new();
+fs.put(&w(r"C:\Projects\Notes.txt"), b"hello")?;
+fs.set_current_dir(&w(r"C:\projects"))?;
+
+// The current directory of `C:`, by a name of another case.
+assert_eq!(fs.metadata(&w("C:NOTES.TXT"))?.len(), 5);
+
+// `missing` is taken away by `..` before it is looked for.
+assert_eq!(fs.metadata(&w("C:/missing/../projects/notes.txt"))?.len(), 5);
+```
+
 <br>
 
 ## Examples
