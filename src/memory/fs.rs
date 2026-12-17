@@ -38,19 +38,13 @@ pub struct MemoryFs {
 
 impl Default for MemoryFs {
     fn default() -> Self {
-        let inner = NativeMemory::new();
-
-        // What macOS usually has does not tell names apart by case.
-        if cfg!(target_vendor = "apple") {
-            inner.case_sensitive(false);
-        }
-
-        Self { inner }
+        Self::new_platform()
     }
 }
 
 impl MemoryFs {
-    /// Construct a filesystem with nothing in it.
+    /// Construct a filesystem with nothing in it, which is
+    /// [`MemoryFs::new_platform`].
     ///
     /// # Examples
     ///
@@ -63,6 +57,36 @@ impl MemoryFs {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Construct a filesystem with nothing in it, which behaves like the
+    /// filesystem that the platform this is built for usually has: on Windows
+    /// that is NTFS, see [`windows::Memory::new_ntfs`], and on macOS names
+    /// that only differ by case are the same name, like they are on APFS.
+    ///
+    /// [`windows::Memory::new_ntfs`]: crate::windows::Memory::new_ntfs
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::MemoryFs;
+    ///
+    /// let fs = MemoryFs::new_platform();
+    /// assert!(fs.list("/").is_empty());
+    /// ```
+    #[must_use]
+    pub fn new_platform() -> Self {
+        #[cfg(windows)]
+        let inner = NativeMemory::new_ntfs();
+        #[cfg(not(windows))]
+        let inner = NativeMemory::new();
+
+        // What macOS usually has does not tell names apart by case.
+        if cfg!(target_vendor = "apple") {
+            inner.case_sensitive(false);
+        }
+
+        Self { inner }
     }
 
     /// Add a drive, which is empty. Only `C` is there to begin with.

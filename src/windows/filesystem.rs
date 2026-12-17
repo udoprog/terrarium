@@ -236,11 +236,23 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
 
 pub(crate) mod sealed {
     /// What only this crate can implement.
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// What it does the way Windows does it, which what is staged on top
+        /// of it does as well. What is real does all of it.
+        #[cfg(feature = "staged")]
+        fn rules(&self) -> crate::windows::memory::Rules {
+            crate::windows::memory::Rules::ntfs()
+        }
+    }
 }
 
 #[cfg(feature = "memory")]
-impl sealed::Sealed for windows::Memory {}
+impl sealed::Sealed for windows::Memory {
+    #[cfg(feature = "staged")]
+    fn rules(&self) -> crate::windows::memory::Rules {
+        self.current_rules()
+    }
+}
 
 #[cfg(feature = "memory")]
 impl Filesystem for windows::Memory {
@@ -350,7 +362,11 @@ impl Filesystem for windows::Memory {
 }
 
 #[cfg(feature = "staged")]
-impl sealed::Sealed for windows::Staged {}
+impl sealed::Sealed for windows::Staged {
+    fn rules(&self) -> crate::windows::memory::Rules {
+        self.current_rules()
+    }
+}
 
 #[cfg(feature = "staged")]
 impl Filesystem for windows::Staged {

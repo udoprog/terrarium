@@ -3,9 +3,9 @@
 
 mod upper;
 
-pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
+pub(crate) use self::upper::{Rules, Upper};
 
 #[cfg(feature = "memory")]
 pub use self::public::Memory;
@@ -38,6 +38,16 @@ mod public {
     ///
     /// [`InvalidFilename`]: std::io::ErrorKind::InvalidFilename
     /// [`Unsupported`]: std::io::ErrorKind::Unsupported
+    ///
+    /// What else Windows does differently is done the same on every platform to
+    /// begin with, and can each be done like Windows does it, which
+    /// [`Memory::new_ntfs`] does all of: what [`strict_trailing_separators`],
+    /// [`native_errors`], [`trimmed_parents`] and [`nul_device`] say.
+    ///
+    /// [`strict_trailing_separators`]: Memory::strict_trailing_separators
+    /// [`native_errors`]: Memory::native_errors
+    /// [`trimmed_parents`]: Memory::trimmed_parents
+    /// [`nul_device`]: Memory::nul_device
     ///
     /// Clones refer to the same filesystem. Open files read the current
     /// contents of the shared underlying file. [`MemoryFs`] is this one on
@@ -81,6 +91,30 @@ mod public {
         #[must_use]
         pub fn new() -> Self {
             Self::default()
+        }
+
+        /// Construct a filesystem with nothing in it but drive `C`, which behaves
+        /// like NTFS does as Win32 sees it, with everything that can be done like
+        /// Windows does it turned on. This is what [`MemoryFs`] is on Windows.
+        ///
+        /// [`MemoryFs`]: crate::MemoryFs
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// assert!(fs.metadata(&w(r"C:\file\")).is_err());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn new_ntfs() -> Self {
+            let fs = Self::new();
+            fs.inner.rules(|rules| *rules = super::Rules::ntfs());
+            fs
         }
 
         /// Add a drive, which is empty. Only `C` is there to begin with.
@@ -171,6 +205,124 @@ mod public {
         /// ```
         pub fn case_sensitive(&self, yes: bool) {
             self.inner.case_sensitive(yes);
+        }
+
+        /// Configure whether a path that ends with a separator has to lead to a
+        /// directory, or a link to one. Where it does not, or where a file or a
+        /// link is made at such a path, that fails with
+        /// [`io::ErrorKind::NotADirectory`]. Otherwise the separator is ignored.
+        ///
+        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// let error = fs.metadata(&w(r"C:\file\")).unwrap_err();
+        /// assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+        ///
+        /// fs.strict_trailing_separators(false);
+        /// assert_eq!(fs.metadata(&w(r"C:\file\"))?.len(), 5);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn strict_trailing_separators(&self, yes: bool) {
+            self.inner.rules(|rules| rules.trailing = yes);
+        }
+
+        /// Configure whether errors are the ones that Windows gives, where it
+        /// gives another than the one that says most about what is wrong:
+        ///
+        /// * A name that is too long, on the way to something else, is not found
+        ///   rather than [`io::ErrorKind::InvalidFilename`].
+        /// * Moving something into what is not a directory fails with
+        ///   [`io::ErrorKind::InvalidInput`] rather than
+        ///   [`io::ErrorKind::NotFound`].
+        /// * Reading a link where there is none fails with the error that Windows
+        ///   has for that, `ERROR_NOT_A_REPARSE_POINT`, as a
+        ///   [raw OS error][io::Error::raw_os_error], rather than with
+        ///   [`io::ErrorKind::InvalidInput`]. That is the case on every platform.
+        ///
+        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        /// assert_eq!(error.raw_os_error(), Some(4390));
+        ///
+        /// fs.native_errors(false);
+        /// let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        /// assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn native_errors(&self, yes: bool) {
+            self.inner.rules(|rules| rules.errors = yes);
+        }
+
+        /// Configure whether [`create_dir_all`] makes each directory on the way as
+        /// the last name of a path of its own, like [`std::fs::create_dir_all`]
+        /// does on Windows. One whose name ends with dots or spaces is then made
+        /// without them, since the last name of a path loses them, and what is in
+        /// it is not found on the way, where it keeps them. Otherwise each is made
+        /// as it is on the way.
+        ///
+        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
+        ///
+        /// [`create_dir_all`]: Self::create_dir_all
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// assert!(fs.create_dir_all(&w(r"C:\dir..\sub")).is_err());
+        /// assert_eq!(fs.metadata(&w(r"C:\dir"))?.kind(), terrarium::Kind::Dir);
+        ///
+        /// fs.trimmed_parents(false);
+        /// fs.create_dir_all(&w(r"C:\dir..\sub"))?;
+        /// assert_eq!(fs.metadata(&w(r"C:\dir..\sub"))?.kind(), terrarium::Kind::Dir);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn trimmed_parents(&self, yes: bool) {
+            self.inner.rules(|rules| rules.trimmed = yes);
+        }
+
+        /// Configure whether `NUL`, in any directory and in any case, is the null
+        /// device, which throws away what is written to it and has nothing in it
+        /// to read. It is not after `\\?\`, or before a separator, where it is a
+        /// name like any other. Otherwise it is always a name like any other.
+        ///
+        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::Write;
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// fs.create(&w(r"C:\nul"))?.write_all(b"gone")?;
+        /// assert!(fs.list(&w(r"C:\")).is_empty());
+        ///
+        /// fs.nul_device(false);
+        /// fs.create(&w(r"C:\nul"))?.write_all(b"kept")?;
+        /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\nul")]);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn nul_device(&self, yes: bool) {
+            self.inner.rules(|rules| rules.nul = yes);
         }
 
         /// Create a file or replace its contents, along with the directories that lead
@@ -474,8 +626,9 @@ mod public {
         ///
         /// # Errors
         ///
-        /// Returns an error if the filesystem operation cannot be completed, or with
-        /// [`io::ErrorKind::InvalidInput`] if it is not a symbolic link.
+        /// Returns an error if the filesystem operation cannot be completed, or if
+        /// it is not a symbolic link: [`io::ErrorKind::InvalidInput`], or what
+        /// Windows gives if that is turned on with [`Memory::native_errors`].
         ///
         /// # Examples
         ///
@@ -917,6 +1070,12 @@ mod public {
     }
 
     impl Memory {
+        /// What it does the way Windows does it.
+        #[cfg(feature = "staged")]
+        pub(crate) fn current_rules(&self) -> super::Rules {
+            self.inner.current_rules()
+        }
+
         /// Whether something is a symbolic link to a directory, see
         /// [`windows::Filesystem::is_symlink_dir`].
         ///

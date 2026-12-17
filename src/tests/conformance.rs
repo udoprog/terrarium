@@ -151,7 +151,7 @@ fn real_root() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn memory(profile: Profile) -> (Arc<MemoryFs>, PathBuf) {
-    let fs = MemoryFs::new();
+    let fs = MemoryFs::new_platform();
     fs.case_sensitive(profile.case_sensitive);
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
@@ -235,7 +235,7 @@ fn set_up_like_what_is_real() {
     let (_dir, root) = real_root();
     let real = Profile::of(&RealFs, &root);
 
-    let fs = MemoryFs::new();
+    let fs = MemoryFs::new_platform();
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
     let memory = Profile::of(&fs, &root);

@@ -625,4 +625,183 @@ mod windows {
         assert!(!fs.fail(0, 0));
         assert!(!fs.fail_reads(0, 0, InvalidData));
     }
+
+    /// A path that ends with a separator has to lead to a directory, or a
+    /// link to one, and nothing else can be made at one.
+    #[test]
+    fn trailing_separators() {
+        let fs = windows::Memory::new_ntfs();
+        put(&fs, r"C:\file", b"x");
+        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+        fs.symlink(&w("file"), &w(r"C:\to_file")).unwrap();
+        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
+        fs.symlink(&w("missing"), &w(r"C:\dangling")).unwrap();
+
+        for path in [r"C:\file\", r"C:\file/", r"C:\to_file\", r"C:\dangling\"] {
+            let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+            assert_eq!(kind(fs.metadata(&w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.symlink_metadata(&w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.open(&w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.create(&w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.remove_file(&w(path))), NotADirectory);
+            assert_eq!(kind(fs.rename(&w(path), &w(r"C:\moved"))), NotADirectory);
+            assert_eq!(
+                kind(fs.hard_link(&w(path), &w(r"C:\linked"))),
+                NotADirectory
+            );
+        }
+
+        // Nothing but a directory can be made where nothing is either, but a
+        // hard link can be.
+        let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+        assert_eq!(kind(fs.create(&w(r"C:\new\")).map(drop)), NotADirectory);
+        assert_eq!(kind(fs.symlink(&w("file"), &w(r"C:\new\"))), NotADirectory);
+        assert_eq!(kind(fs.copy(&w(r"C:\file"), &w(r"C:\new\"))), NotADirectory);
+        assert_eq!(kind(fs.copy(&w(r"C:\file\"), &w(r"C:\new"))), NotADirectory);
+        fs.hard_link(&w(r"C:\file"), &w(r"C:\hard\")).unwrap();
+        fs.create_dir_all(&w(r"C:\made\")).unwrap();
+
+        // What is a directory is as it was.
+        assert!(fs.metadata(&w(r"C:\dir\")).unwrap().kind() == crate::Kind::Dir);
+        assert!(fs.metadata(&w(r"C:\to_dir\")).unwrap().kind() == crate::Kind::Dir);
+        assert_eq!(kind(fs.create(&w(r"C:\dir\")).map(drop)), PermissionDenied);
+
+        // Unless the separator is ignored.
+        fs.strict_trailing_separators(false);
+        assert_eq!(fs.metadata(&w(r"C:\file\")).unwrap().len(), 1);
+        fs.create(&w(r"C:\new\")).unwrap();
+        fs.rename(&w(r"C:\new\"), &w(r"C:\renamed")).unwrap();
+        assert_eq!(
+            fs.list(&w(r"C:\")),
+            [
+                w(r"C:\dangling"),
+                w(r"C:\file"),
+                w(r"C:\hard"),
+                w(r"C:\renamed")
+            ]
+            .into_iter()
+            .chain([w(r"C:\to_dir"), w(r"C:\to_file")])
+            .collect::<Vec<_>>()
+        );
+    }
+
+    /// Where Windows gives another error than the one that says most.
+    #[test]
+    fn native_errors() {
+        let fs = windows::Memory::new_ntfs();
+        let long = "n".repeat(256);
+        put(&fs, r"C:\file", b"x");
+        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+
+        let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(4390));
+        let error = fs.read_link(&w(r"C:\dir")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(4390));
+        assert_eq!(
+            fs.read_link(&w(r"C:\missing")).unwrap_err().kind(),
+            NotFound
+        );
+
+        let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+        let rename = |to: &str| kind(fs.rename(&w(r"C:\file"), &w(to)));
+        assert_eq!(rename(r"C:\file\into"), InvalidInput);
+        assert_eq!(rename(r"C:\missing\into"), NotFound);
+        assert_eq!(
+            kind(fs.rename(&w(r"C:\missing"), &w(r"C:\file\into"))),
+            NotFound
+        );
+
+        // A name that is too long is not one when it is the last, and is not
+        // found on the way.
+        let stat = |path: &str| kind(fs.metadata(&w(path)).map(drop));
+        assert_eq!(stat(&format!(r"C:\{long}")), InvalidFilename);
+        assert_eq!(stat(&format!(r"C:\{long}\f")), NotFound);
+        assert_eq!(stat(&format!(r"C:\dir\{long}\f")), NotFound);
+        assert_eq!(
+            kind(fs.create_dir_all(&w(&format!(r"C:\{long}\f")))),
+            InvalidFilename
+        );
+
+        fs.native_errors(false);
+        let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        assert_eq!(error.kind(), InvalidInput);
+        assert_eq!(rename(r"C:\file\into"), NotFound);
+        assert_eq!(stat(&format!(r"C:\{long}\f")), InvalidFilename);
+    }
+
+    /// Directories on the way to one that is made are each made as the last
+    /// name of a path, which loses dots and spaces at the end, and are then
+    /// not found on the way, where they keep them.
+    #[test]
+    fn trimmed_parents() {
+        let fs = windows::Memory::new_ntfs();
+        let kind = |path: &str| fs.create_dir_all(&w(path)).unwrap_err().kind();
+
+        fs.create_dir_all(&w(r"C:\d")).unwrap();
+        assert_eq!(kind(r"C:\d..\e"), NotFound);
+        assert_eq!(kind(r"C:\made..\e"), NotFound);
+        assert_eq!(kind(r"C:\space \e"), NotFound);
+        assert_eq!(kind(r"C:\...\e"), NotFound);
+        assert_eq!(fs.list(&w(r"C:\")), Vec::<Vec<u16>>::new());
+        assert!(fs.metadata(&w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
+        assert!(fs.metadata(&w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
+
+        // One dot on the way is left out anyway.
+        fs.create_dir_all(&w(r"C:\one.\e")).unwrap();
+        assert!(fs.metadata(&w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
+
+        // What is in the way is still in the way.
+        put(&fs, r"C:\file", b"x");
+        assert_eq!(kind(r"C:\file..\e"), AlreadyExists);
+
+        // Taken as it is after `\\?\`, or when told to.
+        fs.create_dir_all(&w(r"\\?\C:\d..\e")).unwrap();
+        assert!(fs.metadata(&w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
+        fs.trimmed_parents(false);
+        fs.create_dir_all(&w(r"C:\two..\e")).unwrap();
+        assert!(fs.metadata(&w(r"C:\two..\e")).unwrap().kind() == crate::Kind::Dir);
+    }
+
+    /// `NUL` is the null device in any directory, in any case.
+    #[test]
+    fn nul_device() {
+        let fs = windows::Memory::new_ntfs();
+        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+
+        for path in [
+            r"C:\NUL",
+            r"C:\dir\nul",
+            r"C:\missing\Nul",
+            r"C:\dir\NUL. ",
+            "nul",
+            r"\\.\NUL",
+            r"\\?\NUL",
+        ] {
+            fs.create(&w(path)).unwrap().write_all(b"gone").unwrap();
+            let options = OpenOptions::new().append(true).clone();
+            fs.open_with(&w(path), &options)
+                .unwrap()
+                .write_all(b"gone")
+                .unwrap();
+            assert_eq!(read(&fs, path).unwrap(), b"", "{path}");
+        }
+
+        assert!(fs.list(&w(r"C:\")).is_empty());
+
+        // Not after `\\?\`, or before a separator.
+        fs.create(&w(r"\\?\C:\dir\NUL"))
+            .unwrap()
+            .write_all(b"kept")
+            .unwrap();
+        assert_eq!(read(&fs, r"\\?\C:\dir\NUL").unwrap(), b"kept");
+        assert_eq!(fs.metadata(&w(r"C:\NUL\")).unwrap_err().kind(), NotFound);
+
+        fs.nul_device(false);
+        fs.create(&w(r"C:\NUL"))
+            .unwrap()
+            .write_all(b"kept")
+            .unwrap();
+        assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
+        assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\NUL"), w(r"C:\dir\NUL")]);
+    }
 }

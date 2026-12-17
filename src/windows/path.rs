@@ -284,10 +284,7 @@ impl Cursor {
                     // are taken away, and it is left out if it is nothing
                     // but those.
                     Some(true) if self.form.trim => {
-                        let kept = name
-                            .iter()
-                            .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
-                            .map_or(0, |at| at + 1);
+                        let kept = trimmed(name).map_or(name.len(), <[u16]>::len);
 
                         if kept > 0 {
                             return Some(At::Name(start, start + kept));
@@ -430,6 +427,62 @@ pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
 pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
     let (anchor, cursor) = read_link(target)?;
     Ok(parsed(target, &anchor, cursor))
+}
+
+/// Whether a path ends with a separator, which says that what it leads to is
+/// a directory. Only a backslash is one after `\\?\`.
+pub(crate) fn trailing(path: &[u16]) -> bool {
+    let verbatim = is_verbatim(path);
+
+    path.last()
+        .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
+}
+
+/// Whether a path starts with `\\?\`, after which it is taken as it is.
+pub(crate) fn is_verbatim(path: &[u16]) -> bool {
+    strip(path, r"\\?\").is_some()
+}
+
+/// Whether a path is the null device, which `NUL` is in any directory and in
+/// any case, unless the path starts with `\\?\` or ends with a separator.
+/// `\\.\NUL` and `\\?\NUL` are it too.
+pub(crate) fn is_nul(path: &[u16]) -> bool {
+    let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
+
+    let Ok((anchor, mut cursor)) = read(path) else {
+        return false;
+    };
+
+    let mut last = None;
+
+    while let Some(at) = cursor.next(path) {
+        last = Some(at);
+    }
+
+    match (anchor, last) {
+        (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
+        (_, Some(At::Name(start, end))) if !cursor.form.literal && !trailing(path) => {
+            path.get(start..end).is_some_and(nul)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a name is longer than a name can be.
+pub(crate) fn too_long(name: &[u16]) -> bool {
+    name.len() > NAME_MAX
+}
+
+/// A name as it is when it is the last of a path, which does not end with
+/// dots or spaces, if that differs from how it is on the way to something
+/// else.
+pub(crate) fn trimmed(name: &[u16]) -> Option<&[u16]> {
+    let kept = name
+        .iter()
+        .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
+        .map_or(0, |at| at + 1);
+
+    (kept < name.len()).then(|| name.get(..kept).unwrap_or_default())
 }
 
 /// The longest that a name can be, in units.

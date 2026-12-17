@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use core::iter::FusedIterator;
 use core::ops::Bound;
 
+use crate::filesystem::Io;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard, now};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
@@ -144,8 +145,46 @@ where
     basic: bool,
     /// Whether names that differ only by case are different ones.
     case_sensitive: bool,
+    rules: Rules,
     lower: L,
 }
+
+/// What can be done the way Windows does it, which is all done otherwise to
+/// begin with, see [`Rules::ntfs`].
+#[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one thing done like Windows"
+)]
+pub struct Rules {
+    /// Whether what a path that ends with a separator leads to has to be a
+    /// directory.
+    pub(crate) trailing: bool,
+    /// Whether errors are those that Windows gives where another would do as
+    /// well.
+    pub(crate) errors: bool,
+    /// Whether the directories on the way to one that is made are each made
+    /// as the last name of a path of their own.
+    pub(crate) trimmed: bool,
+    /// Whether `NUL` is the null device.
+    pub(crate) nul: bool,
+}
+
+impl Rules {
+    /// Everything done like NTFS, as Win32 sees it.
+    pub(crate) const fn ntfs() -> Self {
+        Self {
+            trailing: true,
+            errors: true,
+            trimmed: true,
+            nul: true,
+        }
+    }
+}
+
+/// What Windows says when a link is read where there is none, which std has
+/// no kind of its own for.
+const ERROR_NOT_A_REPARSE_POINT: i32 = 4390;
 
 /// Something that has a name, where `O` is what something in the lower layer
 /// is.
@@ -236,6 +275,9 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
 struct Walking<'p> {
     links: Vec<Source<'p>>,
     base: [Option<Source<'p>>; 2],
+    /// Whether the last name of the path has to be a directory, or a link to
+    /// one, since the path ends with a separator.
+    trailing: bool,
 }
 
 /// Where a walk reads steps from.
@@ -326,6 +368,7 @@ impl<'p> Walking<'p> {
         Self {
             links: Vec::new(),
             base: [None, None],
+            trailing: false,
         }
     }
 
@@ -429,6 +472,7 @@ where
             looked: 0,
             basic: false,
             case_sensitive: false,
+            rules: Rules::default(),
             lower,
         }
     }
@@ -890,6 +934,7 @@ where
                 current,
                 Some(Source::Path(Units::Borrowed(path), cursor, false)),
             ],
+            trailing: self.trailing(path),
         };
 
         Ok((root, steps))
@@ -952,14 +997,22 @@ where
                 Next::Name(name) => name,
             };
 
+            let left = steps.names(2);
+
+            // What the last name is in is given back whatever it is, so that
+            // what is not a directory can be told apart from what is not
+            // there.
+            if parent && left == 0 {
+                return Ok(Walked::Parent(current, name));
+            }
+
             if !self.is_dir(current) {
                 return error(ErrorKind::NotFound);
             }
 
-            let left = steps.names(2);
-
-            if parent && left == 0 {
-                return Ok(Walked::Parent(current, name));
+            // Which Windows does not find, rather than say is not a name.
+            if left > 0 && self.rules.errors && path::too_long(name.name()) {
+                return error(ErrorKind::NotFound);
             }
 
             let last = left == usize::from(parent);
@@ -971,6 +1024,16 @@ where
 
                 return error(ErrorKind::NotFound);
             };
+
+            // What the path ends at, before any link there is followed.
+            if steps.trailing
+                && !parent
+                && left == 0
+                && steps.links.is_empty()
+                && !self.is_dir_like(next)
+            {
+                return error(ErrorKind::NotADirectory);
+            }
 
             if self.is_link(next) && (follow || !last) {
                 followed += 1;
@@ -1038,13 +1101,43 @@ where
 
     /// The directory that the last name of a path is in, and that name.
     fn parent<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>)> {
+        self.parent_or(path, ErrorKind::NotFound)
+    }
+
+    /// The directory that the last name of a path is in, and that name, which
+    /// fails with `kind` if that is something other than a directory.
+    fn parent_or<'p>(
+        &mut self,
+        path: &'p [u16],
+        kind: ErrorKind,
+    ) -> io::Result<(NodeId, Here<'p>)> {
         let (mut root, steps) = self.start(path, &mut ())?;
         let start = root;
 
         match self.walk_on(&mut root, start, steps, true, true, 0, &mut ())? {
             Walked::Parent(dir, name) if self.is_dir(dir) => Ok((dir, name)),
-            _ => error(ErrorKind::NotFound),
+            Walked::Parent(..) => error(kind),
+            Walked::At(..) => error(ErrorKind::NotFound),
         }
+    }
+
+    /// Whether a path is the null device.
+    fn is_nul(&self, path: &[u16]) -> bool {
+        self.rules.nul && path::is_nul(path)
+    }
+
+    /// Whether what a path leads to has to be a directory, or a link to one.
+    fn trailing(&self, path: &[u16]) -> bool {
+        self.rules.trailing && path::trailing(path)
+    }
+
+    /// Fails if a path has to lead to a directory, and `id` is not one.
+    fn ends(&self, path: &[u16], id: NodeId) -> io::Result<()> {
+        if self.trailing(path) && !self.is_dir_like(id) {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        Ok(())
     }
 
     /// What is at the last name of a path, which is not followed if it is a
@@ -1053,9 +1146,25 @@ where
         let (dir, name) = self.parent(path)?;
 
         match self.lookup(dir, name.name(), true)? {
-            Some(id) => Ok((dir, name, id)),
+            Some(id) => {
+                self.ends(path, id)?;
+                Ok((dir, name, id))
+            }
             None => error(ErrorKind::NotFound),
         }
+    }
+
+    /// Where a file or a link is to be made, which a path that has to lead to
+    /// a directory can't be.
+    fn vacant_file<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>)> {
+        let (dir, name) = self.parent(path)?;
+
+        if let Some(id) = self.lookup(dir, name.name(), true)? {
+            self.ends(path, id)?;
+            return error(ErrorKind::AlreadyExists);
+        }
+
+        Ok((dir, name))
     }
 
     /// Where something new is to be made.
@@ -1211,7 +1320,11 @@ where
             Some(id) if matches!(self.find(id)?, Node::Dir(..) | Node::Below(_, _, Kind::Dir)) => {
                 return error(ErrorKind::PermissionDenied);
             }
-            Some(..) => return error(ErrorKind::AlreadyExists),
+            Some(id) => {
+                self.ends(path, id)?;
+                return error(ErrorKind::AlreadyExists);
+            }
+            None if self.trailing(path) => return error(ErrorKind::NotADirectory),
             None => {}
         }
 
@@ -1302,17 +1415,41 @@ where
         })
     }
 
-    /// Make the directories that a path leads through, but not the last name
-    /// if `parent`, like `create_dir_all` does, which fails if anything else
-    /// is in the way. What is not there is made on the way to where symbolic
-    /// links lead as well, but not where a link leads to nothing.
     /// Make one directory in a directory that is there, where nothing is.
     fn create_dir(&mut self, path: &[u16]) -> io::Result<()> {
         let (parent, name) = self.vacant(path)?;
-        let id = self.insert(dir(common::next_id(), parent, None));
-        self.name(parent, name.name().into(), id)
+        self.made_dir(parent, name.name()).map(drop)
     }
 
+    /// Make a directory in one that is there.
+    fn made_dir(&mut self, parent: NodeId, name: &[u16]) -> io::Result<NodeId> {
+        let id = self.insert(dir(common::next_id(), parent, None));
+        self.name(parent, name.into(), id)?;
+        Ok(id)
+    }
+
+    /// Where a directory on the way to another one that is made is not there,
+    /// and its name ends with dots or spaces. Windows makes it as the last
+    /// name of a path of its own, without those, and then does not find it on
+    /// the way, like `std::fs::create_dir_all` does.
+    fn made_trimmed(&mut self, parent: NodeId, trimmed: &[u16]) -> io::Result<()> {
+        if !trimmed.is_empty() {
+            match self.lookup(parent, trimmed, true)? {
+                Some(id) if self.is_dir_like(id) => {}
+                Some(..) => return error(ErrorKind::AlreadyExists),
+                None => drop(self.made_dir(parent, trimmed)?),
+            }
+        }
+
+        error(ErrorKind::NotFound)
+    }
+
+    /// Make the directories that a path leads through, but not the last name
+    /// if `parent`, like `create_dir_all` does, which fails if anything else
+    /// is in the way. What is not there is made on the way to where symbolic
+    /// links lead as well, but not where a link leads to nothing. Only when
+    /// the last name is made too are those on the way made like Windows makes
+    /// them, see [`Rules::trimmed`].
     fn create_dirs(&mut self, path: &[u16], parent: bool) -> io::Result<()> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
         let mut current = root;
@@ -1358,11 +1495,14 @@ where
                     }
                 }
                 Some(..) => return error(ErrorKind::AlreadyExists),
-                None => {
-                    let id = self.insert(dir(common::next_id(), current, None));
-                    self.name(current, name.name().into(), id)?;
-                    current = id;
+                None if !parent && left > 0 && self.rules.trimmed && !path::is_verbatim(path) => {
+                    if let Some(trimmed) = path::trimmed(name.name()) {
+                        return self.made_trimmed(current, trimmed);
+                    }
+
+                    current = self.made_dir(current, name.name())?;
                 }
+                None => current = self.made_dir(current, name.name())?,
             }
         }
 
@@ -1542,6 +1682,16 @@ where
         }
     }
 
+    /// Change what is done the way Windows does it.
+    pub(crate) fn rules(&self, f: impl FnOnce(&mut Rules)) {
+        f(&mut guard(&self.state).rules);
+    }
+
+    /// What is done the way Windows does it.
+    pub(crate) fn current_rules(&self) -> Rules {
+        guard(&self.state).rules
+    }
+
     /// Look at what is in it, along with the lower layer.
     pub(crate) fn inspect<R>(&self, f: impl FnOnce(Overlay<'_, L>) -> R) -> R {
         f(Overlay(&guard(&self.state)))
@@ -1552,8 +1702,10 @@ where
     pub(crate) fn restart<R>(&self, lower: L, f: impl FnOnce(Overlay<'_, L>) -> R) -> R {
         let mut state = guard(&self.state);
         let current = state.current.clone();
+        let rules = state.rules;
         let before = core::mem::replace(&mut *state, State::new(lower));
         state.current = current;
+        state.rules = rules;
         f(Overlay(&before))
     }
 
@@ -1652,6 +1804,9 @@ where
 
         match state.target(id)? {
             Some(target) => Ok(target.to_vec()),
+            None if state.rules.errors => {
+                Err(io::Error::from_raw_os_error(ERROR_NOT_A_REPARSE_POINT))
+            }
             None => error(ErrorKind::InvalidInput),
         }
     }
@@ -1707,6 +1862,11 @@ where
     pub(crate) fn open(&self, path: &[u16]) -> io::Result<File> {
         let mut state = guard(&self.state);
         state.faults.read()?;
+
+        if state.is_nul(path) {
+            return Ok(File::new(Null));
+        }
+
         let (at, id) = state.resolve_traced(path, true)?;
 
         let file = match state.find(id)? {
@@ -1727,7 +1887,14 @@ where
         data: MemoryData<L::Origin>,
     ) -> io::Result<File> {
         self.change()?;
-        let file = guard(&self.state).made(path, data)?;
+        let mut state = guard(&self.state);
+
+        if state.is_nul(path) {
+            return Ok(File::new(Null));
+        }
+
+        let file = state.made(path, data)?;
+        drop(state);
         let id = file::file_id(&file);
         Ok(file::handle(
             Some(file),
@@ -1755,6 +1922,10 @@ where
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
+
+        if state.is_nul(path) {
+            return Ok(File::new(Null));
+        }
 
         let (id, file) = if options.creates_new() {
             let file = state.made(path, file::memory(Vec::new()))?;
@@ -1813,7 +1984,11 @@ where
         let (anchor, cursor) = path::read_link(target)?;
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name) = state.vacant(path)?;
+        let (dir, name) = state.vacant_file(path)?;
+
+        if state.trailing(path) {
+            return error(ErrorKind::NotADirectory);
+        }
 
         let target: Arc<[u16]> = match anchor {
             Anchor::Relative => target.into(),
@@ -1863,7 +2038,7 @@ where
     pub(crate) fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name) = state.vacant(to)?;
+        let (dir, name) = state.vacant_file(to)?;
         let id = state.resolve(from, true)?;
 
         let data = match state.find(id)? {
@@ -1874,6 +2049,10 @@ where
             Node::Below(..) => return error(ErrorKind::InvalidInput),
             _ => return error(ErrorKind::IsADirectory),
         };
+
+        if state.trailing(to) {
+            return error(ErrorKind::NotADirectory);
+        }
 
         // What it is a copy of is relied on, which goes for a copy of a copy
         // as well.
@@ -1893,13 +2072,21 @@ where
         self.change()?;
         let mut state = guard(&self.state);
         let (from_dir, from_given) = state.parent(from)?;
-        let from_entry = state.lookup(from_dir, from_given.name(), true)?;
-        let (to_dir, to_given) = state.parent(to)?;
-        let existing = state.lookup(to_dir, to_given.name(), true)?;
-
-        let Some(from_id) = from_entry else {
+        let Some(from_id) = state.lookup(from_dir, from_given.name(), true)? else {
             return error(ErrorKind::NotFound);
         };
+
+        state.ends(from, from_id)?;
+
+        // Which Windows says is not valid, rather than not there.
+        let into_file = if state.rules.errors {
+            ErrorKind::InvalidInput
+        } else {
+            ErrorKind::NotFound
+        };
+
+        let (to_dir, to_given) = state.parent_or(to, into_file)?;
+        let existing = state.lookup(to_dir, to_given.name(), true)?;
 
         let from_name = state.stored(from_dir, from_given.name())?;
         let to_name = Name::from(to_given.name());
@@ -2047,5 +2234,48 @@ where
 
     fn metadata(&self) -> io::Result<Stat> {
         guard(&self.fs.state).metadata(self.id)
+    }
+}
+
+/// The null device, which throws away what is written to it and has nothing
+/// in it to read.
+struct Null;
+
+impl Io for Null {
+    fn read(&self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    fn read_at(&self, _: &mut [u8], _: u64) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn seek(&self, _: io::SeekFrom) -> io::Result<u64> {
+        Ok(0)
+    }
+
+    fn sync_all(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_len(&self, _: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Which a device has nothing of that a file has.
+    fn metadata(&self) -> io::Result<Stat> {
+        error(ErrorKind::Unsupported)
     }
 }

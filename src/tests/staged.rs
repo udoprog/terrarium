@@ -2191,3 +2191,54 @@ fn names_below_by_another_case() {
     );
     assert_eq!(staged.file_name(b"/D").unwrap(), b"d");
 }
+
+/// What Windows does with names in a path is done to what is staged on top of
+/// any filesystem, and the null device is never looked for below, where a
+/// real one is not a file.
+#[test]
+fn windows_names_like_below() {
+    use std::io::{ErrorKind, Read, Write};
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let base = Arc::new(windows::Memory::new_ntfs());
+    base.put(&w(r"C:\dir\file"), b"below").unwrap();
+    let staged = windows::Staged::new(base.clone());
+
+    staged.metadata(&w(r"C:\dir")).unwrap();
+    _ = base.looked();
+    staged
+        .create(&w(r"C:\dir\NUL"))
+        .unwrap()
+        .write_all(b"x")
+        .unwrap();
+    let mut data = Vec::new();
+    staged
+        .open(&w(r"C:\dir\nul"))
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert!(data.is_empty());
+    assert_eq!(base.looked(), 0);
+
+    let kind = |result: io::Result<()>| result.unwrap_err().kind();
+    let stat = |path: &str| kind(staged.metadata(&w(path)).map(drop));
+    assert_eq!(stat(r"C:\dir\file\"), ErrorKind::NotADirectory);
+    assert_eq!(
+        kind(staged.create(&w(r"C:\dir\new\")).map(drop)),
+        ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        kind(staged.rename(&w(r"C:\dir\file"), &w(r"C:\dir\file\into"))),
+        ErrorKind::InvalidInput
+    );
+    let error = staged.read_link(&w(r"C:\dir\file")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(4390));
+    assert_eq!(
+        kind(staged.create_dir_all(&w(r"C:\made..\sub"))),
+        ErrorKind::NotFound
+    );
+
+    let changes = staged.changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, w(r"C:\made"));
+}

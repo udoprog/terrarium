@@ -2023,7 +2023,8 @@ pub struct Staged {
 
 impl Staged {
     /// Construct one with nothing staged, on top of `base`, which has to behave
-    /// like on Windows.
+    /// like on Windows. What `base` does the way Windows does it, like what
+    /// [`windows::Memory::new_ntfs`] turns on, what is staged does as well.
     ///
     /// # Examples
     ///
@@ -2038,10 +2039,10 @@ impl Staged {
     /// ```
     #[must_use]
     pub fn new(base: Arc<dyn windows::Filesystem>) -> Self {
-        Self {
-            memory: Upper::on(Staging::new(base.clone())),
-            base,
-        }
+        let memory = Upper::on(Staging::new(base.clone()));
+        let rules = base.rules();
+        memory.rules(|own| *own = rules);
+        Self { memory, base }
     }
 
     /// Where a path is, which is where the filesystem below is if it is
@@ -2341,6 +2342,12 @@ impl Staged {
         self.memory.file_name(&self.absolute(path)?)
     }
 
+    /// What it does the way Windows does it, which is what the filesystem
+    /// below does.
+    pub(crate) fn current_rules(&self) -> crate::windows::memory::Rules {
+        self.memory.current_rules()
+    }
+
     /// Whether something is a symbolic link to a directory, see
     /// [`windows::Filesystem::is_symlink_dir`].
     pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
@@ -2357,8 +2364,9 @@ impl Staged {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed, or with
-    /// [`io::ErrorKind::InvalidInput`] if it is not a symbolic link.
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// it is not a symbolic link, with the error that the filesystem below
+    /// gives for that.
     ///
     /// # Examples
     ///
