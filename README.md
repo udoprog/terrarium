@@ -136,6 +136,12 @@ platform are, along with the `Metadata`, `FileType`, `ReadDir` and
   their own platform. They call the C library and the Windows API directly,
   so that a path does not have to be allocated to be used.
 
+On a target that is neither Unix nor Windows, such as
+`wasm32-unknown-unknown`, there is only what is in [`unix`] and
+[`windows`], without a `Real`, since there is no [`Path`] there that units
+can be turned into and back. Where there is no clock, as on
+`wasm32-unknown-unknown`, the times kept in memory start at the Unix epoch.
+
 <br>
 
 ## Features

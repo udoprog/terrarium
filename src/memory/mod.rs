@@ -20,10 +20,10 @@ pub(crate) mod file;
 )]
 pub(crate) mod lower;
 
-#[cfg(feature = "memory")]
+#[cfg(all(feature = "memory", any(unix, windows)))]
 mod fs;
 
-#[cfg(feature = "memory")]
+#[cfg(all(feature = "memory", any(unix, windows)))]
 pub use self::fs::MemoryFs;
 
 #[cfg(feature = "staged")]

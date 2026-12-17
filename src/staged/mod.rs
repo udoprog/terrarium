@@ -9,10 +9,12 @@
 //! [`windows::Staged`]: crate::windows::Staged
 
 pub(crate) mod common;
+#[cfg(any(unix, windows))]
 mod fs;
 pub(crate) mod types;
 
 pub use self::common::Elsewhere;
+#[cfg(any(unix, windows))]
 pub use self::fs::StagedFs;
 pub use self::types::{ApplyError, Change, ChangeKind, Contents, Operation, Reason};
 

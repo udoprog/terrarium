@@ -17,9 +17,11 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Deref;
 
+#[cfg(any(unix, windows))]
+use crate::Metadata;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error};
-use crate::{File, Kind, Metadata, unix, windows};
+use crate::{File, Kind, unix, windows};
 
 use super::common::{self, Diff, OperationKind, Source};
 
@@ -154,6 +156,7 @@ impl<P: 'static> Below<P> {
 
     /// The same, given paths written as `Q`, which are written as `P` with
     /// `back`. That can fail, since not every path can be written every way.
+    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q: 'static>(
         self: Arc<Self>,
         f: fn(P) -> Q,
@@ -171,6 +174,7 @@ impl<P: 'static> Below<P> {
 
 /// The same changes, with paths written as `Q`, which are written as `P` with
 /// `back` to read what is below.
+#[cfg(any(unix, windows))]
 pub(crate) fn map_changes<P: 'static, Q: 'static>(
     changes: Vec<Change<P>>,
     f: fn(P) -> Q,
@@ -231,6 +235,7 @@ impl<P> Operation<P> {
     }
 
     /// The same, with paths written another way.
+    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> Operation<Q> {
         Operation::new(self.kind.map(f))
     }
@@ -397,6 +402,7 @@ impl<P> ApplyError<P> {
     }
 
     /// The same, with paths written another way.
+    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> ApplyError<Q> {
         ApplyError {
             operation: self.operation.map(f),
@@ -468,6 +474,7 @@ pub enum Reason<P = PathBuf> {
     Failed(io::Error),
 }
 
+#[cfg(any(unix, windows))]
 impl Contents<PathBuf> {
     /// What is known about it.
     ///
@@ -623,6 +630,7 @@ impl<P> Contents<P> {
     }
 
     /// The same, with paths written another way.
+    #[cfg(any(unix, windows))]
     fn map<Q>(self, f: fn(P) -> Q, below: Arc<Below<Q>>) -> Contents<Q> {
         Contents {
             metadata: self.metadata,
@@ -651,6 +659,7 @@ impl<P> Change<P> {
     /// The same, with paths written another way.
     /// Contents are dropped if there is nothing to read them with, which there
     /// always is when there are any.
+    #[cfg(any(unix, windows))]
     fn map<Q>(self, f: fn(P) -> Q, below: Option<&Arc<Below<Q>>>) -> Change<Q> {
         Change {
             path: f(self.path),

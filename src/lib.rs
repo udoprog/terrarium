@@ -135,6 +135,12 @@
 //!   their own platform. They call the C library and the Windows API directly,
 //!   so that a path does not have to be allocated to be used.
 //!
+//! On a target that is neither Unix nor Windows, such as
+//! `wasm32-unknown-unknown`, there is only what is in [`unix`] and
+//! [`windows`], without a `Real`, since there is no [`Path`] there that units
+//! can be turned into and back. Where there is no clock, as on
+//! `wasm32-unknown-unknown`, the times kept in memory start at the Unix epoch.
+//!
 //! <br>
 //!
 //! ## Features
@@ -177,28 +183,33 @@ compile_error!("The std crate is required.");
 #[cfg(not(feature = "alloc"))]
 compile_error!("The alloc crate is required.");
 
-#[cfg(not(any(unix, windows)))]
-compile_error!("Only Unix and Windows are supported.");
-
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod dir_builder;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod file_type;
 #[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg_attr(
+    not(any(unix, windows, feature = "memory", feature = "staged")),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "without a filesystem for this platform nor in memory, nothing makes files"
+    )
+)]
 mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod metadata;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod open_options;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod read_dir;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod shared;
@@ -214,23 +225,26 @@ pub mod windows;
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use self::capabilities::Capabilities;
-#[cfg(feature = "memory")]
+#[cfg(all(feature = "memory", any(unix, windows)))]
 #[doc(inline)]
 pub use self::memory::MemoryFs;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use self::real::RealFs;
+#[cfg(all(feature = "staged", any(unix, windows)))]
+#[doc(inline)]
+pub use self::staged::StagedFs;
 #[cfg(feature = "staged")]
 #[doc(inline)]
-pub use self::staged::{
-    ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason, StagedFs,
-};
+pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};
 
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::file_type::FileType;
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+pub use self::filesystem::{DirBuilder, Filesystem, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirBuilder, File, FileId, Filesystem, Kind, Lock, OpenOptions};
-#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::filesystem::{File, FileId, Kind, Lock};
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::metadata::Metadata;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::read_dir::{DirEntry, ReadDir};

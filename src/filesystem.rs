@@ -1,8 +1,10 @@
 use std::io::{self, Read, Seek, Write};
+#[cfg(any(unix, windows))]
 use std::path::{Path, PathBuf};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+#[cfg(any(unix, windows))]
 use std::string::String;
 
 use core::ptr::NonNull;
@@ -12,6 +14,7 @@ use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use crate::shared::{Platform, guard};
+#[cfg(any(unix, windows))]
 use crate::{Metadata, ReadDir};
 #[cfg(any(feature = "memory", feature = "staged"))]
 use alloc::sync::Arc;
@@ -114,6 +117,7 @@ pub(crate) trait Io: Send + Sync {
     fn metadata(&self) -> io::Result<Stat>;
 }
 
+#[cfg(any(unix, windows))]
 impl Io for std::fs::File {
     #[inline]
     fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -268,6 +272,7 @@ impl File {
         Self { pointer, vtable }
     }
 
+    #[cfg(any(unix, windows))]
     pub(super) fn from_std(file: std::fs::File) -> Self {
         Self::new(file)
     }
@@ -362,6 +367,7 @@ impl File {
     /// assert_eq!(file.metadata()?, fs.metadata(Path::new("/file"))?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
+    #[cfg(any(unix, windows))]
     #[inline]
     pub fn metadata(&self) -> io::Result<Metadata> {
         self.stat().map(Metadata::from)
@@ -752,9 +758,11 @@ unsafe impl Sync for File {}
 /// assert_eq!((&fs as &dyn Filesystem).read(path)?, b"one\ntwo\n");
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenOptions(pub(crate) crate::native::NativeOpenOptions);
 
+#[cfg(any(unix, windows))]
 impl OpenOptions {
     /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
     #[must_use]
@@ -822,9 +830,11 @@ impl OpenOptions {
 /// assert!(fs.metadata(Path::new("/a/b")).is_ok());
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirBuilder(pub(crate) crate::native::NativeDirBuilder);
 
+#[cfg(any(unix, windows))]
 impl DirBuilder {
     /// Options which create one directory, whose parent has to be there, see
     /// [`std::fs::DirBuilder::new`].
@@ -937,6 +947,7 @@ pub enum Kind {
 /// assert_eq!((&fs as &dyn Filesystem).read_to_string(path)?, "hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// Get the process-style current directory used to resolve relative paths.
     ///
@@ -1537,6 +1548,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     fn lock(&self, path: &Path) -> io::Result<Lock>;
 }
 
+#[cfg(any(unix, windows))]
 pub(crate) mod sealed {
     #[cfg(any(test, feature = "staged"))]
     use alloc::sync::Arc;
@@ -1567,6 +1579,7 @@ pub(crate) mod sealed {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl dyn Filesystem {
     /// Read an entire file.
     ///

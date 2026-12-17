@@ -10,16 +10,21 @@
 //!
 //! [`File`]: crate::File
 
+#[cfg(any(unix, windows))]
 use std::ffi::OsString;
 use std::io;
+#[cfg(any(unix, windows))]
 use std::path::PathBuf;
 
 use alloc::boxed::Box;
+#[cfg(any(unix, windows))]
 use core::fmt;
 use core::iter::FusedIterator;
 use core::ptr::NonNull;
 
+#[cfg(any(unix, windows))]
 use crate::native::{self, NativeDirEntry, NativeReadDir};
+#[cfg(any(unix, windows))]
 use crate::{FileType, Metadata};
 
 /// An iterator over the entries in a directory, returned by [`Filesystem::read_dir`].
@@ -45,17 +50,20 @@ use crate::{FileType, Metadata};
 /// assert!(entries.next().is_none());
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 #[derive(Debug)]
 pub struct ReadDir {
     entries: NativeReadDir,
 }
 
+#[cfg(any(unix, windows))]
 impl ReadDir {
     pub(crate) fn new(entries: NativeReadDir) -> Self {
         Self { entries }
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Iterator for ReadDir {
     type Item = io::Result<DirEntry>;
 
@@ -65,6 +73,7 @@ impl Iterator for ReadDir {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl FusedIterator for ReadDir {}
 
 /// Something in a directory, read by [`ReadDir`], like
@@ -89,8 +98,10 @@ impl FusedIterator for ReadDir {}
 /// assert_eq!(entry.metadata()?.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 pub struct DirEntry(NativeDirEntry);
 
+#[cfg(any(unix, windows))]
 impl DirEntry {
     /// The path of the entry, which is the path of the directory that was read
     /// with the name of the entry after it.
@@ -183,6 +194,7 @@ impl DirEntry {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl fmt::Debug for DirEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("DirEntry").field(&self.path()).finish()

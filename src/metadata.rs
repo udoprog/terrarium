@@ -6,6 +6,7 @@
 //! [`unix::Metadata`]: crate::unix::Metadata
 //! [`windows::Metadata`]: crate::windows::Metadata
 
+#[cfg(any(unix, windows))]
 use crate::native::NativeMetadata;
 use crate::{FileId, Kind};
 
@@ -71,9 +72,11 @@ impl Stat {
 /// assert_eq!(metadata.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata(pub(crate) NativeMetadata);
 
+#[cfg(any(unix, windows))]
 impl Metadata {
     /// What it is.
     ///
@@ -184,6 +187,7 @@ impl Metadata {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl From<Stat> for Metadata {
     fn from(stat: Stat) -> Self {
         Self(NativeMetadata::from(stat))
