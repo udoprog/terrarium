@@ -14,15 +14,13 @@
 // - `.site-section`: the space around a part of the page.
 // - `.site-split`: two columns, which are stacked when there is no room.
 //   `.site-middle` centres them on each other, `.site-lean` gives the second
-//   one more of the room.
+//   one more of the room and `.site-front` the first.
 // - `.site-eyebrow` (`.site-type` for a type's name), `.site-title`,
 //   `.site-heading`, `.site-subheading`, `.site-pitch`, `.site-quiet`: text.
 //   `.site-glass` is the part of a title in the accent.
 // - `.site-art`: the terrarium, whose plants sway and whose staged page floats.
 // - `.site-terms`, `.site-term`, `.site-meaning`: names and what they mean.
 // - `.site-code`: a block of code, `.site-command` for one to copy.
-// - `.site-staged`: something that is not there yet, drawn in dashes like the
-//   staged page in the art.
 
 @use "sockel" as p;
 
@@ -41,7 +39,6 @@
     --site-sunk: #ecf1e8;
     --site-strong-bg: #163a2d;
     --site-strong-text: #eef6f0;
-    --site-staged: #2f8f6a;
     --brand-bg: #1f5c45;
     --brand-glass: #dff1ea;
     --brand-soil: #a5714a;
@@ -65,7 +62,6 @@
     --site-sunk: #121d17;
     --site-strong-bg: #0b2a1e;
     --site-strong-text: #eaf5ee;
-    --site-staged: #80d5a9;
     --brand-bg: #24694f;
     // The terrarium at night: darker glass, a lighter frame to see it by.
     --art-glass: #3f6e5c;
@@ -198,9 +194,14 @@ a {
         grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
     }
 
+    &.site-front {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    }
+
     @include p.below("large") {
         &,
-        &.site-lean {
+        &.site-lean,
+        &.site-front {
             grid-template-columns: minmax(0, 1fr);
             gap: var(--space-6);
         }
@@ -340,13 +341,4 @@ a {
         padding: var(--space-2) var(--space-3);
         box-shadow: none;
     }
-}
-
-.site-staged {
-    margin: 0;
-    padding: var(--space-6) var(--space-5);
-    border: 2px dashed var(--site-staged);
-    border-radius: var(--radius-lg);
-    color: var(--muted);
-    text-align: center;
 }

@@ -14,7 +14,7 @@ mod windows;
 
 use std::io;
 
-pub use self::changes::{Body, Change, ChangeKind, Entry};
+pub use self::changes::{Body, Change, ChangeKind};
 
 /// Where output went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub struct Output {
     pub status: u8,
 }
 
+#[cfg(test)]
 impl Output {
     /// Everything that was printed, of both streams.
     pub fn text(&self) -> String {

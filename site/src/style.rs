@@ -21,6 +21,9 @@ pub const COMMAND: &str = "site-command";
 /// `.site-eyebrow`
 pub const EYEBROW: &str = "site-eyebrow";
 
+/// `.site-front`
+pub const FRONT: &str = "site-front";
+
 /// `.site-glass`
 pub const GLASS: &str = "site-glass";
 
@@ -56,9 +59,6 @@ pub const SECTION: &str = "site-section";
 
 /// `.site-split`
 pub const SPLIT: &str = "site-split";
-
-/// `.site-staged`
-pub const STAGED: &str = "site-staged";
 
 /// `.site-strong`
 pub const STRONG: &str = "site-strong";

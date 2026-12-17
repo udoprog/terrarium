@@ -2,7 +2,7 @@
 
 mod code;
 mod home;
-#[allow(dead_code, unused_imports, reason = "the shell page is what runs it")]
+mod playground;
 mod shell;
 
 /// The site's own classes (`style/`), which `trug build` writes.

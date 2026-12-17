@@ -390,6 +390,18 @@ fn changes() {
     );
     assert_eq!(added.after.as_ref().unwrap().mode, None);
 
+    // A file that was only renamed is the same on both sides.
+    let renamed = changes
+        .iter()
+        .find(|change| change.path == r"C:\Users\guest\Welcome.txt")
+        .unwrap();
+    let before = &renamed.before.as_ref().unwrap().body;
+    assert!(matches!(before, Body::Text(text) if text.starts_with("Welcome")));
+    assert_eq!(
+        Some(before),
+        renamed.after.as_ref().map(|entry| &entry.body)
+    );
+
     let status = ok(&mut shell, "status");
     assert!(
         status.contains("A  C:\\Users\\guest\\Documents\\new.txt\n"),

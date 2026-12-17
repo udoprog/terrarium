@@ -413,12 +413,17 @@ fn changes() {
     assert!(after.ends_with("more\n"));
 
     assert_eq!(find("/etc/passwd").kind, ChangeKind::Removed);
+    let moved = find("/home/guest/project/READ.md");
     assert_eq!(
-        find("/home/guest/project/READ.md").kind,
+        moved.kind,
         ChangeKind::Moved {
             from: String::from("/home/guest/project/README.md")
         }
     );
+    // Only moved, so it is the same on both sides.
+    let before = moved.before.as_ref().map(|entry| &entry.body);
+    assert!(matches!(before, Some(Body::Text(_))), "{moved:?}");
+    assert_eq!(before, moved.after.as_ref().map(|entry| &entry.body));
     assert_eq!(
         find("/home/guest/project/run.sh").kind,
         ChangeKind::Metadata

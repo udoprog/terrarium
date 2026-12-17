@@ -493,7 +493,16 @@ impl World {
         let mut out = Vec::new();
 
         for change in self.fs.changes()? {
-            let before = change.before.as_ref().map(side).transpose()?;
+            let mut before = change.before.as_ref().map(side).transpose()?;
+
+            // What was moved is compared with where it came from, unless
+            // it replaced something.
+            if before.is_none()
+                && let Staged::Moved(from) = &change.change
+            {
+                before = Some(self.original(from)?);
+            }
+
             let after = change.after.as_ref().map(side).transpose()?;
 
             let kind = match change.change {
@@ -515,6 +524,18 @@ impl World {
         }
 
         Ok(out)
+    }
+
+    /// What is at `path` in the base, below everything that is staged.
+    fn original(&self, path: &[u16]) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        let metadata = self.base.symlink_metadata(path)?;
+        changes::entry(&Side {
+            kind: metadata.kind(),
+            len: metadata.len(),
+            mode: None,
+            open: &|| self.base.open(path),
+            target: &|| self.base.read_link(path).map(|target| show(&target)),
+        })
     }
 
     fn status_command(&self, io: &mut Io) -> u32 {

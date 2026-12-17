@@ -4,6 +4,7 @@ use yew::prelude::*;
 use sockel::{Button, ButtonVariant, Card, CardGrid, Cluster, CodeSnippet, Gap, GridSize, Stack};
 
 use crate::code::Rust;
+use crate::playground::Playground;
 use crate::{CRATE, DOCS, GITHUB, class};
 
 const CARGO_ADD: &str = "cargo add terrarium";
@@ -351,10 +352,7 @@ pub fn Home() -> Html {
 
             <div class={classes!(class::BAND, class::SUNK)}>
                 <Section title="Try it in your browser" id="shell">
-                    <p class={class::STAGED}>
-                        { "A shell over a staged filesystem in memory, with Unix and Windows \
-                           commands, is being planted here." }
-                    </p>
+                    <Playground />
                 </Section>
             </div>
 
