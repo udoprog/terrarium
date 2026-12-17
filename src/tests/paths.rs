@@ -27,6 +27,27 @@ pub(super) struct Unix(pub(super) Arc<dyn UnixFilesystem>);
 /// A [`WindowsFilesystem`] given paths.
 pub(super) struct Windows(pub(super) Arc<dyn WindowsFilesystem>);
 
+/// Looks up what is in a directory of a filesystem of the other platform, by
+/// how it is given paths here.
+#[cfg_attr(
+    unix,
+    allow(dead_code, reason = "only Windows-shaped ones are elsewhere")
+)]
+struct Across<F>(F);
+
+impl<F> crate::read_dir::Lookup<crate::native::Unit, crate::native::NativeMetadata> for Across<F>
+where
+    F: Filesystem,
+{
+    fn symlink_metadata(
+        &self,
+        path: &[crate::native::Unit],
+    ) -> io::Result<crate::native::NativeMetadata> {
+        let path = crate::native::path(path.to_vec());
+        Ok(self.0.symlink_metadata(&path)?.0)
+    }
+}
+
 fn not_text<T>() -> io::Result<T> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, "not text"))
 }
@@ -246,7 +267,7 @@ macro_rules! paths {
 paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
     #[cfg(unix)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        Ok(ReadDir::new(path, self.0.read_dir(&unix_units(path)?)?))
+        Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
     }
 
     /// Names are turned into those of this platform as they are read, which
@@ -254,12 +275,14 @@ paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
     #[cfg(not(unix))]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
-            let (name, kind) = entry?;
+            let (name, kind) = entry?.into_parts();
             let name = unix_path(name.into_vec())?;
             Ok((Box::from(&*crate::native::units(&name)), kind))
         });
 
-        Ok(ReadDir::new(path, NativeReadDir::new(entries)))
+        let lookup = Across(Unix(self.0.clone()));
+        let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+        Ok(ReadDir::new(entries))
     }
 
     #[cfg(unix)]
@@ -280,7 +303,7 @@ paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
 paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
     #[cfg(windows)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        Ok(ReadDir::new(path, self.0.read_dir(&windows_units(path)?)?))
+        Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))
     }
 
     /// Names are turned into those of this platform as they are read, which
@@ -288,12 +311,14 @@ paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
     #[cfg(not(windows))]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
-            let (name, kind) = entry?;
+            let (name, kind) = entry?.into_parts();
             let name = windows_path(name.into_vec())?;
             Ok((Box::from(&*crate::native::units(&name)), kind))
         });
 
-        Ok(ReadDir::new(path, NativeReadDir::new(entries)))
+        let lookup = Across(Windows(self.0.clone()));
+        let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+        Ok(ReadDir::new(entries))
     }
 
     #[cfg(unix)]

@@ -627,7 +627,7 @@ impl Iterator for ReadDir {
 
 impl core::iter::FusedIterator for ReadDir {}
 
-fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
+fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
     let mut pattern = Vec::with_capacity(path.len() + 2);
     pattern.extend_from_slice(path);
 
@@ -664,18 +664,18 @@ fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
         Ok(find) => find,
         // Which is what an empty root of a drive says.
         Err(e) if e.raw_os_error() == i32::try_from(ERROR_FILE_NOT_FOUND).ok() => {
-            return Ok(WindowsReadDir::new(ReadDir {
+            return Ok(ReadDir {
                 find: None,
                 first: None,
-            }));
+            });
         }
         Err(e) => return Err(e),
     };
 
-    Ok(WindowsReadDir::new(ReadDir {
+    Ok(ReadDir {
         find: Some(find),
         first: Some(Box::new(data)),
-    }))
+    })
 }
 
 fn remove_dir_all(path: &[u16]) -> io::Result<()> {
@@ -850,7 +850,11 @@ impl WindowsFilesystem for WindowsReal {
     }
 
     fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
-        read_dir(path)
+        Ok(WindowsReadDir::new(
+            path,
+            read_dir(path)?,
+            crate::read_dir::ByWindows(Self),
+        ))
     }
 
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {

@@ -745,7 +745,12 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-        Ok(UnixReadDir::new(ReadDir(Some(Dir::open(path)?))))
+        let entries = ReadDir(Some(Dir::open(path)?));
+        Ok(UnixReadDir::new(
+            path,
+            entries,
+            crate::read_dir::ByUnix(Self),
+        ))
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {

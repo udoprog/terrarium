@@ -37,9 +37,11 @@ macro_rules! check {
         }
 
         let mut entries = fs.read_dir(&$units("/dir")).unwrap();
-        let (first, kind) = entries.next().unwrap().unwrap();
-        assert_eq!(first.into_vec(), name("a"));
-        assert_eq!(kind, Kind::File);
+        let first = entries.next().unwrap().unwrap();
+        assert_eq!(first.file_name(), name("a"));
+        assert_eq!(first.path(), $units("/dir/a"));
+        assert!(first.file_type().unwrap().is_file());
+        assert_eq!(first.metadata().unwrap().kind(), Kind::File);
 
         // What is removed before it is reached is not read, and what is
         // added after where it is up to is.
@@ -48,7 +50,12 @@ macro_rules! check {
 
         let rest = entries
             .by_ref()
-            .map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind)))
+            .map(|entry| {
+                entry.map(|entry| {
+                    let (name, kind) = entry.into_parts();
+                    (name.into_vec(), kind)
+                })
+            })
             .collect::<io::Result<Vec<_>>>()
             .unwrap();
 

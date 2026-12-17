@@ -449,18 +449,22 @@ mod public {
         ///
         /// ```
         /// use terrarium::UnixMemory;
-        /// use terrarium::Kind;
         ///
         /// let fs = UnixMemory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.create_dir_all(b"/dir/sub")?;
         /// let entries = fs.read_dir(b"/dir")?;
-        /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
-        /// assert_eq!(entries, [(b"file".to_vec(), Kind::File), (b"sub".to_vec(), Kind::Dir)]);
+        /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
+        /// assert_eq!(entries, [(b"file".to_vec(), false), (b"sub".to_vec(), true)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-            self.inner.read_dir(path).map(UnixReadDir::new)
+            let entries = self.inner.read_dir(path)?;
+            Ok(UnixReadDir::new(
+                path,
+                entries,
+                crate::read_dir::ByUnix(self.clone()),
+            ))
         }
 
         /// The capabilities that a file gives what runs it.

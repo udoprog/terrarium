@@ -866,7 +866,7 @@ unsafe impl Send for Lock {}
 /// assert_ne!(Kind::File, Kind::Dir);
 /// assert_ne!(Kind::Symlink, Kind::Other);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Kind {
     /// A regular file.
@@ -879,27 +879,99 @@ pub enum Kind {
     Other,
 }
 
-/// Something in a directory.
+/// What type something in a directory is, like [`std::fs::FileType`]. It is
+/// what [`DirEntry::file_type`] says, and is the same on every platform.
+///
+/// [`DirEntry::file_type`]: crate::DirEntry::file_type
 ///
 /// # Examples
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, Kind, MemoryFs};
+/// use terrarium::{Filesystem, MemoryFs};
 ///
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
-/// let entry = fs.read_dir(Path::new("/"))?.next().unwrap()?;
-/// assert_eq!(entry.path, Path::new("/file"));
-/// assert_eq!(entry.kind, Kind::File);
+/// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+/// assert!(file_type.is_file());
+/// assert!(!file_type.is_dir());
+/// assert!(!file_type.is_symlink());
 /// # Ok::<(), std::io::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirEntry {
-    /// The path of the entry.
-    pub path: PathBuf,
-    /// The kind of the entry.
-    pub kind: Kind,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileType(pub(crate) Kind);
+
+impl FileType {
+    /// Whether it is a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.create_dir_all(Path::new("/dir"))?;
+    /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+    /// assert!(file_type.is_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_dir(&self) -> bool {
+        matches!(self.0, Kind::Dir)
+    }
+
+    /// Whether it is a regular file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+    /// assert!(file_type.is_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        matches!(self.0, Kind::File)
+    }
+
+    /// Whether it is a symbolic link, which is not followed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
+    /// let link = fs
+    ///     .read_dir(Path::new("/"))?
+    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
+    ///     .unwrap()?;
+    /// assert!(link.file_type()?.is_symlink());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_symlink(&self) -> bool {
+        matches!(self.0, Kind::Symlink)
+    }
+}
+
+impl core::fmt::Debug for FileType {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FileType")
+            .field("is_file", &self.is_file())
+            .field("is_dir", &self.is_dir())
+            .field("is_symlink", &self.is_symlink())
+            .finish()
+    }
 }
 
 /// A filesystem.
@@ -1093,7 +1165,7 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
     /// let mut entries = fs.read_dir(Path::new("/"))?;
-    /// assert_eq!(entries.next().unwrap()?.path, Path::new("/file"));
+    /// assert_eq!(entries.next().unwrap()?.path(), Path::new("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir>;

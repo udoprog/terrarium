@@ -13,14 +13,15 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 pub(crate) use crate::{
-    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata,
-    UnixOpenOptions as NativeOpenOptions, UnixReadDir as NativeReadDir, UnixReal as NativeReal,
+    UnixDirEntry as NativeDirEntry, UnixFilesystem as NativeFilesystem,
+    UnixMetadata as NativeMetadata, UnixOpenOptions as NativeOpenOptions,
+    UnixReadDir as NativeReadDir, UnixReal as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
-    WindowsFilesystem as NativeFilesystem, WindowsMetadata as NativeMetadata,
-    WindowsOpenOptions as NativeOpenOptions, WindowsReadDir as NativeReadDir,
-    WindowsReal as NativeReal,
+    WindowsDirEntry as NativeDirEntry, WindowsFilesystem as NativeFilesystem,
+    WindowsMetadata as NativeMetadata, WindowsOpenOptions as NativeOpenOptions,
+    WindowsReadDir as NativeReadDir, WindowsReal as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
@@ -191,7 +192,7 @@ macro_rules! impl_filesystem {
 
             fn read_dir(&$this, path: &std::path::Path) -> std::io::Result<$crate::ReadDir> {
                 let entries = $crate::native::NativeFilesystem::read_dir($inner, &$crate::native::units(path))?;
-                Ok($crate::ReadDir::new(path, entries))
+                Ok($crate::ReadDir::new(entries))
             }
 
             #[cfg(unix)]

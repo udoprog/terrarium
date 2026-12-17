@@ -97,34 +97,34 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
     while let Some(dir) = queue.pop() {
         for entry in fs.read_dir(&dir)? {
             let entry = entry?;
-            let metadata = fs.symlink_metadata(&entry.path)?;
-            assert_eq!(metadata.kind(), entry.kind);
+            let path = entry.path();
+            let metadata = fs.symlink_metadata(&path)?;
+            let kind = metadata.kind();
+            assert_eq!(entry.file_type()?, crate::FileType(kind));
+            assert_eq!(entry.metadata()?.kind(), kind);
 
-            let data = match entry.kind {
+            let data = match kind {
                 Kind::Dir => {
-                    queue.push(entry.path.clone());
+                    queue.push(path.clone());
                     Vec::new()
                 }
-                Kind::Symlink => link(fs.read_link(&entry.path)?),
+                Kind::Symlink => link(fs.read_link(&path)?),
                 _ => {
-                    let data = fs.read(&entry.path)?;
+                    let data = fs.read(&path)?;
 
                     if metadata.len() != data.len() as u64 {
                         return Err(io::Error::other("not the size it should be"));
                     }
 
-                    names
-                        .entry(metadata.id())
-                        .or_default()
-                        .push(entry.path.clone());
+                    names.entry(metadata.id()).or_default().push(path.clone());
                     data
                 }
             };
 
             let entry = (
-                entry.path,
+                path,
                 Entry {
-                    kind: entry.kind,
+                    kind,
                     mode: mode(&metadata),
                     data,
                 },
@@ -1058,9 +1058,9 @@ fn looks_up_directories_once() {
 
         for entry in fs.read_dir(&from).unwrap() {
             let entry = entry.unwrap();
-            fs.metadata(&entry.path).unwrap();
-            let to = to.join(entry.path.file_name().unwrap());
-            fs.hard_link(&entry.path, &to).unwrap();
+            fs.metadata(&entry.path()).unwrap();
+            let to = to.join(entry.file_name());
+            fs.hard_link(&entry.path(), &to).unwrap();
         }
 
         base.looked()
@@ -1236,7 +1236,7 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
 
     let mut inside = match env.fs.read_dir(&path) {
         Ok(entries) => entries
-            .map(|entry| entry.map(|entry| entry.path))
+            .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()
             .unwrap(),
         Err(_) => Vec::new(),

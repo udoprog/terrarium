@@ -145,7 +145,7 @@ impl<'a> Env<'a> {
             .map(|entry| {
                 let entry = entry.map_err(|e| e.kind())?;
                 Ok(entry
-                    .path
+                    .path()
                     .strip_prefix(&path)
                     .unwrap()
                     .to_str()
@@ -292,6 +292,7 @@ fn as_windows(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
 tests!(
     files,
     metadata_follows_links,
+    entries,
     changes,
     identity,
     copying,
@@ -318,6 +319,64 @@ tests!(
     reading_at_what_is_written,
     reading_from_threads
 );
+
+/// What is read from a directory says what it is like std does, and can look
+/// itself up after what read it is gone.
+fn entries(env: &Env<'_>) {
+    env.mkdir("dir").unwrap();
+    env.write("dir/file", "hello");
+    env.mkdir("dir/sub").unwrap();
+    env.symlink("sub", "dir/link");
+
+    let dir = env.path("dir");
+    let mut entries = env
+        .fs
+        .read_dir(&dir)
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    entries.sort_by_key(crate::DirEntry::file_name);
+
+    let names = entries
+        .iter()
+        .map(crate::DirEntry::file_name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["file", "link", "sub"]);
+
+    for entry in &entries {
+        assert_eq!(entry.path(), dir.join(entry.file_name()));
+    }
+
+    let [file, link, sub] = &entries[..] else {
+        panic!("{entries:?}");
+    };
+
+    let types = [file, link, sub].map(|entry| {
+        let file_type = entry.file_type().unwrap();
+        (
+            file_type.is_file(),
+            file_type.is_dir(),
+            file_type.is_symlink(),
+        )
+    });
+    assert_eq!(
+        types,
+        [
+            (true, false, false),
+            (false, false, true),
+            (false, true, false)
+        ]
+    );
+
+    // Links are not followed.
+    assert_eq!(file.metadata().unwrap().len(), 5);
+    assert_eq!(link.metadata().unwrap().kind(), Kind::Symlink);
+    assert_eq!(sub.metadata().unwrap().kind(), Kind::Dir);
+
+    // What is removed after it is read can't be looked up.
+    env.fs.remove_file(&env.path("dir/file")).unwrap();
+    assert_eq!(file.metadata().unwrap_err().kind(), NotFound);
+}
 
 fn metadata_follows_links(env: &Env<'_>) {
     env.write("file", "hello");

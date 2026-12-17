@@ -187,7 +187,7 @@ pub use self::unix::UnixFilesystem;
 pub use self::windows::WindowsFilesystem;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, OpenOptions};
+pub use self::filesystem::{File, FileId, FileType, Filesystem, Kind, Lock, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};
 
@@ -195,4 +195,6 @@ pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};
 pub use self::open_options::{UnixOpenOptions, WindowsOpenOptions};
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::read_dir::{ReadDir, UnixReadDir, WindowsReadDir};
+pub use self::read_dir::{
+    DirEntry, ReadDir, UnixDirEntry, UnixReadDir, WindowsDirEntry, WindowsReadDir,
+};

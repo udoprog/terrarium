@@ -86,7 +86,9 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     let entries = base.read_dir(&write(dir))?;
-    entries.map(|entry| entry.map(|(name, _)| name)).collect()
+    entries
+        .map(|entry| entry.map(|entry| entry.into_parts().0))
+        .collect()
 }
 
 /// The filesystem below.
@@ -279,7 +281,9 @@ impl Lower for Staging {
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
         let path = write(&self.base_path(dir));
         match absent(self.base.read_dir(&path))? {
-            Some(entries) => entries.collect(),
+            Some(entries) => entries
+                .map(|entry| entry.map(crate::WindowsDirEntry::into_parts))
+                .collect(),
             None => Ok(Vec::new()),
         }
     }
@@ -2145,7 +2149,6 @@ impl WindowsStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::Kind;
     /// use terrarium::{WindowsMemory, WindowsStaged};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
@@ -2154,14 +2157,17 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base);
     /// staged.create_dir_all(&w(r"C:\dir\staged"))?;
     /// let entries = staged.read_dir(&w(r"C:\dir"))?;
-    /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
-    /// assert_eq!(entries, [(w(r"below"), Kind::File), (w(r"staged"), Kind::Dir)]);
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
+    /// assert_eq!(entries, [(w(r"below"), false), (w(r"staged"), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
-        self.memory
-            .read_dir(&self.absolute(path)?)
-            .map(WindowsReadDir::new)
+        let entries = self.memory.read_dir(&self.absolute(path)?)?;
+        Ok(WindowsReadDir::new(
+            path,
+            entries,
+            crate::read_dir::ByWindows(self.clone()),
+        ))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

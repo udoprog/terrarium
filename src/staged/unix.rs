@@ -88,7 +88,9 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     let entries = base.read_dir(&write(dir))?;
-    entries.map(|entry| entry.map(|(name, _)| name)).collect()
+    entries
+        .map(|entry| entry.map(|entry| entry.into_parts().0))
+        .collect()
 }
 
 /// The filesystem below.
@@ -308,7 +310,9 @@ impl Lower for Staging {
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
         let path = self.written(dir, None);
         match absent(self.base.read_dir(&path))? {
-            Some(entries) => entries.collect(),
+            Some(entries) => entries
+                .map(|entry| entry.map(crate::UnixDirEntry::into_parts))
+                .collect(),
             None => Ok(Vec::new()),
         }
     }
@@ -2359,7 +2363,6 @@ impl UnixStaged {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use terrarium::Kind;
     /// use terrarium::{UnixMemory, UnixStaged};
     ///
     /// let base = Arc::new(UnixMemory::new());
@@ -2367,14 +2370,17 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base);
     /// staged.create_dir_all(b"/dir/staged")?;
     /// let entries = staged.read_dir(b"/dir")?;
-    /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
-    /// assert_eq!(entries, [(b"below".to_vec(), Kind::File), (b"staged".to_vec(), Kind::Dir)]);
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
+    /// assert_eq!(entries, [(b"below".to_vec(), false), (b"staged".to_vec(), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-        self.memory
-            .read_dir(&self.absolute(path)?)
-            .map(UnixReadDir::new)
+        let entries = self.memory.read_dir(&self.absolute(path)?)?;
+        Ok(UnixReadDir::new(
+            path,
+            entries,
+            crate::read_dir::ByUnix(self.clone()),
+        ))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already
