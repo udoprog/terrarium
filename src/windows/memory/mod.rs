@@ -444,6 +444,31 @@ mod public {
                 .map(windows::Metadata::from)
         }
 
+        /// What the last name of a path is called in the directory that it is
+        /// in, which can differ by case from how `path` writes it. It is not
+        /// followed if it is a symbolic link.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed, or
+        /// with [`io::ErrorKind::InvalidInput`] if `path` is the root of a
+        /// volume.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\Dir\README.txt"), b"hello")?;
+        /// assert_eq!(fs.file_name(&w(r"C:\dir\readme.TXT"))?, w("README.txt"));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+            self.inner.file_name(path)
+        }
+
         /// Where a symbolic link leads, as it was made, other than that what does not
         /// start from where the link is was made whole then.
         ///

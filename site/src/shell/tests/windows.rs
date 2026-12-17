@@ -452,7 +452,7 @@ fn renaming_by_case() {
     assert!(ok(&mut shell, "type README.TXT").starts_with("Welcome"));
     let status = ok(&mut shell, "status");
     assert!(
-        status.contains(" -> C:\\Users\\guest\\ReadMe.txt\n"),
+        status.contains("R  C:\\Users\\guest\\README.txt -> C:\\Users\\guest\\ReadMe.txt\n"),
         "{status}"
     );
 

@@ -1325,23 +1325,35 @@ impl Drop for Seed {
     }
 }
 
-struct Random(u64);
+struct Random {
+    state: u64,
+    names: &'static [&'static str],
+}
 
 impl Random {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    /// Paths are made of a few names, and on Windows also of some that differ
+    /// from others only by case.
+    fn new<S: Staging>(seed: u64) -> Self {
+        Self {
+            state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            names: match S::WINDOWS {
+                true => &["a", "b", "c", "d", "A", "B"],
+                false => &["a", "b", "c", "d"],
+            },
+        }
     }
 
     fn next(&mut self, below: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) as usize % below
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        (self.state >> 11) as usize % below
     }
 
     fn path(&mut self) -> String {
         let depth = [1, 1, 2, 2, 3][self.next(5)];
-        let names = (0..depth).map(|_| ["a", "b", "c", "d"][self.next(4)]);
+        let all = self.names;
+        let names = (0..depth).map(|_| all[self.next(all.len())]);
         names.collect::<Vec<_>>().join("/")
     }
 }
@@ -1409,8 +1421,8 @@ enum Do {
 }
 
 /// What is done for a seed.
-fn generate(seed: u64) -> Vec<Do> {
-    let mut random = Random::new(seed);
+fn generate<S: Staging>(seed: u64) -> Vec<Do> {
+    let mut random = Random::new::<S>(seed);
     let mut log = Vec::new();
 
     for _ in 0..steps() {
@@ -1610,7 +1622,7 @@ fn shrink(mut log: Vec<Do>, fails: impl Fn(&[Do]) -> bool) -> Vec<Do> {
 /// of another one, which is applied now and then. What fails is made as short
 /// as it can be, which says more panics than the one that counts.
 fn random<S: Staging>(seed: u64, exact: bool, run: fn(Run)) {
-    let log = generate(seed);
+    let log = generate::<S>(seed);
 
     let Err(error) = check::<S>(&log, exact, run) else {
         return;
@@ -1652,7 +1664,7 @@ fn meanwhile<S: Staging>(base: Base) {
         let _seed = Seed(seed);
 
         base(&mut |fs, root| {
-            let mut random = Random::new(seed);
+            let mut random = Random::new::<S>(seed);
             let staged = S::stage(fs.clone());
 
             let base = env::<S>(fs, root);
@@ -1727,6 +1739,16 @@ fn random_unix() {
 #[test]
 fn random_windows() {
     for seed in seeds(100) {
+        random::<windows::Staged>(seed, true, windows_memories);
+    }
+}
+
+/// Seeds where something below is written by another case than it is called
+/// there: moving it over something called by that case, making a directory
+/// where the base has one by another case, and the like.
+#[test]
+fn random_windows_by_case() {
+    for seed in [5, 7, 12, 20, 25, 39] {
         random::<windows::Staged>(seed, true, windows_memories);
     }
 }
@@ -2035,4 +2057,54 @@ fn names_that_differ_only_by_case() {
             panic!("{log:?}\n{error}");
         }
     }
+}
+
+/// What is below is named as it is called there, whatever case it was given
+/// by, and what is called by another case once it is applied is shown to be.
+#[test]
+fn names_below_by_another_case() {
+    let step = |what, a: &str, b: &str| Do::Step(what, a.into(), b.into());
+    let (mkdir, create, rename, remove, remove_all) = (0, 2, 9, 15, 17);
+
+    let cases = [
+        vec![
+            step(remove, "d/readme.txt", ""),
+            step(create, "d/ReadMe.txt", "new"),
+        ],
+        vec![step(remove_all, "d/SUB", ""), step(mkdir, "d/Sub", "")],
+        vec![
+            step(rename, "d/readme.txt", "d/other.txt"),
+            step(rename, "d/sub/file", "d/README.TXT"),
+        ],
+        vec![step(remove, "D/SUB/FILE", "")],
+    ];
+
+    for case in cases {
+        let mut log = vec![
+            step(mkdir, "d/sub", ""),
+            step(create, "d/README.txt", "readme"),
+            step(create, "d/sub/file", "file"),
+            Do::Apply,
+        ];
+
+        log.extend(case);
+
+        if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
+            panic!("{log:?}\n{error}");
+        }
+    }
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let base = Arc::new(windows::Memory::new());
+    base.put(&w(r"C:\d\README.txt"), b"readme").unwrap();
+    let staged = windows::Staged::new(base);
+    staged
+        .rename(&w(r"C:\D\readme.txt"), &w(r"C:\D\ReadMe.txt"))
+        .unwrap();
+
+    let changes = staged.changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, w(r"C:\d\ReadMe.txt"));
+    assert_eq!(changes[0].change, ChangeKind::Moved(w(r"C:\d\README.txt")));
+    assert_eq!(staged.file_name(&w(r"C:\D")).unwrap(), w("d"));
 }

@@ -689,6 +689,53 @@ fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
     })
 }
 
+/// What the last name of a path is called in its directory, which is what
+/// searching the directory for that name alone finds.
+fn file_name(path: &[u16]) -> io::Result<Vec<u16>> {
+    let start = path
+        .iter()
+        .rposition(|&unit| is_separator(unit))
+        .map_or(0, |at| at.saturating_add(1));
+    let name = path.get(start..).unwrap_or_default();
+
+    // Which would be searched for as a pattern, and which no name has.
+    let pattern = |unit: u16| matches!(u8::try_from(unit), Ok(b'*' | b'?' | b'<' | b'>' | b'"'));
+
+    if name.is_empty() || name.iter().any(|&unit| pattern(unit)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut data = WIN32_FIND_DATAW::default();
+
+    let _find = with_path(path, |path| {
+        // SAFETY: The path is ended, and what is written to is what this way
+        // of finding things writes.
+        let handle = unsafe {
+            FindFirstFileExW(
+                path,
+                FindExInfoBasic,
+                ptr::from_mut(&mut data).cast(),
+                FindExSearchNameMatch,
+                ptr::null(),
+                0,
+            )
+        };
+
+        if handle == INVALID_HANDLE_VALUE {
+            return last_error();
+        }
+
+        Ok(Find(handle))
+    })?;
+
+    let len = data
+        .cFileName
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(data.cFileName.len());
+    Ok(data.cFileName.get(..len).unwrap_or_default().to_vec())
+}
+
 fn remove_dir_all(path: &[u16]) -> io::Result<()> {
     fn remove(path: &mut Vec<u16>) -> io::Result<()> {
         // Everything is read before anything is removed, so that the search
@@ -802,6 +849,10 @@ impl windows::Filesystem for Real {
 
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
         metadata(path, false)
+    }
+
+    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        file_name(path)
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {

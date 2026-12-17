@@ -648,8 +648,11 @@ where
                     return Ok(None);
                 };
 
+                // Which is what it is called below, whatever case it was
+                // looked up by.
+                let name = self.lower.name(origin).unwrap_or(name).into();
                 let id = self.below(dir, origin, kind);
-                self.dir_mut(dir)?.entries.insert(name.into(), Slot::At(id));
+                self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
                 Ok(Some(id))
             }
         }
@@ -1620,6 +1623,12 @@ where
         let id = state.resolve(path, true)?;
         state.looked = state.looked.saturating_add(1);
         state.metadata(id)
+    }
+
+    pub(crate) fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        let mut state = guard(&self.state);
+        let (dir, name, _) = state.entry(path)?;
+        Ok(state.stored(dir, name.name())?.into_vec())
     }
 
     pub(crate) fn symlink_metadata(&self, path: &[u16]) -> io::Result<Stat> {

@@ -66,6 +66,16 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata>;
 
+    /// What the last name of a path is called in the directory that it is
+    /// in, which can differ by case from how `path` writes it. It is not
+    /// followed if it is a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// `path` is the root of a volume.
+    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>>;
+
     /// Where a symbolic link leads.
     ///
     /// # Errors
@@ -250,6 +260,10 @@ impl Filesystem for windows::Memory {
         windows::Memory::symlink_metadata(self, path)
     }
 
+    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        windows::Memory::file_name(self, path)
+    }
+
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
         windows::Memory::read_link(self, path)
     }
@@ -354,6 +368,10 @@ impl Filesystem for windows::Staged {
 
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
         windows::Staged::symlink_metadata(self, path)
+    }
+
+    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+        windows::Staged::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {

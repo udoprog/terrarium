@@ -53,6 +53,12 @@ pub(crate) trait Lower: Send + 'static {
         name: &[Self::Unit],
     ) -> io::Result<Option<(Self::Origin, Kind)>>;
 
+    /// What something that was looked up is called where it was found, if
+    /// that can be written otherwise than it was looked up by.
+    fn name(&self, _: Self::Origin) -> Option<&[Self::Unit]> {
+        None
+    }
+
     /// Everything that is in a directory.
     ///
     /// # Errors
