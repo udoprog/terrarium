@@ -140,11 +140,14 @@ pub(crate) struct Staging {
     touched: HashMap<Id, i64>,
     /// The permission bits that things below are to have.
     modes: HashMap<Id, u32>,
+    /// Whether names that differ only by case are the same below.
+    ignores_case: bool,
 }
 
 impl Staging {
     fn new(base: Paths) -> Self {
         Self {
+            ignores_case: base.ignores_case(),
             base,
             seen: Vec::new(),
             touched: HashMap::new(),
@@ -154,6 +157,45 @@ impl Staging {
 
     fn seen(&self, found: Found) -> &Seen {
         &self.seen[found.0]
+    }
+
+    /// Whether two names are the same one below.
+    fn same_name(&self, a: &[u8], b: &[u8]) -> bool {
+        a == b || self.ignores_case && path::same_name(a, b)
+    }
+
+    /// Whether two places are the same one below.
+    fn same_loc(&self, a: &[Name], b: &[Name]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.same_name(a, b))
+    }
+
+    /// What a directory has by a name, which can be written with another case
+    /// where case does not matter below.
+    fn entry<'e>(
+        &self,
+        entries: &'e BTreeMap<Name, Slot>,
+        name: &[u8],
+    ) -> Option<(&'e Name, Slot)> {
+        let entry = entries.get_key_value(name).or_else(|| {
+            let mut entries = entries.iter().filter(|_| self.ignores_case);
+            entries.find(|(entry, _)| path::same_name(entry, name))
+        });
+
+        entry.map(|(name, slot)| (name, *slot))
+    }
+
+    /// Add to the names in a directory those that it does not have by another
+    /// case.
+    fn merge_names(
+        &self,
+        names: &mut BTreeSet<Name>,
+        entries: &BTreeMap<Name, Slot>,
+        more: BTreeSet<Name>,
+    ) {
+        names.extend(
+            more.into_iter()
+                .filter(|name| self.entry(entries, name).is_none()),
+        );
     }
 
     fn seen_mut(&mut self, found: Found) -> &mut Seen {
@@ -399,6 +441,10 @@ impl Lower for Staging {
         Ok(self.base.read_link(&self.written(node, None))?.into())
     }
 
+    fn ignores_case(&self) -> bool {
+        self.ignores_case
+    }
+
     fn leads_to_dir(&self, _: Found) -> bool {
         false
     }
@@ -572,9 +618,9 @@ impl<'a> State<'a> {
                 Place::Gone => return Place::Gone,
                 Place::Implicit(loc) => Place::Implicit(join(&loc, name)),
                 Place::Node(key) => match self.get(key) {
-                    Some(Node::Dir(dir)) => match dir.entries.get(name) {
-                        Some(Slot::At(key)) => Place::Node(*key),
-                        Some(Slot::Gone) => return Place::Gone,
+                    Some(Node::Dir(dir)) => match self.lower.entry(&dir.entries, name) {
+                        Some((_, Slot::At(key))) => Place::Node(key),
+                        Some((_, Slot::Gone)) => return Place::Gone,
                         None => match dir.origin {
                             Some(origin) => Place::Implicit(join(&self.base_path(origin), name)),
                             None => return Place::Gone,
@@ -733,7 +779,10 @@ impl<'a> State<'a> {
                     Some((base, metadata)) if is_new && metadata.kind() == Kind::Dir => {
                         out.extend(self.mode_change(&loc, &base, Some(metadata), after)?);
 
-                        names.extend(absent(self::names(self.base, &base))?.unwrap_or_default());
+                        let more = absent(self::names(self.base, &base))?.unwrap_or_default();
+                        let none = BTreeMap::new();
+                        self.lower
+                            .merge_names(&mut names, entries.unwrap_or(&none), more);
                         inside = Some(base);
                     }
                     before => {
@@ -981,6 +1030,15 @@ impl Planner<'_> {
         self.occupants.extend(virt.cloned());
     }
 
+    /// Take the place of what is at `virt` in the base, unless that is what
+    /// was at `from` written with another case, which is then only given
+    /// another name.
+    fn occupy_other(&mut self, virt: Option<&Loc>, from: &[Name]) {
+        if !virt.is_some_and(|virt| self.state.lower.same_loc(virt, from)) {
+            self.occupy(virt);
+        }
+    }
+
     fn place(&mut self, path: Loc, parent: Option<Found>, what: What, virt: Option<Loc>) {
         self.placements.push(Placement {
             path,
@@ -1005,12 +1063,11 @@ impl Planner<'_> {
         if dir.origin.is_none()
             && let Some(inside) = inside
         {
-            all.extend(
-                absent(names(self.base, inside))
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            );
+            let more = absent(names(self.base, inside))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            state.lower.merge_names(&mut all, &dir.entries, more);
         }
 
         for name in all {
@@ -1046,7 +1103,7 @@ impl Planner<'_> {
                     if virt.as_ref() == Some(&from) {
                         self.inplace.insert(from.clone());
                     } else {
-                        self.occupy(virt.as_ref());
+                        self.occupy_other(virt.as_ref(), &from);
                         self.relocate(&at, origin, parent, virt);
                     }
 
@@ -1097,7 +1154,7 @@ impl Planner<'_> {
                 if virt.as_ref() == Some(&from) {
                     self.inplace.insert(from);
                 } else {
-                    self.occupy(virt.as_ref());
+                    self.occupy_other(virt.as_ref(), &from);
                     self.relocate(&at, *origin, parent, virt);
                 }
 
@@ -1882,7 +1939,9 @@ impl<'a> Apply<'a> {
                 let found =
                     absent(stat(self.base.symlink_metadata(path))).map_err(Reason::Failed)?;
 
-                if found.is_some() {
+                if let Some(found) = found
+                    && !self.is_itself(&step.operation, &found)?
+                {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
@@ -1901,6 +1960,26 @@ impl<'a> Apply<'a> {
         }
 
         Ok(())
+    }
+
+    /// Whether what was found where something is moved to is what is moved,
+    /// which it is given a name that differs only by case where case does not
+    /// matter.
+    fn is_itself(
+        &self,
+        operation: &OperationKind<Vec<u8>>,
+        found: &Stat,
+    ) -> Result<bool, Reason<Vec<u8>>> {
+        let OperationKind::Rename { from, to } = operation else {
+            return Ok(false);
+        };
+
+        if !self.state.lower.ignores_case || !path::same_name(from, to) {
+            return Ok(false);
+        }
+
+        let moved = stat(self.base.symlink_metadata(from)).map_err(Reason::Failed)?;
+        Ok(moved.id() == found.id())
     }
 
     fn perform(&mut self, step: &Planned) -> io::Result<()> {
@@ -1988,7 +2067,11 @@ pub struct Staged {
     base: Paths,
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Staged {}
+impl crate::unix::filesystem::sealed::Sealed for Staged {
+    fn ignores_case(&self) -> bool {
+        self.base.ignores_case()
+    }
+}
 
 impl Staged {
     /// Construct one with nothing staged, on top of `base`, which has to behave

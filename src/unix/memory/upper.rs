@@ -377,7 +377,7 @@ where
             opened: Vec::new(),
             looked: 0,
             basic: false,
-            case_sensitive: true,
+            case_sensitive: !lower.ignores_case(),
             lower,
         }
     }
@@ -439,21 +439,29 @@ where
         Ok(self.root)
     }
 
-    /// Give something a name in a directory.
+    /// Give something a name in a directory, which replaces what the
+    /// directory has by a name that differs only by case where case does not
+    /// matter, so that it is written like this from now on.
     fn name(&mut self, dir: NodeId, name: Name, id: NodeId) -> io::Result<()> {
         let found = self.dir(dir)?;
+        let had = self.entry_of(found, &name).map(|(had, _)| had.clone());
 
         if let Some(origin) = found.origin {
-            let vacant = !found.entries.contains_key(&name);
             self.lower.rely(Rely::Inside(origin))?;
 
             // It has been looked for, so if it is not here it is not there.
-            if vacant {
+            if had.is_none() {
                 self.lower.rely(Rely::Vacant(origin, name.clone()))?;
             }
         }
 
-        self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+        let entries = &mut self.dir_mut(dir)?.entries;
+
+        if let Some(had) = had {
+            entries.remove(&had);
+        }
+
+        entries.insert(name, Slot::At(id));
         self.touched(dir)?;
 
         if let Some(Node::Dir(named)) = self.nodes.get_mut(&id) {
@@ -633,20 +641,29 @@ where
         }
 
         for (name, kind) in listing {
-            let stale = match self.dir(dir)?.entries.get(&name) {
-                None => true,
-                Some(Slot::Gone) => false,
-                Some(Slot::At(id)) => {
-                    let node = self.find(*id)?;
-                    node.kind() != kind
-                        && node.origin().is_some_and(|origin| !self.lower.kept(origin))
+            // Where case does not matter, what is here can be written with
+            // another case, which is how it has been given that name.
+            let (had, stale) = match self.entry_of(self.dir(dir)?, &name) {
+                None => (None, true),
+                Some((_, Slot::Gone)) => (None, false),
+                Some((had, Slot::At(id))) => {
+                    let node = self.find(id)?;
+                    let stale = node.kind() != kind
+                        && node.origin().is_some_and(|origin| !self.lower.kept(origin));
+                    (Some(had.clone()), stale)
                 }
             };
 
             if stale {
                 let origin = self.lower.found(inside, &name, kind);
                 let id = self.below(dir, origin, kind);
-                self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+                let entries = &mut self.dir_mut(dir)?.entries;
+
+                if let Some(had) = had {
+                    entries.remove(&had);
+                }
+
+                entries.insert(name, Slot::At(id));
             }
         }
 
@@ -1241,6 +1258,10 @@ where
 impl Upper {
     pub(crate) fn case_sensitive(&self, yes: bool) {
         guard(&self.state).case_sensitive = yes;
+    }
+
+    pub(crate) fn is_case_sensitive(&self) -> bool {
+        guard(&self.state).case_sensitive
     }
 
     pub(crate) fn basic(&self, yes: bool) {

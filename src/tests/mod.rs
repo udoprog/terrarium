@@ -87,6 +87,16 @@ impl<'a> Env<'a> {
         file
     }
 
+    /// Whether names that differ only by case are the same, as on Windows and
+    /// macOS.
+    fn ignores_case(&self) -> bool {
+        let probe = self.path("CaseProbe");
+        drop(self.fs.create(&probe).unwrap());
+        let ignores = self.fs.symlink_metadata(&self.path("caseprobe")).is_ok();
+        self.fs.remove_file(&probe).unwrap();
+        ignores
+    }
+
     /// What is expected on Unix, or on Windows.
     fn either<T>(&self, unix: T, windows: T) -> T {
         if self.windows { windows } else { unix }
@@ -837,11 +847,11 @@ fn renaming(env: &Env) {
     assert_eq!(env.read("b.txt").as_deref(), Ok("new"));
 }
 
-/// Names that differ only by case are the same on Windows, where something
-/// that is renamed to one of them is given that name, however the name that it
-/// had is written.
+/// Names that differ only by case are the same on Windows and macOS, where
+/// something that is renamed to one of them is given that name, however the
+/// name that it had is written.
 fn renaming_by_case(env: &Env) {
-    if !env.windows {
+    if !env.ignores_case() {
         return;
     }
 

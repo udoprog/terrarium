@@ -1518,6 +1518,28 @@ fn unix_memories(f: Run) {
     });
 }
 
+/// Like [`unix_memories`], where names that differ only by case are the same,
+/// as on macOS.
+fn unix_memories_ignoring_case(f: Run) {
+    let memory = || -> Arc<dyn Filesystem> {
+        let fs = unix::Memory::new();
+        fs.case_sensitive(false);
+        Arc::new(paths::Unix(Arc::new(fs)))
+    };
+
+    in_memory(memory(), |a, x| {
+        in_memory(memory(), |b, y| {
+            let plain = Env {
+                fs: a,
+                root: x,
+                windows: false,
+            };
+
+            f(&plain, b, y);
+        });
+    });
+}
+
 /// What is staged like on Windows, compared to its filesystem in memory.
 fn windows_memories(f: Run) {
     windows_memory(|a, x| {
@@ -1977,11 +1999,11 @@ fn open_files_are_known_as_staged() {
     assert_eq!((after.id(), after.len()), (before.id(), before.len()));
 }
 
-/// Names that differ only by case are the same on Windows. What is in the base
-/// and renamed to such a name, however it is written, is one thing with that
-/// name, as when it is renamed in the base itself.
+/// Names that differ only by case are the same on Windows, and on macOS. What
+/// is in the base and renamed to such a name, however it is written, is one
+/// thing with that name, as when it is renamed in the base itself.
 #[test]
-fn names_that_differ_only_by_case_on_windows() {
+fn names_that_differ_only_by_case() {
     let step = |what, a: &str, b: &str| Do::Step(what, a.into(), b.into());
     let (mkdir, create, rename) = (0, 2, 9);
 
@@ -2006,6 +2028,10 @@ fn names_that_differ_only_by_case_on_windows() {
         log.extend(case);
 
         if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
+            panic!("{log:?}\n{error}");
+        }
+
+        if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
             panic!("{log:?}\n{error}");
         }
     }

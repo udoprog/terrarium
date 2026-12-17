@@ -95,6 +95,11 @@ pub(crate) trait Lower: Send + 'static {
     /// If the lower layer can't be looked at.
     fn target(&self, node: Self::Origin) -> io::Result<Box<[Self::Unit]>>;
 
+    /// Whether names that differ only by case are the same name in it.
+    fn ignores_case(&self) -> bool {
+        false
+    }
+
     /// Whether a symbolic link leads to a directory, which only matters on
     /// Windows.
     fn leads_to_dir(&self, node: Self::Origin) -> bool;

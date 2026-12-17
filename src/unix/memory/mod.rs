@@ -54,7 +54,11 @@ mod public {
         inner: Upper,
     }
 
-    impl crate::unix::filesystem::sealed::Sealed for Memory {}
+    impl crate::unix::filesystem::sealed::Sealed for Memory {
+        fn ignores_case(&self) -> bool {
+            !self.inner.is_case_sensitive()
+        }
+    }
 
     impl Memory {
         /// Construct a filesystem with nothing in it but its root.

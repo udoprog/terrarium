@@ -226,7 +226,11 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
 
 pub(crate) mod sealed {
     /// What only this crate can implement.
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// Whether names in a directory that differ only by case are the same
+        /// name, as on macOS.
+        fn ignores_case(&self) -> bool;
+    }
 }
 
 #[cfg(feature = "memory")]

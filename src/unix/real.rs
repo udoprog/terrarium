@@ -681,7 +681,25 @@ fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Real {}
+/// Whether the filesystem at the root ignores case, which APFS and HFS+ do
+/// unless they are made not to.
+#[cfg(target_vendor = "apple")]
+fn ignores_case() -> bool {
+    // SAFETY: the path is a C string.
+    let sensitive = unsafe { libc::pathconf(c"/".as_ptr(), libc::_PC_CASE_SENSITIVE) };
+    sensitive == 0
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn ignores_case() -> bool {
+    false
+}
+
+impl crate::unix::filesystem::sealed::Sealed for Real {
+    fn ignores_case(&self) -> bool {
+        ignores_case()
+    }
+}
 
 impl unix::Filesystem for Real {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
