@@ -1,9 +1,12 @@
 //! Directory iterators for native paths and for either platform's path units.
 //!
 //! None of them keep a listing of their own. Each one is what the filesystem
-//! that is read reads a directory with: a directory stream of the operating
-//! system, or a place in a directory of a filesystem in memory, which is
-//! looked up again as each entry is read.
+//! that is read reads a directory with, such as a directory stream of the
+//! operating system, or a place in a directory of a filesystem in memory,
+//! which is looked up again as each entry is read. Which one it is, is erased
+//! behind a pointer and a table of what can be done with it, like [`File`].
+//!
+//! [`File`]: crate::File
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,7 @@ use std::path::{Path, PathBuf};
 use alloc::boxed::Box;
 use core::fmt;
 use core::iter::FusedIterator;
+use core::ptr::NonNull;
 
 use crate::native::{self, NativeReadDir};
 use crate::{DirEntry, Kind};
@@ -40,51 +44,15 @@ use crate::{DirEntry, Kind};
 /// ```
 #[derive(Debug)]
 pub struct ReadDir {
-    inner: Inner,
-}
-
-enum Inner {
-    Native {
-        path: PathBuf,
-        entries: NativeReadDir,
-    },
-    /// Entries of a filesystem of another platform, whose names are turned
-    /// into those of this one, which only the tests do.
-    #[cfg(test)]
-    Converted(Box<dyn Iterator<Item = io::Result<DirEntry>> + Send + Sync>),
-}
-
-impl fmt::Debug for Inner {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Native { path, entries } => f
-                .debug_struct("Native")
-                .field("path", path)
-                .field("entries", entries)
-                .finish(),
-            #[cfg(test)]
-            Self::Converted(..) => f.debug_struct("Converted").finish_non_exhaustive(),
-        }
-    }
+    path: PathBuf,
+    entries: NativeReadDir,
 }
 
 impl ReadDir {
     pub(crate) fn new(path: &Path, entries: NativeReadDir) -> Self {
         Self {
-            inner: Inner::Native {
-                path: path.into(),
-                entries,
-            },
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn converted<I>(entries: I) -> Self
-    where
-        I: Iterator<Item = io::Result<DirEntry>> + Send + Sync + 'static,
-    {
-        Self {
-            inner: Inner::Converted(Box::new(entries.fuse())),
+            path: path.into(),
+            entries,
         }
     }
 }
@@ -93,25 +61,80 @@ impl Iterator for ReadDir {
     type Item = io::Result<DirEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
-            Inner::Native { path, entries } => entries.next().map(|entry| {
-                entry.map(|(name, kind)| DirEntry {
-                    path: path.join(native::name(name)),
-                    kind,
-                })
-            }),
-            #[cfg(test)]
-            Inner::Converted(entries) => entries.next(),
-        }
+        let (name, kind) = match self.entries.next()? {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error)),
+        };
+
+        Some(Ok(DirEntry {
+            path: self.path.join(native::name(name)),
+            kind,
+        }))
     }
 }
 
 impl FusedIterator for ReadDir {}
 
+/// The name of an entry in a directory, made of `U`, and its kind.
+type Entry<U> = io::Result<(Box<[U]>, Kind)>;
+
+struct EntriesVTable<U> {
+    drop: fn(NonNull<()>),
+    next: fn(NonNull<()>) -> Option<Entry<U>>,
+}
+
+/// The name and kind of each entry in a directory, read by whatever the
+/// filesystem reads it with.
+struct Entries<U> {
+    pointer: NonNull<()>,
+    vtable: EntriesVTable<U>,
+}
+
+impl<U> Entries<U> {
+    fn new<T>(entries: T) -> Self
+    where
+        T: FusedIterator<Item = Entry<U>> + Send + 'static,
+    {
+        let pointer = NonNull::from(Box::leak(Box::new(entries))).cast();
+
+        let vtable = EntriesVTable {
+            // SAFETY: The pointer is the box that was leaked above, which is
+            // only dropped here, once.
+            drop: |pointer| unsafe {
+                drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
+            },
+            next: |pointer| {
+                // SAFETY: The pointer is to a `T` which is live until it is
+                // dropped, and is only reached through `&mut Entries`.
+                let entries = unsafe { pointer.cast::<T>().as_mut() };
+                entries.next()
+            },
+        };
+
+        Self { pointer, vtable }
+    }
+
+    #[inline]
+    fn next(&mut self) -> Option<Entry<U>> {
+        (self.vtable.next)(self.pointer)
+    }
+}
+
+impl<U> Drop for Entries<U> {
+    #[inline]
+    fn drop(&mut self) {
+        (self.vtable.drop)(self.pointer);
+    }
+}
+
+// SAFETY: The erased value is required to be `Send` by its constructor, and is
+// only reached through an exclusive reference, so a shared reference to it
+// gives other threads nothing to use it with.
+unsafe impl<U> Send for Entries<U> {}
+unsafe impl<U> Sync for Entries<U> {}
+
 macro_rules! read_dir {
-    (
-        $name:ident, $inner:ident, $unit:ty, $filesystem:ident, $platform:ident
-    ) => {
+    ($name:ident, $unit:ty, $filesystem:ident, $platform:ident) => {
         #[doc = concat!("Directory entries returned by [`", stringify!($filesystem), "`](crate::", stringify!($filesystem), ").")]
         ///
         /// Each entry contains its name, in the platform's path units, and its
@@ -120,88 +143,44 @@ macro_rules! read_dir {
         /// advances, and can fail individually while being read. This iterator
         /// can be used on every host platform.
         pub struct $name {
-            inner: $inner,
-        }
-
-        enum $inner {
-            /// A directory stream of the operating system.
-            #[cfg($platform)]
-            Real(crate::real::$platform::ReadDir),
-            /// A directory of a filesystem in memory.
-            #[cfg(feature = "memory")]
-            Memory(crate::memory::$platform::ReadDir<crate::memory::lower::NoLower<$unit>>),
-            /// A directory of a filesystem in memory on top of another one.
-            #[cfg(feature = "staged")]
-            Staged(crate::memory::$platform::ReadDir<crate::staged::$platform::Staging>),
+            entries: Entries<$unit>,
         }
 
         impl $name {
-            #[cfg($platform)]
-            pub(crate) fn real(entries: crate::real::$platform::ReadDir) -> Self {
-                Self { inner: $inner::Real(entries) }
-            }
-
-            #[cfg(feature = "memory")]
-            pub(crate) fn memory(
-                entries: crate::memory::$platform::ReadDir<crate::memory::lower::NoLower<$unit>>,
-            ) -> Self {
-                Self { inner: $inner::Memory(entries) }
-            }
-
-            #[cfg(feature = "staged")]
-            pub(crate) fn staged(
-                entries: crate::memory::$platform::ReadDir<crate::staged::$platform::Staging>,
-            ) -> Self {
-                Self { inner: $inner::Staged(entries) }
+            /// Read a directory with `entries`, which ends for good once it
+            /// has ended.
+            #[cfg_attr(
+                not(any($platform, feature = "memory", feature = "staged")),
+                allow(dead_code, reason = "only the corresponding platform backends read directories")
+            )]
+            pub(crate) fn new<T>(entries: T) -> Self
+            where
+                T: FusedIterator<Item = Entry<$unit>> + Send + 'static,
+            {
+                Self {
+                    entries: Entries::new(entries),
+                }
             }
         }
 
         impl Iterator for $name {
-            type Item = io::Result<(Box<[$unit]>, Kind)>;
+            type Item = Entry<$unit>;
 
+            #[inline]
             fn next(&mut self) -> Option<Self::Item> {
-                // Matched by place, since there is nothing to match where no
-                // filesystem of this platform is built.
-                match self.inner {
-                    #[cfg($platform)]
-                    $inner::Real(ref mut entries) => entries.next(),
-                    #[cfg(feature = "memory")]
-                    $inner::Memory(ref mut entries) => entries.next(),
-                    #[cfg(feature = "staged")]
-                    $inner::Staged(ref mut entries) => entries.next(),
-                }
+                self.entries.next()
             }
         }
 
-        // Every one of them ends for good once it has ended.
         impl FusedIterator for $name {}
 
         impl fmt::Debug for $name {
-            #[cfg_attr(
-                not(any($platform, feature = "memory", feature = "staged")),
-                allow(unused_variables, reason = "there is nothing to read without a filesystem of this platform")
-            )]
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                let name = stringify!($name);
-
-                match self.inner {
-                    #[cfg($platform)]
-                    $inner::Real(ref entries) => f.debug_tuple(name).field(entries).finish(),
-                    #[cfg(feature = "memory")]
-                    $inner::Memory(ref entries) => f.debug_tuple(name).field(entries).finish(),
-                    #[cfg(feature = "staged")]
-                    $inner::Staged(ref entries) => f.debug_tuple(name).field(entries).finish(),
-                }
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
         }
     };
 }
 
-read_dir!(UnixReadDir, UnixInner, u8, UnixFilesystem, unix);
-read_dir!(
-    WindowsReadDir,
-    WindowsInner,
-    u16,
-    WindowsFilesystem,
-    windows
-);
+read_dir!(UnixReadDir, u8, UnixFilesystem, unix);
+read_dir!(WindowsReadDir, u16, WindowsFilesystem, windows);

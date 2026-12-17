@@ -245,7 +245,7 @@ unsafe impl Sync for Dir {}
 
 /// A directory stream that is read as entries are asked for, which is closed
 /// once it has ended or failed to be read.
-pub(crate) struct ReadDir(Option<Dir>);
+struct ReadDir(Option<Dir>);
 
 impl Iterator for ReadDir {
     type Item = io::Result<(Box<[u8]>, Kind)>;
@@ -274,13 +274,7 @@ impl Iterator for ReadDir {
     }
 }
 
-impl core::fmt::Debug for ReadDir {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ReadDir")
-            .field("fd", &self.0.as_ref().map(Dir::fd))
-            .finish()
-    }
-}
+impl core::iter::FusedIterator for ReadDir {}
 
 /// What is in a directory.
 struct Entry<'a> {
@@ -751,7 +745,7 @@ impl UnixFilesystem for UnixReal {
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-        Ok(UnixReadDir::real(ReadDir(Some(Dir::open(path)?))))
+        Ok(UnixReadDir::new(ReadDir(Some(Dir::open(path)?))))
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {

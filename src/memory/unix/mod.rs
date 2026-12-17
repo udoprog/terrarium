@@ -3,9 +3,9 @@
 
 mod upper;
 
+pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
-pub(crate) use self::upper::{ReadDir, Upper};
 
 #[cfg(feature = "memory")]
 pub use self::public::UnixMemory;
@@ -460,7 +460,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
-            self.inner.read_dir(path).map(UnixReadDir::memory)
+            self.inner.read_dir(path).map(UnixReadDir::new)
         }
 
         /// The capabilities that a file gives what runs it.

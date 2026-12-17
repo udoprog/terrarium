@@ -10,15 +10,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::metadata::Stat;
-use crate::native::NativeFilesystem;
+use crate::native::{NativeFilesystem, NativeReadDir};
 use crate::{
-    DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, UnixFilesystem,
-    WindowsFilesystem,
+    File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, UnixFilesystem, WindowsFilesystem,
 };
 
 /// A [`UnixFilesystem`] given paths.
@@ -184,20 +184,6 @@ macro_rules! paths {
                 $path(self.0.canonicalize(&$units(path)?)?)
             }
 
-            fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-                let entries = self.0.read_dir(&$units(path)?)?;
-                let path = path.to_path_buf();
-                let entries = entries.map(move |entry| {
-                    let (name, kind) = entry?;
-                    let name = $path(name.into_vec())?;
-                    Ok(DirEntry {
-                        path: path.join(name),
-                        kind,
-                    })
-                });
-                Ok(ReadDir::converted(entries))
-            }
-
             fn create_dir_all(&self, path: &Path) -> io::Result<()> {
                 self.0.create_dir_all(&$units(path)?)
             }
@@ -259,6 +245,24 @@ macro_rules! paths {
 
 paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
     #[cfg(unix)]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        Ok(ReadDir::new(path, self.0.read_dir(&unix_units(path)?)?))
+    }
+
+    /// Names are turned into those of this platform as they are read, which
+    /// fails for those that are not text.
+    #[cfg(not(unix))]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
+            let (name, kind) = entry?;
+            let name = unix_path(name.into_vec())?;
+            Ok((Box::from(&*crate::native::units(&name)), kind))
+        });
+
+        Ok(ReadDir::new(path, NativeReadDir::new(entries)))
+    }
+
+    #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
         self.0.capabilities(&unix_units(path)?)
     }
@@ -274,6 +278,24 @@ paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
     }
 });
 paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
+    #[cfg(windows)]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        Ok(ReadDir::new(path, self.0.read_dir(&windows_units(path)?)?))
+    }
+
+    /// Names are turned into those of this platform as they are read, which
+    /// fails for those that are not text.
+    #[cfg(not(windows))]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
+            let (name, kind) = entry?;
+            let name = windows_path(name.into_vec())?;
+            Ok((Box::from(&*crate::native::units(&name)), kind))
+        });
+
+        Ok(ReadDir::new(path, NativeReadDir::new(entries)))
+    }
+
     #[cfg(unix)]
     fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
         Ok(crate::Capabilities::NONE)

@@ -14,7 +14,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use core::fmt;
+use core::iter::FusedIterator;
 use core::ops::Bound;
 
 use crate::capabilities::Capabilities;
@@ -84,17 +84,7 @@ where
     }
 }
 
-impl<L> fmt::Debug for ReadDir<L>
-where
-    L: Lower<Unit = u8>,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReadDir")
-            .field("dir", &self.dir)
-            .field("after", &self.after)
-            .finish_non_exhaustive()
-    }
-}
+impl<L> FusedIterator for ReadDir<L> where L: Lower<Unit = u8> {}
 
 impl Default for Upper {
     fn default() -> Self {

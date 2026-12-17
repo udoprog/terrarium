@@ -3,9 +3,9 @@
 //! which is the one for this platform with paths.
 
 #[cfg(unix)]
-pub(crate) mod unix;
+mod unix;
 #[cfg(windows)]
-pub(crate) mod windows;
+mod windows;
 
 #[cfg(feature = "staged")]
 use alloc::sync::Arc;

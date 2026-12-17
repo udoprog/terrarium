@@ -569,7 +569,7 @@ impl Drop for Find {
 
 /// A directory search that is advanced as entries are asked for, which is
 /// closed once it has ended or failed.
-pub(crate) struct ReadDir {
+struct ReadDir {
     find: Option<Find>,
     /// What the search found when it was started, which is read first, and
     /// is boxed since it is large.
@@ -625,13 +625,7 @@ impl Iterator for ReadDir {
     }
 }
 
-impl core::fmt::Debug for ReadDir {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ReadDir")
-            .field("open", &self.find.is_some())
-            .finish_non_exhaustive()
-    }
-}
+impl core::iter::FusedIterator for ReadDir {}
 
 fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
     let mut pattern = Vec::with_capacity(path.len() + 2);
@@ -670,7 +664,7 @@ fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
         Ok(find) => find,
         // Which is what an empty root of a drive says.
         Err(e) if e.raw_os_error() == i32::try_from(ERROR_FILE_NOT_FOUND).ok() => {
-            return Ok(WindowsReadDir::real(ReadDir {
+            return Ok(WindowsReadDir::new(ReadDir {
                 find: None,
                 first: None,
             }));
@@ -678,7 +672,7 @@ fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
         Err(e) => return Err(e),
     };
 
-    Ok(WindowsReadDir::real(ReadDir {
+    Ok(WindowsReadDir::new(ReadDir {
         find: Some(find),
         first: Some(Box::new(data)),
     }))

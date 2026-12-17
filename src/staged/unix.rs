@@ -2374,7 +2374,7 @@ impl UnixStaged {
     pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
         self.memory
             .read_dir(&self.absolute(path)?)
-            .map(UnixReadDir::staged)
+            .map(UnixReadDir::new)
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

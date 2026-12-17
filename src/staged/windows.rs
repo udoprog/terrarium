@@ -2161,7 +2161,7 @@ impl WindowsStaged {
     pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
         self.memory
             .read_dir(&self.absolute(path)?)
-            .map(WindowsReadDir::staged)
+            .map(WindowsReadDir::new)
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

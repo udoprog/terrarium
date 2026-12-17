@@ -3,9 +3,9 @@
 
 mod upper;
 
+pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
-pub(crate) use self::upper::{ReadDir, Upper};
 
 #[cfg(feature = "memory")]
 pub use self::public::WindowsMemory;
@@ -502,7 +502,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
-            self.inner.read_dir(path).map(WindowsReadDir::memory)
+            self.inner.read_dir(path).map(WindowsReadDir::new)
         }
 
         /// Create a directory along with those that lead to it, unless it is already
