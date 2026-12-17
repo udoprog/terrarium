@@ -1,0 +1,17 @@
+// sockel's tokens, mixins and rules, loaded first so its CSS comes before
+// the site's, and configured here: the type of code, the corners, and the
+// colours code is highlighted in, mixed with the text's so that they hold
+// up in either theme.
+
+@forward "pkg:sockel" with (
+    $code-font: ("JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Menlo, Consolas, monospace),
+    $code-line-height: 1.65,
+    $radius-sm: 6px,
+    $radius-md: 10px,
+    $radius-lg: 14px,
+    $code-keyword: color-mix(in srgb, #8a3474 55%, var(--text)),
+    $code-type: color-mix(in srgb, #0d6c74 60%, var(--text)),
+    $code-function: color-mix(in srgb, #2958a3 60%, var(--text)),
+    $code-string: color-mix(in srgb, #9a5a12 70%, var(--text)),
+    $code-number: color-mix(in srgb, #a84a24 60%, var(--text)),
+);

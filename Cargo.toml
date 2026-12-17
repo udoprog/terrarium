@@ -6,13 +6,18 @@ edition = "2024"
 description = "A filesystem abstraction providing in memory, real, or staged filesystems."
 documentation = "https://docs.rs/terrarium"
 readme = "README.md"
+homepage = "https://udoprog.github.io/terrarium/"
 repository = "https://github.com/udoprog/terrarium"
 license = "MIT OR Apache-2.0"
 keywords = ["filesystem", "fs", "in-memory", "real"]
 categories = ["filesystem"]
+exclude = ["/site"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[workspace]
+members = [".", "site"]
 
 [features]
 default = ["std", "alloc", "staged", "memory"]

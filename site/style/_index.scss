@@ -1,0 +1,352 @@
+// The site's own styles, after sockel's (`_sockel.scss`): the colours sockel
+// reads (light and dark), the colours of the art, and the few components
+// sockel has none for. Every class starts `site-`.
+//
+// The colours are those of the terrarium in `art/terrarium.svg`: the green
+// of its frame and plants, the brass and wood of its stand, and the soil.
+//
+// - `.site-page`: the width and gutters of a page. Everything else goes in one.
+// - `.site-bar`, `.site-brand`, `.site-link`: the bar at the top, the name in
+//   it, and a quiet link.
+// - `.site-band`: a part of the page with a ground of its own, `.site-lead` for
+//   the one which opens it, `.site-sunk` for one set back from the page and
+//   `.site-strong` for the one which closes it.
+// - `.site-section`: the space around a part of the page.
+// - `.site-split`: two columns, which are stacked when there is no room.
+//   `.site-middle` centres them on each other, `.site-lean` gives the second
+//   one more of the room.
+// - `.site-eyebrow` (`.site-type` for a type's name), `.site-title`,
+//   `.site-heading`, `.site-subheading`, `.site-pitch`, `.site-quiet`: text.
+//   `.site-glass` is the part of a title in the accent.
+// - `.site-art`: the terrarium, whose plants sway and whose staged page floats.
+// - `.site-terms`, `.site-term`, `.site-meaning`: names and what they mean.
+// - `.site-code`: a block of code, `.site-command` for one to copy.
+// - `.site-staged`: something that is not there yet, drawn in dashes like the
+//   staged page in the art.
+
+@use "sockel" as p;
+
+@mixin light {
+    --bg: #f6f7f2;
+    --surface: #ffffff;
+    --text: #17261f;
+    --muted: #4f6056;
+    --border: #d6dfd4;
+    --accent: #1b6a4c;
+    --on-accent: #ffffff;
+    --shadow-1: 0 1px 2px rgb(23 38 31 / 0.08), 0 1px 3px rgb(23 38 31 / 0.06);
+    --site-lead-top: #dcefe4;
+    --site-lead-low: #f6f7f2;
+    --site-moss: #6fa553;
+    --site-sunk: #ecf1e8;
+    --site-strong-bg: #163a2d;
+    --site-strong-text: #eef6f0;
+    --site-staged: #2f8f6a;
+    --brand-bg: #1f5c45;
+    --brand-glass: #dff1ea;
+    --brand-soil: #a5714a;
+    --brand-leaf: #9fdc74;
+    --brand-frame: #f2e6c4;
+    color-scheme: light;
+}
+
+@mixin dark {
+    --bg: #0e1612;
+    --surface: #15201a;
+    --text: #e4eee7;
+    --muted: #a3b5a9;
+    --border: #2a3a31;
+    --accent: #80d5a9;
+    --on-accent: #0a1f16;
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+    --site-lead-top: #142c21;
+    --site-lead-low: #0e1612;
+    --site-moss: #3f6b34;
+    --site-sunk: #121d17;
+    --site-strong-bg: #0b2a1e;
+    --site-strong-text: #eaf5ee;
+    --site-staged: #80d5a9;
+    --brand-bg: #24694f;
+    // The terrarium at night: darker glass, a lighter frame to see it by.
+    --art-glass: #3f6e5c;
+    --art-frame: #a7cfb5;
+    --art-paper: #ebe6d6;
+    --art-staged: #80d5a9;
+    --art-shadow: rgb(0 0 0 / 0.35);
+    color-scheme: dark;
+}
+
+:root {
+    @include light;
+    --site-width: 72rem;
+    --site-pitch-width: 36rem;
+    --site-art-width: 34rem;
+    --site-space: clamp(2.5rem, 1.6rem + 3vw, 4rem);
+    --site-display: "Iowan Old Style", "Palatino Linotype", "URW Palladio L", P052, Palatino, Georgia, serif;
+    --site-title-size: clamp(2.5rem, 1.6rem + 3.6vw, 4rem);
+    --site-heading-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+    --site-pitch-size: 1.1875rem;
+    --site-subheading-size: 1.25rem;
+    --site-eyebrow-size: var(--text-sm);
+    --site-mark-size: 1.875rem;
+    --site-rule: 0.375rem;
+    // What an anchored heading keeps clear of the sticky bar.
+    --site-anchor-room: 4.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        @include dark;
+    }
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 1.0625rem / 1.6 system-ui, sans-serif;
+}
+
+a {
+    color: var(--accent);
+    text-underline-offset: 0.2em;
+}
+
+.site-page {
+    width: 100%;
+    max-width: var(--site-width);
+    margin-inline: auto;
+    padding-inline: var(--space-5);
+}
+
+.site-bar {
+    position: sticky;
+    top: 0;
+    z-index: var(--layer-sticky);
+    padding-block: var(--space-3);
+    background: var(--bg);
+    border-bottom: var(--space-px) solid var(--border);
+}
+
+.site-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text);
+    font-family: var(--site-display);
+    font-size: var(--text-xl);
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+
+    svg {
+        width: var(--site-mark-size);
+        height: var(--site-mark-size);
+    }
+}
+
+.site-link {
+    color: var(--muted);
+    text-decoration: none;
+
+    &:hover {
+        color: var(--accent);
+    }
+}
+
+.site-band {
+    &.site-lead {
+        background: linear-gradient(var(--site-lead-top), var(--site-lead-low));
+        border-bottom: var(--site-rule) solid var(--site-moss);
+    }
+
+    &.site-sunk {
+        background: var(--site-sunk);
+    }
+
+    // Quiet text and links are as readable on it as the rest.
+    &.site-strong {
+        --muted: var(--site-strong-text);
+        --accent: var(--site-strong-text);
+        background: var(--site-strong-bg);
+        color: var(--site-strong-text);
+    }
+}
+
+.site-section {
+    padding-block: var(--site-space);
+    scroll-margin-top: calc(var(--site-anchor-room) - var(--space-5));
+}
+
+.site-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-8);
+    align-items: start;
+
+    &.site-middle {
+        align-items: center;
+    }
+
+    &.site-lean {
+        grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+    }
+
+    @include p.below("large") {
+        &,
+        &.site-lean {
+            grid-template-columns: minmax(0, 1fr);
+            gap: var(--space-6);
+        }
+    }
+}
+
+.site-eyebrow {
+    margin: 0;
+    color: var(--accent);
+    font-size: var(--site-eyebrow-size);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+// The name of a type, as it is written.
+.site-eyebrow.site-type {
+    font-family: var(--code-font);
+    font-size: var(--text-md);
+    letter-spacing: normal;
+    text-transform: none;
+}
+
+.site-title,
+.site-heading,
+.site-subheading {
+    margin: 0;
+    font-family: var(--site-display);
+    font-weight: 700;
+    text-wrap: balance;
+}
+
+.site-title {
+    font-size: var(--site-title-size);
+    letter-spacing: -0.02em;
+    line-height: 1.02;
+}
+
+.site-glass {
+    color: var(--accent);
+    font-style: italic;
+}
+
+.site-heading {
+    font-size: var(--site-heading-size);
+    letter-spacing: -0.015em;
+    line-height: 1.12;
+}
+
+.site-subheading {
+    font-size: var(--site-subheading-size);
+    line-height: 1.25;
+}
+
+.site-pitch {
+    margin: 0;
+    max-width: var(--site-pitch-width);
+    font-size: var(--site-pitch-size);
+}
+
+.site-quiet {
+    margin: 0;
+    color: var(--muted);
+}
+
+.site-art {
+    width: 100%;
+    max-width: var(--site-art-width);
+    margin-inline: auto;
+
+    svg {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        [data-sway] {
+            transform-box: fill-box;
+            transform-origin: 50% 100%;
+            animation: site-sway 7s ease-in-out infinite alternate;
+            animation-delay: calc(var(--i, 0) * -1.7s);
+        }
+
+        [data-staged] {
+            animation: site-float 3.2s ease-in-out infinite alternate;
+        }
+    }
+}
+
+@keyframes site-sway {
+    from {
+        transform: rotate(-1.5deg);
+    }
+
+    to {
+        transform: rotate(1.5deg);
+    }
+}
+
+@keyframes site-float {
+    from {
+        opacity: 0.55;
+        transform: translateY(0.25rem);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(-0.25rem);
+    }
+}
+
+.site-terms {
+    margin: 0;
+}
+
+.site-term {
+    padding-top: var(--space-3);
+    border-top: var(--space-px) solid var(--border);
+    font-weight: 650;
+}
+
+.site-meaning {
+    margin: 0;
+    padding-bottom: var(--space-3);
+    color: var(--muted);
+}
+
+.site-code {
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+
+    &.site-command {
+        flex: 1;
+        min-width: 0;
+        padding: var(--space-2) var(--space-3);
+        box-shadow: none;
+    }
+}
+
+.site-staged {
+    margin: 0;
+    padding: var(--space-6) var(--space-5);
+    border: 2px dashed var(--site-staged);
+    border-radius: var(--radius-lg);
+    color: var(--muted);
+    text-align: center;
+}
