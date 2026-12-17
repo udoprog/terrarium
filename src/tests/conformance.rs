@@ -93,9 +93,12 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
             "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
             "size" => fs.metadata(&path(1))?.len().to_string(),
             "touch" => fs
-                .set_modified(&path(1), words[2].parse().unwrap())
+                .set_modified(
+                    &path(1),
+                    crate::native::system_time(words[2].parse().unwrap()),
+                )
                 .map(|()| String::new())?,
-            "mtime" => fs.metadata(&path(1))?.modified().to_string(),
+            "mtime" => crate::native::nanos(fs.metadata(&path(1))?.modified()?)?.to_string(),
             "ls" => {
                 let mut names = fs
                     .read_dir(&path(1))?
@@ -305,6 +308,10 @@ fn modified_times() {
         (
             "kept when moved",
             &["write f x", "touch f 1000000000", "mv f g", "mtime g"],
+        ),
+        (
+            "before the epoch",
+            &["write f x", "touch f -1000000000", "mtime f"],
         ),
         (
             "where nothing is",

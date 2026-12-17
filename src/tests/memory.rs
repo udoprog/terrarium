@@ -78,15 +78,15 @@ fn clock_moves_forward() {
     fs.put("/a", b"a").unwrap();
     fs.put("/b", b"b").unwrap();
 
-    let a = fs.metadata(Path::new("/a")).unwrap().changed();
-    let b = fs.metadata(Path::new("/b")).unwrap().changed();
+    let a = fs.metadata(Path::new("/a")).unwrap().changed().unwrap();
+    let b = fs.metadata(Path::new("/b")).unwrap().changed().unwrap();
     assert!(b > a);
 }
 
 #[test]
 fn directory_times_move_with_entries() {
     let fs = MemoryFs::new();
-    let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified();
+    let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified().unwrap();
     fs.create_dir_all(Path::new("/a")).unwrap();
     fs.create_dir_all(Path::new("/b")).unwrap();
 
@@ -109,7 +109,7 @@ fn directory_times_move_with_entries() {
     fs.remove_file(Path::new("/b/file")).unwrap();
     assert!(modified("/b") > before);
     assert_eq!(
-        fs.metadata(Path::new("/b")).unwrap().changed(),
+        fs.metadata(Path::new("/b")).unwrap().changed().unwrap(),
         modified("/b")
     );
 }
@@ -810,4 +810,33 @@ mod windows {
         assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
         assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\NUL"), w(r"C:\dir\NUL")]);
     }
+}
+
+/// Times are kept as nanoseconds from the Unix epoch, so those too far from
+/// it to be counted that way are refused rather than changed.
+#[test]
+fn modified_times_out_of_range() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let fs = MemoryFs::new();
+    fs.put("/file", b"hello").unwrap();
+    let before = fs.metadata(Path::new("/file")).unwrap().modified().unwrap();
+
+    let far = Duration::from_secs(300 * 366 * 24 * 60 * 60);
+    for time in [UNIX_EPOCH + far, UNIX_EPOCH - far] {
+        let error = fs.set_modified(Path::new("/file"), time).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    assert_eq!(
+        fs.metadata(Path::new("/file")).unwrap().modified().unwrap(),
+        before
+    );
+
+    let early = UNIX_EPOCH - Duration::new(1_000_000_000, 500);
+    fs.set_modified(Path::new("/file"), early).unwrap();
+    assert_eq!(
+        fs.metadata(Path::new("/file")).unwrap().modified().unwrap(),
+        early
+    );
 }

@@ -6,7 +6,9 @@
 //! [`OsStr`]: std::ffi::OsStr
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -144,6 +146,38 @@ pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
     PathBuf::from(OsString::from_wide(&units))
 }
 
+/// When something was, from nanoseconds since the Unix epoch, which every one
+/// of them can be.
+pub(crate) fn system_time(nanos: i64) -> SystemTime {
+    let duration = Duration::from_nanos(nanos.unsigned_abs());
+
+    if nanos < 0 {
+        UNIX_EPOCH - duration
+    } else {
+        UNIX_EPOCH + duration
+    }
+}
+
+/// How many nanoseconds since the Unix epoch something was, which is
+/// [`system_time`] the other way.
+///
+/// # Errors
+///
+/// With [`io::ErrorKind::InvalidInput`] if it is too far from the epoch to
+/// be counted that way, which is more than about 292 years.
+pub(crate) fn nanos(time: SystemTime) -> io::Result<i64> {
+    let nanos = match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()).ok(),
+        Err(before) => i128::try_from(before.duration().as_nanos())
+            .ok()
+            .map(|nanos| -nanos),
+    };
+
+    nanos
+        .and_then(|nanos| i64::try_from(nanos).ok())
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
 /// What a path is made of, kept. This is [`path`] the other way, which always
 /// works on the platform that this is built for.
 #[cfg(feature = "staged")]
@@ -223,8 +257,12 @@ macro_rules! impl_filesystem {
                 $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
             }
 
-            fn set_modified(&$this, path: &std::path::Path, modified: i64) -> std::io::Result<()> {
-                $crate::native::NativeFilesystem::set_modified($inner, &$crate::native::units(path), modified)
+            fn set_modified(&$this, path: &std::path::Path, modified: std::time::SystemTime) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_modified(
+                    $inner,
+                    &$crate::native::units(path),
+                    $crate::native::nanos(modified)?,
+                )
             }
 
             fn open(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {

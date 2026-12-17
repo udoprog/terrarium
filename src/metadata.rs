@@ -7,7 +7,12 @@
 //! [`windows::Metadata`]: crate::windows::Metadata
 
 #[cfg(any(unix, windows))]
-use crate::native::NativeMetadata;
+use std::io;
+#[cfg(any(unix, windows))]
+use std::time::SystemTime;
+
+#[cfg(any(unix, windows))]
+use crate::native::{self, NativeMetadata};
 use crate::{FileId, Kind};
 
 /// What the memory and staged filesystems of either platform go by, which
@@ -119,12 +124,16 @@ impl Metadata {
         self.0.len()
     }
 
-    /// When anything about a file was last changed, in nanoseconds since the
-    /// Unix epoch. This goes by the clock and not by what programs claim, so
+    /// When anything about a file was last changed. This goes by the clock and not by what programs claim, so
     /// it can't be set to something else. A directory's moves forward whenever
     /// something in it is given or loses a name, as does its
     /// [`modified`](Self::modified).
     ///
+    /// # Errors
+    ///
+    /// Like [`std::fs::Metadata::modified`], if it is not there on this
+    /// platform, which it always is on those this is built for today.
+    ///
     /// # Examples
     ///
     /// ```
@@ -133,19 +142,26 @@ impl Metadata {
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// let before = fs.metadata(Path::new("/file"))?.changed();
+    /// let before = fs.metadata(Path::new("/file"))?.changed()?;
     /// fs.put("/file", b"there")?;
-    /// assert!(fs.metadata(Path::new("/file"))?.changed() > before);
+    /// assert!(fs.metadata(Path::new("/file"))?.changed()? > before);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[must_use]
-    pub const fn changed(&self) -> i64 {
-        self.0.changed()
+    pub fn changed(&self) -> io::Result<SystemTime> {
+        Ok(native::system_time(self.0.changed()))
     }
 
     /// When the contents of a file were last changed, like
     /// [`Self::changed`]. Giving it another name or taking one away does not
-    /// count, but programs can set it to anything.
+    /// count, but programs can set it to anything, such as with
+    /// [`Filesystem::set_modified`].
+    ///
+    /// [`Filesystem::set_modified`]: crate::Filesystem::set_modified
+    ///
+    /// # Errors
+    ///
+    /// Like [`std::fs::Metadata::modified`], if it is not there on this
+    /// platform, which it always is on those this is built for today.
     ///
     /// # Examples
     ///
@@ -155,14 +171,13 @@ impl Metadata {
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// let before = fs.metadata(Path::new("/file"))?.modified();
+    /// let before = fs.metadata(Path::new("/file"))?.modified()?;
     /// fs.rename(Path::new("/file"), Path::new("/other"))?;
-    /// assert_eq!(fs.metadata(Path::new("/other"))?.modified(), before);
+    /// assert_eq!(fs.metadata(Path::new("/other"))?.modified()?, before);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    #[must_use]
-    pub const fn modified(&self) -> i64 {
-        self.0.modified()
+    pub fn modified(&self) -> io::Result<SystemTime> {
+        Ok(native::system_time(self.0.modified()))
     }
 
     /// The same for every hard link to an entry while that entry is live.

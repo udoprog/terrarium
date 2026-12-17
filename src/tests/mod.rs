@@ -3,6 +3,7 @@
 use std::io::ErrorKind::{self, *};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use alloc::borrow::ToOwned;
 use alloc::format;
@@ -459,12 +460,12 @@ fn files(env: &Env) {
 }
 
 fn changes(env: &Env) {
-    let changed = |path: &str| env.fs.metadata(&env.path(path)).unwrap().changed();
+    let changed = |path: &str| env.fs.metadata(&env.path(path)).unwrap().changed().unwrap();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
     env.write("a", "one");
     let first = changed("a");
-    assert!(first > 0);
+    assert!(first > UNIX_EPOCH);
     wait();
 
     // Neither reading it, nor doing something to what it is in.
@@ -511,7 +512,7 @@ fn identity(env: &Env) {
     file.flush().unwrap();
     env.write("other", "one");
     let first = look("a");
-    assert_eq!(first.changed(), first.modified());
+    assert_eq!(first.changed().unwrap(), first.modified().unwrap());
     assert_ne!(first.id(), look("other").id());
     wait();
 
@@ -519,10 +520,10 @@ fn identity(env: &Env) {
     let linked = look("a");
     assert_eq!(linked, look("b"));
     assert_eq!(
-        (linked.id(), linked.modified()),
-        (first.id(), first.modified())
+        (linked.id(), linked.modified().unwrap()),
+        (first.id(), first.modified().unwrap())
     );
-    assert!(linked.changed() > linked.modified());
+    assert!(linked.changed().unwrap() > linked.modified().unwrap());
     wait();
 
     // Writing to it by either name is writing to both.
@@ -531,8 +532,8 @@ fn identity(env: &Env) {
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     let written = look("b");
     assert_eq!((written.id(), written.len()), (first.id(), 6));
-    assert_eq!(written.changed(), written.modified());
-    assert!(written.modified() > linked.changed());
+    assert_eq!(written.changed().unwrap(), written.modified().unwrap());
+    assert!(written.modified().unwrap() > linked.changed().unwrap());
     // Which Windows can't replace while it is open. Once it is closed, what
     // is staged can be applied, which makes it the file below.
     let open = (!env.windows).then_some(file);
@@ -545,10 +546,10 @@ fn identity(env: &Env) {
     assert_ne!(look("a").id(), written.id());
     let left = look("b");
     assert_eq!(
-        (left.id(), left.modified()),
-        (written.id(), written.modified())
+        (left.id(), left.modified().unwrap()),
+        (written.id(), written.modified().unwrap())
     );
-    assert!(left.changed() > written.changed());
+    assert!(left.changed().unwrap() > written.changed().unwrap());
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     wait();
 
@@ -561,10 +562,10 @@ fn identity(env: &Env) {
     env.rename("c", "dir/c").unwrap();
     let after = look("dir/c");
     assert_eq!(
-        (after.id(), after.modified()),
-        (written.id(), written.modified())
+        (after.id(), after.modified().unwrap()),
+        (written.id(), written.modified().unwrap())
     );
-    assert!(after.changed() > before.changed());
+    assert!(after.changed().unwrap() > before.changed().unwrap());
 
     // Along with everything else, as well.
     env.fs
@@ -575,10 +576,10 @@ fn identity(env: &Env) {
     env.fs.remove_dir_all(&env.path("dir")).unwrap();
     let after = look("d");
     assert_eq!(
-        (after.id(), after.modified()),
-        (written.id(), written.modified())
+        (after.id(), after.modified().unwrap()),
+        (written.id(), written.modified().unwrap())
     );
-    assert!(after.changed() > before.changed());
+    assert!(after.changed().unwrap() > before.changed().unwrap());
     drop(open);
 }
 
@@ -804,13 +805,13 @@ fn links(env: &Env) {
 fn directory_times(env: &Env) {
     let times = |path: &str| {
         let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
-        (metadata.modified(), metadata.changed())
+        (metadata.modified().unwrap(), metadata.changed().unwrap())
     };
 
     env.mkdir("a").unwrap();
     env.mkdir("b").unwrap();
     let made = times("a");
-    assert!(made.0 > 0 && made.1 > 0, "{made:?}");
+    assert!(made.0 > UNIX_EPOCH && made.1 > UNIX_EPOCH, "{made:?}");
 
     env.write("a/file", "file");
     let added = times("a");
@@ -829,7 +830,7 @@ fn directory_times(env: &Env) {
 
     env.symlink("a", "link");
     let link = times("link");
-    assert!(link.0 > 0 && link.1 > 0, "{link:?}");
+    assert!(link.0 > UNIX_EPOCH && link.1 > UNIX_EPOCH, "{link:?}");
 }
 
 fn renaming(env: &Env) {
@@ -1167,13 +1168,13 @@ fn resizing(env: &Env) {
     assert_eq!(look().len(), 20);
     drop(file);
 
-    let before = look().modified();
+    let before = look().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
     let file = env.fs.create(&env.path("b")).unwrap();
     file.set_len(3).unwrap();
     drop(file);
     assert_eq!(env.read("b").as_deref(), Ok("\0\0\0"));
-    assert!(env.fs.metadata(&env.path("b")).unwrap().modified() > before);
+    assert!(env.fs.metadata(&env.path("b")).unwrap().modified().unwrap() > before);
 }
 
 fn resizing_what_is_read(env: &Env) {
@@ -1245,12 +1246,12 @@ fn appending(env: &Env) {
     let path = env.path("a");
     let append = OpenOptions::new().append(true).clone();
     env.write("a", "one");
-    let before = env.fs.metadata(&path).unwrap().modified();
+    let before = env.fs.metadata(&path).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
 
     // Opening it changes nothing by itself.
     drop(env.fs.open_with(&path, &append).unwrap());
-    assert_eq!(env.fs.metadata(&path).unwrap().modified(), before);
+    assert_eq!(env.fs.metadata(&path).unwrap().modified().unwrap(), before);
 
     for data in ["two", "three"] {
         let mut file = env.fs.open_with(&path, &append).unwrap();
@@ -1260,7 +1261,7 @@ fn appending(env: &Env) {
     }
 
     assert_eq!(env.read("a").as_deref(), Ok("onetwothree"));
-    assert!(env.fs.metadata(&path).unwrap().modified() > before);
+    assert!(env.fs.metadata(&path).unwrap().modified().unwrap() > before);
 
     // What is read is where it is, and what is written goes at the end.
     let read_append = OpenOptions::new().read(true).append(true).clone();

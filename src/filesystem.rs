@@ -1,6 +1,8 @@
 use std::io::{self, Read, Seek, Write};
 #[cfg(any(unix, windows))]
 use std::path::{Path, PathBuf};
+#[cfg(any(unix, windows))]
+use std::time::SystemTime;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -1238,27 +1240,31 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
 
     /// Set when what a path leads to was last modified, following symbolic
-    /// links, in the unit and from the epoch of [`Metadata::modified`]. When
-    /// it was last accessed is left as it is.
+    /// links, which is what [`Metadata::modified`] then gives. When it was
+    /// last accessed is left as it is.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed, with
-    /// [`io::ErrorKind::NotFound`] if nothing is there.
+    /// [`io::ErrorKind::NotFound`] if nothing is there, and with
+    /// [`io::ErrorKind::InvalidInput`] if the time is more than about 292
+    /// years from the Unix epoch.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
     /// use terrarium::{Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// fs.set_modified(Path::new("/file"), 1_000_000_000)?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified(), 1_000_000_000);
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// fs.set_modified(Path::new("/file"), time)?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn set_modified(&self, path: &Path, modified: i64) -> io::Result<()>;
+    fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()>;
 
     /// Open a file for reading, following symbolic links.
     ///

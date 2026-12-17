@@ -2,6 +2,7 @@ use std::boxed::Box;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -420,7 +421,7 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().set_mode(path, mode)
     }
 
-    fn set_modified(&self, path: &Path, modified: i64) -> io::Result<()> {
+    fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()> {
         self.fs().set_modified(path, modified)
     }
 
@@ -484,6 +485,11 @@ impl<S: Staging> Filesystem for Stepwise<S> {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         self.fs().lock(path)
     }
+}
+
+/// A time this many seconds after the Unix epoch.
+fn secs(secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(secs)
 }
 
 /// A path in a [`MemoryFs`], see [`native`].
@@ -1002,8 +1008,8 @@ fn detects_mode_conflicts() {
 #[test]
 fn detects_modified_conflicts() {
     conflict(
-        |fs| fs.set_modified(p("/dir/a"), 1_000_000_000).unwrap(),
-        |fs| fs.set_modified(p("/dir/a"), 2_000_000_000).unwrap(),
+        |fs| fs.set_modified(p("/dir/a"), secs(1)).unwrap(),
+        |fs| fs.set_modified(p("/dir/a"), secs(2)).unwrap(),
         "/dir/a",
     );
 }
@@ -1553,13 +1559,13 @@ fn looks_up_directories_once() {
 fn directories_keep_their_time_from_below_until_changed() {
     let (base, fs) = with(&["/d/a"]);
     let below = base.metadata(p("/d")).unwrap();
-    let modified = |fs: &dyn Filesystem| fs.metadata(p("/d")).unwrap().modified();
+    let modified = |fs: &dyn Filesystem| fs.metadata(p("/d")).unwrap().modified().unwrap();
 
     fs.read_dir(p("/d")).unwrap();
-    assert_eq!(modified(&fs), below.modified());
+    assert_eq!(modified(&fs), below.modified().unwrap());
 
     write(&fs, "/d/b", "");
-    assert!(modified(&fs) > below.modified());
+    assert!(modified(&fs) > below.modified().unwrap());
     assert_eq!(base.metadata(p("/d")).unwrap(), below);
 }
 
@@ -1574,10 +1580,10 @@ fn identifies_names_in_base() {
     fs.hard_link(p("/a"), p("/c")).unwrap();
     let after = fs.metadata(p("/b")).unwrap();
     assert_eq!(
-        (after.id(), after.modified()),
-        (before.id(), before.modified())
+        (after.id(), after.modified().unwrap()),
+        (before.id(), before.modified().unwrap())
     );
-    assert!(after.changed() > before.changed());
+    assert!(after.changed().unwrap() > before.changed().unwrap());
     assert_eq!(after, fs.metadata(p("/c")).unwrap());
     assert_eq!(base.metadata(p("/b")).unwrap(), before);
 
