@@ -17,7 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::{File, FileId, Kind, Lock, OpenOptions, UnixFilesystem, UnixMetadata};
+use crate::{File, FileId, Kind, Lock, UnixFilesystem, UnixMetadata, UnixOpenOptions};
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -745,31 +745,31 @@ impl UnixFilesystem for UnixReal {
         Ok(File::from_std(StdFile::from(fd)))
     }
 
-    fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
             return self.open(path);
         }
 
-        let mut flags = if options.read {
+        let mut flags = if options.reads() {
             libc::O_RDWR
         } else {
             libc::O_WRONLY
         };
 
-        if options.append {
+        if options.appends() {
             flags |= libc::O_APPEND;
         }
 
-        if options.create_new {
+        if options.creates_new() {
             flags |= libc::O_CREAT | libc::O_EXCL;
         } else {
-            if options.create {
+            if options.creates() {
                 flags |= libc::O_CREAT;
             }
 
-            if options.truncate {
+            if options.truncates() {
                 flags |= libc::O_TRUNC;
             }
         }

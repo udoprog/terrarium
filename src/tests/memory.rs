@@ -167,7 +167,7 @@ mod unix {
 
     use alloc::vec::Vec;
 
-    use crate::OpenOptions;
+    use crate::UnixOpenOptions as OpenOptions;
     use crate::memory::unix::UnixMemory;
 
     fn read(fs: &UnixMemory, path: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -322,7 +322,7 @@ mod windows {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use crate::OpenOptions;
+    use crate::WindowsOpenOptions as OpenOptions;
     use crate::memory::windows::WindowsMemory;
 
     fn w(path: &str) -> Vec<u16> {

@@ -139,6 +139,8 @@ mod memory;
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod native;
+#[cfg(all(feature = "std", feature = "alloc"))]
+mod open_options;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod path;
 #[cfg(all(feature = "std", feature = "alloc"))]
@@ -186,3 +188,6 @@ pub use self::windows::WindowsFilesystem;
 pub use self::filesystem::{DirEntry, File, FileId, Filesystem, Kind, Lock, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};
+
+#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::open_options::{UnixOpenOptions, WindowsOpenOptions};

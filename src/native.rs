@@ -13,12 +13,13 @@ use alloc::vec::Vec;
 
 #[cfg(unix)]
 pub(crate) use crate::{
-    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata, UnixReal as NativeReal,
+    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata,
+    UnixOpenOptions as NativeOpenOptions, UnixReal as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
     WindowsFilesystem as NativeFilesystem, WindowsMetadata as NativeMetadata,
-    WindowsReal as NativeReal,
+    WindowsOpenOptions as NativeOpenOptions, WindowsReal as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
@@ -235,7 +236,7 @@ macro_rules! impl_filesystem {
                 path: &std::path::Path,
                 options: &$crate::OpenOptions,
             ) -> std::io::Result<$crate::File> {
-                $crate::native::NativeFilesystem::open_with($inner, &$crate::native::units(path), options)
+                $crate::native::NativeFilesystem::open_with($inner, &$crate::native::units(path), &options.0)
             }
 
             fn create(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {

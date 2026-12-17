@@ -22,7 +22,7 @@ use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::memory::windows::{Dir, Node, Overlay, Slot, Upper};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, FileId, Kind, Lock, OpenOptions, WindowsFilesystem};
+use crate::{File, FileId, Kind, Lock, WindowsFilesystem, WindowsOpenOptions};
 
 use super::common::{
     self, Change, Contents, Diff, Elsewhere, Failure, Id, OperationKind, Reason, Source, absent,
@@ -2207,7 +2207,7 @@ impl WindowsStaged {
         self.memory.open(&self.absolute(path)?)
     }
 
-    /// Open a file as `options` say, see [`OpenOptions`]. Writing to a file
+    /// Open a file as `options` say, see [`WindowsOpenOptions`]. Writing to a file
     /// that is in the filesystem below stages a copy of it with what is
     /// written, which is read from below when it is first written to.
     ///
@@ -2221,18 +2221,18 @@ impl WindowsStaged {
     /// ```
     /// use std::io::Write;
     /// use std::sync::Arc;
-    /// use terrarium::{OpenOptions, WindowsMemory, WindowsStaged};
+    /// use terrarium::{WindowsOpenOptions, WindowsMemory, WindowsStaged};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = Arc::new(WindowsMemory::new());
     /// base.put(&w(r"C:\log"), b"one\n")?;
     /// let staged = WindowsStaged::new(base.clone());
-    /// staged.open_with(&w(r"C:\log"), OpenOptions::new().append(true))?.write_all(b"two\n")?;
+    /// staged.open_with(&w(r"C:\log"), WindowsOpenOptions::new().append(true))?.write_all(b"two\n")?;
     /// assert_eq!(staged.metadata(&w(r"C:\log"))?.len(), 8);
     /// assert_eq!(base.metadata(&w(r"C:\log"))?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+    pub fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
         self.memory.open_with(&self.absolute(path)?, options)
     }
 

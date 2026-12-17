@@ -18,7 +18,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::capabilities::Capabilities;
-    use crate::{File, Kind, Lock, OpenOptions, UnixMetadata};
+    use crate::{File, Kind, Lock, UnixMetadata, UnixOpenOptions};
 
     use super::Upper;
 
@@ -574,7 +574,7 @@ mod public {
             self.inner.open(path)
         }
 
-        /// Open a file as `options` say, see [`OpenOptions`].
+        /// Open a file as `options` say, see [`UnixOpenOptions`].
         ///
         /// # Errors
         ///
@@ -584,16 +584,16 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::{OpenOptions, UnixMemory};
+        /// use terrarium::{UnixOpenOptions, UnixMemory};
         /// use std::io::Write;
         ///
         /// let fs = UnixMemory::new();
         /// fs.put(b"/log", b"one\n")?;
-        /// fs.open_with(b"/log", OpenOptions::new().append(true))?.write_all(b"two\n")?;
+        /// fs.open_with(b"/log", UnixOpenOptions::new().append(true))?.write_all(b"two\n")?;
         /// assert_eq!(fs.metadata(b"/log")?.len(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open_with(&self, path: &[u8], options: &OpenOptions) -> io::Result<File> {
+        pub fn open_with(&self, path: &[u8], options: &UnixOpenOptions) -> io::Result<File> {
             self.inner.open_with(path, options)
         }
 

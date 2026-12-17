@@ -155,7 +155,7 @@ where
 }
 
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $options:ident, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
             $($extra)*
 
@@ -206,7 +206,7 @@ macro_rules! paths {
             }
 
             fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
-                self.0.open_with(&$units(path)?, options)
+                self.0.open_with(&$units(path)?, &crate::$options { flags: options.0.flags })
             }
 
             fn create(&self, path: &Path) -> io::Result<File> {
@@ -256,7 +256,7 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path, {
+paths!(Unix, unix_units, unix_path, UnixOpenOptions, {
     #[cfg(unix)]
     fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
         self.0.capabilities(&unix_units(path)?)
@@ -272,7 +272,7 @@ paths!(Unix, unix_units, unix_path, {
         self.0.set_mode(&unix_units(path)?, mode)
     }
 });
-paths!(Windows, windows_units, windows_path, {
+paths!(Windows, windows_units, windows_path, WindowsOpenOptions, {
     #[cfg(unix)]
     fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
         Ok(crate::Capabilities::NONE)

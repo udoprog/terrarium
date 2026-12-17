@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use crate::metadata::Stat;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
 use crate::shared::{Platform, error, guard, now};
-use crate::{File, Kind, Lock, OpenOptions};
+use crate::{File, Kind, Lock, WindowsOpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
@@ -1623,7 +1623,7 @@ where
 
     /// Open a file as `options` say. What is in a file is copied into memory
     /// when it is written to, from the lower layer if that is where it is.
-    pub(crate) fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+    pub(crate) fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
@@ -1635,18 +1635,18 @@ where
         self.change()?;
         let mut state = guard(&self.state);
 
-        let (id, file) = if options.create_new {
+        let (id, file) = if options.creates_new() {
             let file = state.made(path, file::memory(Vec::new()))?;
             (file::file_id(&file), Some(file))
         } else if let Some(id) = state.walk(path, true, &mut ())? {
-            if options.truncate {
+            if options.truncates() {
                 let file = state.writable(id, false)?;
                 file::truncate(&file)?;
                 (id, Some(file))
             } else {
                 (id, state.ready(id)?)
             }
-        } else if options.create {
+        } else if options.creates() {
             let file = state.made(path, file::memory(Vec::new()))?;
             (file::file_id(&file), Some(file))
         } else {
@@ -1657,8 +1657,8 @@ where
         let backing = self.backing(id);
         let file = file::handle(
             file,
-            options.read,
-            options.append,
+            options.reads(),
+            options.appends(),
             Platform::Windows,
             backing,
         );

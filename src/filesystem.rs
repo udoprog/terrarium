@@ -753,89 +753,56 @@ unsafe impl Sync for File {}
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "they are the switches of std::fs::OpenOptions"
-)]
-pub struct OpenOptions {
-    pub(crate) read: bool,
-    pub(crate) write: bool,
-    pub(crate) append: bool,
-    pub(crate) truncate: bool,
-    pub(crate) create: bool,
-    pub(crate) create_new: bool,
-}
+pub struct OpenOptions(pub(crate) crate::native::NativeOpenOptions);
 
 impl OpenOptions {
     /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            read: false,
-            write: false,
-            append: false,
-            truncate: false,
-            create: false,
-            create_new: false,
-        }
+        Self(crate::native::NativeOpenOptions::new())
     }
 
     /// Whether the file can be read from.
     pub const fn read(&mut self, read: bool) -> &mut Self {
-        self.read = read;
+        self.0.read(read);
         self
     }
 
     /// Whether the file can be written to.
     pub const fn write(&mut self, write: bool) -> &mut Self {
-        self.write = write;
+        self.0.write(write);
         self
     }
 
     /// Whether everything that is written goes at the end of the file, wherever
     /// it is read from. This implies writing.
     pub const fn append(&mut self, append: bool) -> &mut Self {
-        self.append = append;
+        self.0.append(append);
         self
     }
 
     /// Whether the file is emptied if it is there.
     pub const fn truncate(&mut self, truncate: bool) -> &mut Self {
-        self.truncate = truncate;
+        self.0.truncate(truncate);
         self
     }
 
     /// Whether the file is created if it is not there.
     pub const fn create(&mut self, create: bool) -> &mut Self {
-        self.create = create;
+        self.0.create(create);
         self
     }
 
     /// Whether the file is created, failing if something is there. This
     /// overrides `create` and `truncate`.
     pub const fn create_new(&mut self, create_new: bool) -> &mut Self {
-        self.create_new = create_new;
+        self.0.create_new(create_new);
         self
     }
 
-    /// Whether the file is opened to be written to, in any way.
+    #[cfg(test)]
     pub(crate) const fn writes(&self) -> bool {
-        self.write || self.append
-    }
-
-    /// Whether this asks for something that can be done, like std does.
-    pub(crate) fn check(&self) -> io::Result<()> {
-        let valid = if self.writes() {
-            !self.append || !self.truncate || self.create_new
-        } else {
-            self.read && !self.truncate && !self.create && !self.create_new
-        };
-
-        if valid {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::InvalidInput.into())
-        }
+        self.0.writes()
     }
 }
 

@@ -39,7 +39,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::{File, FileId, Kind, Lock, OpenOptions, WindowsFilesystem, WindowsMetadata};
+use crate::{File, FileId, Kind, Lock, WindowsFilesystem, WindowsMetadata, WindowsOpenOptions};
 
 /// The filesystem of the operating system on Windows, which is given paths as
 /// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
@@ -815,24 +815,28 @@ impl WindowsFilesystem for WindowsReal {
         Ok(File::from_std(StdFile::from(handle)))
     }
 
-    fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
         options.check()?;
 
         // Appending is writing without being allowed to write anywhere but at
         // the end, like std does it.
-        let mut access = if options.append {
+        let mut access = if options.appends() {
             FILE_GENERIC_WRITE & !FILE_WRITE_DATA
-        } else if options.write {
+        } else if options.writes() {
             GENERIC_WRITE
         } else {
             0
         };
 
-        if options.read {
+        if options.reads() {
             access |= GENERIC_READ;
         }
 
-        let (disposition, flags) = match (options.create, options.truncate, options.create_new) {
+        let (disposition, flags) = match (
+            options.creates(),
+            options.truncates(),
+            options.creates_new(),
+        ) {
             (_, _, true) => (
                 CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,

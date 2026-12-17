@@ -1363,6 +1363,43 @@ fn opening_with_invalid_options(env: &Env) {
     let mut text = String::new();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
+
+    // Clearing creation and write flags leaves an ordinary read-only open.
+    let mut options = new();
+    options
+        .read(true)
+        .write(true)
+        .append(true)
+        .truncate(true)
+        .create(true)
+        .create_new(true);
+    let creating = options.clone();
+    options
+        .write(false)
+        .append(false)
+        .truncate(false)
+        .create(false)
+        .create_new(false);
+    let mut file = env.fs.open_with(&env.path("a"), &options).unwrap();
+    text.clear();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "hello");
+    assert_eq!(
+        env.fs
+            .open_with(&env.path("b"), &options)
+            .err()
+            .unwrap()
+            .kind(),
+        NotFound
+    );
+    assert_eq!(
+        env.fs
+            .open_with(&env.path("a"), &creating)
+            .err()
+            .unwrap()
+            .kind(),
+        AlreadyExists
+    );
 }
 
 /// Permission bits of the Unix abstraction, on every host platform.

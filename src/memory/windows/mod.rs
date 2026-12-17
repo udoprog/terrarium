@@ -18,7 +18,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::path::windows::{self, Anchor, Volume};
-    use crate::{File, Kind, Lock, OpenOptions, WindowsMetadata};
+    use crate::{File, Kind, Lock, WindowsMetadata, WindowsOpenOptions};
 
     use super::Upper;
 
@@ -554,7 +554,7 @@ mod public {
             self.inner.open(path)
         }
 
-        /// Open a file as `options` say, see [`OpenOptions`].
+        /// Open a file as `options` say, see [`WindowsOpenOptions`].
         ///
         /// # Errors
         ///
@@ -564,17 +564,17 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::{OpenOptions, WindowsMemory};
+        /// use terrarium::{WindowsOpenOptions, WindowsMemory};
         /// use std::io::Write;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = WindowsMemory::new();
         /// fs.put(&w(r"C:\log"), b"one\n")?;
-        /// fs.open_with(&w(r"C:\log"), OpenOptions::new().append(true))?.write_all(b"two\n")?;
+        /// fs.open_with(&w(r"C:\log"), WindowsOpenOptions::new().append(true))?.write_all(b"two\n")?;
         /// assert_eq!(fs.metadata(&w(r"C:\log"))?.len(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open_with(&self, path: &[u16], options: &OpenOptions) -> io::Result<File> {
+        pub fn open_with(&self, path: &[u16], options: &WindowsOpenOptions) -> io::Result<File> {
             self.inner.open_with(path, options)
         }
 

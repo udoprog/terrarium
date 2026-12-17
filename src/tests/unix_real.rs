@@ -217,7 +217,7 @@ fn umask() -> u32 {
 #[test]
 #[cfg(target_os = "linux")]
 fn created_modes_are_less_the_umask() {
-    use crate::OpenOptions;
+    use crate::UnixOpenOptions as OpenOptions;
 
     let (_dir, root) = root();
     let fs = UnixReal;
