@@ -29,7 +29,7 @@ use crate::time::Times;
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::{File, Kind, Lock, windows};
 
-use crate::memory::common::{self, Faults, Locked, NodeId};
+use crate::memory::common::{self, Faults, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
@@ -238,8 +238,8 @@ pub(crate) struct Link {
     pub(crate) target: Arc<[u16]>,
     /// Whether it is a link to a directory.
     pub(crate) dir: bool,
-    /// When it was made.
-    pub(crate) made: i64,
+    /// When it was made, and when it was last changed.
+    pub(crate) times: LinkTimes,
 }
 
 impl<O> Node<O>
@@ -522,6 +522,7 @@ where
 
         match self.nodes.get_mut(&id) {
             Some(Node::File(file)) => file::set_times(file, times, now),
+            Some(Node::Symlink(_, link)) => link.times.set(times, now),
             Some(Node::Dir(dir)) => {
                 dir.time = Some(now);
                 dir.stamp = Some(times.modified.unwrap_or(modified));
@@ -1517,7 +1518,7 @@ where
                 metadata
             }
             Node::Symlink(id, link) => {
-                common::link_metadata(self.lower.made(*id), 0, Platform::Windows, link.made)
+                common::link_metadata(self.lower.made(*id), 0, Platform::Windows, &link.times)
             }
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
@@ -1982,10 +1983,12 @@ where
         guard(&self.state).create_dir(path)
     }
 
-    pub(crate) fn set_times(&self, path: &[u16], times: Times) -> io::Result<()> {
+    /// Set the times of what is at a path, which is what a symbolic link
+    /// there leads to if it is to be followed.
+    pub(crate) fn set_times(&self, path: &[u16], times: Times, follow: bool) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let id = state.resolve(path, follow)?;
         state.set_times(id, times)
     }
 
@@ -2152,7 +2155,7 @@ where
         let link = Link {
             target,
             dir: is_dir,
-            made: state.now(),
+            times: LinkTimes::new(state.now()),
         };
 
         let id = state.insert(Node::Symlink(common::next_id(), link));

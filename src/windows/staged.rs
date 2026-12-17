@@ -963,6 +963,7 @@ impl State<'_> {
                 created: dir.birth,
             },
             Some(Node::File(file)) => file::stamps(&guard(file)),
+            Some(Node::Symlink(_, link)) => link.times.stamps,
             Some(Node::Below(..)) => self
                 .lower
                 .stamps
@@ -1360,12 +1361,13 @@ impl Planner<'_> {
                     }
                 }
             }
-            Some(Node::Symlink(id, target)) => {
+            Some(Node::Symlink(id, link)) => {
                 if let Some(first) = self.symlinks.get(id) {
                     What::Link(first.clone())
                 } else {
                     self.symlinks.insert(*id, at.clone());
-                    What::Symlink(target.target.to_vec(), target.dir)
+                    self.set_times(&at, link.times.stamps, None);
+                    What::Symlink(link.target.to_vec(), link.dir)
                 }
             }
             None => return,
@@ -2194,7 +2196,7 @@ impl<'a> Apply<'a> {
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
-                base.set_times(path, windows::FileTimes(*times))
+                base.set_times_nofollow(path, windows::FileTimes(*times))
             }
             _ => error(ErrorKind::InvalidInput),
         }
@@ -2788,7 +2790,36 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        self.memory.set_times(&self.absolute(path)?, times.0)
+        self.memory.set_times(&self.absolute(path)?, times.0, true)
+    }
+
+    /// Stage the times of what is at a path, which is not followed if it is
+    /// a symbolic link, like [`std::fs::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let base = Arc::new(windows::Memory::new());
+    /// base.put(&w(r"C:\file"), b"hello")?;
+    /// base.symlink(&w("file"), &w(r"C:\link"))?;
+    /// let staged = windows::Staged::new(base.clone());
+    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// staged.set_times_nofollow(&w(r"C:\link"), times)?;
+    /// staged.apply()?;
+    /// assert_eq!(base.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// assert_ne!(base.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        self.memory.set_times(&self.absolute(path)?, times.0, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below.

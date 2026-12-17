@@ -430,6 +430,10 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().set_times(path, times)
     }
 
+    fn set_times_nofollow(&self, path: &Path, times: FileTimes) -> io::Result<()> {
+        self.fs().set_times_nofollow(path, times)
+    }
+
     fn open(&self, path: &Path) -> io::Result<File> {
         self.fs().open(path)
     }
@@ -2771,6 +2775,10 @@ impl windows::Filesystem for ShortName {
         self.inner.set_times(&self.long(path), times)
     }
 
+    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        self.inner.set_times_nofollow(&self.long(path), times)
+    }
+
     fn open(&self, path: &[u16]) -> io::Result<File> {
         self.inner.open(&self.long(path))
     }
@@ -2960,6 +2968,77 @@ fn windows_file_link_to_a_later_directory() {
             fs.metadata(&w(r"C:\b\b\c")).unwrap().kind(),
             crate::Kind::Dir
         );
+    }
+}
+
+/// The times of symbolic links are staged and applied to the links, both
+/// those that are made and those that are in the base already.
+#[test]
+fn stages_link_times() {
+    const T: i64 = 1_000_000_000;
+    let times = unix::FileTimes::new().set_modified(T);
+
+    let base = Arc::new(unix::Memory::new());
+    base.put(b"/file", b"hello").unwrap();
+    base.symlink(b"file", b"/old").unwrap();
+    let modified = base.metadata(b"/file").unwrap().modified();
+
+    let staged = unix::Staged::new(base.clone());
+    staged.symlink(b"file", b"/new").unwrap();
+    staged.set_times_nofollow(b"/old", times).unwrap();
+    staged.set_times_nofollow(b"/new", times).unwrap();
+
+    let changes = staged
+        .changes()
+        .unwrap()
+        .iter()
+        .map(|change| change.path.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(changes, [b"/new".to_vec(), b"/old".to_vec()]);
+    assert_ne!(base.symlink_metadata(b"/old").unwrap().modified(), T);
+
+    staged.apply().unwrap();
+
+    for path in [b"/old".as_slice(), b"/new"] {
+        assert_eq!(base.symlink_metadata(path).unwrap().modified(), T);
+        assert_eq!(base.metadata(path).unwrap().modified(), modified);
+    }
+}
+
+/// As on Unix, the times of symbolic links on Windows are applied to the
+/// links.
+#[test]
+fn stages_windows_link_times() {
+    const T: i64 = 1_000_000_000;
+
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    let times = windows::FileTimes::new().set_modified(T);
+
+    let base = Arc::new(windows::Memory::new());
+    base.put(&w(r"C:\file"), b"hello").unwrap();
+    base.symlink(&w("file"), &w(r"C:\old")).unwrap();
+    let modified = base.metadata(&w(r"C:\file")).unwrap().modified();
+
+    let staged = windows::Staged::new(base.clone());
+    staged.symlink(&w("file"), &w(r"C:\new")).unwrap();
+    staged.set_times_nofollow(&w(r"C:\old"), times).unwrap();
+    staged.set_times_nofollow(&w(r"C:\new"), times).unwrap();
+
+    let names = staged
+        .operations()
+        .iter()
+        .map(|op| op.name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["symlink", "set_times", "set_times"]);
+
+    staged.apply().unwrap();
+
+    for path in [r"C:\old", r"C:\new"] {
+        assert_eq!(base.symlink_metadata(&w(path)).unwrap().modified(), T);
+        assert_eq!(base.metadata(&w(path)).unwrap().modified(), modified);
     }
 }
 

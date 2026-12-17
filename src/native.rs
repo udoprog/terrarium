@@ -225,6 +225,14 @@ macro_rules! impl_filesystem {
                 $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
             }
 
+            fn set_times_nofollow(&$this, path: &std::path::Path, times: $crate::FileTimes) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_times_nofollow(
+                    $inner,
+                    &$crate::native::units(path),
+                    $crate::native::NativeFileTimes(times.times()?),
+                )
+            }
+
             fn set_times(&$this, path: &std::path::Path, times: $crate::FileTimes) -> std::io::Result<()> {
                 $crate::native::NativeFilesystem::set_times(
                     $inner,

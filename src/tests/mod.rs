@@ -320,6 +320,7 @@ tests!(
     directory_times,
     created_times,
     setting_times,
+    setting_link_times,
     exchanging,
     removing,
     removing_links,
@@ -930,6 +931,55 @@ fn setting_times(env: &Env) {
             }
         }
     }
+}
+
+/// The times of a symbolic link can be set rather than those of what it leads
+/// to, even if that is nothing.
+fn setting_link_times(env: &Env) {
+    use std::time::Duration;
+
+    let modified = |path: &str| {
+        env.fs
+            .metadata(&env.path(path))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let link_modified = |path: &str| {
+        env.fs
+            .symlink_metadata(&env.path(path))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+
+    let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let times = FileTimes::new().set_modified(time);
+    env.write("a", "one");
+    env.symlink("a", "link");
+    env.symlink("missing", "dangling");
+    let before = modified("a");
+
+    env.fs.set_times_nofollow(&env.path("link"), times).unwrap();
+    assert_eq!(link_modified("link"), time);
+    assert_eq!(modified("a"), before);
+
+    env.fs
+        .set_times_nofollow(&env.path("dangling"), times)
+        .unwrap();
+    assert_eq!(link_modified("dangling"), time);
+
+    let error = env.fs.set_times(&env.path("dangling"), times).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+
+    let later = time + Duration::from_secs(1);
+    let times = FileTimes::new().set_modified(later);
+    env.fs.set_times(&env.path("link"), times).unwrap();
+    assert_eq!(modified("a"), later);
+    assert_eq!(link_modified("link"), time);
+
+    env.fs.set_times_nofollow(&env.path("a"), times).unwrap();
+    assert_eq!(modified("a"), later);
 }
 
 fn renaming(env: &Env) {

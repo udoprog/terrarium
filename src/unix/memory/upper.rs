@@ -26,7 +26,7 @@ use crate::time::Times;
 use crate::unix::path::{self, Last, Step};
 use crate::{File, Kind, Lock, unix};
 
-use crate::memory::common::{self, Faults, Locked, NodeId};
+use crate::memory::common::{self, Faults, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
@@ -130,8 +130,7 @@ where
 /// is.
 pub(crate) enum Node<O> {
     Dir(Dir<O>),
-    /// When it was made, and what it leads to, which is what it reads as.
-    Symlink(NodeId, i64, Arc<[u8]>),
+    Symlink(NodeId, Link),
     File(SharedFile<O>),
     /// A file or symbolic link in the lower layer, which is whatever it is
     /// there.
@@ -159,6 +158,13 @@ pub(crate) struct Dir<O> {
     pub(crate) created: Option<i64>,
     /// When it was set to have been created.
     pub(crate) birth: Option<i64>,
+}
+
+pub(crate) struct Link {
+    /// What it leads to, which is what it reads as.
+    pub(crate) target: Arc<[u8]>,
+    /// When it was made, and when it was last changed.
+    pub(crate) times: LinkTimes,
 }
 
 /// What a name in a directory is.
@@ -424,6 +430,7 @@ where
 
         match self.nodes.get_mut(&id) {
             Some(Node::File(file)) => file::set_times(file, times, now),
+            Some(Node::Symlink(_, link)) => link.times.set(times, now),
             Some(Node::Dir(dir)) => {
                 dir.time = Some(now);
                 dir.stamp = Some(times.modified.unwrap_or(modified));
@@ -771,7 +778,7 @@ where
     /// Where a symbolic link leads, if it is one.
     fn target(&self, id: NodeId) -> io::Result<Option<Arc<[u8]>>> {
         Ok(match self.find(id)? {
-            Node::Symlink(_, _, target) => Some(target.clone()),
+            Node::Symlink(_, link) => Some(link.target.clone()),
             Node::Below(_, origin, Kind::Symlink) => Some(self.lower.target(*origin)?.into()),
             _ => None,
         })
@@ -1157,11 +1164,11 @@ where
 
                 metadata
             }
-            Node::Symlink(id, made, target) => common::link_metadata(
+            Node::Symlink(id, link) => common::link_metadata(
                 self.lower.made(*id),
-                target.len() as u64,
+                link.target.len() as u64,
                 Platform::Unix,
-                *made,
+                &link.times,
             ),
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
@@ -1708,10 +1715,12 @@ where
         Ok(())
     }
 
-    pub(crate) fn set_times(&self, path: &[u8], times: Times) -> io::Result<()> {
+    /// Set the times of what is at a path, which is what a symbolic link
+    /// there leads to if it is to be followed.
+    pub(crate) fn set_times(&self, path: &[u8], times: Times, follow: bool) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let id = state.resolve(path, follow)?;
         state.set_times(id, times)
     }
 
@@ -1830,8 +1839,12 @@ where
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant(path)?;
-        let now = state.now();
-        let id = state.insert(Node::Symlink(common::next_id(), now, target.into()));
+        let link = Link {
+            target: target.into(),
+            times: LinkTimes::new(state.now()),
+        };
+
+        let id = state.insert(Node::Symlink(common::next_id(), link));
         state.name(dir, name.into(), id)
     }
 

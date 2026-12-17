@@ -159,10 +159,32 @@ fn timespec(nanos: i64) -> io::Result<libc::timespec> {
     Ok(out)
 }
 
+/// Set the times of what is at a path, which is followed if it is a symbolic
+/// link and `follow` says so.
+fn set_times(path: &[u8], times: crate::time::Times, follow: bool) -> io::Result<()> {
+    if times.created.is_some() {
+        return set_created(path, times, follow);
+    }
+
+    let modified = match times.modified {
+        Some(modified) => timespec(modified)?,
+        None => omitted(),
+    };
+
+    let times = [omitted(), modified];
+    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+
+    with_path(path, |path| {
+        // SAFETY: The path is ended, and the times are two.
+        cvt_r(|| unsafe { libc::utimensat(libc::AT_FDCWD, path, times.as_ptr(), flags) })?;
+        Ok(())
+    })
+}
+
 /// Set times along with when something was created, which only macOS can,
 /// through `setattrlist` as std does.
 #[cfg(target_vendor = "apple")]
-fn set_created(path: &[u8], times: crate::time::Times) -> io::Result<()> {
+fn set_created(path: &[u8], times: crate::time::Times, follow: bool) -> io::Result<()> {
     use std::ffi::OsStr;
     use std::os::darwin::fs::FileTimesExt;
     use std::os::unix::ffi::OsStrExt;
@@ -177,12 +199,18 @@ fn set_created(path: &[u8], times: crate::time::Times) -> io::Result<()> {
         out = out.set_created(crate::time::system_time(created));
     }
 
-    std::fs::set_times(std::path::Path::new(OsStr::from_bytes(path)), out)
+    let path = std::path::Path::new(OsStr::from_bytes(path));
+
+    if follow {
+        std::fs::set_times(path, out)
+    } else {
+        std::fs::set_times_nofollow(path, out)
+    }
 }
 
 /// When something was created can't be set elsewhere.
 #[cfg(not(target_vendor = "apple"))]
-fn set_created(_: &[u8], _: crate::time::Times) -> io::Result<()> {
+fn set_created(_: &[u8], _: crate::time::Times, _: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -1105,24 +1133,11 @@ impl unix::Filesystem for Real {
     }
 
     fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        let times = times.0;
+        set_times(path, times.0, true)
+    }
 
-        if times.created.is_some() {
-            return set_created(path, times);
-        }
-
-        let modified = match times.modified {
-            Some(modified) => timespec(modified)?,
-            None => omitted(),
-        };
-
-        let times = [omitted(), modified];
-
-        with_path(path, |path| {
-            // SAFETY: The path is ended, and the times are two.
-            cvt_r(|| unsafe { libc::utimensat(libc::AT_FDCWD, path, times.as_ptr(), 0) })?;
-            Ok(())
-        })
+    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        set_times(path, times.0, false)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {

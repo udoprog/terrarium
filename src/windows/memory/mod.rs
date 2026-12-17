@@ -884,7 +884,37 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-            self.inner.set_times(path, times.0)
+            self.inner.set_times(path, times.0, true)
+        }
+
+        /// Set the times of what is at a path, which is not followed if it
+        /// is a symbolic link, like [`std::fs::set_times_nofollow`].
+        ///
+        /// # Errors
+        ///
+        /// Like [`Self::set_times`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.symlink(&w("file"), &w(r"C:\link"))?;
+        /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+        /// fs.set_times_nofollow(&w(r"C:\link"), times)?;
+        /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+        /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_times_nofollow(
+            &self,
+            path: &[u16],
+            times: windows::FileTimes,
+        ) -> io::Result<()> {
+            self.inner.set_times(path, times.0, false)
         }
 
         /// Open a file to read it, which reads what is in it at the time.

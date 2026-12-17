@@ -52,7 +52,7 @@ impl Times {
     }
 
     /// These, with those of `other` where it has them.
-    #[cfg(feature = "staged")]
+    #[cfg(any(feature = "memory", feature = "staged"))]
     pub(crate) fn and(self, other: Self) -> Self {
         Self {
             modified: other.modified.or(self.modified),

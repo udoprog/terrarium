@@ -855,7 +855,32 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-            self.inner.set_times(path, times.0)
+            self.inner.set_times(path, times.0, true)
+        }
+
+        /// Set the times of what is at a path, which is not followed if it
+        /// is a symbolic link, like [`std::fs::set_times_nofollow`].
+        ///
+        /// # Errors
+        ///
+        /// Like [`Self::set_times`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.put(b"/file", b"hello")?;
+        /// fs.symlink(b"file", b"/link")?;
+        /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+        /// fs.set_times_nofollow(b"/link", times)?;
+        /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
+        /// assert_ne!(fs.metadata(b"/link")?.modified(), 1_000_000_000);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+            self.inner.set_times(path, times.0, false)
         }
 
         /// Open a file to read it, which reads what is in it at the time. A

@@ -194,6 +194,41 @@ fn long(path: &[u16]) -> io::Result<Vec<u16>> {
     Ok(out)
 }
 
+/// Set the times of what is opened at a path with `flags`, which say whether
+/// a symbolic link there is followed.
+fn set_times(path: &[u16], times: windows::FileTimes, flags: u32) -> io::Result<()> {
+    let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
+    let (modified, created) = (time(times.0.modified)?, time(times.0.created)?);
+    let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
+
+    // What is 0 is left as it is.
+    let info = FILE_BASIC_INFO {
+        CreationTime: created,
+        LastAccessTime: 0,
+        LastWriteTime: modified,
+        ChangeTime: 0,
+        FileAttributes: 0,
+    };
+
+    let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+
+    // SAFETY: The handle is open, and what is given has the size given.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            size,
+        )
+    };
+
+    if set == 0 {
+        return last_error();
+    }
+
+    Ok(())
+}
+
 /// Open something, with `flags` saying how.
 fn open(path: &[u16], access: u32, disposition: u32, flags: u32) -> io::Result<OwnedHandle> {
     with_path(path, |path| {
@@ -945,41 +980,15 @@ impl windows::Filesystem for Real {
     }
 
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
-        let (modified, created) = (time(times.0.modified)?, time(times.0.created)?);
-        let handle = open(
+        set_times(path, times, FILE_FLAG_BACKUP_SEMANTICS)
+    }
+
+    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        set_times(
             path,
-            FILE_WRITE_ATTRIBUTES,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-        )?;
-
-        // What is 0 is left as it is.
-        let info = FILE_BASIC_INFO {
-            CreationTime: created,
-            LastAccessTime: 0,
-            LastWriteTime: modified,
-            ChangeTime: 0,
-            FileAttributes: 0,
-        };
-
-        let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
-
-        // SAFETY: The handle is open, and what is given has the size given.
-        let set = unsafe {
-            SetFileInformationByHandle(
-                handle.as_raw_handle(),
-                FileBasicInfo,
-                (&raw const info).cast(),
-                size,
-            )
-        };
-
-        if set == 0 {
-            return last_error();
-        }
-
-        Ok(())
+            times,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

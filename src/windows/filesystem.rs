@@ -126,6 +126,14 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()>;
 
+    /// Set the times of what is at a path, which is not followed if it is a
+    /// symbolic link, like [`std::fs::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()>;
+
     /// Open a file to read it.
     ///
     /// # Errors
@@ -322,6 +330,10 @@ impl Filesystem for windows::Memory {
         windows::Memory::set_times(self, path, times)
     }
 
+    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        windows::Memory::set_times_nofollow(self, path, times)
+    }
+
     fn open(&self, path: &[u16]) -> io::Result<File> {
         windows::Memory::open(self, path)
     }
@@ -442,6 +454,10 @@ impl Filesystem for windows::Staged {
 
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
         windows::Staged::set_times(self, path, times)
+    }
+
+    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        windows::Staged::set_times_nofollow(self, path, times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

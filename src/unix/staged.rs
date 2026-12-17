@@ -698,7 +698,7 @@ impl<'a> State<'a> {
                 origin: Some(found),
                 ..
             }) => Source::Base(self.lower.written(*found, None)),
-            Node::Symlink(_, _, target) => Source::Symlink(target.to_vec()),
+            Node::Symlink(_, link) => Source::Symlink(link.target.to_vec()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(self.lower.written(*found, None)),
@@ -1078,6 +1078,7 @@ impl State<'_> {
                 created: dir.birth,
             },
             Some(Node::File(file)) => file::stamps(&guard(file)),
+            Some(Node::Symlink(_, link)) => link.times.stamps,
             Some(Node::Below(..)) => self
                 .lower
                 .stamps
@@ -1496,12 +1497,13 @@ impl Planner<'_> {
                     }
                 }
             }
-            Some(Node::Symlink(id, _, target)) => {
+            Some(Node::Symlink(id, link)) => {
                 if let Some(first) = self.symlinks.get(id) {
                     What::Link(first.clone())
                 } else {
                     self.symlinks.insert(*id, at.clone());
-                    What::Symlink(target.to_vec())
+                    self.set_times(&at, link.times.stamps, None);
+                    What::Symlink(link.target.to_vec())
                 }
             }
             None => return,
@@ -2408,7 +2410,7 @@ impl<'a> Apply<'a> {
             }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
-                base.set_times(path, unix::FileTimes(*times))
+                base.set_times_nofollow(path, unix::FileTimes(*times))
             }
             (Action::Symlink, OperationKind::Symlink { target, path }) => {
                 base.symlink(target, path)
@@ -3064,7 +3066,35 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        self.memory.set_times(&self.absolute(path)?, times.0)
+        self.memory.set_times(&self.absolute(path)?, times.0, true)
+    }
+
+    /// Stage the times of what is at a path, which is not followed if it is
+    /// a symbolic link, like [`std::fs::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::unix;
+    ///
+    /// let base = Arc::new(unix::Memory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// base.symlink(b"file", b"/link")?;
+    /// let staged = unix::Staged::new(base.clone());
+    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// staged.set_times_nofollow(b"/link", times)?;
+    /// staged.apply()?;
+    /// assert_eq!(base.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
+    /// assert_ne!(base.metadata(b"/link")?.modified(), 1_000_000_000);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        self.memory.set_times(&self.absolute(path)?, times.0, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below. A

@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
+use crate::time::Times;
 use crate::{FileId, Kind, Lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,7 +39,7 @@ pub(crate) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64, created: Op
 
 /// What is known about a symbolic link, which has every permission bit on
 /// Unix, and which was made at `time`.
-pub(crate) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64) -> Stat {
+pub(crate) fn link_metadata(id: FileId, len: u64, platform: Platform, times: &LinkTimes) -> Stat {
     Stat {
         kind: Kind::Symlink,
         len,
@@ -46,10 +47,40 @@ pub(crate) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64)
             Platform::Unix => Some(mode::LINK),
             Platform::Windows => None,
         },
-        changed: time,
-        modified: time,
-        created: Some(time),
+        changed: times.changed,
+        modified: times.stamps.modified.unwrap_or(times.made),
+        created: Some(times.stamps.created.unwrap_or(times.made)),
         id,
+    }
+}
+
+/// The times of a symbolic link, which only change when they are set.
+pub(crate) struct LinkTimes {
+    /// When it was made.
+    pub(crate) made: i64,
+    /// When it was last changed, which is when it was made or its times
+    /// were last set.
+    pub(crate) changed: i64,
+    /// The times that it was set to have.
+    pub(crate) stamps: Times,
+}
+
+impl LinkTimes {
+    pub(crate) const fn new(made: i64) -> Self {
+        Self {
+            made,
+            changed: made,
+            stamps: Times {
+                modified: None,
+                created: None,
+            },
+        }
+    }
+
+    /// Set those of `times` that it has, at `now`.
+    pub(crate) fn set(&mut self, times: Times, now: i64) {
+        self.changed = now;
+        self.stamps = self.stamps.and(times);
     }
 }
 

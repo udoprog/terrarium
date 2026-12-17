@@ -42,7 +42,8 @@ pub(crate) enum OperationKind<P> {
         path: P,
         mode: u32,
     },
-    /// The times of something, which are set once everything else is done.
+    /// The times of what is at a path, not what it leads to if it is a
+    /// symbolic link, which are set once everything else is done.
     SetTimes {
         path: P,
         times: Times,

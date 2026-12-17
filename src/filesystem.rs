@@ -1525,6 +1525,32 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// ```
     fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()>;
 
+    /// Set the times of what is at a path, which is not followed if it is a
+    /// symbolic link, like [`std::fs::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.symlink(Path::new("file"), Path::new("/link"))?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// let times = FileTimes::new().set_modified(time);
+    /// fs.set_times_nofollow(Path::new("/link"), times)?;
+    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.modified()?, time);
+    /// assert_ne!(fs.metadata(Path::new("/link"))?.modified()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn set_times_nofollow(&self, path: &Path, times: FileTimes) -> io::Result<()>;
+
     /// Open a file for reading, following symbolic links.
     ///
     /// Like [`std::fs::File::open`], a directory can be opened on Unix,

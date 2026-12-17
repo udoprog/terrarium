@@ -260,6 +260,10 @@ macro_rules! paths {
                 self.0.set_times(&$units(path)?, $times(times.times()?))
             }
 
+            fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+                self.0.set_times_nofollow(&$units(path)?, $times(times.times()?))
+            }
+
             fn open(&self, path: &Path) -> io::Result<File> {
                 self.0.open(&$units(path)?)
             }
