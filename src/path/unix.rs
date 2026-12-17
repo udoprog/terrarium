@@ -106,6 +106,59 @@ pub(crate) fn split_last(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
     }
 }
 
+/// What the last part of a path is, which says what can be done with it
+/// where something is made, removed or moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Last<'a> {
+    Name(&'a [u8]),
+    /// `.`, which is the directory that it is in.
+    Current,
+    /// `..`.
+    Parent,
+    /// Nothing but separators, which is the root.
+    Root,
+}
+
+/// How a path ends: what leads to its last part, which is empty for the
+/// current directory, what that part is, and whether separators come after it,
+/// which say that it has to be a directory.
+///
+/// # Errors
+///
+/// With [`ErrorKind::InvalidInput`] if it is not a path at all.
+pub(crate) fn last(path: &[u8]) -> io::Result<(&[u8], Last<'_>, bool)> {
+    check(path)?;
+
+    let end = path
+        .iter()
+        .rposition(|unit| *unit != SEPARATOR)
+        .map_or(0, |at| at + 1);
+
+    if end == 0 {
+        return Ok((&path[..1], Last::Root, false));
+    }
+
+    let slash = end < path.len();
+    let start = path[..end]
+        .iter()
+        .rposition(|unit| *unit == SEPARATOR)
+        .map_or(0, |at| at + 1);
+
+    let last = match &path[start..end] {
+        b"." => Last::Current,
+        b".." => Last::Parent,
+        name => Last::Name(name),
+    };
+
+    Ok((&path[..start], last, slash))
+}
+
+/// Whether a path ends with separators after a name, which says that it has
+/// to be a directory, and that a link there is followed to see that it is.
+pub(crate) fn trailing(path: &[u8]) -> bool {
+    path.last() == Some(&SEPARATOR) && path.iter().any(|unit| *unit != SEPARATOR)
+}
+
 /// Write a path from the root.
 #[cfg(any(test, feature = "staged"))]
 pub(crate) fn write<N: AsRef<[u8]>>(names: &[N]) -> Vec<u8> {

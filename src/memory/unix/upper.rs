@@ -19,9 +19,9 @@ use core::ops::Bound;
 
 use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
-use crate::path::unix::{self, Step};
+use crate::path::unix::{self, Last, Step};
 use crate::shared::mode;
-use crate::shared::{MAX_FOLLOW, Platform, error, guard, now};
+use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard, now};
 use crate::{File, Kind, Lock, UnixOpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
@@ -85,6 +85,9 @@ where
 }
 
 impl<L> FusedIterator for ReadDir<L> where L: Lower<Unit = u8> {}
+
+/// The longest that a name can be, in bytes.
+const NAME_MAX: usize = 255;
 
 impl Default for Upper {
     fn default() -> Self {
@@ -539,6 +542,10 @@ where
     /// there, which is looked at again in the lower layer unless something
     /// relies on it.
     fn lookup(&mut self, dir: NodeId, name: &[u8], last: bool) -> io::Result<Option<NodeId>> {
+        if name.len() > NAME_MAX {
+            return error(ErrorKind::InvalidFilename);
+        }
+
         let found = self.dir(dir)?;
         let inside = found.origin;
 
@@ -684,7 +691,21 @@ where
     ) -> io::Result<Option<NodeId>> {
         let root = self.root()?;
         trail.clear();
-        self.walk_from(root, Walking::new(path, &self.current), follow, 0, trail)
+
+        // Separators after the last name say that it is a directory, which
+        // a link there is followed to see.
+        let directory = unix::trailing(path);
+        let walking = Walking::new(path, &self.current);
+        let found = self.walk_from(root, walking, follow || directory, 0, trail)?;
+
+        if let Some(id) = found
+            && directory
+            && !self.is_dir(id)
+        {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        Ok(found)
     }
 
     /// Like [`Self::walk`], for steps that start from `start` unless they are
@@ -737,7 +758,7 @@ where
                 followed += 1;
 
                 if followed > MAX_FOLLOW {
-                    return Err(io::Error::other("too many levels of symbolic links"));
+                    return Err(filesystem_loop());
                 }
 
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
@@ -788,12 +809,18 @@ where
         }
     }
 
-    /// The directory that the last name of a path is in, and that name.
-    fn parent<'p>(&mut self, path: &'p [u8]) -> io::Result<(NodeId, &'p [u8])> {
-        unix::check(path)?;
-        let (leading, name) = unix::split_last(path)?;
+    /// The directory that the last part of a path is in, what that part is,
+    /// and whether separators come after it.
+    fn ending<'p>(&mut self, path: &'p [u8]) -> io::Result<(NodeId, Last<'p>, bool)> {
+        let (leading, last, slash) = unix::last(path)?;
 
-        let Some(dir) = self.walk(leading, true, &mut ())? else {
+        let dir = if leading.is_empty() {
+            self.walk(b".", true, &mut ())?
+        } else {
+            self.walk(leading, true, &mut ())?
+        };
+
+        let Some(dir) = dir else {
             return error(ErrorKind::NotFound);
         };
 
@@ -801,29 +828,52 @@ where
             return error(ErrorKind::NotADirectory);
         }
 
-        Ok((dir, name))
+        Ok((dir, last, slash))
     }
 
-    /// What is at the last name of a path, which is not followed if it is a
-    /// link, the directory that it is in, and that name.
-    fn entry<'p>(&mut self, path: &'p [u8]) -> io::Result<(NodeId, &'p [u8], NodeId)> {
-        let (dir, name) = self.parent(path)?;
-
-        match self.lookup(dir, name, true)? {
-            Some(id) => Ok((dir, name, id)),
-            None => error(ErrorKind::NotFound),
+    /// The directory that the last name of a path is in, and that name, which
+    /// fails with `other` if it is not a name.
+    fn parent<'p>(
+        &mut self,
+        path: &'p [u8],
+        other: ErrorKind,
+    ) -> io::Result<(NodeId, &'p [u8], bool)> {
+        match self.ending(path)? {
+            (dir, Last::Name(name), slash) => Ok((dir, name, slash)),
+            _ => error(other),
         }
     }
 
-    /// Where something new is to be made.
+    /// Where something new is to be made, which a path that says that it is
+    /// a directory can't be.
     fn vacant<'p>(&mut self, path: &'p [u8]) -> io::Result<(NodeId, &'p [u8])> {
-        let (dir, name) = self.parent(path)?;
+        let (dir, name, slash) = self.parent(path, ErrorKind::AlreadyExists)?;
 
         if self.lookup(dir, name, true)?.is_some() {
             return error(ErrorKind::AlreadyExists);
         }
 
+        if slash {
+            return error(ErrorKind::NotFound);
+        }
+
         Ok((dir, name))
+    }
+
+    /// Where a file can be made by opening it, which is not where a path says
+    /// that a directory is, whether or not something is there. Where it is
+    /// to be made only if nothing is there, `.` and `..` are something.
+    fn creatable<'p>(&mut self, path: &'p [u8], exclusive: bool) -> io::Result<(NodeId, &'p [u8])> {
+        let dots = if exclusive {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::IsADirectory
+        };
+
+        match self.parent(path, dots)? {
+            (_, _, true) => error(ErrorKind::IsADirectory),
+            (dir, name, false) => Ok((dir, name)),
+        }
     }
 
     fn is_empty(&mut self, id: NodeId) -> io::Result<bool> {
@@ -986,7 +1036,12 @@ where
         path: &[u8],
         data: MemoryData<L::Origin>,
     ) -> io::Result<SharedFile<L::Origin>> {
-        let (dir, name) = self.vacant(path)?;
+        let (dir, name) = self.creatable(path, true)?;
+
+        if self.lookup(dir, name, true)?.is_some() {
+            return error(ErrorKind::AlreadyExists);
+        }
+
         let id = common::next_id();
         let file = file::new_file(self.lower.made(id), data, Platform::Unix);
         let id = self.insert(Node::File(file.clone()));
@@ -1516,6 +1571,11 @@ where
         self.change()?;
         let mut state = guard(&self.state);
 
+        // Nothing that says that it is a directory is opened to be made.
+        if options.creates() || options.creates_new() {
+            state.creatable(path, options.creates_new())?;
+        }
+
         let (id, file) = if options.creates_new() {
             let file = state.made(path, file::memory(Vec::new()))?;
             (file::file_id(&file), Some(file))
@@ -1587,10 +1647,23 @@ where
     }
 
     pub(crate) fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        unix::check(to)?;
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name) = state.vacant(to)?;
+
+        // Like what is real, it fails if something is there before what is
+        // copied is looked at, and is then made only if nothing is.
+        if state.walk(to, false, &mut ())?.is_some() {
+            return error(ErrorKind::AlreadyExists);
+        }
+
         let id = state.resolve(from, true)?;
+
+        if state.is_dir(id) {
+            return error(ErrorKind::IsADirectory);
+        }
+
+        let (dir, name) = state.creatable(to, true)?;
 
         let (data, metadata) = match state.find(id)? {
             Node::File(file) => {
@@ -1623,14 +1696,20 @@ where
     pub(crate) fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let (from_dir, from_given) = state.parent(from)?;
+        // Neither can be `.` or `..`, which are busy being what they are.
+        let (from_dir, from_given, from_slash) = state.parent(from, ErrorKind::ResourceBusy)?;
+        let (to_dir, to_given, to_slash) = state.parent(to, ErrorKind::ResourceBusy)?;
         let from_entry = state.lookup(from_dir, from_given, true)?;
-        let (to_dir, to_given) = state.parent(to)?;
         let existing = state.lookup(to_dir, to_given, true)?;
 
         let Some(from_id) = from_entry else {
             return error(ErrorKind::NotFound);
         };
+
+        // Only a directory can be written as one.
+        if (from_slash || to_slash) && !state.is_dir(from_id) {
+            return error(ErrorKind::NotADirectory);
+        }
 
         let from_name = state.stored(from_dir, from_given)?;
         let to_name = Name::from(to_given);
@@ -1699,9 +1778,10 @@ where
             return error(ErrorKind::Unsupported);
         }
 
-        // Both lead somewhere before either has to be there.
-        let (a_dir, a_given) = state.parent(a)?;
-        let (b_dir, b_given) = state.parent(b)?;
+        // Both lead somewhere before either has to be there, and neither can
+        // be `.` or `..`.
+        let (a_dir, a_given, a_slash) = state.parent(a, ErrorKind::ResourceBusy)?;
+        let (b_dir, b_given, b_slash) = state.parent(b, ErrorKind::ResourceBusy)?;
 
         let Some(a_id) = state.lookup(a_dir, a_given, true)? else {
             return error(ErrorKind::NotFound);
@@ -1710,6 +1790,11 @@ where
         let Some(b_id) = state.lookup(b_dir, b_given, true)? else {
             return error(ErrorKind::NotFound);
         };
+
+        // What is written as a directory has to be one, without following it.
+        if (a_slash && !state.is_dir(a_id)) || (b_slash && !state.is_dir(b_id)) {
+            return error(ErrorKind::NotADirectory);
+        }
 
         let a_name = state.stored(a_dir, a_given)?;
         let b_name = state.stored(b_dir, b_given)?;
@@ -1732,10 +1817,21 @@ where
     pub(crate) fn remove_file(&self, path: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name, id) = state.entry(path)?;
+        // `.` and `..` are directories.
+        let (dir, name, slash) = state.parent(path, ErrorKind::IsADirectory)?;
+
+        let Some(id) = state.lookup(dir, name, true)? else {
+            return error(ErrorKind::NotFound);
+        };
 
         if state.is_dir(id) {
             return error(ErrorKind::IsADirectory);
+        }
+
+        // What is written as a directory is not, which a link to one is not
+        // either, since it is not followed.
+        if slash {
+            return error(ErrorKind::NotADirectory);
         }
 
         state.renamed(id)?;
@@ -1747,7 +1843,19 @@ where
     pub(crate) fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name, id) = state.entry(path)?;
+
+        // `.` can't remove what it is in, `..` has that in it, and the root
+        // is busy being the root.
+        let (dir, name) = match state.ending(path)? {
+            (dir, Last::Name(name), _) => (dir, name),
+            (_, Last::Current, _) => return error(ErrorKind::InvalidInput),
+            (_, Last::Parent, _) => return error(ErrorKind::DirectoryNotEmpty),
+            (_, Last::Root, _) => return error(ErrorKind::ResourceBusy),
+        };
+
+        let Some(id) = state.lookup(dir, name, true)? else {
+            return error(ErrorKind::NotFound);
+        };
 
         if !state.is_dir(id) {
             return error(ErrorKind::NotADirectory);
@@ -1767,7 +1875,11 @@ where
     pub(crate) fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let (dir, name, id) = state.entry(path)?;
+        let (dir, name, _) = state.parent(path, ErrorKind::InvalidInput)?;
+
+        let Some(id) = state.lookup(dir, name, true)? else {
+            return error(ErrorKind::NotFound);
+        };
 
         // A symbolic link is removed rather than what it leads to.
         if state.find(id)?.kind() == Kind::File {

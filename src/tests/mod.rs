@@ -16,6 +16,7 @@ use super::{
 };
 
 mod capabilities;
+mod conformance;
 mod memory;
 mod path;
 mod paths;

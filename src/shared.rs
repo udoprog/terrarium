@@ -24,6 +24,22 @@ pub(super) fn error<T>(kind: ErrorKind) -> io::Result<T> {
     Err(kind.into())
 }
 
+/// That symbolic links go around in circles, which std only says of errors
+/// from the operating system, so it is said with what the one that this is
+/// built for calls it. It is the same on every platform.
+pub(super) fn filesystem_loop() -> io::Error {
+    #[cfg(unix)]
+    return io::Error::from_raw_os_error(libc::ELOOP);
+
+    #[cfg(windows)]
+    return io::Error::from_raw_os_error(
+        windows_sys::Win32::Foundation::ERROR_CANT_RESOLVE_FILENAME.cast_signed(),
+    );
+
+    #[cfg(not(any(unix, windows)))]
+    return io::Error::other("too many levels of symbolic links");
+}
+
 /// The time in nanoseconds since the Unix epoch.
 ///
 /// Always moves forward, since `SystemTime::now` only has microsecond

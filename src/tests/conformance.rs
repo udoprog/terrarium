@@ -1,0 +1,802 @@
+//! Scripts that are run against the real filesystem of the platform that this
+//! is built for, and against the filesystem in memory for it, which has to do
+//! exactly what the real one does at every step.
+//!
+//! The real filesystem is what is right, so nothing here says what any step is
+//! expected to do. It is run on every platform, which makes it the check that
+//! what is in memory behaves like Linux, macOS and Windows each do, including
+//! in how they differ from each other. What can be told apart on the real
+//! filesystem, like whether case matters, is looked for first, and what is in
+//! memory is set up the same way, so that it is also checked that it behaves
+//! like it is set up to.
+//!
+//! What is staged on top of either of them has to do the same as well.
+//!
+//! A script is lines of an operation and the paths that it is given, which
+//! are under a directory that is made for it. Paths in it are written with
+//! `/`, which every platform separates names with.
+
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use crate::{Filesystem, MemoryFs, OpenOptions, RealFs, StagedFs};
+
+/// How the real filesystem behaves where it can be set up to behave
+/// differently, which is what is in memory is set up to do as well.
+#[derive(Debug, Clone, Copy)]
+struct Profile {
+    case_sensitive: bool,
+}
+
+impl Profile {
+    /// Find out how the filesystem that `root` is in behaves.
+    fn of(root: &Path) -> Self {
+        let probe = root.join("CaseProbe");
+        RealFs.create(&probe).unwrap();
+        let case_sensitive = RealFs.symlink_metadata(&root.join("caseprobe")).is_err();
+        RealFs.remove_file(&probe).unwrap();
+        Self { case_sensitive }
+    }
+}
+
+/// What a step did, written so that it can be compared.
+fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
+    let words = line.split(' ').collect::<Vec<_>>();
+    let path = |n: usize| -> PathBuf { root.join(words[n]) };
+
+    let result = (|| -> io::Result<String> {
+        let out = match words[0] {
+            "mkdir" => fs.create_dir_all(&path(1)).map(|()| String::new())?,
+            "write" => {
+                let mut file = fs.create(&path(1))?;
+                file.write_all(words.get(2).unwrap_or(&"").as_bytes())?;
+                String::new()
+            }
+            "new" => {
+                let options = OpenOptions::new().write(true).create_new(true).clone();
+                fs.open_with(&path(1), &options)?;
+                String::new()
+            }
+            "append" => {
+                let options = OpenOptions::new().append(true).clone();
+                fs.open_with(&path(1), &options)?
+                    .write_all(words.get(2).unwrap_or(&"").as_bytes())?;
+                String::new()
+            }
+            "open" => {
+                let mut data = String::new();
+                fs.open(&path(1))?.read_to_string(&mut data)?;
+                data
+            }
+            "cat" => fs.read_to_string(&path(1))?,
+            "rm" => fs.remove_file(&path(1)).map(|()| String::new())?,
+            "rmdir" => fs.remove_dir(&path(1)).map(|()| String::new())?,
+            "rmall" => fs.remove_dir_all(&path(1)).map(|()| String::new())?,
+            "mv" => fs.rename(&path(1), &path(2)).map(|()| String::new())?,
+            "swap" => fs.exchange(&path(1), &path(2)).map(|()| String::new())?,
+            "cp" => fs.copy(&path(1), &path(2)).map(|()| String::new())?,
+            "symlink" => {
+                let target = super::link_target(words[1]);
+                fs.symlink(&target, &path(2)).map(|()| String::new())?
+            }
+            "link" => fs.hard_link(&path(1), &path(2)).map(|()| String::new())?,
+            "stat" => format!("{:?}", fs.metadata(&path(1))?.kind()),
+            "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
+            "size" => fs.metadata(&path(1))?.len().to_string(),
+            "ls" => {
+                let mut names = fs
+                    .read_dir(&path(1))?
+                    .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+                    .collect::<io::Result<Vec<_>>>()?;
+                names.sort();
+                names.join(",")
+            }
+            "canon" => {
+                let real = fs.canonicalize(&path(1))?;
+                let root = fs.canonicalize(root)?;
+
+                match real.strip_prefix(&root) {
+                    Ok(rest) => rest.to_string_lossy().replace('\\', "/"),
+                    Err(..) => String::from("<outside>"),
+                }
+            }
+            "readlink" => fs.read_link(&path(1))?.to_string_lossy().replace('\\', "/"),
+            "same" => {
+                let a = fs.metadata(&path(1))?.id();
+                let b = fs.metadata(&path(2))?.id();
+                (a == b).to_string()
+            }
+            other => panic!("there is no step called {other}"),
+        };
+
+        Ok(out)
+    })();
+
+    match result {
+        Ok(out) => format!("ok {out}"),
+        Err(error) => format!("{:?}", error.kind()),
+    }
+}
+
+/// A filesystem that a script is run against, and the directory that it is
+/// run in.
+struct Subject {
+    name: &'static str,
+    fs: Arc<dyn Filesystem>,
+    root: PathBuf,
+    /// What is kept alive for as long as it is used.
+    _keep: Option<tempfile::TempDir>,
+}
+
+/// A directory to run a script in on the real filesystem, which is not
+/// reached through a link, since what is staged is where it really is.
+fn real_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = dir.path().to_path_buf();
+
+    if !cfg!(windows) {
+        root = root.canonicalize().unwrap();
+    }
+
+    (dir, root)
+}
+
+fn memory(profile: Profile) -> (Arc<MemoryFs>, PathBuf) {
+    let fs = MemoryFs::new();
+    fs.case_sensitive(profile.case_sensitive);
+    let root = fs.current_dir().unwrap().join("tmp");
+    fs.create_dir_all(&root).unwrap();
+    (Arc::new(fs), root)
+}
+
+/// Everything that a script is compared on, with the real filesystem first.
+fn subjects() -> Vec<Subject> {
+    let (dir, root) = real_root();
+    let profile = Profile::of(&root);
+
+    let mut out = Vec::from([Subject {
+        name: "real",
+        fs: Arc::new(RealFs),
+        root,
+        _keep: Some(dir),
+    }]);
+
+    let (fs, root) = memory(profile);
+    out.push(Subject {
+        name: "memory",
+        fs,
+        root,
+        _keep: None,
+    });
+
+    let (dir, root) = real_root();
+    out.push(Subject {
+        name: "staged on real",
+        fs: Arc::new(StagedFs::new(Arc::new(RealFs))),
+        root,
+        _keep: Some(dir),
+    });
+
+    let (base, root) = memory(profile);
+    out.push(Subject {
+        name: "staged on memory",
+        fs: Arc::new(StagedFs::new(base)),
+        root,
+        _keep: None,
+    });
+
+    out
+}
+
+/// Run every script, and fail with every one where something did not do
+/// what the real filesystem did, at the first step where it did not.
+fn check(scripts: &[(&str, &[&str])]) {
+    let mut failures = Vec::new();
+
+    for (name, lines) in scripts {
+        let subjects = subjects();
+        let mut transcript = Vec::new();
+
+        'lines: for (n, line) in lines.iter().enumerate() {
+            let expected = step(&*subjects[0].fs, &subjects[0].root, line);
+
+            for subject in &subjects[1..] {
+                let got = step(&*subject.fs, &subject.root, line);
+
+                if got != expected {
+                    failures.push(format!(
+                        "{name}, step {n} `{line}`: real did `{expected}`, {} did `{got}`\n  after: {transcript:?}",
+                        subject.name
+                    ));
+                    break 'lines;
+                }
+            }
+
+            transcript.push(format!("{line} => {expected}"));
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn files() {
+    check(&[
+        (
+            "written and read",
+            &["write f hello", "cat f", "size f", "append f !", "cat f"],
+        ),
+        ("made anew", &["write f", "new f", "new g", "ls ."]),
+        ("appended where nothing is", &["append f x", "ls ."]),
+        (
+            "read where nothing is",
+            &["cat missing", "open missing", "size missing"],
+        ),
+        (
+            "written into nothing",
+            &["write missing/f", "new missing/f"],
+        ),
+        (
+            "written into a file",
+            &["write f", "write f/g", "new f/g", "cat f/g"],
+        ),
+    ]);
+}
+
+#[test]
+fn directories_as_files() {
+    check(&[
+        ("written", &["mkdir d", "write d", "new d", "append d x"]),
+        ("read", &["mkdir d", "cat d", "open d"]),
+        ("removed as a file", &["mkdir d", "rm d", "ls ."]),
+        (
+            "files removed as directories",
+            &["write f", "rmdir f", "rmall f", "ls ."],
+        ),
+        ("files listed", &["write f", "ls f"]),
+    ]);
+}
+
+#[test]
+fn trailing_separators() {
+    check(&[
+        (
+            "after a file",
+            &["write f x", "stat f/", "lstat f/", "cat f/", "size f/"],
+        ),
+        (
+            "after a file that is removed",
+            &["write f", "rm f/", "rmdir f/", "ls ."],
+        ),
+        (
+            "after a file that is moved",
+            &["write f", "mv f/ g", "ls ."],
+        ),
+        (
+            "to move a file to",
+            &["write f", "mv f g/", "mkdir d", "mv f d/", "ls ."],
+        ),
+        (
+            "after what is written",
+            &["write f/", "new g/", "mkdir d", "write d/", "ls ."],
+        ),
+        (
+            "after a directory",
+            &[
+                "mkdir d", "stat d/", "lstat d/", "ls d/", "mv d/ e/", "ls .",
+            ],
+        ),
+        (
+            "after a directory that is removed",
+            &["mkdir d", "rmdir d/", "ls ."],
+        ),
+        (
+            "after a link to a file",
+            &["write f x", "symlink f l", "stat l/", "lstat l/", "cat l/"],
+        ),
+        (
+            "after a link to a directory",
+            &["mkdir d", "symlink d l", "stat l/", "lstat l/", "ls l/"],
+        ),
+        (
+            "after a link that is removed",
+            &["mkdir d", "symlink d l", "rm l/", "ls ."],
+        ),
+        (
+            "after a link that is removed as a directory",
+            &["mkdir d", "symlink d l", "rmdir l/", "ls ."],
+        ),
+        (
+            "after a link that is moved",
+            &["mkdir d", "symlink d l", "mv l/ m", "ls ."],
+        ),
+        (
+            "after a dangling link",
+            &["symlink missing l", "stat l/", "lstat l/", "write l/"],
+        ),
+        (
+            "doubled",
+            &["mkdir d", "write d//f x", "cat d//f", "stat d//"],
+        ),
+        (
+            "after a file that is written",
+            &["write f x", "write f/", "append f/ y", "cat f"],
+        ),
+        (
+            "after where a link is made",
+            &["write f", "symlink f l/", "mkdir d", "symlink f d/", "ls ."],
+        ),
+        (
+            "after where a hard link is made",
+            &["write f", "link f g/", "link f/ g", "ls ."],
+        ),
+        (
+            "after where a copy is made",
+            &[
+                "write f x",
+                "cp f g/",
+                "cp f/ g",
+                "mkdir d",
+                "cp f d/",
+                "ls .",
+            ],
+        ),
+        (
+            "after a file that a directory is made at",
+            &["write f", "mkdir f/", "mkdir g/", "ls ."],
+        ),
+        (
+            "after files that are exchanged",
+            &["write f", "write g", "swap f/ g", "swap f g/"],
+        ),
+    ]);
+}
+
+#[test]
+fn dots() {
+    check(&[
+        (
+            "made",
+            &["mkdir .", "mkdir ..", "write .", "mkdir d", "write d/."],
+        ),
+        ("removed", &["mkdir d", "rmdir d/.", "ls ."]),
+        ("parents removed", &["mkdir d/e", "rmdir d/e/..", "ls d"]),
+        (
+            "removed as files",
+            &["mkdir d", "rm d/.", "rm d/..", "ls ."],
+        ),
+        ("moved", &["mkdir d", "mv d/. e", "ls ."]),
+        ("moved to", &["mkdir d", "write f", "mv f d/.", "ls ."]),
+        ("parents moved", &["mkdir d/e", "mv d/e/.. f", "ls ."]),
+        (
+            "looked through",
+            &[
+                "mkdir d/e",
+                "stat d/./e/..",
+                "canon d/../d/./e",
+                "stat d/e/../../d",
+            ],
+        ),
+        (
+            "after a file",
+            &[
+                "write f",
+                "stat f/.",
+                "stat f/..",
+                "canon f/..",
+                "cat f/../f",
+            ],
+        ),
+        (
+            "after a missing name",
+            &[
+                "mkdir d",
+                "stat d/missing/..",
+                "canon d/missing/..",
+                "write d/missing/../f",
+            ],
+        ),
+        ("in names", &["write ...", "write .f", "write f.", "ls ."]),
+    ]);
+}
+
+#[test]
+fn removing() {
+    check(&[
+        (
+            "directories with something in them",
+            &["mkdir d", "write d/f", "rmdir d", "rmall d", "ls ."],
+        ),
+        (
+            "what is not there",
+            &[
+                "rm missing",
+                "rmdir missing",
+                "rmall missing",
+                "rm missing/f",
+            ],
+        ),
+        (
+            "everything below a link",
+            &[
+                "mkdir d",
+                "write d/f",
+                "symlink d l",
+                "rmall l",
+                "ls .",
+                "ls d",
+            ],
+        ),
+        (
+            "a link to a directory as one",
+            &["mkdir d", "symlink d l", "rmdir l", "ls ."],
+        ),
+        (
+            "a link to a directory as a file",
+            &["mkdir d", "symlink d l", "rm l", "ls ."],
+        ),
+        (
+            "the directory that is current",
+            &["mkdir d/e", "rmdir d", "rmall d/e", "ls d"],
+        ),
+    ]);
+}
+
+#[test]
+fn renaming() {
+    check(&[
+        (
+            "a file over a file",
+            &["write f a", "write g b", "mv f g", "cat g", "ls ."],
+        ),
+        (
+            "a file over a directory",
+            &["write f", "mkdir d", "mv f d", "ls ."],
+        ),
+        (
+            "a directory over a file",
+            &["write f", "mkdir d", "mv d f", "ls ."],
+        ),
+        (
+            "a directory over an empty one",
+            &["mkdir d/x", "mkdir e", "mv d e", "ls e"],
+        ),
+        (
+            "a directory over one with something in it",
+            &["mkdir d", "mkdir e/x", "mv d e", "ls ."],
+        ),
+        (
+            "a directory into itself",
+            &["mkdir d/e", "mv d d/e/f", "mv d d", "ls ."],
+        ),
+        ("to itself", &["write f", "mv f f", "ls ."]),
+        (
+            "to another name of itself",
+            &["write f", "link f g", "mv f g", "ls ."],
+        ),
+        (
+            "what is not there",
+            &["mv missing x", "write f", "mv f missing/x", "ls ."],
+        ),
+        (
+            "a link",
+            &["mkdir d", "symlink d l", "mv l m", "readlink m", "ls ."],
+        ),
+        (
+            "over a link",
+            &[
+                "write f",
+                "mkdir d",
+                "symlink d l",
+                "mv f l",
+                "lstat l",
+                "ls d",
+            ],
+        ),
+        ("into a file", &["write f", "write g", "mv f g/h", "ls ."]),
+    ]);
+}
+
+#[test]
+fn renaming_case() {
+    check(&[
+        (
+            "a file to another case",
+            &["write f x", "mv f F", "ls .", "cat F"],
+        ),
+        (
+            "a directory to another case",
+            &["mkdir d/x", "mv d D", "ls .", "ls D"],
+        ),
+        (
+            "a file over another case of another",
+            &["write f a", "write G b", "mv f g", "ls ."],
+        ),
+    ]);
+}
+
+#[test]
+fn case() {
+    check(&[
+        (
+            "files",
+            &[
+                "write File x",
+                "cat file",
+                "cat FILE",
+                "ls .",
+                "new FILE",
+                "write FILE y",
+                "ls .",
+                "cat File",
+            ],
+        ),
+        (
+            "directories",
+            &[
+                "mkdir Dir",
+                "write dir/f",
+                "ls DIR",
+                "mkdir DIR/e",
+                "ls Dir",
+            ],
+        ),
+        ("removed", &["write File", "rm FILE", "ls ."]),
+        (
+            "linked",
+            &["write File", "symlink file l", "cat l", "readlink l"],
+        ),
+        ("canonical", &["mkdir Dir/Sub", "canon dir/sub"]),
+        (
+            "beyond ASCII",
+            &["write Ä x", "cat ä", "write É y", "cat é", "ls ."],
+        ),
+        ("sharp s", &["write ß x", "cat SS", "cat ẞ", "ls ."]),
+    ]);
+}
+
+#[test]
+fn symbolic_links() {
+    check(&[
+        (
+            "to a file",
+            &[
+                "write f x",
+                "symlink f l",
+                "cat l",
+                "lstat l",
+                "stat l",
+                "readlink l",
+            ],
+        ),
+        (
+            "dangling",
+            &[
+                "symlink missing l",
+                "stat l",
+                "lstat l",
+                "cat l",
+                "write l x",
+                "ls .",
+                "cat missing",
+            ],
+        ),
+        (
+            "dangling into nothing",
+            &["symlink missing/f l", "write l x", "mkdir l", "ls ."],
+        ),
+        (
+            "in a loop",
+            &[
+                "symlink a b",
+                "symlink b a",
+                "stat a",
+                "lstat a",
+                "cat a",
+                "canon a",
+                "write a",
+                "mkdir a/x",
+            ],
+        ),
+        ("to themselves", &["symlink l l", "stat l", "rm l", "ls ."]),
+        (
+            "in the way of what is made",
+            &["write f", "symlink f l", "new l", "mkdir l", "symlink f l"],
+        ),
+        (
+            "to a directory gone up from",
+            &[
+                "mkdir d/e",
+                "write d/f x",
+                "symlink d/e l",
+                "cat l/../f",
+                "canon l/..",
+                "stat l/../e",
+            ],
+        ),
+        (
+            "made relative to where they are",
+            &[
+                "mkdir d",
+                "write f x",
+                "symlink ../f d/l",
+                "cat d/l",
+                "canon d/l",
+            ],
+        ),
+        (
+            "read when they are not links",
+            &[
+                "write f",
+                "readlink f",
+                "mkdir d",
+                "readlink d",
+                "readlink missing",
+            ],
+        ),
+        (
+            "removed",
+            &["write f", "symlink f l", "rm l", "ls .", "cat f"],
+        ),
+        (
+            "copied",
+            &["write f x", "symlink f l", "cp l g", "lstat g", "cat g"],
+        ),
+        (
+            "copied when dangling",
+            &["symlink missing l", "cp l g", "ls ."],
+        ),
+    ]);
+}
+
+#[test]
+fn hard_links() {
+    check(&[
+        (
+            "to a file",
+            &["write f x", "link f g", "same f g", "append g y", "cat f"],
+        ),
+        ("to a directory", &["mkdir d", "link d e", "ls ."]),
+        ("to what is not there", &["link missing g", "ls ."]),
+        (
+            "over something",
+            &["write f", "write g", "link f g", "mkdir d", "link f d"],
+        ),
+        ("to themselves", &["write f", "link f f"]),
+        (
+            "to a link",
+            &[
+                "write f",
+                "symlink f l",
+                "link l m",
+                "lstat m",
+                "readlink m",
+            ],
+        ),
+        (
+            "that are removed",
+            &["write f x", "link f g", "rm f", "cat g"],
+        ),
+    ]);
+}
+
+#[test]
+fn copying() {
+    check(&[
+        (
+            "a file",
+            &[
+                "write f hello",
+                "cp f g",
+                "cat g",
+                "write h x",
+                "cp f h",
+                "cat h",
+            ],
+        ),
+        ("to itself", &["write f x", "cp f f", "cat f"]),
+        (
+            "to another name of itself",
+            &["write f x", "link f g", "cp f g", "cat f"],
+        ),
+        ("to a directory", &["write f", "mkdir d", "cp f d", "ls d"]),
+        ("a directory", &["mkdir d", "cp d e", "ls ."]),
+        (
+            "what is not there",
+            &["cp missing g", "write f", "cp f missing/g", "ls ."],
+        ),
+    ]);
+}
+
+#[test]
+fn exchanging() {
+    check(&[
+        (
+            "a file and a directory",
+            &[
+                "write f x",
+                "mkdir d",
+                "swap f d",
+                "lstat f",
+                "lstat d",
+                "cat d",
+            ],
+        ),
+        (
+            "with what is not there",
+            &["write f", "swap f missing", "swap missing f"],
+        ),
+        ("with itself", &["write f", "swap f f"]),
+    ]);
+}
+
+#[test]
+fn names() {
+    let long = |n: usize| "n".repeat(n);
+    let names = [255, 256].map(long);
+    let [fits, too_long] = [&names[0], &names[1]];
+    let lines = [
+        format!("write {fits}"),
+        format!("write {too_long}"),
+        format!("mkdir {too_long}"),
+        format!("stat {too_long}"),
+        format!("stat {too_long}/f"),
+        String::from("ls ."),
+    ];
+    let lines = lines.iter().map(String::as_str).collect::<Vec<_>>();
+
+    check(&[
+        ("as long as they can be", &lines),
+        ("with a backslash", &["write a\\b x", "cat a\\b", "ls ."]),
+        (
+            "ending with dots",
+            &["write a. x", "cat a", "write b.. y", "cat b", "ls ."],
+        ),
+        (
+            "ending with dots in a directory",
+            &["mkdir d.", "write d./f", "ls d", "ls ."],
+        ),
+        ("with a colon", &["write a:b x", "cat a:b", "ls ."]),
+        (
+            "with a colon after a file",
+            &["write a x", "write a:b y", "cat a:b", "cat a", "ls ."],
+        ),
+        ("with wildcards", &["write a* x", "write a? y", "ls ."]),
+        (
+            "with what can't be in them on Windows",
+            &["write a<b", "write a>b", "write a|b", "write a\"b", "ls ."],
+        ),
+        (
+            "of devices",
+            &[
+                "write NUL x",
+                "cat NUL",
+                "mkdir CON",
+                "write aux.txt y",
+                "write com1",
+                "ls .",
+            ],
+        ),
+        (
+            "of devices in another case",
+            &["write nul x", "write Con", "ls ."],
+        ),
+    ]);
+}
+
+#[test]
+fn current_directory_names() {
+    check(&[(
+        "going up from the top",
+        &[
+            "mkdir d",
+            "stat ../../../../../../../../../..",
+            "canon d/../..",
+        ],
+    )]);
+}
