@@ -28,12 +28,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, FIND_FIRST_EX_LARGE_FETCH,
-    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx, FindClose, FindExInfoBasic,
-    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetFullPathNameW,
-    MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS,
-    OPEN_EXISTING, RemoveDirectoryW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
     SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS,
     WIN32_FIND_DATAW,
 };
@@ -300,6 +300,17 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
     };
 
     Ok((metadata, tag))
+}
+
+/// When Windows counts from, from nanoseconds since the Unix epoch, which is
+/// in steps of 100 nanoseconds.
+fn file_time(nanos: i64) -> io::Result<i64> {
+    match nanos.div_euclid(100).checked_add(EPOCH) {
+        // Nothing before Windows counts can be set, since 0 is taken to mean
+        // that it is not to be changed.
+        Some(time) if time > 0 => Ok(time),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
 }
 
 /// What is known about an open file.
@@ -930,6 +941,43 @@ impl windows::Filesystem for Real {
         } else {
             create_dir(path)
         }
+    }
+
+    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
+        let modified = file_time(modified)?;
+        let handle = open(
+            path,
+            FILE_WRITE_ATTRIBUTES,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+
+        // What is 0 is left as it is.
+        let info = FILE_BASIC_INFO {
+            CreationTime: 0,
+            LastAccessTime: 0,
+            LastWriteTime: modified,
+            ChangeTime: 0,
+            FileAttributes: 0,
+        };
+
+        let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+
+        // SAFETY: The handle is open, and what is given has the size given.
+        let set = unsafe {
+            SetFileInformationByHandle(
+                handle.as_raw_handle(),
+                FileBasicInfo,
+                (&raw const info).cast(),
+                size,
+            )
+        };
+
+        if set == 0 {
+            return last_error();
+        }
+
+        Ok(())
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

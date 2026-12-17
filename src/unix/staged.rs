@@ -224,6 +224,8 @@ pub(crate) struct Staging {
     seen: Vec<Seen>,
     /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
+    /// When what is in files below is to have been last modified.
+    stamps: HashMap<Id, i64>,
     /// The permission bits that things below are to have.
     modes: HashMap<Id, u32>,
     /// How the filesystem below treats what platforms differ on.
@@ -237,6 +239,7 @@ impl Staging {
             base,
             seen: Vec::new(),
             touched: HashMap::new(),
+            stamps: HashMap::new(),
             modes: HashMap::new(),
         }
     }
@@ -411,6 +414,10 @@ impl Staging {
             metadata.changed = metadata.changed().max(*touched);
         }
 
+        if let Some(stamp) = self.stamps.get(&metadata.id()) {
+            metadata.modified = *stamp;
+        }
+
         if let Some(mode) = self.modes.get(&metadata.id()) {
             metadata.mode = Some(*mode);
         }
@@ -577,6 +584,16 @@ impl Lower for Staging {
         let id = self.current(node)?.id();
         self.touched.insert(id, now());
         self.modes.insert(id, mode);
+        Ok(())
+    }
+
+    /// What it is set to relies on what it was, which is checked before it is
+    /// set.
+    fn set_modified(&mut self, node: Found, modified: i64) -> io::Result<()> {
+        self.depend(node)?;
+        let id = self.current(node)?.id();
+        self.touched.insert(id, now());
+        self.stamps.insert(id, modified);
         Ok(())
     }
 }
@@ -989,7 +1006,12 @@ impl State<'_> {
 
         let change = match (from, &before) {
             (Some(from), _) => Some(Diff::Moved(from)),
-            (_, Some(before)) if self.is_same(before, &contents) => None,
+            (_, Some(before))
+                if self.is_same(before, &contents)
+                    && !self.restamped(after, &before.metadata, &contents.metadata) =>
+            {
+                None
+            }
             (_, Some(..)) => Some(Diff::Changed),
             (_, None) => Some(Diff::Created),
         };
@@ -1015,11 +1037,17 @@ impl State<'_> {
         let before = match before {
             Some(before) => Some(before),
             // Only what has been given others can have them.
-            None if !self.lower.modes.contains_key(&metadata.id()) => None,
+            None if !self.lower.modes.contains_key(&metadata.id())
+                && !self.is_stamped(after, &metadata) =>
+            {
+                None
+            }
             None => absent(stat(self.base.symlink_metadata(&write(base))))?,
         };
 
-        let Some(before) = before.filter(|before| before.mode != metadata.mode) else {
+        let Some(before) = before.filter(|before| {
+            before.mode != metadata.mode || self.restamped(after, before, &metadata)
+        }) else {
             return Ok(None);
         };
 
@@ -1031,6 +1059,24 @@ impl State<'_> {
             Some(before),
             Some(after),
         )))
+    }
+}
+
+impl State<'_> {
+    /// Whether something has been set to have been modified at some time.
+    fn is_stamped(&self, thing: Thing, metadata: &Stat) -> bool {
+        match self.get(thing.key) {
+            Some(Node::Dir(dir)) => dir.stamp.is_some(),
+            Some(Node::File(file)) => guard(file).stamped,
+            Some(Node::Below(..)) => self.lower.stamps.contains_key(&metadata.id()),
+            _ => false,
+        }
+    }
+
+    /// Whether something has been set to have been modified at another time
+    /// than what it takes the place of was.
+    fn restamped(&self, thing: Thing, before: &Stat, after: &Stat) -> bool {
+        before.modified() != after.modified() && self.is_stamped(thing, after)
     }
 }
 
@@ -1067,6 +1113,7 @@ enum Action {
     CreateDir,
     Create(Shared),
     SetMode,
+    SetModified,
     Symlink,
     HardLink,
     Copy,
@@ -1119,6 +1166,8 @@ fn plan(state: &State<'_>, temporary_prefix: &[u8]) -> Vec<Planned> {
         symlinks: HashMap::new(),
         modes: Vec::new(),
         moded: HashSet::new(),
+        times: Vec::new(),
+        timed: HashSet::new(),
     };
 
     for (index, seen) in state.seen.iter().enumerate() {
@@ -1142,6 +1191,7 @@ fn plan(state: &State<'_>, temporary_prefix: &[u8]) -> Vec<Planned> {
         && let Some(origin) = state.origin(key)
     {
         planner.mode(&[], origin);
+        planner.stamp(&[], key);
         planner.dir(&[], key, Some(&state.base_path(origin)));
     }
 
@@ -1173,6 +1223,11 @@ struct Planner<'a> {
     modes: Vec<(Loc, u32, Option<Found>)>,
     /// What in the base is given other permission bits.
     moded: HashSet<Id>,
+    /// What is set to have been modified at another time once everything is
+    /// in place, and what it was found to be if it was in the base.
+    times: Vec<(Loc, i64, Option<Found>)>,
+    /// What in the base is set to have been modified at another time.
+    timed: HashSet<Id>,
 }
 
 impl Planner<'_> {
@@ -1189,6 +1244,39 @@ impl Planner<'_> {
 
         if Some(*mode) != was.mode && self.moded.insert(was.id()) {
             self.modes.push((at.to_vec(), *mode, Some(origin)));
+        }
+    }
+
+    /// Give something in the base the permission bits and modified time that
+    /// it is to have.
+    fn restamp(&mut self, at: &[Name], origin: Found) {
+        self.mode(at, origin);
+        self.time(at, origin);
+    }
+
+    /// Set when something in the base was modified, once everything is in
+    /// place, if it is set to another time than it has.
+    fn time(&mut self, at: &[Name], origin: Found) {
+        let Some(was) = self.state.seen(origin).metadata else {
+            return;
+        };
+
+        let Some(stamp) = self.state.lower.stamps.get(&was.id()) else {
+            return;
+        };
+
+        if *stamp != was.modified() && self.timed.insert(was.id()) {
+            self.times.push((at.to_vec(), *stamp, Some(origin)));
+        }
+    }
+
+    /// Set when a directory was modified, once everything is in place, if it
+    /// was set since anything was last given or lost a name in it.
+    fn stamp(&mut self, at: &[Name], key: Key) {
+        if let Some(Node::Dir(dir)) = self.state.get(key)
+            && let Some(stamp) = dir.stamp
+        {
+            self.times.push((at.to_vec(), stamp, dir.origin));
         }
     }
 
@@ -1241,7 +1329,10 @@ impl Planner<'_> {
             let virt = inside.map(|inside| state.lower.join(inside, &name));
 
             match dir.entries.get(&name) {
-                Some(Slot::At(child)) => self.node(at, *child, virt, dir.origin),
+                Some(Slot::At(child)) => {
+                    self.stamp(&at, *child);
+                    self.node(at, *child, virt, dir.origin);
+                }
                 _ => self.occupy(virt.as_ref()),
             }
         }
@@ -1325,7 +1416,7 @@ impl Planner<'_> {
                 return;
             }
             Some(Node::Below(_, origin, _)) => {
-                self.mode(&at, *origin);
+                self.restamp(&at, *origin);
                 let from = state.base_path(*origin);
 
                 if virt.as_ref().is_some_and(|virt| spelled(virt, &from)) {
@@ -1346,6 +1437,10 @@ impl Planner<'_> {
                     self.files.insert(id, at.clone());
 
                     let held = guard(file);
+
+                    if held.stamped {
+                        self.times.push((at.clone(), held.modified, None));
+                    }
 
                     match &held.data {
                         MemoryData::Base(origin, _) => {
@@ -1527,6 +1622,7 @@ impl Planner<'_> {
             ops: Vec::new(),
             replace: Vec::new(),
             modes: self.modes,
+            times: self.times,
         };
 
         emit.evacuate(&evacuate);
@@ -1595,6 +1691,9 @@ struct Emit<'a> {
     /// What is given other permission bits, which is done last so that
     /// nothing that is done before relies on them.
     modes: Vec<(Loc, u32, Option<Found>)>,
+    /// What is set to have been modified at another time, which is done
+    /// after everything that would change it.
+    times: Vec<(Loc, i64, Option<Found>)>,
 }
 
 impl Emit<'_> {
@@ -1809,6 +1908,20 @@ impl Emit<'_> {
             self.watch(loc, &now, &mut watch);
             let operation = OperationKind::RemoveFile { path: write(&now) };
             self.push(operation, Action::RemoveFile, watch);
+        }
+
+        // Before permission bits, which could keep what is in a directory from
+        // being reached.
+        let mut times = core::mem::take(&mut self.times);
+        times.sort_by_key(|(loc, ..)| core::cmp::Reverse(loc.len()));
+
+        for (loc, modified, found) in times {
+            let operation = OperationKind::SetModified {
+                path: write(&loc),
+                modified,
+            };
+            let watch = found.map(|found| (loc, found)).into_iter().collect();
+            self.push(operation, Action::SetModified, watch);
         }
 
         // What is in a directory goes first, since it could no longer be
@@ -2057,6 +2170,8 @@ struct Apply<'a> {
     /// What has been given other names, so that [`Stat::changed`] no longer
     /// is what it was.
     renamed: HashSet<Id>,
+    /// When what has been set to have been modified at another time was.
+    stamped: HashMap<Id, i64>,
 }
 
 impl<'a> Apply<'a> {
@@ -2065,6 +2180,7 @@ impl<'a> Apply<'a> {
             state,
             base: state.base,
             renamed: HashSet::new(),
+            stamped: HashMap::new(),
         }
     }
 
@@ -2072,15 +2188,19 @@ impl<'a> Apply<'a> {
     fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<Vec<u8>>> {
         let seen = self.state.seen(found);
 
-        let (true, Some(was)) = (seen.depended, &seen.metadata) else {
+        let (true, Some(mut was)) = (seen.depended, seen.metadata) else {
             return Ok(());
         };
+
+        if let Some(stamp) = self.stamped.get(&was.id()) {
+            was.modified = *stamp;
+        }
 
         let path = write(loc);
         let now = absent(stat(self.base.symlink_metadata(&path))).map_err(Reason::Failed)?;
         let renamed = self.renamed.contains(&was.id());
 
-        if !is_unchanged(was, now.as_ref(), renamed) {
+        if !is_unchanged(&was, now.as_ref(), renamed) {
             return Err(Reason::Changed(path));
         }
 
@@ -2161,7 +2281,7 @@ impl<'a> Apply<'a> {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
-            Action::RemoveFile | Action::SetMode => {}
+            Action::RemoveFile | Action::SetMode | Action::SetModified => {}
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
@@ -2177,6 +2297,14 @@ impl<'a> Apply<'a> {
         }
 
         self.perform(step).map_err(Reason::Failed)?;
+
+        if let OperationKind::SetModified { modified, .. } = &step.operation {
+            for (_, found) in &step.watch {
+                if let Some(was) = self.state.seen(*found).metadata {
+                    self.stamped.insert(was.id(), *modified);
+                }
+            }
+        }
 
         // Copying something does nothing to it.
         if !matches!(step.action, Action::Copy) {
@@ -2242,6 +2370,9 @@ impl<'a> Apply<'a> {
                 common::write_out(file, &mut out)
             }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
+            (Action::SetModified, OperationKind::SetModified { path, modified }) => {
+                base.set_modified(path, *modified)
+            }
             (Action::Symlink, OperationKind::Symlink { target, path }) => {
                 base.symlink(target, path)
             }
@@ -2857,6 +2988,33 @@ impl Staged {
     /// ```
     pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         self.memory.set_mode(&self.absolute(path)?, mode)
+    }
+
+    /// Stage when what a path leads to was last modified, following symbolic
+    /// links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use terrarium::unix;
+    ///
+    /// let base = Arc::new(unix::Memory::new());
+    /// base.put(b"/file", b"hello")?;
+    /// let staged = unix::Staged::new(base.clone());
+    /// staged.set_modified(b"/file", 1_000_000_000)?;
+    /// assert_eq!(staged.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// assert_ne!(base.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// staged.apply()?;
+    /// assert_eq!(base.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+        self.memory.set_modified(&self.absolute(path)?, modified)
     }
 
     /// Open a file to read it, which is what is staged or what is below. A

@@ -256,6 +256,10 @@ macro_rules! paths {
                 self.0.create_dir_with(&$units(path)?, &$builder(builder))
             }
 
+            fn set_modified(&self, path: &Path, modified: i64) -> io::Result<()> {
+                self.0.set_modified(&$units(path)?, modified)
+            }
+
             fn open(&self, path: &Path) -> io::Result<File> {
                 self.0.open(&$units(path)?)
             }

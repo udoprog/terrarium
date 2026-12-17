@@ -138,6 +138,35 @@ fn file_type(mode: libc::mode_t) -> unix::FileType {
     })
 }
 
+/// A time from nanoseconds since the Unix epoch.
+#[allow(
+    clippy::useless_conversion,
+    reason = "what these are differs between platforms"
+)]
+fn timespec(nanos: i64) -> io::Result<libc::timespec> {
+    // SAFETY: It is all integers, for which zero is a value, along with
+    // padding on some platforms.
+    let mut out = unsafe { core::mem::zeroed::<libc::timespec>() };
+    let invalid = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    out.tv_sec = nanos
+        .div_euclid(1_000_000_000)
+        .try_into()
+        .map_err(invalid)?;
+    out.tv_nsec = nanos
+        .rem_euclid(1_000_000_000)
+        .try_into()
+        .map_err(invalid)?;
+    Ok(out)
+}
+
+/// A time that is left as it is.
+fn omitted() -> libc::timespec {
+    // SAFETY: As in `timespec`.
+    let mut out = unsafe { core::mem::zeroed::<libc::timespec>() };
+    out.tv_nsec = libc::UTIME_OMIT;
+    out
+}
+
 /// Nanoseconds since the Unix epoch.
 fn nanos(seconds: i64, nanos: i64) -> i64 {
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
@@ -891,6 +920,16 @@ impl unix::Filesystem for Real {
         with_path(path, |path| {
             // SAFETY: The path is ended.
             cvt_r(|| unsafe { libc::chmod(path, mode) })?;
+            Ok(())
+        })
+    }
+
+    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+        let times = [omitted(), timespec(modified)?];
+
+        with_path(path, |path| {
+            // SAFETY: The path is ended, and the times are two.
+            cvt_r(|| unsafe { libc::utimensat(libc::AT_FDCWD, path, times.as_ptr(), 0) })?;
             Ok(())
         })
     }

@@ -420,6 +420,10 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().set_mode(path, mode)
     }
 
+    fn set_modified(&self, path: &Path, modified: i64) -> io::Result<()> {
+        self.fs().set_modified(path, modified)
+    }
+
     fn open(&self, path: &Path) -> io::Result<File> {
         self.fs().open(path)
     }
@@ -992,6 +996,221 @@ fn detects_mode_conflicts() {
         |fs| fs.set_mode(p("/dir/sub"), 0o750).unwrap(),
         "/dir/sub",
     );
+}
+
+/// When something was modified relies on what it was.
+#[test]
+fn detects_modified_conflicts() {
+    conflict(
+        |fs| fs.set_modified(p("/dir/a"), 1_000_000_000).unwrap(),
+        |fs| fs.set_modified(p("/dir/a"), 2_000_000_000).unwrap(),
+        "/dir/a",
+    );
+}
+
+/// Modified times that are set are shown, and are set after everything else
+/// that would change them, before permission bits.
+#[test]
+fn stages_modified_times() {
+    const T: i64 = 1_000_000_000;
+
+    let base = Arc::new(unix::Memory::new());
+    for path in [b"/dir/a".as_slice(), b"/b", b"/c", b"/same", b"/written"] {
+        base.put(path, path).unwrap();
+    }
+    let same = base.metadata(b"/same").unwrap().modified();
+
+    let fs = unix::Staged::new(base.clone());
+    fs.set_modified(b"/dir/a", T).unwrap();
+    fs.set_mode(b"/dir/a", 0o600).unwrap();
+    fs.create(b"/dir/new").unwrap().write_all(b"new").unwrap();
+    fs.set_modified(b"/dir", 2 * T).unwrap();
+    fs.rename(b"/b", b"/moved").unwrap();
+    fs.set_modified(b"/moved", 3 * T).unwrap();
+    fs.copy(b"/c", b"/copy").unwrap();
+    fs.set_modified(b"/copy", 4 * T).unwrap();
+    fs.create(b"/made").unwrap().write_all(b"made").unwrap();
+    fs.set_modified(b"/made", 5 * T).unwrap();
+    fs.create_dir_all(b"/sub").unwrap();
+    fs.set_modified(b"/sub", 6 * T).unwrap();
+    fs.create(b"/sub/file").unwrap().write_all(b"file").unwrap();
+    fs.create_dir_all(b"/stamped/deeper").unwrap();
+    fs.set_modified(b"/stamped", 7 * T).unwrap();
+    fs.set_modified(b"/same", same).unwrap();
+    fs.set_modified(b"/written", 8 * T).unwrap();
+    fs.open_with(
+        b"/written",
+        unix::OpenOptions::new().write(true).truncate(true),
+    )
+    .unwrap()
+    .write_all(b"again")
+    .unwrap();
+
+    assert_eq!(fs.metadata(b"/dir/a").unwrap().modified(), T);
+    assert_eq!(fs.metadata(b"/dir").unwrap().modified(), 2 * T);
+    assert_eq!(fs.metadata(b"/moved").unwrap().modified(), 3 * T);
+    assert_eq!(fs.metadata(b"/copy").unwrap().modified(), 4 * T);
+    assert_ne!(fs.metadata(b"/sub").unwrap().modified(), 6 * T);
+    assert_ne!(fs.metadata(b"/written").unwrap().modified(), 8 * T);
+    assert_ne!(base.metadata(b"/dir/a").unwrap().modified(), T);
+
+    assert_eq!(
+        changes(&fs)
+            .into_iter()
+            .map(|line| line.replace('\\', "/"))
+            .collect::<Vec<_>>(),
+        [
+            "+ /copy",
+            "~ /dir",
+            "~ /dir/a",
+            "+ /dir/new",
+            "+ /made",
+            "/b > /moved",
+            "+ /stamped",
+            "+ /stamped/deeper",
+            "+ /sub",
+            "+ /sub/file",
+            "~ /written",
+        ]
+    );
+
+    let changed = fs.changes().unwrap();
+    let times = |path: &str| {
+        let change = changed
+            .iter()
+            .find(|change| change.path == path.as_bytes())
+            .unwrap();
+        let time = |contents: &Option<Contents<Vec<u8>>>| {
+            contents.as_ref().map(|c| c.metadata().modified())
+        };
+        (time(&change.before), time(&change.after))
+    };
+
+    assert_eq!(times("/dir/a").1, Some(T));
+    assert_eq!(times("/dir").1, Some(2 * T));
+
+    let operations = fs
+        .operations()
+        .iter()
+        .filter(|op| op.name() == "set_modified")
+        .map(|op| std::str::from_utf8(op.path()).unwrap().to_owned())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        operations,
+        ["/dir/a", "/copy", "/dir", "/made", "/moved", "/stamped"]
+    );
+
+    let names = fs
+        .operations()
+        .iter()
+        .map(|op| op.name())
+        .collect::<Vec<_>>();
+    let last_time = names.iter().rposition(|name| *name == "set_modified");
+    let first_mode = names.iter().position(|name| *name == "set_mode");
+    assert!(last_time < first_mode, "{names:?}");
+
+    fs.apply().unwrap();
+
+    for (path, modified) in [
+        (b"/dir/a".as_slice(), T),
+        (b"/dir", 2 * T),
+        (b"/moved", 3 * T),
+        (b"/copy", 4 * T),
+        (b"/made", 5 * T),
+        (b"/stamped", 7 * T),
+        (b"/same", same),
+    ] {
+        let found = base.metadata(path).unwrap().modified();
+        assert_eq!(found, modified, "{}", path.escape_ascii());
+    }
+
+    assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o600);
+    assert_ne!(base.metadata(b"/sub").unwrap().modified(), 6 * T);
+    assert_ne!(base.metadata(b"/written").unwrap().modified(), 8 * T);
+    assert!(fs.changes().unwrap().is_empty());
+}
+
+/// Modified times that are set on Windows are shown, and are set after
+/// everything else that would change them.
+#[test]
+fn stages_windows_modified_times() {
+    const T: i64 = 1_000_000_000;
+
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    let base = Arc::new(windows::Memory::new());
+    for path in [r"C:\dir\a", r"C:\b", r"C:\c"] {
+        base.put(&w(path), path.as_bytes()).unwrap();
+    }
+
+    let fs = windows::Staged::new(base.clone());
+    fs.set_modified(&w(r"C:\dir\a"), T).unwrap();
+    fs.create(&w(r"C:\dir\new"))
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
+    fs.set_modified(&w(r"C:\dir"), 2 * T).unwrap();
+    fs.rename(&w(r"C:\b"), &w(r"C:\moved")).unwrap();
+    fs.set_modified(&w(r"C:\moved"), 3 * T).unwrap();
+    fs.copy(&w(r"C:\c"), &w(r"C:\copy")).unwrap();
+    fs.set_modified(&w(r"C:\copy"), 4 * T).unwrap();
+    fs.create(&w(r"C:\made"))
+        .unwrap()
+        .write_all(b"made")
+        .unwrap();
+    fs.set_modified(&w(r"C:\made"), 5 * T).unwrap();
+
+    let shown = fs
+        .changes()
+        .unwrap()
+        .into_iter()
+        .map(|change| String::from_utf16(&change.path).unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        shown,
+        [
+            r"C:\copy",
+            r"C:\dir",
+            r"C:\dir\a",
+            r"C:\dir\new",
+            r"C:\made",
+            r"C:\moved",
+        ]
+    );
+
+    let operations = fs
+        .operations()
+        .iter()
+        .filter(|op| op.name() == "set_modified")
+        .map(|op| String::from_utf16(op.path()).unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        operations,
+        [r"C:\dir\a", r"C:\copy", r"C:\dir", r"C:\made", r"C:\moved"]
+    );
+
+    fs.apply().unwrap();
+
+    for (path, modified) in [
+        (r"C:\dir\a", T),
+        (r"C:\dir", 2 * T),
+        (r"C:\moved", 3 * T),
+        (r"C:\copy", 4 * T),
+        (r"C:\made", 5 * T),
+    ] {
+        assert_eq!(
+            base.metadata(&w(path)).unwrap().modified(),
+            modified,
+            "{path}"
+        );
+    }
+
+    assert!(fs.changes().unwrap().is_empty());
 }
 
 /// What is staged as private is never more open below while it is applied:
@@ -2506,6 +2725,10 @@ impl windows::Filesystem for ShortName {
 
     fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
         windows::Filesystem::create_dir_with(&*self.inner, &self.long(path), builder)
+    }
+
+    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
+        self.inner.set_modified(&self.long(path), modified)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

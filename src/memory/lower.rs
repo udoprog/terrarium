@@ -133,6 +133,17 @@ pub(crate) trait Lower: Send + 'static {
         _ = (node, mode);
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    /// Set when what is in something was last changed, which only those that
+    /// stage changes can do.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be looked at, or can't be changed.
+    fn set_modified(&mut self, node: Self::Origin, modified: i64) -> io::Result<()> {
+        _ = (node, modified);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// What was found in the lower layer, looked at again.

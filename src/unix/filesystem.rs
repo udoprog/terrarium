@@ -137,6 +137,14 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
 
+    /// Set when what a path leads to was last modified, following symbolic
+    /// links, leaving when it was last accessed as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()>;
+
     /// Open a file to read it. A directory can be opened too, which can be
     /// synced but not read.
     ///
@@ -294,6 +302,10 @@ impl Filesystem for unix::Memory {
         unix::Memory::set_mode(self, path, mode)
     }
 
+    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+        unix::Memory::set_modified(self, path, modified)
+    }
+
     fn open(&self, path: &[u8]) -> io::Result<File> {
         unix::Memory::open(self, path)
     }
@@ -395,6 +407,10 @@ impl Filesystem for unix::Staged {
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
         unix::Staged::set_mode(self, path, mode)
+    }
+
+    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+        unix::Staged::set_modified(self, path, modified)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {

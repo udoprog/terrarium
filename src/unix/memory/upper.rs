@@ -148,6 +148,9 @@ pub(crate) struct Dir<O> {
     /// When something was last given or lost a name in it, unless it is in
     /// the lower layer and nothing has been since, when it is the time there.
     pub(crate) time: Option<i64>,
+    /// When it was set to have been last modified, unless something has been
+    /// given or lost a name in it since.
+    pub(crate) stamp: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -205,6 +208,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
         id,
         parent,
         time: origin.is_none().then(now),
+        stamp: None,
         origin,
         entries: BTreeMap::new(),
         mode: None,
@@ -491,7 +495,9 @@ where
     /// Has to come after something has been given or lost a name in a
     /// directory.
     fn touched(&mut self, dir: NodeId) -> io::Result<()> {
-        self.dir_mut(dir)?.time = Some(now());
+        let dir = self.dir_mut(dir)?;
+        dir.time = Some(now());
+        dir.stamp = None;
         Ok(())
     }
 
@@ -1065,23 +1071,31 @@ where
 
     fn metadata(&self, id: NodeId) -> io::Result<Stat> {
         Ok(match self.find(id)? {
-            Node::Dir(dir) => match (dir.origin, dir.time) {
-                (Some(origin), time) => {
-                    let mut metadata = self.lower.metadata(origin)?;
+            Node::Dir(dir) => {
+                let mut metadata = match (dir.origin, dir.time) {
+                    (Some(origin), time) => {
+                        let mut metadata = self.lower.metadata(origin)?;
 
-                    if let Some(time) = time {
-                        metadata.changed = time;
-                        metadata.modified = time;
+                        if let Some(time) = time {
+                            metadata.changed = time;
+                            metadata.modified = time;
+                        }
+
+                        metadata
                     }
+                    (None, time) => common::dir_metadata(
+                        self.lower.made(dir.id),
+                        Some(dir.mode.unwrap_or(mode::DIR)),
+                        time.unwrap_or_default(),
+                    ),
+                };
 
-                    metadata
+                if let Some(stamp) = dir.stamp {
+                    metadata.modified = stamp;
                 }
-                (None, time) => common::dir_metadata(
-                    self.lower.made(dir.id),
-                    Some(dir.mode.unwrap_or(mode::DIR)),
-                    time.unwrap_or_default(),
-                ),
-            },
+
+                metadata
+            }
             Node::Symlink(id, made, target) => common::link_metadata(
                 self.lower.made(*id),
                 target.len() as u64,
@@ -1615,6 +1629,31 @@ where
                 state.lower.set_mode(origin, mode & mode::BITS)?;
             }
             Some(Node::Dir(dir)) => dir.mode = Some(mode & mode::BITS),
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+        self.change()?;
+        let mut state = guard(&self.state);
+        let id = state.resolve(path, true)?;
+
+        match state.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::set_modified(file, modified),
+            Some(Node::Dir(dir)) => {
+                dir.time = Some(now());
+                dir.stamp = Some(modified);
+
+                if let Some(origin) = dir.origin {
+                    state.lower.rely(Rely::Node(origin))?;
+                }
+            }
+            Some(Node::Below(_, origin, _)) => {
+                let origin = *origin;
+                state.lower.set_modified(origin, modified)?;
+            }
             _ => return error(ErrorKind::NotFound),
         }
 

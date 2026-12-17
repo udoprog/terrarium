@@ -41,6 +41,12 @@ pub(crate) enum OperationKind<P> {
         path: P,
         mode: u32,
     },
+    /// When what is in something was last modified, which is set once
+    /// everything else is done.
+    SetModified {
+        path: P,
+        modified: i64,
+    },
     Symlink {
         target: P,
         path: P,
@@ -74,6 +80,7 @@ impl<P> OperationKind<P> {
             | Self::Create { path, .. }
             | Self::CreateWithMode { path, .. }
             | Self::SetMode { path, .. }
+            | Self::SetModified { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
             | Self::Copy { to: path, .. }
@@ -100,6 +107,10 @@ impl<P> OperationKind<P> {
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,
+            },
+            Self::SetModified { path, modified } => OperationKind::SetModified {
+                path: f(path),
+                modified,
             },
             Self::Symlink { target, path } => OperationKind::Symlink {
                 target: f(target),

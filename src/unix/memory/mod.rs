@@ -742,6 +742,28 @@ mod public {
             self.inner.set_mode(path, mode)
         }
 
+        /// Set when what a path leads to was last modified, following symbolic
+        /// links.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.put(b"/file", b"hello")?;
+        /// fs.set_modified(b"/file", 1_000_000_000)?;
+        /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+            self.inner.set_modified(path, modified)
+        }
+
         /// Open a file to read it, which reads what is in it at the time. A
         /// directory can be opened to sync it, though not read, as on Unix.
         ///

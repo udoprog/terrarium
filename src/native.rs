@@ -223,6 +223,10 @@ macro_rules! impl_filesystem {
                 $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
             }
 
+            fn set_modified(&$this, path: &std::path::Path, modified: i64) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_modified($inner, &$crate::native::units(path), modified)
+            }
+
             fn open(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
                 $crate::native::NativeFilesystem::open($inner, &$crate::native::units(path))
             }

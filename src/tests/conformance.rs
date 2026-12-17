@@ -92,6 +92,10 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
             "stat" => format!("{:?}", fs.metadata(&path(1))?.kind()),
             "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
             "size" => fs.metadata(&path(1))?.len().to_string(),
+            "touch" => fs
+                .set_modified(&path(1), words[2].parse().unwrap())
+                .map(|()| String::new())?,
+            "mtime" => fs.metadata(&path(1))?.modified().to_string(),
             "ls" => {
                 let mut names = fs
                     .read_dir(&path(1))?
@@ -266,6 +270,51 @@ fn files() {
         (
             "written into a file",
             &["write f", "write f/g", "new f/g", "cat f/g"],
+        ),
+    ]);
+}
+
+#[test]
+fn modified_times() {
+    check(&[
+        (
+            "of a file",
+            &[
+                "write f x",
+                "touch f 1000000000",
+                "mtime f",
+                "cat f",
+                "touch f 1234567800",
+                "mtime f",
+            ],
+        ),
+        (
+            "of a directory",
+            &["mkdir d", "touch d 1000000000", "mtime d", "ls ."],
+        ),
+        (
+            "through a link",
+            &[
+                "write f x",
+                "symlink f l",
+                "touch l 1000000000",
+                "mtime f",
+                "mtime l",
+            ],
+        ),
+        (
+            "kept when moved",
+            &["write f x", "touch f 1000000000", "mv f g", "mtime g"],
+        ),
+        (
+            "where nothing is",
+            &[
+                "touch missing 1000000000",
+                "symlink missing l",
+                "touch l 1000000000",
+                "touch missing/f 1000000000",
+                "ls .",
+            ],
         ),
     ]);
 }

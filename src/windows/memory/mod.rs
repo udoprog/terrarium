@@ -803,6 +803,29 @@ mod public {
             self.inner.create_dir_with(path, builder)
         }
 
+        /// Set when what a path leads to was last modified, following symbolic
+        /// links, which Windows keeps in steps of 100 nanoseconds.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.set_modified(&w(r"C:\file"), 1_000_000_000)?;
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
+            self.inner.set_modified(path, modified)
+        }
+
         /// Open a file to read it, which reads what is in it at the time.
         ///
         /// # Errors

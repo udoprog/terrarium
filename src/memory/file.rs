@@ -41,6 +41,9 @@ pub(crate) struct MemoryFile<B> {
     pub(crate) capabilities: Capabilities,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    /// Whether its modified time was set rather than taken from when it was
+    /// last written.
+    pub(crate) stamped: bool,
     /// Whether what is staged has been applied, which it then can't be
     /// written to.
     pub(crate) applied: bool,
@@ -67,6 +70,7 @@ impl<B> MemoryFile<B> {
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
+            stamped: false,
             applied: false,
         }
     }
@@ -89,6 +93,7 @@ impl<O> MemoryFile<O> {
         self.capabilities = Capabilities::NONE;
         self.modified = now;
         self.changed = now;
+        self.stamped = false;
     }
 }
 
@@ -152,6 +157,14 @@ pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
 pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
     let mut file = guard(file);
     file.mode = Some(mode & mode::BITS);
+    file.changed = now();
+}
+
+/// Set when what is in a file was last changed.
+pub(crate) fn set_modified<O>(file: &SharedFile<O>, modified: i64) {
+    let mut file = guard(file);
+    file.modified = modified;
+    file.stamped = true;
     file.changed = now();
 }
 

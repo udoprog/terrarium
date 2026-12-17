@@ -1237,6 +1237,29 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     #[cfg(unix)]
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
 
+    /// Set when what a path leads to was last modified, following symbolic
+    /// links, in the unit and from the epoch of [`Metadata::modified`]. When
+    /// it was last accessed is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, with
+    /// [`io::ErrorKind::NotFound`] if nothing is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.set_modified(Path::new("/file"), 1_000_000_000)?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified(), 1_000_000_000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn set_modified(&self, path: &Path, modified: i64) -> io::Result<()>;
+
     /// Open a file for reading, following symbolic links.
     ///
     /// Like [`std::fs::File::open`], a directory can be opened on Unix,
