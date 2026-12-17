@@ -2538,7 +2538,7 @@ fn staged_devices() {
 /// through it to what is in that directory.
 #[test]
 fn windows_file_link_to_a_later_directory() {
-    use std::io::ErrorKind::{AlreadyExists, PermissionDenied};
+    use std::io::ErrorKind::{AlreadyExists, NotADirectory, PermissionDenied};
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     let kind = |result: io::Result<()>| result.unwrap_err().kind();
@@ -2562,7 +2562,7 @@ fn windows_file_link_to_a_later_directory() {
         let inside = w(r"C:\b\b\c");
         assert_eq!(fs.metadata(&inside).unwrap().kind(), crate::Kind::Dir);
         assert_eq!(fs.canonicalize(&inside).unwrap(), w(r"\\?\C:\b\A\c"));
-        assert_eq!(fs.read_dir(&link).unwrap().count(), 1);
+        assert_eq!(kind(fs.read_dir(&link).map(drop)), NotADirectory);
     };
 
     check(&windows::Memory::new_ntfs());

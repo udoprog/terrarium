@@ -341,9 +341,10 @@ mod public {
         /// to, where it is the last name of a path. A link is made to lead to a
         /// directory or not by what is there when it is made, so one made where
         /// nothing is yet is not followed to a directory that is made there
-        /// later, which fails with [`io::ErrorKind::PermissionDenied`]. What is
-        /// in that directory is still found through it, and it can be read as a
-        /// directory. Otherwise a link is followed to whatever it leads to.
+        /// later, which fails with [`io::ErrorKind::PermissionDenied`], or with
+        /// [`io::ErrorKind::NotADirectory`] where it is read as a directory.
+        /// What is in that directory is still found through it. Otherwise a
+        /// link is followed to whatever it leads to.
         ///
         /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
         ///
@@ -359,6 +360,8 @@ mod public {
         /// let error = fs.metadata(&w(r"C:\link")).unwrap_err();
         /// assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         /// assert_eq!(fs.metadata(&w(r"C:\link\sub"))?.kind(), terrarium::Kind::Dir);
+        /// let error = fs.read_dir(&w(r"C:\link")).map(drop).unwrap_err();
+        /// assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
         ///
         /// fs.typed_links(false);
         /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), terrarium::Kind::Dir);

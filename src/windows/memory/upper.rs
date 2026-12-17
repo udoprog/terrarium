@@ -282,9 +282,9 @@ struct Walking<'p> {
     /// Whether the last name of the path has to be a directory, or a link to
     /// one, since the path ends with a separator.
     trailing: bool,
-    /// Whether a link that is the last name is only followed to what it was
-    /// made to lead to, which is not the case where the path is searched in.
-    typed: bool,
+    /// What a link that is the last name fails with where it leads to a
+    /// directory but was made to lead to something else.
+    typed: ErrorKind,
 }
 
 /// Where a walk reads steps from.
@@ -376,7 +376,7 @@ impl<'p> Walking<'p> {
             links: Vec::new(),
             base: [None, None],
             trailing: false,
-            typed: true,
+            typed: ErrorKind::PermissionDenied,
         }
     }
 
@@ -943,7 +943,7 @@ where
                 Some(Source::Path(Units::Borrowed(path), cursor, false)),
             ],
             trailing: self.trailing(path),
-            typed: true,
+            typed: ErrorKind::PermissionDenied,
         };
 
         Ok((root, steps))
@@ -1056,7 +1056,7 @@ where
                 }
 
                 if last && !parent {
-                    to_file = self.rules.typed && steps.typed && !self.is_dir_like(next);
+                    to_file = self.rules.typed && !self.is_dir_like(next);
                 }
 
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
@@ -1078,7 +1078,7 @@ where
         }
 
         if to_file && self.is_dir(current) {
-            return error(ErrorKind::PermissionDenied);
+            return error(steps.typed);
         }
 
         Ok(Walked::At(Some(current)))
@@ -1110,12 +1110,12 @@ where
         }
     }
 
-    /// The directory that a path leads to, to search what is in it. Windows
-    /// looks for names below it, so a link that is the last name is on the way
-    /// there, and is followed whatever it was made to lead to.
+    /// The directory that a path leads to, to search what is in it. A link
+    /// that is the last name and was made to lead to something other than a
+    /// directory is not searched, as it is not one.
     fn resolve_searched(&mut self, path: &[u16]) -> io::Result<NodeId> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
-        steps.typed = false;
+        steps.typed = ErrorKind::NotADirectory;
         let start = root;
 
         match self.walk_on(&mut root, start, steps, true, false, 0, &mut ())? {
