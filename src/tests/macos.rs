@@ -420,3 +420,133 @@ fn settings() {
     fs.case_sensitive(true);
     assert!(fs.metadata(b"/b").is_err());
 }
+
+/// Everything in a directory below, as it is called there, sorted.
+fn listed(fs: &dyn unix::Filesystem, dir: &[u8]) -> Vec<String> {
+    let mut names = fs
+        .read_dir(dir)
+        .unwrap()
+        .map(|entry| String::from_utf8(entry.unwrap().file_name().to_vec()).unwrap())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+fn contents(fs: &dyn unix::Filesystem, path: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    fs.open(path).unwrap().read_to_end(&mut data).unwrap();
+    data
+}
+
+/// Write over what is somewhere, or make it.
+fn write(fs: &dyn unix::Filesystem, path: &[u8], data: &[u8]) {
+    use std::io::Write;
+
+    let mut options = unix::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    fs.open_with(path, &options)
+        .unwrap()
+        .write_all(data)
+        .unwrap();
+}
+
+/// Applies what is staged and checks that `dirs` are then listed below as
+/// they were staged.
+fn applies_as_shown(staged: &unix::Staged, base: &unix::Memory, dirs: &[&[u8]]) {
+    let shown = dirs
+        .iter()
+        .map(|dir| listed(staged, dir))
+        .collect::<Vec<_>>();
+    staged.apply().unwrap();
+    let found = dirs.iter().map(|dir| listed(base, dir)).collect::<Vec<_>>();
+    assert_eq!(found, shown);
+}
+
+/// What is written through another case of its name and then given that case
+/// is called by it once applied, even though what it replaces below keeps its
+/// own name when something is moved over it.
+#[test]
+fn applied_case_after_writing() {
+    let base = Arc::new(unix::Memory::new_apfs());
+    base.put(b"/notes.txt", b"x").unwrap();
+    let staged = unix::Staged::new(base.clone());
+
+    write(&staged, b"/Notes.txt", b"hi");
+    staged.rename(b"/notes.txt", b"/Notes.txt").unwrap();
+
+    assert_eq!(listed(&staged, b"/"), ["Notes.txt"]);
+
+    // It replaces what is there by another case, and is then given its case.
+    let operations = staged
+        .operations()
+        .iter()
+        .map(|operation| (operation.name(), operation.path().to_vec()))
+        .collect::<Vec<_>>();
+    let expected = [
+        ("create", b"/.terrarium-0".to_vec()),
+        ("rename", b"/Notes.txt".to_vec()),
+        ("rename", b"/Notes.txt".to_vec()),
+    ];
+    assert_eq!(operations, expected);
+
+    applies_as_shown(&staged, &base, &[b"/"]);
+    assert_eq!(contents(&*base, b"/Notes.txt"), b"hi");
+}
+
+/// The same for a directory that is given another case after something in it
+/// is written.
+#[test]
+fn applied_dir_case_after_writing() {
+    let base = Arc::new(unix::Memory::new_apfs());
+    base.put(b"/dir/a", b"x").unwrap();
+    let staged = unix::Staged::new(base.clone());
+
+    write(&staged, b"/DIR/a", b"hi");
+    write(&staged, b"/DIR/b", b"b");
+    staged.rename(b"/dir", b"/Dir").unwrap();
+
+    assert_eq!(listed(&staged, b"/"), ["Dir"]);
+    applies_as_shown(&staged, &base, &[b"/", b"/Dir"]);
+    assert_eq!(contents(&*base, b"/Dir/a"), b"hi");
+}
+
+/// What is moved over another case of another name, after it is written, is
+/// called as what it replaces is, as when it is not written.
+#[test]
+fn applied_replaced_case_after_writing() {
+    let base = Arc::new(unix::Memory::new_apfs());
+    base.put(b"/f", b"a").unwrap();
+    base.put(b"/G", b"b").unwrap();
+    let staged = unix::Staged::new(base.clone());
+
+    write(&staged, b"/f", b"c");
+    staged.rename(b"/f", b"/g").unwrap();
+
+    assert_eq!(listed(&staged, b"/"), ["G"]);
+    applies_as_shown(&staged, &base, &[b"/"]);
+    assert_eq!(contents(&*base, b"/G"), b"c");
+}
+
+/// What is moved over another case of another name, and then given the case
+/// that it was moved by, is called by that once applied, whether it was below
+/// or not.
+#[test]
+fn applied_moved_case_after_replacing() {
+    let base = Arc::new(unix::Memory::new_apfs());
+    base.put(b"/f", b"a").unwrap();
+    base.put(b"/notes.txt", b"b").unwrap();
+    base.symlink(b"x", b"/l").unwrap();
+    let staged = unix::Staged::new(base.clone());
+
+    staged.rename(b"/f", b"/Notes.txt").unwrap();
+    staged.symlink(b"y", b"/k").unwrap();
+    staged.rename(b"/k", b"/L").unwrap();
+    assert_eq!(listed(&staged, b"/"), ["l", "notes.txt"]);
+    staged.rename(b"/notes.txt", b"/Notes.txt").unwrap();
+    staged.rename(b"/l", b"/L").unwrap();
+
+    assert_eq!(listed(&staged, b"/"), ["L", "Notes.txt"]);
+    applies_as_shown(&staged, &base, &[b"/"]);
+    assert_eq!(contents(&*base, b"/Notes.txt"), b"a");
+    assert_eq!(base.read_link(b"/L").unwrap(), b"y");
+}

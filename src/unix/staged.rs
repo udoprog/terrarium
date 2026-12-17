@@ -1713,9 +1713,10 @@ impl Emit<'_> {
                     // in place.
                     Some((virt, false)) if kind != Kind::Dir => {
                         self.removed.insert(virt.clone());
-                        let mut step = self.move_step(from, &path, parent, true);
+                        let mut step = self.move_step(from, &path, parent.clone(), true);
                         self.watch(&virt, &path, &mut step.watch);
                         self.replace.push(step);
+                        self.recase(&virt, &path, parent);
                     }
                     occupant => {
                         if let Some((virt, _)) = occupant {
@@ -1944,7 +1945,7 @@ impl Emit<'_> {
         self.removed.insert(virt.clone());
 
         let mut watch = Vec::new();
-        watch.extend(parent);
+        watch.extend(parent.clone());
         self.watch(&virt, loc, &mut watch);
 
         self.replace.push(Planned {
@@ -1955,6 +1956,41 @@ impl Emit<'_> {
             action: Action::Rename,
             watch,
             replaces: true,
+        });
+
+        self.recase(&virt, loc, parent);
+    }
+
+    /// Give what has replaced what was at `virt` in the base the name that it
+    /// has at `loc`, where that differs only by case from the one that the
+    /// base has there and the base keeps that name when something is moved
+    /// over it.
+    fn recase(&mut self, virt: &[Name], loc: &[Name], parent: Option<(Loc, Found)>) {
+        if !self.state.lower.rules.keep_replaced_case {
+            return;
+        }
+
+        let stored = self.state.stored(virt.to_vec());
+
+        let (Some(name), Some(dir)) = (stored.last(), self::parent(loc)) else {
+            return;
+        };
+
+        if same_last(&stored, loc) {
+            return;
+        }
+
+        let mut from = dir.to_vec();
+        from.push(name.clone());
+
+        self.replace.push(Planned {
+            operation: OperationKind::Rename {
+                from: write(&from),
+                to: write(loc),
+            },
+            action: Action::Rename,
+            watch: parent.into_iter().collect(),
+            replaces: false,
         });
     }
 

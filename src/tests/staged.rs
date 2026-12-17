@@ -1543,11 +1543,23 @@ fn unix_memories(f: Run) {
 /// Like [`unix_memories`], where names that differ only by case are the same,
 /// as on macOS.
 fn unix_memories_ignoring_case(f: Run) {
-    let memory = || -> Arc<dyn Filesystem> {
-        let fs = unix::Memory::new();
-        fs.case_sensitive(false);
-        Arc::new(paths::Unix(Arc::new(fs)))
-    };
+    unix_memories_with(
+        || {
+            let fs = unix::Memory::new();
+            fs.case_sensitive(false);
+            fs
+        },
+        f,
+    );
+}
+
+/// Like [`unix_memories`], on APFS as macOS has it.
+fn unix_memories_apfs(f: Run) {
+    unix_memories_with(unix::Memory::new_apfs, f);
+}
+
+fn unix_memories_with(new: fn() -> unix::Memory, f: Run) {
+    let memory = || -> Arc<dyn Filesystem> { Arc::new(paths::Unix(Arc::new(new()))) };
 
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| {
@@ -1791,6 +1803,15 @@ fn random_windows_by_case() {
 fn random_unix_ignoring_case() {
     for seed in seeds(100) {
         random_with::<unix::Staged>(seed, CASED, true, unix_memories_ignoring_case);
+    }
+}
+
+/// Like [`random_unix_ignoring_case`] on APFS, where what is moved over
+/// something by another case of its name keeps the name that is there.
+#[test]
+fn random_unix_apfs() {
+    for seed in seeds(30) {
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_apfs);
     }
 }
 
@@ -2241,4 +2262,36 @@ fn windows_names_like_below() {
     let changes = staged.changes().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, w(r"C:\made"));
+}
+
+/// What is written through another case of its name and then given that case
+/// is called by it once applied on NTFS, as on APFS.
+#[test]
+fn windows_case_after_writing() {
+    use std::io::{Read, Write};
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let base = Arc::new(windows::Memory::new_ntfs());
+    base.put(&w(r"C:\notes.txt"), b"x").unwrap();
+    let staged = windows::Staged::new(base.clone());
+
+    let mut options = windows::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    staged
+        .open_with(&w(r"C:\Notes.txt"), &options)
+        .unwrap()
+        .write_all(b"hi")
+        .unwrap();
+    staged
+        .rename(&w(r"C:\notes.txt"), &w(r"C:\Notes.txt"))
+        .unwrap();
+
+    staged.apply().unwrap();
+    assert_eq!(base.list(&w(r"C:\")), [w(r"C:\Notes.txt")]);
+    let mut data = Vec::new();
+    base.open(&w(r"C:\Notes.txt"))
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"hi");
 }
