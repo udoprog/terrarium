@@ -272,8 +272,28 @@ fn contents(from: &str, to: &str, before: Option<&Body>, after: Option<&Body>) -
         .to_string()
 }
 
-/// `path` as `git diff` names it on side `side`: `a/` or `b/` in front.
+/// `path` as `git diff` names it on side `side`: `a/` or `b/` in front, from
+/// the root, with a Windows drive and its backslashes written the way git
+/// writes them.
 fn prefixed(side: char, path: &str) -> String {
+    if let Some(rest) = drive_relative(path) {
+        return format!("{side}/{}", rest.replace('\\', "/"));
+    }
+
     let path = path.strip_prefix('/').unwrap_or(path);
     format!("{side}/{path}")
+}
+
+/// What follows `C:\` in a path that starts with a drive.
+fn drive_relative(path: &str) -> Option<&str> {
+    let mut chars = path.char_indices();
+    let (_, letter) = chars.next()?;
+    let (_, colon) = chars.next()?;
+    let (at, separator) = chars.next()?;
+
+    if !letter.is_ascii_alphabetic() || colon != ':' || separator != '\\' {
+        return None;
+    }
+
+    path.get(at.saturating_add(1)..)
 }

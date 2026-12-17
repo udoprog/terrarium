@@ -1,5 +1,6 @@
 //! A Unix shell and a Windows shell, each over its own staged filesystem on top
-//! of an in-memory one, for the shell page to drive.
+//! of an in-memory one, for the shell page to drive. One of them is in front
+//! at a time.
 //!
 //! Each shell keeps its own current directory, environment and history.
 //! Everything that is done to its filesystem is staged: [`Shell::changes`]
@@ -9,6 +10,7 @@ mod changes;
 mod parse;
 mod text;
 mod unix;
+mod windows;
 
 use std::io;
 
@@ -69,9 +71,21 @@ pub struct Completions {
     pub candidates: Vec<String>,
 }
 
+/// Which of the two shells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Os {
+    /// A shell like bash on Linux.
+    #[default]
+    Unix,
+    /// A shell like `cmd.exe` on Windows.
+    Windows,
+}
+
 /// Both shells, one of which is in front.
 pub struct Shell {
     unix: unix::World,
+    windows: windows::World,
+    os: Os,
     width: usize,
 }
 
@@ -86,8 +100,21 @@ impl Shell {
     pub fn new() -> Self {
         Self {
             unix: unix::World::new(),
+            windows: windows::World::new(),
+            os: Os::Unix,
             width: 80,
         }
+    }
+
+    /// Which shell is in front.
+    pub fn os(&self) -> Os {
+        self.os
+    }
+
+    /// Bring a shell to the front. Each keeps its own filesystem, directory,
+    /// environment and history while the other one is in front.
+    pub fn switch(&mut self, os: Os) {
+        self.os = os;
     }
 
     /// Set how many columns the terminal has, for listings laid out in
@@ -98,33 +125,48 @@ impl Shell {
 
     /// What the shell prompts with.
     pub fn prompt(&self) -> String {
-        self.unix.prompt()
+        match self.os {
+            Os::Unix => self.unix.prompt(),
+            Os::Windows => self.windows.prompt(),
+        }
     }
 
     /// Run a command line.
     pub fn run(&mut self, line: &str) -> Output {
         let mut io = Io::new(self.width);
-        let status = self.unix.run(line, &mut io);
+        let status = match self.os {
+            Os::Unix => self.unix.run(line, &mut io),
+            Os::Windows => self.windows.run(line, &mut io),
+        };
         io.finish(status)
     }
 
     /// What the word at `caret` (a byte offset into `line`) could be.
     pub fn complete(&self, line: &str, caret: usize) -> Completions {
-        self.unix.complete(line, caret)
+        match self.os {
+            Os::Unix => self.unix.complete(line, caret),
+            Os::Windows => self.windows.complete(line, caret),
+        }
     }
 
-    /// What is staged, in order.
+    /// What is staged in the shell in front, in order.
     ///
     /// # Errors
     ///
     /// When something that is staged or below it can't be read.
     pub fn changes(&self) -> io::Result<Vec<Change>> {
-        self.unix.changes()
+        match self.os {
+            Os::Unix => self.unix.changes(),
+            Os::Windows => self.windows.changes(),
+        }
     }
 
-    /// The command lines that were run, oldest first.
+    /// The command lines that were run in the shell in front, oldest first.
     pub fn history(&self) -> &[String] {
-        self.unix.history()
+        match self.os {
+            Os::Unix => self.unix.history(),
+            Os::Windows => self.windows.history(),
+        }
     }
 }
 

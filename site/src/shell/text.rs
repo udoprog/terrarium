@@ -27,6 +27,31 @@ pub(crate) fn unix_error(error: &io::Error) -> String {
     String::from(text)
 }
 
+/// What `cmd.exe` says an error is, like `FormatMessage`.
+pub(crate) fn windows_error(error: &io::Error) -> String {
+    use io::ErrorKind::*;
+
+    let text = match error.kind() {
+        NotFound => "The system cannot find the file specified.",
+        AlreadyExists => "Cannot create a file when that file already exists.",
+        PermissionDenied | IsADirectory => "Access is denied.",
+        DirectoryNotEmpty => "The directory is not empty.",
+        NotADirectory => "The directory name is invalid.",
+        InvalidInput | InvalidFilename => {
+            "The filename, directory name, or volume label syntax is incorrect."
+        }
+        ResourceBusy => {
+            "The process cannot access the file because it is being used by another process."
+        }
+        StorageFull => "There is not enough space on the disk.",
+        Unsupported => "The request is not supported.",
+        CrossesDevices => "The system cannot move the file to a different disk drive.",
+        _ => return error.to_string(),
+    };
+
+    String::from(text)
+}
+
 /// Whether `name` matches `pattern`, where `*` is anything and `?` is any one
 /// character. `fold` ignores ASCII case, as Windows does.
 pub(crate) fn wildcard(pattern: &str, name: &str, fold: bool) -> bool {

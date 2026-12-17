@@ -160,6 +160,39 @@ pub(crate) fn parse(
     Ok(commands)
 }
 
+/// What `cmd.exe`'s `echo` prints of `text`: as it is written, quotes and
+/// all, with `^` escapes outside of quotes and `%NAME%` expanded.
+pub(crate) fn verbatim(text: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut lexer = Lexer {
+        line: text,
+        chars: text.char_indices().peekable(),
+        dialect: Dialect::Windows,
+        env,
+        tokens: Vec::new(),
+    };
+
+    let mut out = String::new();
+    let mut quoted = false;
+
+    while let Some((_, c)) = lexer.chars.next() {
+        match c {
+            '^' if !quoted => {
+                if let Some((_, c)) = lexer.chars.next() {
+                    out.push(c);
+                }
+            }
+            '%' => lexer.windows_variable(&mut out),
+            '"' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+
+    out
+}
+
 fn ends_word(dialect: Dialect, c: char) -> bool {
     c.is_whitespace() || matches!(c, '&' | '|' | '>') || (dialect == Dialect::Unix && c == ';')
 }
@@ -502,6 +535,14 @@ mod tests {
             [vec!["cd", "a"], vec!["dir"], vec!["type", "b"]]
         );
         assert_eq!(words(r#"echo "open"#, Dialect::Windows), [["echo", "open"]]);
+    }
+
+    #[test]
+    fn verbatim_text() {
+        assert_eq!(
+            super::verbatim(r#"a  "b ^& c" ^& %USERPROFILE% %NOPE%"#, &env),
+            r#"a  "b ^& c" & C:\Users\guest %NOPE%"#
+        );
     }
 
     #[test]
