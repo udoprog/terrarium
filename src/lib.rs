@@ -144,6 +144,8 @@ mod open_options;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod path;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod read_dir;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod shared;
@@ -191,3 +193,6 @@ pub use self::metadata::{Metadata, UnixMetadata, WindowsMetadata};
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::open_options::{UnixOpenOptions, WindowsOpenOptions};
+
+#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::read_dir::{ReadDir, UnixReadDir, WindowsReadDir};

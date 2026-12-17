@@ -7,12 +7,12 @@ use std::string::String;
 
 use core::ptr::NonNull;
 
-use crate::Metadata;
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use crate::shared::{Platform, guard};
+use crate::{Metadata, ReadDir};
 #[cfg(any(feature = "memory", feature = "staged"))]
 use alloc::sync::Arc;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -889,7 +889,7 @@ pub enum Kind {
 ///
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
-/// let entry = fs.read_dir(Path::new("/"))?.pop().unwrap();
+/// let entry = fs.read_dir(Path::new("/"))?.next().unwrap()?;
 /// assert_eq!(entry.path, Path::new("/file"));
 /// assert_eq!(entry.kind, Kind::File);
 /// # Ok::<(), std::io::Error>(())
@@ -1076,7 +1076,9 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     /// ```
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
-    /// List what is in a directory, in no particular order.
+    /// Iterate over the entries in a directory, in no particular order.
+    ///
+    /// Reading individual entries can fail after the directory is opened.
     ///
     /// # Errors
     ///
@@ -1090,11 +1092,11 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// let entries = fs.read_dir(Path::new("/"))?;
-    /// assert_eq!(entries[0].path, Path::new("/file"));
+    /// let mut entries = fs.read_dir(Path::new("/"))?;
+    /// assert_eq!(entries.next().unwrap()?.path, Path::new("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir>;
 
     /// Get the capabilities associated with running a file.
     ///

@@ -46,7 +46,11 @@ fn long_paths() {
     fs.open(&file).unwrap().read_to_end(&mut data).unwrap();
     assert_eq!(data, b"hello");
 
-    let names = fs.read_dir(&path).unwrap();
+    let names = fs
+        .read_dir(&path)
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
     assert_eq!(names, [(b"file"[..].into(), Kind::File)]);
 
     let first = join(&root, &[b'a'; 60]);
@@ -147,7 +151,11 @@ fn read_dir_kinds() {
     fs.create(&join(&root, b"file")).unwrap();
     fs.symlink(b"dir", &join(&root, b"link")).unwrap();
 
-    let mut names = fs.read_dir(&root).unwrap();
+    let mut names = fs
+        .read_dir(&root)
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
     names.sort_by(|a, b| a.0.cmp(&b.0));
 
     assert_eq!(
@@ -167,6 +175,32 @@ fn read_dir_kinds() {
         fs.read_dir(&join(&root, b"missing")).unwrap_err().kind(),
         NotFound
     );
+}
+
+#[test]
+fn read_dir_streams_and_ends() {
+    let (_dir, root) = root();
+    let fs = UnixReal;
+
+    for n in 0..100_u8 {
+        fs.create(&join(&root, &[b'a', n / 10 + b'0', n % 10 + b'0']))
+            .unwrap();
+    }
+
+    let mut entries = fs.read_dir(&root).unwrap();
+    let mut names = entries
+        .by_ref()
+        .map(|entry| entry.map(|(name, _)| name))
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 100);
+
+    // The stream is closed once it has ended, so nothing made after that is
+    // read.
+    fs.create(&join(&root, b"late")).unwrap();
+    assert!(entries.next().is_none());
 }
 
 #[test]

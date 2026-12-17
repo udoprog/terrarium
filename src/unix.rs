@@ -7,11 +7,11 @@
 
 use std::io;
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::{File, Kind, Lock, UnixMetadata, UnixOpenOptions};
+use crate::UnixReadDir;
+use crate::{File, Lock, UnixMetadata, UnixOpenOptions};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -85,12 +85,14 @@ pub trait UnixFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>>;
 
-    /// The name and kind of everything in a directory.
+    /// Iterate over the name and kind of everything in a directory.
+    ///
+    /// Reading individual entries can fail after the directory is opened.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>>;
+    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir>;
 
     /// The capabilities that a file gives what runs it.
     ///
@@ -339,7 +341,7 @@ impl UnixFilesystem for crate::UnixMemory {
         crate::UnixMemory::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>> {
+    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
         crate::UnixMemory::read_dir(self, path)
     }
 
@@ -438,7 +440,7 @@ impl UnixFilesystem for crate::UnixStaged {
         crate::UnixStaged::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>> {
+    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
         crate::UnixStaged::read_dir(self, path)
     }
 

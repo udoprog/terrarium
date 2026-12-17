@@ -3,9 +3,9 @@
 
 mod upper;
 
-pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
+pub(crate) use self::upper::{ReadDir, Upper};
 
 #[cfg(feature = "memory")]
 pub use self::public::WindowsMemory;
@@ -14,11 +14,11 @@ pub use self::public::WindowsMemory;
 mod public {
     use std::io;
 
-    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
+    use crate::WindowsReadDir;
     use crate::path::windows::{self, Anchor, Volume};
-    use crate::{File, Kind, Lock, WindowsMetadata, WindowsOpenOptions};
+    use crate::{File, Lock, WindowsMetadata, WindowsOpenOptions};
 
     use super::Upper;
 
@@ -497,12 +497,12 @@ mod public {
         /// fs.put(&w(r"C:\dir\file"), b"hello")?;
         /// fs.create_dir_all(&w(r"C:\dir\sub"))?;
         /// let entries = fs.read_dir(&w(r"C:\dir"))?;
-        /// let entries: Vec<_> = entries.iter().map(|(name, kind)| (name.to_vec(), *kind)).collect();
+        /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
         /// assert_eq!(entries, [(w(r"file"), Kind::File), (w(r"sub"), Kind::Dir)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
-            self.inner.read_dir(path)
+        pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
+            self.inner.read_dir(path).map(WindowsReadDir::memory)
         }
 
         /// Create a directory along with those that lead to it, unless it is already

@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
+use crate::UnixReadDir;
 use crate::{File, FileId, Kind, Lock, UnixFilesystem, UnixMetadata, UnixOpenOptions};
 
 // Where the C library has both, these are the ones which are not limited to
@@ -236,6 +237,50 @@ fn grow(mut f: impl FnMut(&mut Vec<u8>) -> io::Result<Option<usize>>) -> io::Res
 
 /// A directory that is being read.
 struct Dir(NonNull<libc::DIR>);
+
+// SAFETY: The directory owns its stream, has no thread affinity, and only
+// advances it through an exclusive reference. Shared access only reads its fd.
+unsafe impl Send for Dir {}
+unsafe impl Sync for Dir {}
+
+/// A directory stream that is read as entries are asked for, which is closed
+/// once it has ended or failed to be read.
+pub(crate) struct ReadDir(Option<Dir>);
+
+impl Iterator for ReadDir {
+    type Item = io::Result<(Box<[u8]>, Kind)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let dir = self.0.as_mut()?;
+        let fd = dir.fd();
+
+        let entry = match dir.next() {
+            Ok(Some(entry)) => {
+                entry_kind(fd, &entry).map(|kind| (Box::from(entry.name.to_bytes()), kind))
+            }
+            // Reading on after the stream failed could fail the same way for
+            // ever, which is why it ends like std does.
+            Ok(None) => {
+                self.0 = None;
+                return None;
+            }
+            Err(error) => {
+                self.0 = None;
+                Err(error)
+            }
+        };
+
+        Some(entry)
+    }
+}
+
+impl core::fmt::Debug for ReadDir {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReadDir")
+            .field("fd", &self.0.as_ref().map(Dir::fd))
+            .finish()
+    }
+}
 
 /// What is in a directory.
 struct Entry<'a> {
@@ -705,17 +750,8 @@ impl UnixFilesystem for UnixReal {
         })
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>> {
-        let mut dir = Dir::open(path)?;
-        let fd = dir.fd();
-        let mut entries = Vec::new();
-
-        while let Some(entry) = dir.next()? {
-            let kind = entry_kind(fd, &entry)?;
-            entries.push((Box::from(entry.name.to_bytes()), kind));
-        }
-
-        Ok(entries)
+    fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
+        Ok(UnixReadDir::real(ReadDir(Some(Dir::open(path)?))))
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {

@@ -35,6 +35,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::UnixMetadata;
+use crate::UnixReadDir;
 use crate::capabilities::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
@@ -87,7 +88,7 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     let entries = base.read_dir(&write(dir))?;
-    Ok(entries.into_iter().map(|(name, _)| name).collect())
+    entries.map(|entry| entry.map(|(name, _)| name)).collect()
 }
 
 /// The filesystem below.
@@ -306,7 +307,10 @@ impl Lower for Staging {
 
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
         let path = self.written(dir, None);
-        Ok(absent(self.base.read_dir(&path))?.unwrap_or_default())
+        match absent(self.base.read_dir(&path))? {
+            Some(entries) => entries.collect(),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn found(&mut self, dir: Found, name: &[u8], kind: Kind) -> Found {
@@ -1814,7 +1818,11 @@ impl<'a> Apply<'a> {
                 // What is left was not there when this was staged.
                 let left = absent(self.base.read_dir(path)).map_err(Reason::Failed)?;
 
-                if left.is_some_and(|left| !left.is_empty()) {
+                let first = left
+                    .and_then(|mut entries| entries.next())
+                    .transpose()
+                    .map_err(Reason::Failed)?;
+                if first.is_some() {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
@@ -2359,12 +2367,14 @@ impl UnixStaged {
     /// let staged = UnixStaged::new(base);
     /// staged.create_dir_all(b"/dir/staged")?;
     /// let entries = staged.read_dir(b"/dir")?;
-    /// let entries: Vec<_> = entries.iter().map(|(name, kind)| (name.to_vec(), *kind)).collect();
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
     /// assert_eq!(entries, [(b"below".to_vec(), Kind::File), (b"staged".to_vec(), Kind::Dir)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Name, Kind)>> {
-        self.memory.read_dir(&self.absolute(path)?)
+    pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
+        self.memory
+            .read_dir(&self.absolute(path)?)
+            .map(UnixReadDir::staged)
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

@@ -18,6 +18,9 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use core::fmt;
+use core::ops::Bound;
+
 use crate::metadata::Stat;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
 use crate::shared::{Platform, error, guard, now};
@@ -48,6 +51,53 @@ where
         Self {
             state: self.state.clone(),
         }
+    }
+}
+
+/// A directory that is being read. It keeps no listing of its own: every entry
+/// is looked up in the filesystem when it is read, after the name that was
+/// read last, so what is added or removed in the meantime is seen as it would
+/// be by reading the directory again from there.
+pub(crate) struct ReadDir<L>
+where
+    L: Lower<Unit = u16>,
+{
+    upper: Upper<L>,
+    /// The directory, until everything in it has been read.
+    dir: Option<NodeId>,
+    /// The name that was read last.
+    after: Option<Name>,
+}
+
+impl<L> Iterator for ReadDir<L>
+where
+    L: Lower<Unit = u16>,
+{
+    type Item = io::Result<(Name, Kind)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let dir = self.dir?;
+        let next = guard(&self.upper.state).next_child(dir, self.after.as_deref());
+
+        let Some((name, kind)) = next else {
+            self.dir = None;
+            return None;
+        };
+
+        self.after = Some(name.clone());
+        Some(Ok((name, kind)))
+    }
+}
+
+impl<L> fmt::Debug for ReadDir<L>
+where
+    L: Lower<Unit = u16>,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadDir")
+            .field("dir", &self.dir)
+            .field("after", &self.after)
+            .finish_non_exhaustive()
     }
 }
 
@@ -660,6 +710,21 @@ where
         }
 
         Ok(())
+    }
+
+    /// The name and kind of what comes after `after` in a directory, in the
+    /// order that names are kept in, without looking at the lower layer. A
+    /// directory that is no longer there has nothing in it.
+    fn next_child(&self, dir: NodeId, after: Option<&[u16]>) -> Option<(Name, Kind)> {
+        let dir = self.dir(dir).ok()?;
+        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+
+        dir.entries
+            .range::<[u16], _>((start, Bound::Unbounded))
+            .find_map(|(name, slot)| match slot {
+                Slot::At(id) => Some((name.clone(), self.nodes.get(id)?.kind())),
+                Slot::Gone => None,
+            })
     }
 
     /// What is in a directory.
@@ -1562,7 +1627,9 @@ where
         Ok(windows::canonical(&at.volume, &at.names))
     }
 
-    pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
+    /// Start reading a directory, whose entries are looked up in the
+    /// filesystem as they are read, see [`ReadDir`].
+    pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<ReadDir<L>> {
         let mut state = guard(&self.state);
         state.faults.read()?;
         let id = state.resolve(path, true)?;
@@ -1571,13 +1638,15 @@ where
             return error(ErrorKind::NotADirectory);
         }
 
-        let mut out = Vec::new();
+        // What the lower layer has is made known once, like a directory that
+        // is opened, rather than every time an entry is read.
+        state.fill(id)?;
 
-        for (name, id) in state.children(id)? {
-            out.push((name, state.find(id)?.kind()));
-        }
-
-        Ok(out)
+        Ok(ReadDir {
+            upper: self.clone(),
+            dir: Some(id),
+            after: None,
+        })
     }
 
     pub(crate) fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {

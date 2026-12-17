@@ -16,6 +16,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::WindowsMetadata;
+use crate::WindowsReadDir;
 use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
@@ -85,7 +86,7 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Name>> {
     let entries = base.read_dir(&write(dir))?;
-    Ok(entries.into_iter().map(|(name, _)| name).collect())
+    entries.map(|entry| entry.map(|(name, _)| name)).collect()
 }
 
 /// The filesystem below.
@@ -277,7 +278,10 @@ impl Lower for Staging {
 
     fn list(&mut self, dir: Found) -> io::Result<Vec<(Name, Kind)>> {
         let path = write(&self.base_path(dir));
-        Ok(absent(self.base.read_dir(&path))?.unwrap_or_default())
+        match absent(self.base.read_dir(&path))? {
+            Some(entries) => entries.collect(),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn found(&mut self, dir: Found, name: &[u16], kind: Kind) -> Found {
@@ -1672,7 +1676,11 @@ impl<'a> Apply<'a> {
                     None
                 };
 
-                if left.is_some_and(|left| !left.is_empty()) {
+                let first = left
+                    .and_then(|mut entries| entries.next())
+                    .transpose()
+                    .map_err(Reason::Failed)?;
+                if first.is_some() {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
@@ -2146,12 +2154,14 @@ impl WindowsStaged {
     /// let staged = WindowsStaged::new(base);
     /// staged.create_dir_all(&w(r"C:\dir\staged"))?;
     /// let entries = staged.read_dir(&w(r"C:\dir"))?;
-    /// let entries: Vec<_> = entries.iter().map(|(name, kind)| (name.to_vec(), *kind)).collect();
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
     /// assert_eq!(entries, [(w(r"below"), Kind::File), (w(r"staged"), Kind::Dir)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Name, Kind)>> {
-        self.memory.read_dir(&self.absolute(path)?)
+    pub fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
+        self.memory
+            .read_dir(&self.absolute(path)?)
+            .map(WindowsReadDir::staged)
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

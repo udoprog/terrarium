@@ -19,6 +19,7 @@ mod capabilities;
 mod memory;
 mod path;
 mod paths;
+mod read_dir;
 mod staged;
 #[cfg(unix)]
 mod unix_real;
@@ -141,16 +142,17 @@ impl<'a> Env<'a> {
         let entries = self.fs.read_dir(&path).map_err(|e| e.kind())?;
 
         let mut out = entries
-            .iter()
-            .map(|e| {
-                e.path
+            .map(|entry| {
+                let entry = entry.map_err(|e| e.kind())?;
+                Ok(entry
+                    .path
                     .strip_prefix(&path)
                     .unwrap()
                     .to_str()
                     .unwrap()
-                    .to_owned()
+                    .to_owned())
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, ErrorKind>>()?;
 
         out.sort();
         Ok(out)

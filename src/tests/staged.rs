@@ -13,8 +13,8 @@ use crate::staged::map_changes;
 
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, DirEntry, File, Lock, Metadata, OpenOptions,
-    Operation, Reason, StagedFs,
+    ApplyError, Change, ChangeKind, Contents, File, Lock, Metadata, OpenOptions, Operation,
+    ReadDir, Reason, StagedFs,
 };
 
 use super::*;
@@ -96,6 +96,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
 
     while let Some(dir) = queue.pop() {
         for entry in fs.read_dir(&dir)? {
+            let entry = entry?;
             let metadata = fs.symlink_metadata(&entry.path)?;
             assert_eq!(metadata.kind(), entry.kind);
 
@@ -394,7 +395,7 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().canonicalize(path)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         self.fs().read_dir(path)
     }
 
@@ -1056,6 +1057,7 @@ fn looks_up_directories_once() {
         _ = base.looked();
 
         for entry in fs.read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
             fs.metadata(&entry.path).unwrap();
             let to = to.join(entry.path.file_name().unwrap());
             fs.hard_link(&entry.path, &to).unwrap();
@@ -1233,7 +1235,10 @@ fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     let root = env.fs.canonicalize(env.root).unwrap();
 
     let mut inside = match env.fs.read_dir(&path) {
-        Ok(entries) => entries.into_iter().map(|entry| entry.path).collect(),
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.path))
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap(),
         Err(_) => Vec::new(),
     };
 

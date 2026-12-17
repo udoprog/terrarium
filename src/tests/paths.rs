@@ -17,7 +17,8 @@ use crate::filesystem::sealed::FilesystemSealed;
 use crate::metadata::Stat;
 use crate::native::NativeFilesystem;
 use crate::{
-    DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, UnixFilesystem, WindowsFilesystem,
+    DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, UnixFilesystem,
+    WindowsFilesystem,
 };
 
 /// A [`UnixFilesystem`] given paths.
@@ -183,18 +184,18 @@ macro_rules! paths {
                 $path(self.0.canonicalize(&$units(path)?)?)
             }
 
-            fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-                let entries = self.0.read_dir(&$units(path)?)?.into_iter();
-
-                entries
-                    .map(|(name, kind)| {
-                        let name = $path(name.into_vec())?;
-                        Ok(DirEntry {
-                            path: path.join(name),
-                            kind,
-                        })
+            fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+                let entries = self.0.read_dir(&$units(path)?)?;
+                let path = path.to_path_buf();
+                let entries = entries.map(move |entry| {
+                    let (name, kind) = entry?;
+                    let name = $path(name.into_vec())?;
+                    Ok(DirEntry {
+                        path: path.join(name),
+                        kind,
                     })
-                    .collect()
+                });
+                Ok(ReadDir::converted(entries))
             }
 
             fn create_dir_all(&self, path: &Path) -> io::Result<()> {

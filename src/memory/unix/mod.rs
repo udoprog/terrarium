@@ -3,9 +3,9 @@
 
 mod upper;
 
-pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
+pub(crate) use self::upper::{ReadDir, Upper};
 
 #[cfg(feature = "memory")]
 pub use self::public::UnixMemory;
@@ -14,11 +14,11 @@ pub use self::public::UnixMemory;
 mod public {
     use std::io;
 
-    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
+    use crate::UnixReadDir;
     use crate::capabilities::Capabilities;
-    use crate::{File, Kind, Lock, UnixMetadata, UnixOpenOptions};
+    use crate::{File, Lock, UnixMetadata, UnixOpenOptions};
 
     use super::Upper;
 
@@ -455,12 +455,12 @@ mod public {
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.create_dir_all(b"/dir/sub")?;
         /// let entries = fs.read_dir(b"/dir")?;
-        /// let entries: Vec<_> = entries.iter().map(|(name, kind)| (name.to_vec(), *kind)).collect();
+        /// let entries: Vec<_> = entries.map(|entry| entry.map(|(name, kind)| (name.into_vec(), kind))).collect::<std::io::Result<_>>()?;
         /// assert_eq!(entries, [(b"file".to_vec(), Kind::File), (b"sub".to_vec(), Kind::Dir)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_dir(&self, path: &[u8]) -> io::Result<Vec<(Box<[u8]>, Kind)>> {
-            self.inner.read_dir(path)
+        pub fn read_dir(&self, path: &[u8]) -> io::Result<UnixReadDir> {
+            self.inner.read_dir(path).map(UnixReadDir::memory)
         }
 
         /// The capabilities that a file gives what runs it.

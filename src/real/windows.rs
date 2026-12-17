@@ -39,6 +39,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::WindowsReadDir;
 use crate::{File, FileId, Kind, Lock, WindowsFilesystem, WindowsMetadata, WindowsOpenOptions};
 
 /// The filesystem of the operating system on Windows, which is given paths as
@@ -551,17 +552,88 @@ fn remove_dir(path: &[u16]) -> io::Result<()> {
     })
 }
 
-fn read_dir(path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
-    /// Closes what finds things when it is done.
-    struct Find(HANDLE);
+/// Closes a directory search when its iterator is dropped.
+struct Find(HANDLE);
 
-    impl Drop for Find {
-        fn drop(&mut self) {
-            // SAFETY: It is open, and only closed here.
-            unsafe { FindClose(self.0) };
+// SAFETY: The search owns its handle, which has no thread affinity. Advancing
+// the search requires an exclusive reference, and shared access does not use it.
+unsafe impl Send for Find {}
+unsafe impl Sync for Find {}
+
+impl Drop for Find {
+    fn drop(&mut self) {
+        // SAFETY: It is open, and only closed here.
+        unsafe { FindClose(self.0) };
+    }
+}
+
+/// A directory search that is advanced as entries are asked for, which is
+/// closed once it has ended or failed.
+pub(crate) struct ReadDir {
+    find: Option<Find>,
+    /// What the search found when it was started, which is read first, and
+    /// is boxed since it is large.
+    first: Option<Box<WIN32_FIND_DATAW>>,
+}
+
+impl Iterator for ReadDir {
+    type Item = io::Result<(Box<[u16]>, Kind)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let find = self.find.as_ref()?;
+
+            let data = if let Some(first) = self.first.take() {
+                *first
+            } else {
+                let mut data = WIN32_FIND_DATAW::default();
+
+                // SAFETY: The search is open and exclusively accessed, and the
+                // output has the layout that FindNextFileW writes.
+                if unsafe { FindNextFileW(find.0, &raw mut data) } == 0 {
+                    let error = io::Error::last_os_error();
+                    // Going on after a search failed could fail the same way
+                    // for ever, which is why it ends like std does.
+                    self.find = None;
+
+                    if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
+                        return None;
+                    }
+
+                    return Some(Err(error));
+                }
+
+                data
+            };
+
+            let len = data
+                .cFileName
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(data.cFileName.len());
+            let name = data.cFileName.get(..len).unwrap_or_default();
+
+            if name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')] {
+                continue;
+            }
+
+            return Some(Ok((
+                Box::from(name),
+                kind(data.dwFileAttributes, data.dwReserved0),
+            )));
         }
     }
+}
 
+impl core::fmt::Debug for ReadDir {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReadDir")
+            .field("open", &self.find.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn read_dir(path: &[u16]) -> io::Result<WindowsReadDir> {
     let mut pattern = Vec::with_capacity(path.len() + 2);
     pattern.extend_from_slice(path);
 
@@ -598,44 +670,27 @@ fn read_dir(path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
         Ok(find) => find,
         // Which is what an empty root of a drive says.
         Err(e) if e.raw_os_error() == i32::try_from(ERROR_FILE_NOT_FOUND).ok() => {
-            return Ok(Vec::new());
+            return Ok(WindowsReadDir::real(ReadDir {
+                find: None,
+                first: None,
+            }));
         }
         Err(e) => return Err(e),
     };
 
-    let mut out = Vec::new();
-
-    loop {
-        let len = data
-            .cFileName
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(data.cFileName.len());
-        let name = data.cFileName.get(..len).unwrap_or_default();
-
-        if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
-            let tag = data.dwReserved0;
-            out.push((Box::from(name), kind(data.dwFileAttributes, tag)));
-        }
-
-        // SAFETY: It is open, and what is written to is what it writes.
-        if unsafe { FindNextFileW(find.0, &raw mut data) } == 0 {
-            let error = io::Error::last_os_error();
-
-            if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
-                break;
-            }
-
-            return Err(error);
-        }
-    }
-
-    Ok(out)
+    Ok(WindowsReadDir::real(ReadDir {
+        find: Some(find),
+        first: Some(Box::new(data)),
+    }))
 }
 
 fn remove_dir_all(path: &[u16]) -> io::Result<()> {
     fn remove(path: &mut Vec<u16>) -> io::Result<()> {
-        for (name, kind) in read_dir(path)? {
+        // Everything is read before anything is removed, so that the search
+        // is not changed under it, and one search is open at a time.
+        let entries = read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+
+        for (name, kind) in entries {
             let len = path.len();
             path.push(u16::from(b'\\'));
             path.extend_from_slice(&name);
@@ -800,7 +855,7 @@ impl WindowsFilesystem for WindowsReal {
         }
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
+    fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
         read_dir(path)
     }
 

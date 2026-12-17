@@ -3,10 +3,10 @@
 
 use std::io;
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::{File, Kind, Lock, WindowsMetadata, WindowsOpenOptions};
+use crate::WindowsReadDir;
+use crate::{File, Lock, WindowsMetadata, WindowsOpenOptions};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
 /// which do not have to be valid UTF-16.
@@ -81,12 +81,14 @@ pub trait WindowsFilesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>>;
 
-    /// The name and kind of everything in a directory.
+    /// Iterate over the name and kind of everything in a directory.
+    ///
+    /// Reading individual entries can fail after the directory is opened.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>>;
+    fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir>;
 
     /// Create a directory along with those that lead to it, unless it is there
     /// already.
@@ -248,7 +250,7 @@ impl WindowsFilesystem for crate::WindowsMemory {
         crate::WindowsMemory::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
+    fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
         crate::WindowsMemory::read_dir(self, path)
     }
 
@@ -350,7 +352,7 @@ impl WindowsFilesystem for crate::WindowsStaged {
         crate::WindowsStaged::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<Vec<(Box<[u16]>, Kind)>> {
+    fn read_dir(&self, path: &[u16]) -> io::Result<WindowsReadDir> {
         crate::WindowsStaged::read_dir(self, path)
     }
 
