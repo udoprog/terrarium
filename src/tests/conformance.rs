@@ -45,7 +45,7 @@ impl Profile {
 }
 
 /// What a step did, written so that it can be compared.
-fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
+pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
     let words = line.split(' ').collect::<Vec<_>>();
     let path = |n: usize| -> PathBuf { root.join(words[n]) };
 

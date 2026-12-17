@@ -3,6 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::unix::memory::CaseFolding;
 use crate::unix::path as unix;
 use crate::windows::path::{self as windows, Anchor, Volume};
 
@@ -92,18 +93,56 @@ fn unix_writes_paths() {
 
 #[test]
 fn unix_compares_names_without_case() {
-    assert!(unix::same_name(b"File", b"fILE"));
-    assert!(unix::same_name("ÄÖ".as_bytes(), "äö".as_bytes()));
-    assert!(!unix::same_name(b"a", b"b"));
-    assert!(!unix::same_name(b"\xff", b"\xfe"));
+    for folding in [CaseFolding::Lowercase, CaseFolding::Full] {
+        assert!(unix::same_name(b"File", b"fILE", folding));
+        assert!(unix::same_name("ÄÖ".as_bytes(), "äö".as_bytes(), folding));
+        assert!(unix::same_name("\u{212a}".as_bytes(), b"k", folding));
+        assert!(!unix::same_name(b"a", b"b", folding));
+        assert!(!unix::same_name(b"\xff", b"\xfe", folding));
+    }
+}
+
+/// Where one character is several in another case, like `ß` is `SS`, those
+/// are the same name by full case folding, like on APFS, but not by what is
+/// lower case.
+#[test]
+fn unix_folds_sharp_s_only_fully() {
+    let names = ["ß", "ẞ", "SS", "ss", "Ss", "sS"].map(str::as_bytes);
+
+    for a in names {
+        for b in names {
+            assert!(unix::same_name(a, b, CaseFolding::Full), "{a:?} {b:?}");
+        }
+    }
+
+    assert!(!unix::same_name(
+        "ß".as_bytes(),
+        b"SS",
+        CaseFolding::Lowercase
+    ));
+    assert!(!unix::same_name(
+        "ẞ".as_bytes(),
+        b"ss",
+        CaseFolding::Lowercase
+    ));
+    assert!(unix::same_name(
+        "ẞ".as_bytes(),
+        "ß".as_bytes(),
+        CaseFolding::Lowercase
+    ));
+
+    // What is several characters in upper case either way.
+    let ligature = "\u{fb00}".as_bytes();
+    assert!(unix::same_name(ligature, b"FF", CaseFolding::Full));
+    assert!(!unix::same_name(ligature, b"FF", CaseFolding::Lowercase));
+    assert!(!unix::same_name("ß".as_bytes(), b"s", CaseFolding::Full));
 }
 
 /// Names are folded to the same thing exactly when they are the same name
 /// where case does not matter, so that they sort and hash alike.
-#[cfg(feature = "staged")]
 #[test]
 fn unix_folds_names_like_it_compares_them() {
-    let names: [&[u8]; 9] = [
+    let names: [&[u8]; 13] = [
         b"File",
         b"fILE",
         "ÄÖ".as_bytes(),
@@ -113,12 +152,19 @@ fn unix_folds_names_like_it_compares_them() {
         b"\xfe",
         b"a",
         b"b",
+        "ß".as_bytes(),
+        "ẞ".as_bytes(),
+        b"SS",
+        b"s\xff",
     ];
 
-    for a in names {
-        for b in names {
-            let folded = unix::fold(a) == unix::fold(b);
-            assert_eq!(folded, unix::same_name(a, b), "{a:?} {b:?}");
+    for folding in [CaseFolding::Lowercase, CaseFolding::Full] {
+        for a in names {
+            for b in names {
+                let folded = unix::fold(a, folding) == unix::fold(b, folding);
+                let same = unix::same_name(a, b, folding);
+                assert_eq!(folded, same, "{a:?} {b:?} {folding:?}");
+            }
         }
     }
 }

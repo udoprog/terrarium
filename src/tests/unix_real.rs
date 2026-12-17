@@ -8,7 +8,6 @@ use std::os::unix::fs::PermissionsExt;
 use alloc::vec::Vec;
 
 use crate::Kind;
-use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::{self, Filesystem as _};
 
 /// A directory to work in, and the bytes of its path.
@@ -43,8 +42,9 @@ fn file_names() {
     let up = fs.file_name(&join(&root, b"..")).unwrap_err();
     assert_eq!(up.kind(), InvalidInput);
 
-    if fs.ignores_case() {
-        let other = join(&root, b"README.TXT");
+    let other = join(&root, b"README.TXT");
+
+    if fs.symlink_metadata(&other).is_ok() {
         assert_eq!(fs.file_name(&other).unwrap(), b"ReadMe.txt");
     }
 }

@@ -59,7 +59,7 @@ pub use self::dir_builder::DirBuilder;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
-pub use self::memory::Memory;
+pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::read_dir::{DirEntry, ReadDir};

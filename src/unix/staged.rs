@@ -46,7 +46,7 @@ use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard, now};
 use crate::unix;
-use crate::unix::memory::{Dir, Node, Overlay, Slot, Upper};
+use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path;
 use crate::{File, FileId, Kind, Lock};
 
@@ -71,21 +71,20 @@ type Units = Box<[u8]>;
 #[derive(Clone, Debug)]
 struct Name {
     units: Units,
-    ignores_case: bool,
+    folding: Option<CaseFolding>,
 }
 
 impl Name {
-    fn folds(&self, other: &Self) -> bool {
-        self.ignores_case || other.ignores_case
+    fn folds(&self, other: &Self) -> Option<CaseFolding> {
+        self.folding.or(other.folding)
     }
 }
 
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
-        if self.folds(other) {
-            path::same_name(&self.units, &other.units)
-        } else {
-            self.units == other.units
+        match self.folds(other) {
+            Some(folding) => path::same_name(&self.units, &other.units, folding),
+            None => self.units == other.units,
         }
     }
 }
@@ -100,18 +99,19 @@ impl PartialOrd for Name {
 
 impl Ord for Name {
     fn cmp(&self, other: &Self) -> Ordering {
-        if self.folds(other) {
-            path::fold(&self.units).cmp(&path::fold(&other.units))
-        } else {
-            self.units.cmp(&other.units)
+        match self.folds(other) {
+            Some(folding) => {
+                path::fold(&self.units, folding).cmp(&path::fold(&other.units, folding))
+            }
+            None => self.units.cmp(&other.units),
         }
     }
 }
 
 impl Hash for Name {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        if self.ignores_case {
-            path::fold(&self.units).hash(state);
+        if let Some(folding) = self.folding {
+            path::fold(&self.units, folding).hash(state);
         } else {
             self.units.hash(state);
         }
@@ -223,14 +223,14 @@ pub(crate) struct Staging {
     touched: HashMap<Id, i64>,
     /// The permission bits that things below are to have.
     modes: HashMap<Id, u32>,
-    /// Whether names that differ only by case are the same below.
-    ignores_case: bool,
+    /// How the filesystem below treats what platforms differ on.
+    rules: Rules,
 }
 
 impl Staging {
     fn new(base: Paths) -> Self {
         Self {
-            ignores_case: base.ignores_case(),
+            rules: base.rules(),
             base,
             seen: Vec::new(),
             touched: HashMap::new(),
@@ -247,7 +247,7 @@ impl Staging {
     fn name(&self, name: &[u8]) -> Name {
         Name {
             units: name.into(),
-            ignores_case: self.ignores_case,
+            folding: self.rules.folding(),
         }
     }
 
@@ -261,12 +261,9 @@ impl Staging {
     /// What the base calls the last name of a path, if it ignores case and it
     /// is written there the same as `name` but for case.
     fn stored_name(&self, path: &[u8], name: &[u8]) -> Option<Vec<u8>> {
-        if !self.ignores_case {
-            return None;
-        }
-
+        let folding = self.rules.folding()?;
         let stored = self.base.file_name(path).ok()?;
-        path::same_name(&stored, name).then_some(stored)
+        path::same_name(&stored, name, folding).then_some(stored)
     }
 
     /// What a directory has by a name, which can be written with another case
@@ -277,8 +274,9 @@ impl Staging {
         name: &[u8],
     ) -> Option<(&'e Units, Slot)> {
         let entry = entries.get_key_value(name).or_else(|| {
-            let mut entries = entries.iter().filter(|_| self.ignores_case);
-            entries.find(|(entry, _)| path::same_name(entry, name))
+            let folding = self.rules.folding()?;
+            let mut entries = entries.iter();
+            entries.find(|(entry, _)| path::same_name(entry, name, folding))
         });
 
         entry.map(|(name, slot)| (name, *slot))
@@ -555,10 +553,6 @@ impl Lower for Staging {
 
     fn target(&self, node: Found) -> io::Result<Box<[u8]>> {
         Ok(self.base.read_link(&self.written(node, None))?.into())
-    }
-
-    fn ignores_case(&self) -> bool {
-        self.ignores_case
     }
 
     fn leads_to_dir(&self, _: Found) -> bool {
@@ -2074,7 +2068,7 @@ impl<'a> Apply<'a> {
 
             // Which is also changed if it has been given another case.
             if seen.parent.is_some()
-                && self.state.lower.ignores_case
+                && !self.state.lower.rules.case_sensitive
                 && self
                     .base
                     .file_name(&write(&loc))
@@ -2165,7 +2159,11 @@ impl<'a> Apply<'a> {
             return Ok(false);
         };
 
-        if !self.state.lower.ignores_case || !path::same_name(from, to) {
+        let Some(folding) = self.state.lower.rules.folding() else {
+            return Ok(false);
+        };
+
+        if !path::same_name(from, to, folding) {
             return Ok(false);
         }
 
@@ -2217,7 +2215,7 @@ impl<'a> Apply<'a> {
                 {
                     let name = to.rsplit(|unit| *unit == b'/').next();
 
-                    if !self.state.lower.ignores_case
+                    if self.state.lower.rules.case_sensitive
                         || base.file_name(to)?.as_slice() == name.unwrap_or_default()
                     {
                         return base.remove_file(from);
@@ -2270,8 +2268,8 @@ pub struct Staged {
 }
 
 impl crate::unix::filesystem::sealed::Sealed for Staged {
-    fn ignores_case(&self) -> bool {
-        self.base.ignores_case()
+    fn rules(&self) -> Rules {
+        self.base.rules()
     }
 }
 
@@ -2292,7 +2290,7 @@ impl Staged {
     #[must_use]
     pub fn new(base: Arc<dyn unix::Filesystem>) -> Self {
         Self {
-            memory: Upper::on(Staging::new(base.clone())),
+            memory: Upper::on(Staging::new(base.clone()), base.rules()),
             base,
         }
     }

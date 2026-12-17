@@ -681,18 +681,23 @@ fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
-/// Whether the filesystem at the root ignores case, which APFS and HFS+ do
-/// unless they are made not to.
-#[cfg(target_vendor = "apple")]
-fn ignores_case() -> bool {
+/// How macOS treats what platforms differ on, where the filesystem at the
+/// root ignores case as APFS and HFS+ do unless they are made not to.
+#[cfg(all(target_vendor = "apple", feature = "staged"))]
+fn rules() -> crate::unix::memory::Rules {
     // SAFETY: the path is a C string.
     let sensitive = unsafe { libc::pathconf(c"/".as_ptr(), libc::_PC_CASE_SENSITIVE) };
-    sensitive == 0
+
+    crate::unix::memory::Rules {
+        case_sensitive: sensitive != 0,
+        ..crate::unix::memory::Rules::APFS
+    }
 }
 
-#[cfg(not(target_vendor = "apple"))]
-fn ignores_case() -> bool {
-    false
+/// Elsewhere it is how Linux does.
+#[cfg(all(not(target_vendor = "apple"), feature = "staged"))]
+fn rules() -> crate::unix::memory::Rules {
+    crate::unix::memory::Rules::default()
 }
 
 /// What the last name of a path is called in its directory.
@@ -767,8 +772,9 @@ fn stored_name(_: &[u8], name: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 impl crate::unix::filesystem::sealed::Sealed for Real {
-    fn ignores_case(&self) -> bool {
-        ignores_case()
+    #[cfg(feature = "staged")]
+    fn rules(&self) -> crate::unix::memory::Rules {
+        rules()
     }
 }
 

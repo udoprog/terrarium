@@ -1,8 +1,13 @@
 //! The filesystem in memory that behaves like one on Unix, see
 //! [`Memory`].
 
+mod rules;
 mod upper;
 
+pub use self::rules::CaseFolding;
+pub(crate) use self::rules::Rules;
+#[cfg(feature = "memory")]
+pub use self::rules::TrailingSeparators;
 pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
@@ -18,15 +23,18 @@ mod public {
 
     use crate::capabilities::Capabilities;
     use crate::unix;
+    use crate::unix::{CaseFolding, TrailingSeparators};
     use crate::{File, Lock};
 
     use super::Upper;
 
     /// A filesystem which only exists in memory, and behaves like one on Unix
-    /// on every platform. Paths are bytes, there is one root, symbolic links
-    /// are followed when going up through them, and names that differ by case
-    /// are different ones unless that is changed with
-    /// [`Memory::case_sensitive`].
+    /// on every platform. Paths are bytes, there is one root, and symbolic
+    /// links are followed when going up through them.
+    ///
+    /// To begin with it behaves like Linux does, which can be changed where
+    /// platforms differ, like with [`Memory::case_sensitive`].
+    /// [`Memory::new_apfs`] behaves like APFS on macOS instead.
     ///
     /// Clones refer to the same filesystem. Open files read the current
     /// contents of the shared underlying file. [`MemoryFs`] is this one on
@@ -55,8 +63,9 @@ mod public {
     }
 
     impl crate::unix::filesystem::sealed::Sealed for Memory {
-        fn ignores_case(&self) -> bool {
-            !self.inner.is_case_sensitive()
+        #[cfg(feature = "staged")]
+        fn rules(&self) -> super::Rules {
+            self.inner.rules()
         }
     }
 
@@ -93,7 +102,174 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn case_sensitive(&self, yes: bool) {
-            self.inner.case_sensitive(yes);
+            self.inner.set_rules(|rules| rules.case_sensitive = yes);
+        }
+
+        /// Construct a filesystem with nothing in it but its root, which
+        /// behaves like APFS on macOS, where that differs from Linux:
+        /// names that differ only by case are the same name by
+        /// [`CaseFolding::Full`], what is renamed over something keeps its
+        /// name ([`Memory::keep_replaced_case`]), directories are not removed
+        /// as files ([`Memory::deny_unlinking_dirs`]), `.` and `..` are not
+        /// renamed ([`Memory::reject_renaming_dots`]), and paths that end with
+        /// separators are treated like [`TrailingSeparators::MacOs`]. Each can
+        /// be changed after.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new_apfs();
+        /// fs.put("/ß".as_bytes(), b"hello")?;
+        /// assert_eq!(fs.metadata(b"/SS")?.len(), 5);
+        /// fs.create_dir_all(b"/dir")?;
+        /// let e = fs.remove_file(b"/dir").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn new_apfs() -> Self {
+            let fs = Self::new();
+            fs.inner.set_rules(|rules| *rules = super::Rules::APFS);
+            fs
+        }
+
+        /// Configure how names are compared where names that differ only by
+        /// case are the same name, see [`Memory::case_sensitive`].
+        ///
+        /// To begin with it is [`CaseFolding::Lowercase`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.case_sensitive(false);
+        /// fs.put("/ß".as_bytes(), b"hello")?;
+        /// assert!(fs.metadata(b"/SS").is_err());
+        ///
+        /// fs.case_folding(unix::CaseFolding::Full);
+        /// assert_eq!(fs.metadata(b"/SS")?.len(), 5);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn case_folding(&self, folding: CaseFolding) {
+            self.inner.set_rules(|rules| rules.case_folding = folding);
+        }
+
+        /// Configure whether what is renamed over something, by a name that
+        /// only differs by case from what it replaces, gets the name of what
+        /// it replaces, like on APFS.
+        ///
+        /// To begin with it gets the name that it is given, which only
+        /// differs where case does not matter.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.case_sensitive(false);
+        /// fs.keep_replaced_case(true);
+        /// fs.put(b"/from", b"a")?;
+        /// fs.put(b"/To", b"b")?;
+        /// fs.rename(b"/from", b"/to")?;
+        /// assert_eq!(fs.list(b"/"), [b"/To".to_vec()]);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn keep_replaced_case(&self, yes: bool) {
+            self.inner.set_rules(|rules| rules.keep_replaced_case = yes);
+        }
+
+        /// Configure whether removing a directory as if it is a file, which
+        /// includes `.` and `..`, fails with
+        /// [`ErrorKind::PermissionDenied`] like on macOS, rather than with
+        /// [`ErrorKind::IsADirectory`] like on Linux.
+        ///
+        /// To begin with it is like on Linux.
+        ///
+        /// [`ErrorKind::PermissionDenied`]: std::io::ErrorKind::PermissionDenied
+        /// [`ErrorKind::IsADirectory`]: std::io::ErrorKind::IsADirectory
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// let e = fs.remove_file(b"/dir").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::IsADirectory);
+        ///
+        /// fs.deny_unlinking_dirs(true);
+        /// let e = fs.remove_file(b"/dir").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn deny_unlinking_dirs(&self, yes: bool) {
+            self.inner
+                .set_rules(|rules| rules.deny_unlinking_dirs = yes);
+        }
+
+        /// Configure whether renaming `.` or `..`, or renaming something to
+        /// them, fails with [`ErrorKind::InvalidInput`] like on macOS, rather
+        /// than with [`ErrorKind::ResourceBusy`] like on Linux.
+        ///
+        /// To begin with it is like on Linux.
+        ///
+        /// [`ErrorKind::InvalidInput`]: std::io::ErrorKind::InvalidInput
+        /// [`ErrorKind::ResourceBusy`]: std::io::ErrorKind::ResourceBusy
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// let e = fs.rename(b"/dir/.", b"/other").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::ResourceBusy);
+        ///
+        /// fs.reject_renaming_dots(true);
+        /// let e = fs.rename(b"/dir/.", b"/other").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn reject_renaming_dots(&self, yes: bool) {
+            self.inner
+                .set_rules(|rules| rules.reject_renaming_dots = yes);
+        }
+
+        /// Configure how paths that end with separators are treated.
+        ///
+        /// To begin with it is [`TrailingSeparators::Linux`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// fs.symlink(b"dir", b"/link")?;
+        /// let e = fs.remove_dir(b"/link/").unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::NotADirectory);
+        ///
+        /// fs.trailing_separators(unix::TrailingSeparators::MacOs);
+        /// fs.remove_dir(b"/link/")?;
+        /// assert!(fs.metadata(b"/dir").is_err());
+        /// assert!(fs.symlink_metadata(b"/link").is_ok());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn trailing_separators(&self, separators: TrailingSeparators) {
+            self.inner
+                .set_rules(|rules| rules.trailing_separators = separators);
         }
 
         /// Create a file or replace its contents, along with the directories that lead

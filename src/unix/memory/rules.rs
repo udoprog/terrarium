@@ -1,0 +1,98 @@
+//! How a filesystem that behaves like one on Unix treats what platforms
+//! differ on, which [`Memory`](super::Memory) is told and which is what
+//! [`Staged`](crate::unix::Staged) finds in the filesystem below it.
+
+/// How names are compared where names that differ only by case are the same
+/// name, see [`Memory::case_folding`].
+///
+/// [`Memory::case_folding`]: crate::unix::Memory::case_folding
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaseFolding {
+    /// Names are compared by what each character is in lower case, so `ß`
+    /// and `SS` are different names.
+    #[default]
+    Lowercase,
+    /// Names are compared by full case folding, like APFS does, where one
+    /// character can be the same as several, so `ß`, `ẞ`, `SS` and `ss` are
+    /// all the same name.
+    Full,
+}
+
+/// How a path that ends with separators is treated, see
+/// [`Memory::trailing_separators`].
+///
+/// [`Memory::trailing_separators`]: crate::unix::Memory::trailing_separators
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TrailingSeparators {
+    /// Like Linux, where a symbolic link that is removed or renamed is never
+    /// followed, and a file is not made where a path says that a directory
+    /// is.
+    #[default]
+    Linux,
+    /// Like macOS, where a symbolic link to a directory that is written as a
+    /// directory is followed, so that it is what it leads to that is removed
+    /// or renamed. A file is not made where a path says that a directory is,
+    /// which then is not found, and nothing but a directory is moved to
+    /// where nothing is.
+    MacOs,
+}
+
+/// Everything a filesystem that behaves like one on Unix can be set up to
+/// treat differently. What it is to begin with is how Linux and the
+/// filesystems usually used there behave.
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a setting of its own"
+)]
+pub struct Rules {
+    /// Whether names that differ only by case are different ones.
+    pub(crate) case_sensitive: bool,
+    /// How names are compared where they are not.
+    pub(crate) case_folding: CaseFolding,
+    /// Whether what is renamed over something by a name that differs from
+    /// its name only by case gets the name of what it replaces.
+    pub(crate) keep_replaced_case: bool,
+    /// Whether removing a directory as if it is a file is not permitted,
+    /// rather than failing because it is a directory.
+    pub(crate) deny_unlinking_dirs: bool,
+    /// Whether renaming `.` or `..`, or to them, is invalid, rather than
+    /// failing because they are busy.
+    pub(crate) reject_renaming_dots: bool,
+    /// How paths that end with separators are treated.
+    pub(crate) trailing_separators: TrailingSeparators,
+}
+
+impl Rules {
+    /// How macOS behaves on APFS, which ignores case unless it is made not
+    /// to.
+    pub(crate) const APFS: Self = Self {
+        case_sensitive: false,
+        case_folding: CaseFolding::Full,
+        keep_replaced_case: true,
+        deny_unlinking_dirs: true,
+        reject_renaming_dots: true,
+        trailing_separators: TrailingSeparators::MacOs,
+    };
+
+    /// How names are compared where case does not matter, which is nowhere
+    /// if it does.
+    pub(crate) fn folding(self) -> Option<CaseFolding> {
+        (!self.case_sensitive).then_some(self.case_folding)
+    }
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            case_sensitive: true,
+            case_folding: CaseFolding::Lowercase,
+            keep_replaced_case: false,
+            deny_unlinking_dirs: false,
+            reject_renaming_dots: false,
+            trailing_separators: TrailingSeparators::Linux,
+        }
+    }
+}

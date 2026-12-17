@@ -237,9 +237,10 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
 pub(crate) mod sealed {
     /// What only this crate can implement.
     pub trait Sealed {
-        /// Whether names in a directory that differ only by case are the same
-        /// name, as on macOS.
-        fn ignores_case(&self) -> bool;
+        /// How it treats what platforms differ on, like whether names in a
+        /// directory that differ only by case are the same name, as on macOS.
+        #[cfg(feature = "staged")]
+        fn rules(&self) -> crate::unix::memory::Rules;
     }
 }
 

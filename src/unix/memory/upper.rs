@@ -28,6 +28,8 @@ use crate::memory::common::{self, Faults, Locked, NodeId};
 use crate::memory::file::{self, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
+use super::rules::{Rules, TrailingSeparators};
+
 type Name = Box<[u8]>;
 
 /// Clones refer to the same filesystem.
@@ -91,7 +93,7 @@ const NAME_MAX: usize = 255;
 
 impl Default for Upper {
     fn default() -> Self {
-        Self::on(NoLower::default())
+        Self::on(NoLower::default(), Rules::default())
     }
 }
 
@@ -115,8 +117,8 @@ where
     looked: usize,
     /// Whether hard links can't be made, and things can't be exchanged.
     basic: bool,
-    /// Whether names that differ only by case are different ones.
-    case_sensitive: bool,
+    /// How it treats what platforms differ on.
+    rules: Rules,
     lower: L,
 }
 
@@ -364,7 +366,7 @@ impl<L> State<L>
 where
     L: Lower<Unit = u8>,
 {
-    fn new(lower: L) -> Self {
+    fn new(lower: L, rules: Rules) -> Self {
         let root = common::next_id();
 
         Self {
@@ -377,7 +379,7 @@ where
             opened: Vec::new(),
             looked: 0,
             basic: false,
-            case_sensitive: !lower.ignores_case(),
+            rules,
             lower,
         }
     }
@@ -495,11 +497,13 @@ where
 
     /// Take away what a directory has by a name.
     fn forget(&mut self, dir: NodeId, name: &[u8]) -> io::Result<()> {
-        let case_sensitive = self.case_sensitive;
+        let folding = self.rules.folding();
         let entries = &mut self.dir_mut(dir)?.entries;
 
-        if entries.remove(name).is_none() && !case_sensitive {
-            entries.retain(|entry, _| !path::same_name(entry, name));
+        if entries.remove(name).is_none()
+            && let Some(folding) = folding
+        {
+            entries.retain(|entry, _| !path::same_name(entry, name, folding));
         }
 
         Ok(())
@@ -508,12 +512,12 @@ where
     /// What something is called in a directory, which can differ by case from
     /// `name`, as it is there.
     fn entry_of<'a>(&'a self, dir: &'a Dir<L::Origin>, name: &[u8]) -> Option<(&'a Name, Slot)> {
-        let entry = if self.case_sensitive {
-            dir.entries.get_key_value(name)
-        } else {
-            dir.entries
+        let entry = match self.rules.folding() {
+            None => dir.entries.get_key_value(name),
+            Some(folding) => dir
+                .entries
                 .iter()
-                .find(|(entry, _)| path::same_name(entry, name))
+                .find(|(entry, _)| path::same_name(entry, name, folding)),
         };
 
         entry.map(|(name, slot)| (name, *slot))
@@ -891,6 +895,33 @@ where
         Ok((dir, name))
     }
 
+    /// Whether paths that end with separators are treated like on macOS.
+    fn macos_separators(&self) -> bool {
+        self.rules.trailing_separators == TrailingSeparators::MacOs
+    }
+
+    /// Where what a path leads to is, written from the root without links,
+    /// where its last name is a symbolic link that is followed since the
+    /// path says that it is a directory. Like on macOS, it is then what the
+    /// link leads to that is removed or renamed.
+    fn through(&mut self, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if !self.macos_separators() || !path::trailing(path) {
+            return Ok(None);
+        }
+
+        let (dir, Last::Name(name), _) = self.ending(path)? else {
+            return Ok(None);
+        };
+
+        match self.lookup(dir, name, true)? {
+            Some(id) if self.is_link(id) => {}
+            _ => return Ok(None),
+        }
+
+        let (trail, _) = self.resolve_traced(path, true)?;
+        Ok(Some(written(trail)))
+    }
+
     /// Where a file can be made by opening it, which is not where a path says
     /// that a directory is, whether or not something is there. Where it is
     /// to be made only if nothing is there, `.` and `..` are something.
@@ -902,6 +933,14 @@ where
         };
 
         match self.parent(path, dots)? {
+            // Like on macOS, what is written as a directory is looked
+            // through to see that it is one, and nothing is made where
+            // nothing is.
+            (_, _, true) if self.macos_separators() => match self.walk(path, true, &mut ())? {
+                None => error(ErrorKind::NotFound),
+                Some(..) if exclusive => error(ErrorKind::AlreadyExists),
+                Some(..) => error(ErrorKind::IsADirectory),
+            },
             (_, _, true) => error(ErrorKind::IsADirectory),
             (dir, name, false) => Ok((dir, name)),
         }
@@ -1138,9 +1177,14 @@ where
     /// Make one directory, with `mode` if it is given one, in a directory
     /// that is there, where nothing is.
     fn create_dir(&mut self, path: &[u8], mode: Option<u32>) -> io::Result<()> {
-        let (parent, name, _) = self.parent(path, ErrorKind::AlreadyExists)?;
+        let (parent, name, slash) = self.parent(path, ErrorKind::AlreadyExists)?;
 
         if self.lookup(parent, name, true)?.is_some() {
+            // Like on macOS, what is written as a directory has to be one.
+            if slash && self.macos_separators() {
+                self.walk(path, true, &mut ())?;
+            }
+
             return error(ErrorKind::AlreadyExists);
         }
 
@@ -1155,6 +1199,7 @@ where
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
+        let directory = path::trailing(path) && self.macos_separators();
 
         while let Some(step) = steps.next() {
             let name = match step {
@@ -1173,8 +1218,9 @@ where
             let last = !steps.more();
 
             // Something other than a directory is in the way, which is what
-            // was asked for if it is the last.
-            let taken = if last {
+            // was asked for if it is the last, unless it is written as a
+            // directory and that is looked at like on macOS.
+            let taken = if last && !directory {
                 ErrorKind::AlreadyExists
             } else {
                 ErrorKind::NotADirectory
@@ -1259,12 +1305,12 @@ where
 }
 
 impl Upper {
-    pub(crate) fn case_sensitive(&self, yes: bool) {
-        guard(&self.state).case_sensitive = yes;
+    pub(crate) fn rules(&self) -> Rules {
+        guard(&self.state).rules
     }
 
-    pub(crate) fn is_case_sensitive(&self) -> bool {
-        guard(&self.state).case_sensitive
+    pub(crate) fn set_rules(&self, f: impl FnOnce(&mut Rules)) {
+        f(&mut guard(&self.state).rules);
     }
 
     pub(crate) fn basic(&self, yes: bool) {
@@ -1372,10 +1418,11 @@ impl<L> Upper<L>
 where
     L: Lower<Unit = u8>,
 {
-    /// One that is the upper layer on top of another.
-    pub(crate) fn on(lower: L) -> Self {
+    /// One that is the upper layer on top of another, which treats what
+    /// platforms differ on as `rules` say.
+    pub(crate) fn on(lower: L, rules: Rules) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State::new(lower))),
+            state: Arc::new(Mutex::new(State::new(lower, rules))),
         }
     }
 
@@ -1388,7 +1435,8 @@ where
     /// else can look at it again.
     pub(crate) fn restart<R>(&self, lower: L, f: impl FnOnce(Overlay<'_, L>) -> R) -> R {
         let mut state = guard(&self.state);
-        let before = core::mem::replace(&mut *state, State::new(lower));
+        let rules = state.rules;
+        let before = core::mem::replace(&mut *state, State::new(lower, rules));
         f(Overlay(&before))
     }
 
@@ -1752,9 +1800,19 @@ where
     pub(crate) fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        // Neither can be `.` or `..`, which are busy being what they are.
-        let (from_dir, from_given, from_slash) = state.parent(from, ErrorKind::ResourceBusy)?;
-        let (to_dir, to_given, to_slash) = state.parent(to, ErrorKind::ResourceBusy)?;
+
+        // Neither can be `.` or `..`, which are busy being what they are, or
+        // which can't be renamed at all.
+        let dots = if state.rules.reject_renaming_dots {
+            ErrorKind::InvalidInput
+        } else {
+            ErrorKind::ResourceBusy
+        };
+
+        let followed = state.through(from)?;
+        let from = followed.as_deref().unwrap_or(from);
+        let (from_dir, from_given, from_slash) = state.parent(from, dots)?;
+        let (to_dir, to_given, to_slash) = state.parent(to, dots)?;
         let from_entry = state.lookup(from_dir, from_given, true)?;
         let existing = state.lookup(to_dir, to_given, true)?;
 
@@ -1762,8 +1820,20 @@ where
             return error(ErrorKind::NotFound);
         };
 
-        // Only a directory can be written as one.
-        if (from_slash || to_slash) && !state.is_dir(from_id) {
+        let dir = state.is_dir(from_id);
+
+        // Only a directory can be written as one. Like on macOS, that is
+        // what is there, and where nothing is, it is what is moved.
+        if state.macos_separators() {
+            match existing {
+                _ if from_slash && !dir => return error(ErrorKind::NotADirectory),
+                Some(there) if to_slash && !state.is_dir(there) => {
+                    return error(ErrorKind::NotADirectory);
+                }
+                None if to_slash && !dir => return error(ErrorKind::NotFound),
+                _ => {}
+            }
+        } else if (from_slash || to_slash) && !dir {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -1789,7 +1859,12 @@ where
             return Ok(());
         }
 
-        let dir = state.is_dir(from_id);
+        // What is replaced can keep its name, where it differs only by case
+        // from the one that is given.
+        let to_name = match &existing {
+            Some((name, _)) if state.rules.keep_replaced_case => name.clone(),
+            _ => to_name,
+        };
 
         // Into itself.
         if dir && state.within(to_dir, from_id)? {
@@ -1873,20 +1948,33 @@ where
     pub(crate) fn remove_file(&self, path: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
+
+        let dirs = if state.rules.deny_unlinking_dirs {
+            ErrorKind::PermissionDenied
+        } else {
+            ErrorKind::IsADirectory
+        };
+
         // `.` and `..` are directories.
-        let (dir, name, slash) = state.parent(path, ErrorKind::IsADirectory)?;
+        let (dir, name, slash) = state.parent(path, dirs)?;
 
         let Some(id) = state.lookup(dir, name, true)? else {
             return error(ErrorKind::NotFound);
         };
 
         if state.is_dir(id) {
-            return error(ErrorKind::IsADirectory);
+            return error(dirs);
         }
 
-        // What is written as a directory is not, which a link to one is not
-        // either, since it is not followed.
         if slash {
+            // A link written as a directory is followed like on macOS, to
+            // what is a directory, or fails to be one.
+            if state.through(path)?.is_some() {
+                return error(dirs);
+            }
+
+            // What is written as a directory is not, which a link to one is
+            // not either where it is not followed.
             return error(ErrorKind::NotADirectory);
         }
 
@@ -1899,6 +1987,11 @@ where
     pub(crate) fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
+
+        // A link written as a directory is followed like on macOS, so that it
+        // is what it leads to that is removed.
+        let followed = state.through(path)?;
+        let path = followed.as_deref().unwrap_or(path);
 
         // `.` can't remove what it is in, `..` has that in it, and the root
         // is busy being the root.

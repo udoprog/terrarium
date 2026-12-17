@@ -14,8 +14,7 @@ use crate::native::{self, NativeMemory, units};
 /// one on the platform that this is built for: on Windows there are drives,
 /// each with a current directory, and paths are made whole before anything
 /// looks at them. To begin with it is set up like the filesystem that the
-/// platform usually has, so on macOS names that only differ by case are the
-/// same name, like they are on APFS.
+/// platform usually has, see [`MemoryFs::new_platform`].
 ///
 /// Clones refer to the same filesystem. Open files read the current contents
 /// of the shared underlying file.
@@ -56,15 +55,16 @@ impl MemoryFs {
     /// ```
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::new_platform()
     }
 
     /// Construct a filesystem with nothing in it, which behaves like the
     /// filesystem that the platform this is built for usually has: on Windows
-    /// that is NTFS, see [`windows::Memory::new_ntfs`], and on macOS names
-    /// that only differ by case are the same name, like they are on APFS.
+    /// that is NTFS, see [`windows::Memory::new_ntfs`], and on macOS it is
+    /// APFS, see [`unix::Memory::new_apfs`].
     ///
     /// [`windows::Memory::new_ntfs`]: crate::windows::Memory::new_ntfs
+    /// [`unix::Memory::new_apfs`]: crate::unix::Memory::new_apfs
     ///
     /// # Examples
     ///
@@ -78,13 +78,10 @@ impl MemoryFs {
     pub fn new_platform() -> Self {
         #[cfg(windows)]
         let inner = NativeMemory::new_ntfs();
-        #[cfg(not(windows))]
+        #[cfg(target_vendor = "apple")]
+        let inner = NativeMemory::new_apfs();
+        #[cfg(not(any(windows, target_vendor = "apple")))]
         let inner = NativeMemory::new();
-
-        // What macOS usually has does not tell names apart by case.
-        if cfg!(target_vendor = "apple") {
-            inner.case_sensitive(false);
-        }
 
         Self { inner }
     }

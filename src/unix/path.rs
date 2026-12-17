@@ -3,12 +3,12 @@
 
 use std::io::{self, ErrorKind};
 
-#[cfg(feature = "staged")]
 use alloc::borrow::Cow;
-#[cfg(feature = "staged")]
 use alloc::string::String;
 #[cfg(any(test, feature = "staged"))]
 use alloc::vec::Vec;
+
+use crate::unix::memory::CaseFolding;
 
 const SEPARATOR: u8 = b'/';
 
@@ -180,13 +180,26 @@ pub(crate) fn write<N: AsRef<[u8]>>(names: &[N]) -> Vec<u8> {
 }
 
 /// What a name is compared by where case does not matter, which is the same
-/// for two names exactly when [`same_name`] says that they are.
-#[cfg(feature = "staged")]
-pub(crate) fn fold(name: &[u8]) -> Cow<'_, [u8]> {
+/// for two names exactly when [`same_name`] says that they are. Only what is
+/// text has case beyond ASCII.
+pub(crate) fn fold(name: &[u8], folding: CaseFolding) -> Cow<'_, [u8]> {
     match str::from_utf8(name) {
         Ok(text) if !name.is_ascii() => {
             let lower = text.chars().flat_map(char::to_lowercase);
-            Cow::Owned(lower.collect::<String>().into_bytes())
+
+            let folded = match folding {
+                CaseFolding::Lowercase => lower.collect::<String>(),
+                // Going up to upper case and down again folds what is one
+                // character in lower case and several in upper case, like `ß`
+                // and `SS`. What is lower case first, so that `ẞ` is `ß`
+                // before it is `SS`.
+                CaseFolding::Full => lower
+                    .flat_map(char::to_uppercase)
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>(),
+            };
+
+            Cow::Owned(folded.into_bytes())
         }
         _ if name.iter().any(u8::is_ascii_uppercase) => Cow::Owned(name.to_ascii_lowercase()),
         _ => Cow::Borrowed(name),
@@ -195,16 +208,14 @@ pub(crate) fn fold(name: &[u8]) -> Cow<'_, [u8]> {
 
 /// Whether two names are the same where case does not matter, which like on
 /// macOS is by what is text in each of them.
-pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_name(a: &[u8], b: &[u8], folding: CaseFolding) -> bool {
     if a.eq_ignore_ascii_case(b) {
         return true;
     }
 
-    let (Ok(a), Ok(b)) = (str::from_utf8(a), str::from_utf8(b)) else {
+    if a.is_ascii() && b.is_ascii() {
         return false;
-    };
+    }
 
-    a.chars()
-        .flat_map(char::to_lowercase)
-        .eq(b.chars().flat_map(char::to_lowercase))
+    fold(a, folding) == fold(b, folding)
 }

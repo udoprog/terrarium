@@ -14,6 +14,7 @@ use super::{Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
 mod conformance;
+mod macos;
 mod memory;
 mod path;
 mod paths;
