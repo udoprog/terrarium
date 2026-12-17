@@ -1,5 +1,5 @@
-//! The filesystem the Windows shell starts with: a small Windows system with
-//! a user profile to play in.
+//! The filesystem the Windows shell starts with: a small Windows system on NTFS,
+//! with a user profile to play in.
 
 use std::io;
 
@@ -111,7 +111,7 @@ fn w(path: &str) -> Vec<u16> {
 
 /// Build the base.
 pub(crate) fn build() -> io::Result<windows::Memory> {
-    let fs = windows::Memory::new();
+    let fs = windows::Memory::new_ntfs();
 
     let files: &[(&str, &[u8])] = &[
         (r"C:\Users\guest\README.txt", WELCOME.as_bytes()),

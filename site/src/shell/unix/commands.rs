@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, Read};
 use terrarium::Kind;
 use terrarium::unix;
 
-use super::{World, join, show};
+use super::{System, World, join, show};
 use crate::shell::Io;
 use crate::shell::text::{
     columns, kind_name, lines, long_date, mode_string, short_date, unix_error, wildcard,
@@ -179,7 +179,7 @@ impl World {
             }
             [dir] => dir.clone(),
             _ => {
-                io.error("bash: cd: too many arguments");
+                io.error(&self.shell_error(Some("cd"), None, "too many arguments"));
                 return 1;
             }
         };
@@ -192,11 +192,12 @@ impl World {
                 0
             }
             Ok(_) => {
-                io.error(&format!("bash: cd: {target}: Not a directory"));
+                io.error(&self.shell_error(Some("cd"), Some(&target), "Not a directory"));
                 1
             }
             Err(error) => {
-                io.error(&format!("bash: cd: {target}: {}", unix_error(&error)));
+                let text = unix_error(&error);
+                io.error(&self.shell_error(Some("cd"), Some(&target), &text));
                 1
             }
         }
@@ -429,7 +430,10 @@ impl World {
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
 
             if !valid {
-                io.error(&format!("bash: export: '{arg}': not a valid identifier"));
+                io.error(&match self.system {
+                    System::Linux => format!("bash: export: '{arg}': not a valid identifier"),
+                    System::Macos => format!("export: not an identifier: {name}"),
+                });
                 status = 1;
                 continue;
             }
@@ -800,14 +804,16 @@ impl World {
         let size = width(found.iter().map(|(_, _, metadata)| metadata.len()));
 
         for (name, path, metadata) in found {
-            let owner = if path.starts_with(super::base::HOME) {
+            let owner = if path.starts_with(self.system.home()) {
                 "guest"
             } else {
                 "root"
             };
 
+            let group = self.system.group(owner);
+
             let mut line = format!(
-                "{} {owner:<5} {owner:<5} {:>size$} {} {}",
+                "{} {owner:<5} {group:<5} {:>size$} {} {}",
                 mode_string(metadata.kind(), metadata.mode()),
                 metadata.len(),
                 short_date(metadata.modified()),

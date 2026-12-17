@@ -507,7 +507,7 @@ fn completion() {
 #[test]
 fn switching() {
     let mut shell = Shell::new();
-    assert_eq!(shell.os(), Os::Unix);
+    assert_eq!(shell.os(), Os::Linux);
     ok(&mut shell, "cd project && echo unix > made");
 
     shell.switch(Os::Windows);
@@ -517,7 +517,13 @@ fn switching() {
     assert_eq!(ok(&mut shell, "status"), "nothing staged\n");
     ok(&mut shell, "cd Documents & echo windows > made.txt");
 
-    shell.switch(Os::Unix);
+    shell.switch(Os::Macos);
+    assert_eq!(shell.prompt(), "guest@terrarium ~ % ");
+    assert!(shell.history().is_empty());
+    assert_eq!(ok(&mut shell, "status"), "nothing staged\n");
+    ok(&mut shell, "echo macos > MADE");
+
+    shell.switch(Os::Linux);
     assert_eq!(shell.prompt(), "guest@terrarium:~/project$ ");
     assert_eq!(ok(&mut shell, "cat made"), "unix\n");
     assert_eq!(shell.changes().unwrap().len(), 1);
@@ -529,4 +535,8 @@ fn switching() {
     shell.switch(Os::Windows);
     assert_eq!(shell.prompt(), r"C:\Users\guest\Documents>");
     assert_eq!(ok(&mut shell, "type made.txt"), "windows\n");
+
+    shell.switch(Os::Macos);
+    assert_eq!(ok(&mut shell, "cat made"), "macos\n");
+    assert_eq!(shell.history(), ["status", "echo macos > MADE", "cat made"]);
 }

@@ -1,4 +1,5 @@
-//! A shell like bash over a [`unix::Staged`] on top of a [`unix::Memory`].
+//! A shell like bash on Linux, or like zsh on macOS, over a [`unix::Staged`]
+//! on top of a [`unix::Memory`].
 
 mod base;
 mod commands;
@@ -22,7 +23,35 @@ pub(crate) const COMMANDS: &[&str] = &[
     "stat", "status", "tail", "touch", "tree", "wc",
 ];
 
+/// Which Unix a shell is like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum System {
+    /// Linux, with bash, over [`unix::Memory::new`].
+    Linux,
+    /// macOS, with zsh, over [`unix::Memory::new_apfs`].
+    Macos,
+}
+
+impl System {
+    pub(crate) fn home(self) -> &'static [u8] {
+        match self {
+            System::Linux => b"/home/guest",
+            System::Macos => b"/Users/guest",
+        }
+    }
+
+    /// The group of what `user` owns.
+    fn group(self, user: &str) -> &str {
+        match (self, user) {
+            (System::Linux, _) => user,
+            (System::Macos, "root") => "wheel",
+            (System::Macos, _) => "staff",
+        }
+    }
+}
+
 pub(crate) struct World {
+    system: System,
     base: Arc<unix::Memory>,
     fs: unix::Staged,
     cwd: Vec<u8>,
@@ -32,38 +61,104 @@ pub(crate) struct World {
 }
 
 impl World {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(system: System) -> Self {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
-        let base = Arc::new(base::build().unwrap_or_default());
+        let base = Arc::new(base::build(system).unwrap_or_default());
         let fs = unix::Staged::new(base.clone());
+        let home = show(system.home());
 
-        let env = [
-            ("HOME", "/home/guest"),
-            ("HOSTNAME", "terrarium"),
-            ("LANG", "C.UTF-8"),
-            ("OLDPWD", "/home/guest"),
-            ("PATH", "/usr/bin:/bin"),
-            ("PWD", "/home/guest"),
-            ("SHELL", "/bin/bash"),
-            ("USER", "guest"),
-        ];
+        let env: &[(&str, &str)] = match system {
+            System::Linux => &[
+                ("HOSTNAME", "terrarium"),
+                ("LANG", "C.UTF-8"),
+                ("PATH", "/usr/bin:/bin"),
+                ("SHELL", "/bin/bash"),
+            ],
+            System::Macos => &[
+                ("LANG", "en_US.UTF-8"),
+                ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+                ("SHELL", "/bin/zsh"),
+                ("TMPDIR", "/private/tmp/"),
+            ],
+        };
+
+        let mut env: BTreeMap<String, String> = env
+            .iter()
+            .map(|(name, value)| (String::from(*name), String::from(*value)))
+            .collect();
+
+        for name in ["HOME", "OLDPWD", "PWD"] {
+            env.insert(String::from(name), home.clone());
+        }
+
+        env.insert(String::from("USER"), String::from("guest"));
 
         Self {
+            system,
             base,
             fs,
-            cwd: base::HOME.to_vec(),
-            env: env
-                .into_iter()
-                .map(|(name, value)| (String::from(name), String::from(value)))
-                .collect(),
+            cwd: system.home().to_vec(),
+            env,
             history: Vec::new(),
             status: 0,
         }
     }
 
+    /// What the shell prompts with: bash's `\u@\h:\w\$` on Linux, and zsh's
+    /// `%n@%m %1~ %#` on macOS, which only shows the last name of where it is.
     pub(crate) fn prompt(&self) -> String {
-        format!("guest@terrarium:{}$ ", self.tilde(&self.cwd))
+        let dir = self.tilde(&self.cwd);
+
+        match self.system {
+            System::Linux => format!("guest@terrarium:{dir}$ "),
+            System::Macos => {
+                let last = match dir.rsplit_once('/') {
+                    Some((_, last)) if !last.is_empty() => last,
+                    _ => &dir,
+                };
+
+                format!("guest@terrarium {last} % ")
+            }
+        }
+    }
+
+    /// An error from the shell itself, or from its `builtin`, about `subject`,
+    /// as bash or zsh words it.
+    fn shell_error(&self, builtin: Option<&str>, subject: Option<&str>, text: &str) -> String {
+        let mut out = String::new();
+
+        match self.system {
+            System::Linux => {
+                out.push_str("bash: ");
+
+                for part in builtin.into_iter().chain(subject) {
+                    out.push_str(part);
+                    out.push_str(": ");
+                }
+
+                out.push_str(text);
+            }
+            System::Macos => {
+                out.push_str(builtin.unwrap_or("zsh"));
+                out.push_str(": ");
+
+                // zsh starts what the system says an error is in lower case.
+                let mut chars = text.chars();
+
+                if let Some(first) = chars.next() {
+                    out.extend(first.to_lowercase());
+                    out.push_str(chars.as_str());
+                }
+
+                if let Some(subject) = subject {
+                    out.push_str(": ");
+                    out.push_str(subject);
+                }
+            }
+        }
+
+        out
     }
 
     pub(crate) fn history(&self) -> &[String] {
@@ -100,7 +195,7 @@ impl World {
         let commands = match parse::parse(line, Dialect::Unix, &|_| None) {
             Ok(commands) => commands,
             Err(error) => {
-                io.error(&format!("bash: {error}"));
+                io.error(&self.shell_error(None, None, &error.to_string()));
                 self.status = 2;
                 return self.status;
             }
@@ -156,7 +251,7 @@ impl World {
         let mut file = match self.fs.open_with(&path, &options) {
             Ok(file) => file,
             Err(error) => {
-                io.error(&format!("bash: {}: {}", redirect.path, unix_error(&error)));
+                io.error(&self.shell_error(None, Some(&redirect.path), &unix_error(&error)));
                 return 1;
             }
         };
@@ -166,7 +261,7 @@ impl World {
         let data = io.release();
 
         if let Err(error) = file.write_all(&data) {
-            io.error(&format!("bash: {}: {}", redirect.path, unix_error(&error)));
+            io.error(&self.shell_error(None, Some(&redirect.path), &unix_error(&error)));
             return 1;
         }
 
@@ -223,7 +318,7 @@ impl World {
             "tree" => self.tree(args, io),
             "wc" => self.wc(args, io),
             _ => {
-                io.error(&format!("bash: {name}: command not found"));
+                io.error(&self.shell_error(None, Some(name), "command not found"));
                 127
             }
         }
@@ -551,11 +646,8 @@ impl World {
         }
 
         if cwd != self.cwd {
-            io.error(&format!(
-                "bash: {} is gone, now in {}",
-                show(&self.cwd),
-                show(&cwd)
-            ));
+            let text = format!("{} is gone, now in {}", show(&self.cwd), show(&cwd));
+            io.error(&self.shell_error(None, None, &text));
             self.set_cwd(cwd);
         }
     }

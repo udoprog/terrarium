@@ -1,6 +1,6 @@
-//! A Unix shell and a Windows shell, each over its own staged filesystem on top
-//! of an in-memory one, for the shell page to drive. One of them is in front
-//! at a time.
+//! A shell for each kind of filesystem terrarium simulates, each over its own
+//! staged filesystem on top of an in-memory one, for the shell page to drive:
+//! Linux, macOS and Windows. One of them is in front at a time.
 //!
 //! Each shell keeps its own current directory, environment and history.
 //! Everything that is done to its filesystem is staged: [`Shell::changes`]
@@ -72,19 +72,27 @@ pub struct Completions {
     pub candidates: Vec<String>,
 }
 
-/// Which of the two shells.
+/// Which of the shells.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Os {
     /// A shell like bash on Linux.
     #[default]
-    Unix,
-    /// A shell like `cmd.exe` on Windows.
+    Linux,
+    /// A shell like zsh on macOS, on APFS.
+    Macos,
+    /// A shell like `cmd.exe` on Windows, on NTFS.
     Windows,
 }
 
-/// Both shells, one of which is in front.
+impl Os {
+    /// Every shell there is, in the order they are offered.
+    pub const ALL: [Os; 3] = [Os::Linux, Os::Macos, Os::Windows];
+}
+
+/// Every shell, one of which is in front.
 pub struct Shell {
-    unix: unix::World,
+    linux: unix::World,
+    macos: unix::World,
     windows: windows::World,
     os: Os,
     width: usize,
@@ -97,12 +105,13 @@ impl Default for Shell {
 }
 
 impl Shell {
-    /// Both shells, each over its base, with nothing staged.
+    /// Every shell, each over its base, with nothing staged.
     pub fn new() -> Self {
         Self {
-            unix: unix::World::new(),
+            linux: unix::World::new(unix::System::Linux),
+            macos: unix::World::new(unix::System::Macos),
             windows: windows::World::new(),
-            os: Os::Unix,
+            os: Os::Linux,
             width: 80,
         }
     }
@@ -113,7 +122,7 @@ impl Shell {
     }
 
     /// Bring a shell to the front. Each keeps its own filesystem, directory,
-    /// environment and history while the other one is in front.
+    /// environment and history while another one is in front.
     pub fn switch(&mut self, os: Os) {
         self.os = os;
     }
@@ -127,7 +136,8 @@ impl Shell {
     /// What the shell prompts with.
     pub fn prompt(&self) -> String {
         match self.os {
-            Os::Unix => self.unix.prompt(),
+            Os::Linux => self.linux.prompt(),
+            Os::Macos => self.macos.prompt(),
             Os::Windows => self.windows.prompt(),
         }
     }
@@ -136,7 +146,8 @@ impl Shell {
     pub fn run(&mut self, line: &str) -> Output {
         let mut io = Io::new(self.width);
         let status = match self.os {
-            Os::Unix => self.unix.run(line, &mut io),
+            Os::Linux => self.linux.run(line, &mut io),
+            Os::Macos => self.macos.run(line, &mut io),
             Os::Windows => self.windows.run(line, &mut io),
         };
         io.finish(status)
@@ -145,7 +156,8 @@ impl Shell {
     /// What the word at `caret` (a byte offset into `line`) could be.
     pub fn complete(&self, line: &str, caret: usize) -> Completions {
         match self.os {
-            Os::Unix => self.unix.complete(line, caret),
+            Os::Linux => self.linux.complete(line, caret),
+            Os::Macos => self.macos.complete(line, caret),
             Os::Windows => self.windows.complete(line, caret),
         }
     }
@@ -157,7 +169,8 @@ impl Shell {
     /// When something that is staged or below it can't be read.
     pub fn changes(&self) -> io::Result<Vec<Change>> {
         match self.os {
-            Os::Unix => self.unix.changes(),
+            Os::Linux => self.linux.changes(),
+            Os::Macos => self.macos.changes(),
             Os::Windows => self.windows.changes(),
         }
     }
@@ -165,7 +178,8 @@ impl Shell {
     /// The command lines that were run in the shell in front, oldest first.
     pub fn history(&self) -> &[String] {
         match self.os {
-            Os::Unix => self.unix.history(),
+            Os::Linux => self.linux.history(),
+            Os::Macos => self.macos.history(),
             Os::Windows => self.windows.history(),
         }
     }

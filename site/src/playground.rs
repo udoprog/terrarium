@@ -25,12 +25,25 @@ const UNIX_DOCS: &str = "https://docs.rs/terrarium/latest/terrarium/unix/struct.
 const WINDOWS_DOCS: &str = "https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html";
 const CHANGES_DOCS: &str =
     "https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html#method.changes";
+const LINUX_DOCS: &str =
+    "https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new";
+const MACOS_DOCS: &str =
+    "https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs";
+const NTFS_DOCS: &str =
+    "https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html#method.new_ntfs";
 
-const UNIX_TRY: &[&str] = &[
+const LINUX_TRY: &[&str] = &[
     "ls -la",
     "echo hi > hello.txt",
     "mv notes.txt project/",
     "rm -r /var/log",
+];
+
+const MACOS_TRY: &[&str] = &[
+    "ls -la",
+    "echo hi > Notes.txt",
+    "cat NOTES.TXT",
+    "mv notes.txt Notes.txt",
 ];
 
 const WINDOWS_TRY: &[&str] = &[
@@ -40,11 +53,12 @@ const WINDOWS_TRY: &[&str] = &[
     "rd /s Projects",
 ];
 
-/// Both shells and a terminal for each, which keep what they show while the
-/// other one is in front.
+/// Every shell and a terminal for each, which keep what they show while
+/// another one is in front.
 struct Session {
     shell: Shell,
-    unix: TerminalHandle,
+    linux: TerminalHandle,
+    macos: TerminalHandle,
     windows: TerminalHandle,
 }
 
@@ -55,20 +69,24 @@ impl Session {
 
         let mut session = Self {
             shell,
-            unix: TerminalHandle::new(cols, ROWS),
+            linux: TerminalHandle::new(cols, ROWS),
+            macos: TerminalHandle::new(cols, ROWS),
             windows: TerminalHandle::new(cols, ROWS),
         };
 
         session.shell.switch(Os::Windows);
         session.typed("type README.txt");
-        session.shell.switch(Os::Unix);
+        session.shell.switch(Os::Macos);
+        session.typed("cat README");
+        session.shell.switch(Os::Linux);
         session.typed("cat README");
         session
     }
 
     fn terminal(&self) -> &TerminalHandle {
         match self.shell.os() {
-            Os::Unix => &self.unix,
+            Os::Linux => &self.linux,
+            Os::Macos => &self.macos,
             Os::Windows => &self.windows,
         }
     }
@@ -148,9 +166,9 @@ fn show(terminal: &TerminalHandle, output: &Output) {
     }
 }
 
-/// The prompt in the colours of a Unix shell.
+/// The prompt in the colours of bash on Linux.
 fn styled_prompt(os: Os, prompt: &str) -> String {
-    if os == Os::Unix
+    if os == Os::Linux
         && let Some((user, rest)) = prompt.split_once(':')
         && let Some(dir) = rest.strip_suffix("$ ")
     {
@@ -252,9 +270,18 @@ fn columns() -> u16 {
 }
 
 fn os_value(os: Os) -> AttrValue {
+    AttrValue::Static(match os {
+        Os::Linux => "linux",
+        Os::Macos => "macos",
+        Os::Windows => "windows",
+    })
+}
+
+fn os_name(os: Os) -> &'static str {
     match os {
-        Os::Unix => AttrValue::Static("unix"),
-        Os::Windows => AttrValue::Static("windows"),
+        Os::Linux => "Linux",
+        Os::Macos => "macOS",
+        Os::Windows => "Windows",
     }
 }
 
@@ -298,9 +325,8 @@ pub fn Playground() -> Html {
         let bump = bump.clone();
 
         Callback::from(move |value: AttrValue| {
-            let os = match value.as_str() {
-                "windows" => Os::Windows,
-                _ => Os::Unix,
+            let Some(os) = Os::ALL.into_iter().find(|&os| os_value(os) == value) else {
+                return;
             };
 
             session.borrow_mut().shell.switch(os);
@@ -314,7 +340,8 @@ pub fn Playground() -> Html {
     let changes = use_memo((*revision, os_value(os)), |_| current.changes());
 
     let (title, suggestions) = match os {
-        Os::Unix => ("guest@terrarium", UNIX_TRY),
+        Os::Linux => ("guest@terrarium", LINUX_TRY),
+        Os::Macos => ("guest — zsh", MACOS_TRY),
         Os::Windows => ("Command Prompt", WINDOWS_TRY),
     };
 
@@ -333,10 +360,10 @@ pub fn Playground() -> Html {
         .map(|line| AttrValue::from(line.clone()))
         .collect();
 
-    let options = vec![
-        ChoiceOption::new(os_value(Os::Unix), "Unix"),
-        ChoiceOption::new(os_value(Os::Windows), "Windows"),
-    ];
+    let options = Os::ALL
+        .into_iter()
+        .map(|os| ChoiceOption::new(os_value(os), os_name(os)))
+        .collect::<Vec<_>>();
 
     html! {
         <Stack gap={Gap::Wide}>
@@ -348,6 +375,15 @@ pub fn Playground() -> Html {
                 { " over a filesystem in memory, and the diff is what its " }
                 <a href={CHANGES_DOCS}><code>{ "changes()" }</code></a>
                 { " says. Nothing happens to the filesystem below until it is applied." }
+            </p>
+            <p class={class::QUIET}>
+                { "Linux is over " }
+                <a href={LINUX_DOCS}><code>{ "unix::Memory::new()" }</code></a>
+                { ", macOS over " }
+                <a href={MACOS_DOCS}><code>{ "unix::Memory::new_apfs()" }</code></a>
+                { ", which ignores case like APFS, and Windows over " }
+                <a href={NTFS_DOCS}><code>{ "windows::Memory::new_ntfs()" }</code></a>
+                { ", which does what NTFS does." }
             </p>
             <Cluster>
                 <Choice {options} value={os_value(os)} on_change={on_os} label="Shell" />
