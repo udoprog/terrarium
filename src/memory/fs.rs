@@ -8,14 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::Filesystem;
-use crate::native::{self, units};
-
-#[cfg(unix)]
-type Native = super::unix::UnixMemory;
-
-#[cfg(windows)]
-type Native = super::windows::WindowsMemory;
+use crate::native::{self, NativeMemory, units};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -38,7 +31,7 @@ type Native = super::windows::WindowsMemory;
 /// ```
 #[derive(Default, Clone)]
 pub struct MemoryFs {
-    inner: Native,
+    inner: NativeMemory,
 }
 
 impl MemoryFs {
@@ -383,14 +376,10 @@ impl MemoryFs {
 }
 
 impl crate::filesystem::sealed::FilesystemSealed for MemoryFs {
-    fn native(&self) -> &dyn crate::native::Native {
-        &self.inner
-    }
-
     #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn crate::native::Native> {
+    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
         Arc::new(self.inner.clone())
     }
 }
 
-impl Filesystem for MemoryFs {}
+crate::native::impl_filesystem!(MemoryFs, |self| &self.inner);

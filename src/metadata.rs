@@ -2,15 +2,8 @@
 //! those that behave like on Unix, [`WindowsMetadata`] from those that behave
 //! like on Windows, and [`Metadata`], which is the one for this platform.
 
+use crate::native::NativeMetadata;
 use crate::{FileId, Kind};
-
-/// The metadata of this platform.
-#[cfg(unix)]
-type Native = UnixMetadata;
-
-/// The metadata of this platform.
-#[cfg(windows)]
-type Native = WindowsMetadata;
 
 /// What the memory and staged filesystems of either platform go by, which
 /// is never seen outside of them. Only those that behave like on Unix give it
@@ -435,7 +428,7 @@ impl From<Stat> for WindowsMetadata {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Metadata(pub(crate) Native);
+pub struct Metadata(pub(crate) NativeMetadata);
 
 impl Metadata {
     /// What it is.
@@ -549,6 +542,6 @@ impl Metadata {
 
 impl From<Stat> for Metadata {
     fn from(stat: Stat) -> Self {
-        Self(Native::from(stat))
+        Self(NativeMetadata::from(stat))
     }
 }

@@ -1,5 +1,5 @@
-//! Paths on the platform that this is built for, and what they are made of,
-//! which is the only place where [`Path`] and units meet. Nothing is lost
+//! Types and paths for the platform that this is built for. This is the only
+//! place where [`Path`] and units meet. Nothing is lost
 //! either way: paths are bytes on Unix, and on Windows they are 16-bit units
 //! which [`OsStr`] keeps as they are even when they are not valid UTF-16.
 //!
@@ -12,9 +12,24 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 #[cfg(unix)]
-pub(crate) use crate::UnixFilesystem as Native;
+pub(crate) use crate::{
+    UnixFilesystem as NativeFilesystem, UnixMetadata as NativeMetadata, UnixReal as NativeReal,
+};
 #[cfg(windows)]
-pub(crate) use crate::WindowsFilesystem as Native;
+pub(crate) use crate::{
+    WindowsFilesystem as NativeFilesystem, WindowsMetadata as NativeMetadata,
+    WindowsReal as NativeReal,
+};
+
+#[cfg(all(unix, feature = "memory"))]
+pub(crate) use crate::UnixMemory as NativeMemory;
+#[cfg(all(windows, feature = "memory"))]
+pub(crate) use crate::WindowsMemory as NativeMemory;
+
+#[cfg(all(unix, feature = "staged"))]
+pub(crate) use crate::UnixStaged as NativeStaged;
+#[cfg(all(windows, feature = "staged"))]
+pub(crate) use crate::WindowsStaged as NativeStaged;
 
 /// What paths are made of on this platform.
 #[cfg(unix)]
@@ -135,3 +150,159 @@ pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
 pub(crate) fn back(path: &PathBuf) -> std::io::Result<Vec<Unit>> {
     Ok(units(path).to_vec())
 }
+
+/// Implement the path-based interface directly on a concrete native backend.
+macro_rules! impl_filesystem {
+    ($ty:ty, |$this:ident| $inner:expr) => {
+        impl $crate::Filesystem for $ty {
+            fn current_dir(&$this) -> std::io::Result<std::path::PathBuf> {
+                Ok($crate::native::path(
+                    $crate::native::NativeFilesystem::current_dir($inner)?,
+                ))
+            }
+
+            fn set_current_dir(&$this, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_current_dir($inner, &$crate::native::units(path))
+            }
+
+            fn metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
+                $crate::native::NativeFilesystem::metadata($inner, &$crate::native::units(path))
+                    .map($crate::Metadata)
+            }
+
+            fn symlink_metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
+                $crate::native::NativeFilesystem::symlink_metadata($inner, &$crate::native::units(path))
+                    .map($crate::Metadata)
+            }
+
+            fn read_link(&$this, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+                Ok($crate::native::path(
+                    $crate::native::NativeFilesystem::read_link($inner, &$crate::native::units(path))?,
+                ))
+            }
+
+            fn canonicalize(&$this, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+                Ok($crate::native::path(
+                    $crate::native::NativeFilesystem::canonicalize($inner, &$crate::native::units(path))?,
+                ))
+            }
+
+            fn read_dir(
+                &$this,
+                path: &std::path::Path,
+            ) -> std::io::Result<alloc::vec::Vec<$crate::DirEntry>> {
+                let entries =
+                    $crate::native::NativeFilesystem::read_dir($inner, &$crate::native::units(path))?
+                        .into_iter();
+
+                let entries = entries.map(|(name, kind)| $crate::DirEntry {
+                    path: path.join($crate::native::name(name)),
+                    kind,
+                });
+
+                Ok(entries.collect())
+            }
+
+            #[cfg(unix)]
+            fn capabilities(&$this, path: &std::path::Path) -> std::io::Result<$crate::Capabilities> {
+                $crate::native::NativeFilesystem::capabilities($inner, &$crate::native::units(path))
+            }
+
+            fn create_dir_all(&$this, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::create_dir_all($inner, &$crate::native::units(path))
+            }
+
+            #[cfg(unix)]
+            fn create_dir_all_with_mode(&$this, path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::create_dir_all_with_mode(
+                    $inner,
+                    &$crate::native::units(path),
+                    mode,
+                )
+            }
+
+            #[cfg(unix)]
+            fn set_mode(&$this, path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
+            }
+
+            fn open(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
+                $crate::native::NativeFilesystem::open($inner, &$crate::native::units(path))
+            }
+
+            fn open_with(
+                &$this,
+                path: &std::path::Path,
+                options: &$crate::OpenOptions,
+            ) -> std::io::Result<$crate::File> {
+                $crate::native::NativeFilesystem::open_with($inner, &$crate::native::units(path), options)
+            }
+
+            fn create(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
+                $crate::native::NativeFilesystem::create($inner, &$crate::native::units(path))
+            }
+
+            fn symlink(&$this, target: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::symlink(
+                    $inner,
+                    &$crate::native::units(target),
+                    &$crate::native::units(path),
+                )
+            }
+
+            fn hard_link(&$this, original: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::hard_link(
+                    $inner,
+                    &$crate::native::units(original),
+                    &$crate::native::units(path),
+                )
+            }
+
+            fn copy(&$this, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::copy(
+                    $inner,
+                    &$crate::native::units(from),
+                    &$crate::native::units(to),
+                )
+            }
+
+            fn rename(&$this, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::rename(
+                    $inner,
+                    &$crate::native::units(from),
+                    &$crate::native::units(to),
+                )
+            }
+
+            fn exchange(&$this, a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::exchange(
+                    $inner,
+                    &$crate::native::units(a),
+                    &$crate::native::units(b),
+                )
+            }
+
+            fn remove_file(&$this, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::remove_file($inner, &$crate::native::units(path))
+            }
+
+            fn remove_dir(&$this, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::remove_dir($inner, &$crate::native::units(path))
+            }
+
+            fn remove_dir_all(&$this, path: &std::path::Path) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::remove_dir_all($inner, &$crate::native::units(path))
+            }
+
+            fn try_lock(&$this, path: &std::path::Path) -> std::io::Result<Option<$crate::Lock>> {
+                $crate::native::NativeFilesystem::try_lock($inner, &$crate::native::units(path))
+            }
+
+            fn lock(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
+                $crate::native::NativeFilesystem::lock($inner, &$crate::native::units(path))
+            }
+        }
+    };
+}
+
+pub(crate) use impl_filesystem;

@@ -8,15 +8,10 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::Filesystem;
-use crate::native::{self, units};
+use crate::native::{self, NativeStaged, units};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
-
-#[cfg(unix)]
-use super::unix::UnixStaged as Native;
-#[cfg(windows)]
-use super::windows::WindowsStaged as Native;
 
 /// A filesystem on top of another one, which is not changed until what has been
 /// staged is applied.
@@ -42,7 +37,7 @@ use super::windows::WindowsStaged as Native;
 /// ```
 #[derive(Clone)]
 pub struct StagedFs {
-    inner: Native,
+    inner: NativeStaged,
     base: Arc<dyn Filesystem>,
 }
 
@@ -60,7 +55,7 @@ impl StagedFs {
     /// ```
     pub fn new(base: Arc<dyn Filesystem>) -> Self {
         Self {
-            inner: Native::new(base.to_native()),
+            inner: NativeStaged::new(base.to_native()),
             base,
         }
     }
@@ -254,13 +249,9 @@ impl StagedFs {
 }
 
 impl crate::filesystem::sealed::FilesystemSealed for StagedFs {
-    fn native(&self) -> &dyn crate::native::Native {
-        &self.inner
-    }
-
-    fn to_native(&self) -> Arc<dyn crate::native::Native> {
+    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
         Arc::new(self.inner.clone())
     }
 }
 
-impl Filesystem for StagedFs {}
+crate::native::impl_filesystem!(StagedFs, |self| &self.inner);

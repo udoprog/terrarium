@@ -298,11 +298,7 @@ struct Stepwise<S> {
 }
 
 impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
-    fn native(&self) -> &dyn crate::native::Native {
-        self.fs().native()
-    }
-
-    fn to_native(&self) -> Arc<dyn crate::native::Native> {
+    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
         self.fs().to_native()
     }
 
@@ -404,6 +400,16 @@ impl<S: Staging> Filesystem for Stepwise<S> {
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.fs().create_dir_all(path)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.fs().create_dir_all_with_mode(path, mode)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.fs().set_mode(path, mode)
     }
 
     fn open(&self, path: &Path) -> io::Result<File> {

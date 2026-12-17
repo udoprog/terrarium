@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use crate::filesystem::sealed::FilesystemSealed;
 use crate::metadata::Stat;
-use crate::native::Native;
+use crate::native::NativeFilesystem;
 use crate::{
     DirEntry, File, Filesystem, Lock, Metadata, OpenOptions, UnixFilesystem, WindowsFilesystem,
 };
@@ -114,22 +114,12 @@ pub(super) fn from_windows(units: Vec<u16>) -> PathBuf {
 
 impl FilesystemSealed for Unix {
     #[cfg(unix)]
-    fn native(&self) -> &dyn Native {
-        &*self.0
-    }
-
-    #[cfg(not(unix))]
-    fn native(&self) -> &dyn Native {
-        unreachable!("this is only staged by what behaves like on Unix")
-    }
-
-    #[cfg(unix)]
-    fn to_native(&self) -> Arc<dyn Native> {
+    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
         self.0.clone()
     }
 
     #[cfg(not(unix))]
-    fn to_native(&self) -> Arc<dyn Native> {
+    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
         unreachable!("this is only staged by what behaves like on Unix")
     }
 
@@ -140,22 +130,12 @@ impl FilesystemSealed for Unix {
 
 impl FilesystemSealed for Windows {
     #[cfg(windows)]
-    fn native(&self) -> &dyn Native {
-        &*self.0
-    }
-
-    #[cfg(not(windows))]
-    fn native(&self) -> &dyn Native {
-        unreachable!("this is only staged by what behaves like on Windows")
-    }
-
-    #[cfg(windows)]
-    fn to_native(&self) -> Arc<dyn Native> {
+    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
         self.0.clone()
     }
 
     #[cfg(not(windows))]
-    fn to_native(&self) -> Arc<dyn Native> {
+    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
         unreachable!("this is only staged by what behaves like on Windows")
     }
 
@@ -175,8 +155,10 @@ where
 }
 
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident) => {
+    ($ty:ty, $units:ident, $path:ident, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
+            $($extra)*
+
             fn current_dir(&self) -> io::Result<PathBuf> {
                 $path(self.0.current_dir()?)
             }
@@ -274,5 +256,35 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path);
-paths!(Windows, windows_units, windows_path);
+paths!(Unix, unix_units, unix_path, {
+    #[cfg(unix)]
+    fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
+        self.0.capabilities(&unix_units(path)?)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.0.create_dir_all_with_mode(&unix_units(path)?, mode)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.0.set_mode(&unix_units(path)?, mode)
+    }
+});
+paths!(Windows, windows_units, windows_path, {
+    #[cfg(unix)]
+    fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
+        Ok(crate::Capabilities::NONE)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_all_with_mode(&self, _: &Path, _: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+});

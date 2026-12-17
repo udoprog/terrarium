@@ -15,16 +15,11 @@ pub use self::unix::UnixReal;
 #[cfg(windows)]
 pub use self::windows::WindowsReal;
 
-#[cfg(unix)]
-use self::unix::UnixReal as Native;
-#[cfg(windows)]
-use self::windows::WindowsReal as Native;
-
-use crate::Filesystem;
 use crate::metadata::Stat;
+use crate::native::NativeReal;
 
 /// What is known about a file of the operating system, the way that the
-/// filesystems go by, which is what [`Native`] says about its path.
+/// filesystems go by, which is what [`NativeReal`] says about its path.
 pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
     #[cfg(unix)]
     return self::unix::file_metadata(file).map(Stat::from);
@@ -63,14 +58,10 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 pub struct RealFs;
 
 impl crate::filesystem::sealed::FilesystemSealed for RealFs {
-    fn native(&self) -> &dyn crate::native::Native {
-        &Native
-    }
-
     #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn crate::native::Native> {
-        Arc::new(Native)
+    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
+        Arc::new(NativeReal)
     }
 }
 
-impl Filesystem for RealFs {}
+crate::native::impl_filesystem!(RealFs, |self| &NativeReal);
