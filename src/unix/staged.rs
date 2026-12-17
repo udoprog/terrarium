@@ -44,7 +44,7 @@ use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::metadata::Stat;
 use crate::shared::mode;
-use crate::shared::{Platform, error, guard, now};
+use crate::shared::{Platform, error, guard};
 use crate::unix;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path;
@@ -434,6 +434,10 @@ impl Lower for Staging {
         FileId::new_staged(id.0)
     }
 
+    fn now(&self) -> Option<i64> {
+        Some(self.base.clock().now())
+    }
+
     fn root(&mut self, root: &[u8]) -> io::Result<Option<Found>> {
         let metadata = stat(self.base.symlink_metadata(root))?;
 
@@ -526,7 +530,7 @@ impl Lower for Staging {
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
                     let id = self.current(found)?.id();
-                    self.touched.insert(id, now());
+                    self.touched.insert(id, self.base.clock().now());
                 }
             }
             Rely::Listing(found) => {
@@ -582,7 +586,7 @@ impl Lower for Staging {
     fn set_mode(&mut self, node: Found, mode: u32) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, now());
+        self.touched.insert(id, self.base.clock().now());
         self.modes.insert(id, mode);
         Ok(())
     }
@@ -592,7 +596,7 @@ impl Lower for Staging {
     fn set_modified(&mut self, node: Found, modified: i64) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, now());
+        self.touched.insert(id, self.base.clock().now());
         self.stamps.insert(id, modified);
         Ok(())
     }
@@ -2419,6 +2423,11 @@ impl<'a> Apply<'a> {
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
 ///
+/// What is staged gets its times from the [`Clock`] of the filesystem below if
+/// that one is in memory, whichever clock it has by then, and otherwise from
+/// that of the system.
+///
+/// [`Clock`]: crate::Clock
 /// [`StagedFs`]: crate::StagedFs
 ///
 /// # Examples
@@ -2446,6 +2455,10 @@ pub struct Staged {
 impl crate::unix::filesystem::sealed::Sealed for Staged {
     fn rules(&self) -> Rules {
         self.base.rules()
+    }
+
+    fn clock(&self) -> crate::Clock {
+        self.base.clock()
     }
 }
 

@@ -18,7 +18,7 @@ mod public {
 
     use crate::windows;
     use crate::windows::path::{self, Anchor, Volume};
-    use crate::{File, Lock};
+    use crate::{Clock, File, Lock};
 
     use super::Upper;
 
@@ -60,6 +60,14 @@ mod public {
     /// Clones refer to the same filesystem. Open files read the current
     /// contents of the shared underlying file. [`MemoryFs`] is this one on
     /// Windows, with paths.
+    ///
+    /// Times come from its [`Clock`], which to begin with goes by the time of
+    /// the system. Every change gets a time later than the one before it, by a
+    /// nanosecond if need be. Writing to a file moves when it was modified, and
+    /// changing anything about it, such as its permission bits or names, moves
+    /// when it was changed. A directory's times both move whenever something in it
+    /// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
+    /// with [`Memory::set_clock`] to have time move only when a test moves it.
     ///
     /// [`MemoryFs`]: crate::MemoryFs
     ///
@@ -192,6 +200,51 @@ mod public {
 
             self.inner.add_volume(volume.owned());
             Ok(())
+        }
+
+        /// Where it gets the time from, which is the same clock that it was given
+        /// with [`Self::set_clock`], or a [system](Clock::system) one.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// use std::time::Duration;
+        /// use terrarium::Clock;
+        ///
+        /// let fs = windows::Memory::new();
+        /// fs.set_clock(Clock::frozen());
+        /// fs.clock().advance(Duration::from_secs(1))?;
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn clock(&self) -> Clock {
+            self.inner.clock()
+        }
+
+        /// Get the time from `clock` from now on, which can be shared with other
+        /// filesystems and kept to move the time along. What is staged on top of it
+        /// gets the time from it as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// use terrarium::Clock;
+        ///
+        /// let clock = Clock::frozen();
+        /// let fs = windows::Memory::new();
+        /// fs.set_clock(clock.clone());
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 0);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_clock(&self, clock: Clock) {
+            self.inner.set_clock(clock);
         }
 
         /// Configure whether names that differ only by case are different ones.

@@ -14,7 +14,7 @@ use crate::staged::map_changes;
 
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Contents, File, Lock, Metadata, OpenOptions, Operation,
+    ApplyError, Change, ChangeKind, Clock, Contents, File, Lock, Metadata, OpenOptions, Operation,
     ReadDir, Reason, StagedFs,
 };
 
@@ -2927,4 +2927,27 @@ fn windows_file_link_to_a_later_directory() {
             crate::Kind::Dir
         );
     }
+}
+
+/// What is staged gets the time from the clock of what it is staged over,
+/// whichever that is by then.
+#[test]
+fn staged_times_follow_the_base_clock() {
+    let (base, fs) = with(&["/a"]);
+    let modified = |path: &str| fs.metadata(p(path)).unwrap().modified().unwrap();
+
+    let clock = Clock::frozen();
+    clock.set(secs(10)).unwrap();
+    base.set_clock(clock.clone());
+    write(&fs, "/b", "b");
+    assert_eq!(modified("/b"), secs(10));
+
+    clock.advance(Duration::from_secs(5)).unwrap();
+    fs.set_modified(p("/a"), secs(1)).unwrap();
+    fs.open_with(p("/a"), OpenOptions::new().append(true))
+        .unwrap()
+        .write_all(b"more")
+        .unwrap();
+    assert_eq!(modified("/a"), secs(15));
+    assert_eq!(fs.metadata(p("/a")).unwrap().changed().unwrap(), secs(15));
 }

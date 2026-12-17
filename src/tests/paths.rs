@@ -258,7 +258,7 @@ macro_rules! paths {
             }
 
             fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()> {
-                self.0.set_modified(&$units(path)?, crate::native::nanos(modified)?)
+                self.0.set_modified(&$units(path)?, crate::time::nanos(modified)?)
             }
 
             fn open(&self, path: &Path) -> io::Result<File> {

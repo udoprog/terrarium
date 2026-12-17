@@ -111,8 +111,12 @@
 //! On a target that is neither Unix nor Windows, such as
 //! `wasm32-unknown-unknown`, there is only what is in [`unix`] and
 //! [`windows`], without a `Real`, since there is no [`Path`] there that units
-//! can be turned into and back. Where there is no clock, as on
-//! `wasm32-unknown-unknown`, the times kept in memory start at the Unix epoch.
+//! can be turned into and back.
+//!
+//! The filesystems in memory get the time from a [`Clock`], which goes by the
+//! time of the system unless it is given another one, such as one that only
+//! moves when a test moves it. Where there is no clock to read, as on
+//! `wasm32-unknown-unknown`, it starts at the Unix epoch.
 //!
 //! <br>
 //!
@@ -158,6 +162,8 @@ compile_error!("The alloc crate is required.");
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
+#[cfg(any(feature = "memory", feature = "staged"))]
+mod clock;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod dir_builder;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
@@ -191,6 +197,8 @@ mod staged;
 #[cfg(test)]
 mod tests;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod time;
+#[cfg(all(feature = "std", feature = "alloc"))]
 pub mod unix;
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub mod windows;
@@ -198,6 +206,10 @@ pub mod windows;
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use self::capabilities::Capabilities;
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[doc(inline)]
+pub use self::clock::Clock;
 #[cfg(all(feature = "memory", any(unix, windows)))]
 #[doc(inline)]
 pub use self::memory::MemoryFs;

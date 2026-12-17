@@ -18,9 +18,10 @@ use core::iter::FusedIterator;
 use core::ops::Bound;
 
 use crate::capabilities::Capabilities;
+use crate::clock::Clock;
 use crate::metadata::Stat;
 use crate::shared::mode;
-use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard, now};
+use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
 use crate::unix::path::{self, Last, Step};
 use crate::{File, Kind, Lock, unix};
 
@@ -119,6 +120,8 @@ where
     basic: bool,
     /// How it treats what platforms differ on.
     rules: Rules,
+    /// Where the time comes from, unless the lower layer has a clock.
+    clock: Clock,
     lower: L,
 }
 
@@ -193,8 +196,8 @@ where
 }
 
 /// A directory that is made in `parent`, with `mode` if it is given one.
-fn made_dir<O>(parent: NodeId, mode: Option<u32>) -> Node<O> {
-    let mut node = dir(common::next_id(), parent, None);
+fn made_dir<O>(parent: NodeId, mode: Option<u32>, now: i64) -> Node<O> {
+    let mut node = dir(common::next_id(), parent, None, Some(now));
 
     if let Node::Dir(created) = &mut node {
         created.mode = mode;
@@ -203,11 +206,12 @@ fn made_dir<O>(parent: NodeId, mode: Option<u32>) -> Node<O> {
     node
 }
 
-fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
+/// A directory, which has a time unless it is in the lower layer.
+fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
-        time: origin.is_none().then(now),
+        time,
         stamp: None,
         origin,
         entries: BTreeMap::new(),
@@ -372,9 +376,11 @@ where
 {
     fn new(lower: L, rules: Rules) -> Self {
         let root = common::next_id();
+        let clock = Clock::system();
+        let now = lower.now().unwrap_or_else(|| clock.now());
 
         Self {
-            nodes: HashMap::from([(root, dir(root, root, None))]),
+            nodes: HashMap::from([(root, dir(root, root, None, Some(now)))]),
             root,
             rooted: false,
             current: Arc::from(b"/".as_slice()),
@@ -384,8 +390,14 @@ where
             looked: 0,
             basic: false,
             rules,
+            clock,
             lower,
         }
+    }
+
+    /// The time that a change gets.
+    fn now(&self) -> i64 {
+        self.lower.now().unwrap_or_else(|| self.clock.now())
     }
 
     fn find(&self, id: NodeId) -> io::Result<&Node<L::Origin>> {
@@ -429,7 +441,7 @@ where
         let id = common::next_id();
 
         self.insert(match kind {
-            Kind::Dir => dir(id, parent, Some(origin)),
+            Kind::Dir => dir(id, parent, Some(origin), None),
             kind => Node::Below(id, origin, kind),
         })
     }
@@ -495,8 +507,9 @@ where
     /// Has to come after something has been given or lost a name in a
     /// directory.
     fn touched(&mut self, dir: NodeId) -> io::Result<()> {
+        let now = self.now();
         let dir = self.dir_mut(dir)?;
-        dir.time = Some(now());
+        dir.time = Some(now);
         dir.stamp = None;
         Ok(())
     }
@@ -999,7 +1012,7 @@ where
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
         match self.find(id)? {
-            Node::File(file) => file::renamed(file),
+            Node::File(file) => file::renamed(file, self.now()),
             Node::Below(_, origin, _) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
@@ -1127,7 +1140,7 @@ where
         }
 
         let id = common::next_id();
-        let file = file::new_file(self.lower.made(id), data, Platform::Unix);
+        let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Unix);
         let id = self.insert(Node::File(file.clone()));
         self.name(dir, name.into(), id)?;
         Ok(file)
@@ -1202,7 +1215,7 @@ where
             return error(ErrorKind::AlreadyExists);
         }
 
-        let id = self.insert(made_dir(parent, mode));
+        let id = self.insert(made_dir(parent, mode, self.now()));
         self.name(parent, name.into(), id)
     }
 
@@ -1262,7 +1275,7 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let id = self.insert(made_dir(current, mode));
+                    let id = self.insert(made_dir(current, mode, self.now()));
                     self.name(current, name.into(), id)?;
                     current = id;
                 }
@@ -1327,6 +1340,14 @@ impl Upper {
         f(&mut guard(&self.state).rules);
     }
 
+    pub(crate) fn clock(&self) -> Clock {
+        guard(&self.state).clock.clone()
+    }
+
+    pub(crate) fn set_clock(&self, clock: Clock) {
+        guard(&self.state).clock = clock;
+    }
+
     pub(crate) fn basic(&self, yes: bool) {
         guard(&self.state).basic = yes;
     }
@@ -1361,7 +1382,7 @@ impl Upper {
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
-                Node::File(file) => file::replace(file, data),
+                Node::File(file) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::IsADirectory),
             }
         } else {
@@ -1370,6 +1391,7 @@ impl Upper {
             let file = file::new_file(
                 state.lower.made(id),
                 file::memory(data.to_vec()),
+                state.now(),
                 Platform::Unix,
             );
             let id = state.insert(Node::File(file));
@@ -1382,7 +1404,7 @@ impl Upper {
     pub(crate) fn set_capabilities(&self, path: &[u8], names: &[&str]) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
-        file::set_capabilities(state.file(id)?, names)
+        file::set_capabilities(state.file(id)?, names, state.now())
     }
 
     pub(crate) fn list(&self, dir: &[u8]) -> Vec<Vec<u8>> {
@@ -1409,6 +1431,7 @@ impl Upper {
             let file = file::new_file(
                 state.lower.made(id),
                 file::memory(Vec::new()),
+                state.now(),
                 Platform::Unix,
             );
             let id = state.insert(Node::File(file));
@@ -1616,8 +1639,10 @@ where
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
 
+        let now = state.now();
+
         match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_mode(file, mode),
+            Some(Node::File(file)) => file::set_mode(file, mode, now),
             Some(
                 Node::Dir(Dir {
                     origin: Some(origin),
@@ -1640,10 +1665,12 @@ where
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
 
+        let now = state.now();
+
         match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_modified(file, modified),
+            Some(Node::File(file)) => file::set_modified(file, modified, now),
             Some(Node::Dir(dir)) => {
-                dir.time = Some(now());
+                dir.time = Some(now);
                 dir.stamp = Some(modified);
 
                 if let Some(origin) = dir.origin {
@@ -1725,7 +1752,7 @@ where
         } else if let Some(id) = state.walk(path, true, &mut ())? {
             if options.truncates() {
                 let file = state.writable(id, false)?;
-                file::truncate(&file)?;
+                file::truncate(&file, state.now())?;
                 (id, Some(file))
             } else {
                 (id, state.ready(id)?)
@@ -1766,7 +1793,8 @@ where
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant(path)?;
-        let id = state.insert(Node::Symlink(common::next_id(), now(), target.into()));
+        let now = state.now();
+        let id = state.insert(Node::Symlink(common::next_id(), now, target.into()));
         state.name(dir, name.into(), id)
     }
 
@@ -1828,7 +1856,7 @@ where
         }
 
         let id = common::next_id();
-        let copy = file::new_file(state.lower.made(id), data, Platform::Unix);
+        let copy = file::new_file(state.lower.made(id), data, state.now(), Platform::Unix);
 
         guard(&copy).mode = metadata.mode;
 
@@ -2098,6 +2126,10 @@ where
 
     fn change(&self) -> io::Result<()> {
         self.fs.change()
+    }
+
+    fn now(&self) -> i64 {
+        guard(&self.fs.state).now()
     }
 
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {

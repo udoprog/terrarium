@@ -21,9 +21,10 @@ use alloc::vec::Vec;
 use core::iter::FusedIterator;
 use core::ops::Bound;
 
+use crate::clock::Clock;
 use crate::filesystem::Io;
 use crate::metadata::Stat;
-use crate::shared::{Platform, error, filesystem_loop, guard, now};
+use crate::shared::{Platform, error, filesystem_loop, guard};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::{File, Kind, Lock, windows};
 
@@ -146,6 +147,8 @@ where
     /// Whether names that differ only by case are different ones.
     case_sensitive: bool,
     rules: Rules,
+    /// Where the time comes from, unless the lower layer has a clock.
+    clock: Clock,
     lower: L,
 }
 
@@ -265,11 +268,12 @@ where
     }
 }
 
-fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>) -> Node<O> {
+/// A directory, which has a time unless it is in the lower layer.
+fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
-        time: origin.is_none().then(now),
+        time,
         stamp: None,
         origin,
         entries: BTreeMap::new(),
@@ -485,8 +489,14 @@ where
             basic: false,
             case_sensitive: false,
             rules: Rules::default(),
+            clock: Clock::system(),
             lower,
         }
+    }
+
+    /// The time that a change gets.
+    fn now(&self) -> i64 {
+        self.lower.now().unwrap_or_else(|| self.clock.now())
     }
 
     fn find(&self, id: NodeId) -> io::Result<&Node<L::Origin>> {
@@ -541,7 +551,7 @@ where
         let id = common::next_id();
 
         self.insert(match kind {
-            Kind::Dir => dir(id, parent, Some(origin)),
+            Kind::Dir => dir(id, parent, Some(origin), None),
             kind => Node::Below(id, origin, kind),
         })
     }
@@ -596,8 +606,9 @@ where
     /// Has to come after something has been given or lost a name in a
     /// directory.
     fn touched(&mut self, dir: NodeId) -> io::Result<()> {
+        let now = self.now();
         let dir = self.dir_mut(dir)?;
-        dir.time = Some(now());
+        dir.time = Some(now);
         dir.stamp = None;
         Ok(())
     }
@@ -832,7 +843,7 @@ where
         };
 
         let id = common::next_id();
-        self.insert(dir(id, id, Some(origin)));
+        self.insert(dir(id, id, Some(origin), None));
         self.roots.insert(volume.owned(), id);
         Ok(id)
     }
@@ -1277,7 +1288,7 @@ where
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
         match self.find(id)? {
-            Node::File(file) => file::renamed(file),
+            Node::File(file) => file::renamed(file, self.now()),
             Node::Below(_, origin, _) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
@@ -1370,7 +1381,7 @@ where
         }
 
         let id = common::next_id();
-        let file = file::new_file(self.lower.made(id), data, Platform::Windows);
+        let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Windows);
         let id = self.insert(Node::File(file.clone()));
         self.name(dir, name.name().into(), id)?;
         Ok(file)
@@ -1474,7 +1485,7 @@ where
 
     /// Make a directory in one that is there.
     fn made_dir(&mut self, parent: NodeId, name: &[u16]) -> io::Result<NodeId> {
-        let id = self.insert(dir(common::next_id(), parent, None));
+        let id = self.insert(dir(common::next_id(), parent, None, Some(self.now())));
         self.name(parent, name.into(), id)?;
         Ok(id)
     }
@@ -1651,7 +1662,8 @@ impl Upper {
 
         if !state.roots.contains_key(&volume) {
             let id = common::next_id();
-            state.insert(dir(id, id, None));
+            let now = state.now();
+            state.insert(dir(id, id, None, Some(now)));
             state.roots.insert(volume, id);
         }
     }
@@ -1665,7 +1677,7 @@ impl Upper {
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
-                Node::File(file) => file::replace(file, data),
+                Node::File(file) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::PermissionDenied),
             }
         } else {
@@ -1674,6 +1686,7 @@ impl Upper {
             let file = file::new_file(
                 state.lower.made(id),
                 file::memory(data.to_vec()),
+                state.now(),
                 Platform::Windows,
             );
             let id = state.insert(Node::File(file));
@@ -1706,6 +1719,7 @@ impl Upper {
             let file = file::new_file(
                 state.lower.made(id),
                 file::memory(Vec::new()),
+                state.now(),
                 Platform::Windows,
             );
             let id = state.insert(Node::File(file));
@@ -1743,6 +1757,14 @@ where
     }
 
     /// What is done the way Windows does it.
+    pub(crate) fn clock(&self) -> Clock {
+        guard(&self.state).clock.clone()
+    }
+
+    pub(crate) fn set_clock(&self, clock: Clock) {
+        guard(&self.state).clock = clock;
+    }
+
     pub(crate) fn current_rules(&self) -> Rules {
         guard(&self.state).rules
     }
@@ -1920,10 +1942,12 @@ where
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
 
+        let now = state.now();
+
         match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_modified(file, modified),
+            Some(Node::File(file)) => file::set_modified(file, modified, now),
             Some(Node::Dir(dir)) => {
-                dir.time = Some(now());
+                dir.time = Some(now);
                 dir.stamp = Some(modified);
 
                 if let Some(origin) = dir.origin {
@@ -2015,7 +2039,7 @@ where
         } else if let Some(id) = state.walk(path, true, &mut ())? {
             if options.truncates() {
                 let file = state.writable(id, false)?;
-                file::truncate(&file)?;
+                file::truncate(&file, state.now())?;
                 (id, Some(file))
             } else {
                 (id, state.ready(id)?)
@@ -2103,7 +2127,7 @@ where
         let link = Link {
             target,
             dir: is_dir,
-            made: now(),
+            made: state.now(),
         };
 
         let id = state.insert(Node::Symlink(common::next_id(), link));
@@ -2155,7 +2179,7 @@ where
         }
 
         let id = common::next_id();
-        let copy = file::new_file(state.lower.made(id), data, Platform::Windows);
+        let copy = file::new_file(state.lower.made(id), data, state.now(), Platform::Windows);
 
         let id = state.insert(Node::File(copy));
         state.name(dir, name.name().into(), id)
@@ -2308,6 +2332,10 @@ where
 
     fn change(&self) -> io::Result<()> {
         self.fs.change()
+    }
+
+    fn now(&self) -> i64 {
+        guard(&self.fs.state).now()
     }
 
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {

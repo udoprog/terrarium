@@ -134,6 +134,12 @@ pub(crate) trait Lower: Send + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// The time that a change gets, if it goes by the clock of the lower
+    /// layer rather than by that of the filesystem in memory.
+    fn now(&self) -> Option<i64> {
+        None
+    }
+
     /// Set when what is in something was last changed, which only those that
     /// stage changes can do.
     ///

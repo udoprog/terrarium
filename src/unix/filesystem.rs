@@ -249,6 +249,13 @@ pub(crate) mod sealed {
         /// directory that differ only by case are the same name, as on macOS.
         #[cfg(feature = "staged")]
         fn rules(&self) -> crate::unix::memory::Rules;
+
+        /// Where what is staged on top of it gets the time from, which is the
+        /// time of the system unless it is in memory.
+        #[cfg(feature = "staged")]
+        fn clock(&self) -> crate::Clock {
+            crate::clock::process()
+        }
     }
 }
 

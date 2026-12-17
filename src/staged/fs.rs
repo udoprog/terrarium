@@ -20,6 +20,12 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 /// Clones refer to the same changes. Locks are not staged, they are those of the
 /// filesystem below and have to be in a directory that it has.
 ///
+/// What is staged gets its times from the [`Clock`] of the filesystem below if
+/// that one is in memory, whichever clock it has by then, and otherwise from
+/// that of the system.
+///
+/// [`Clock`]: crate::Clock
+///
 /// # Examples
 ///
 /// ```

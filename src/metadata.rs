@@ -12,7 +12,9 @@ use std::io;
 use std::time::SystemTime;
 
 #[cfg(any(unix, windows))]
-use crate::native::{self, NativeMetadata};
+use crate::native::NativeMetadata;
+#[cfg(any(unix, windows))]
+use crate::time;
 use crate::{FileId, Kind};
 
 /// What the memory and staged filesystems of either platform go by, which
@@ -148,7 +150,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn changed(&self) -> io::Result<SystemTime> {
-        Ok(native::system_time(self.0.changed()))
+        Ok(time::system_time(self.0.changed()))
     }
 
     /// When the contents of a file were last changed, like
@@ -177,7 +179,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn modified(&self) -> io::Result<SystemTime> {
-        Ok(native::system_time(self.0.modified()))
+        Ok(time::system_time(self.0.modified()))
     }
 
     /// The same for every hard link to an entry while that entry is live.

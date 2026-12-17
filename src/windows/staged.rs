@@ -23,7 +23,7 @@ use crate::memory::NodeId;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::metadata::Stat;
-use crate::shared::{Platform, error, guard, now};
+use crate::shared::{Platform, error, guard};
 use crate::windows;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
@@ -346,6 +346,10 @@ impl Lower for Staging {
         FileId::new_staged(id.0)
     }
 
+    fn now(&self) -> Option<i64> {
+        Some(self.base.clock().now())
+    }
+
     fn root(&mut self, root: &[u16]) -> io::Result<Option<Found>> {
         let metadata = stat(self.base.symlink_metadata(root))?;
 
@@ -458,7 +462,7 @@ impl Lower for Staging {
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
                     let id = self.current(found)?.id();
-                    self.touched.insert(id, now());
+                    self.touched.insert(id, self.base.clock().now());
                 }
             }
             Rely::Listing(found) => {
@@ -511,7 +515,7 @@ impl Lower for Staging {
     fn set_modified(&mut self, node: Found, modified: i64) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, now());
+        self.touched.insert(id, self.base.clock().now());
         self.stamps.insert(id, modified);
         Ok(())
     }
@@ -2173,6 +2177,11 @@ impl<'a> Apply<'a> {
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
 ///
+/// What is staged gets its times from the [`Clock`] of the filesystem below if
+/// that one is in memory, whichever clock it has by then, and otherwise from
+/// that of the system.
+///
+/// [`Clock`]: crate::Clock
 /// [`StagedFs`]: crate::StagedFs
 ///
 /// # Examples
@@ -2564,6 +2573,11 @@ impl Staged {
     /// below does.
     pub(crate) fn current_rules(&self) -> crate::windows::memory::Rules {
         self.memory.current_rules()
+    }
+
+    /// Where the time comes from, which is the filesystem below.
+    pub(crate) fn base_clock(&self) -> crate::Clock {
+        self.base.clock()
     }
 
     /// Whether something is a symbolic link to a directory, see

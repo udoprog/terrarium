@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
+use super::{Clock, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
 mod conformance;

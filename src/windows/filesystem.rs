@@ -251,6 +251,13 @@ pub(crate) mod sealed {
         fn rules(&self) -> crate::windows::memory::Rules {
             crate::windows::memory::Rules::ntfs()
         }
+
+        /// Where what is staged on top of it gets the time from, which is the
+        /// time of the system unless it is in memory.
+        #[cfg(feature = "staged")]
+        fn clock(&self) -> crate::Clock {
+            crate::clock::process()
+        }
     }
 }
 
@@ -259,6 +266,11 @@ impl sealed::Sealed for windows::Memory {
     #[cfg(feature = "staged")]
     fn rules(&self) -> crate::windows::memory::Rules {
         self.current_rules()
+    }
+
+    #[cfg(feature = "staged")]
+    fn clock(&self) -> crate::Clock {
+        windows::Memory::clock(self)
     }
 }
 
@@ -377,6 +389,10 @@ impl Filesystem for windows::Memory {
 impl sealed::Sealed for windows::Staged {
     fn rules(&self) -> crate::windows::memory::Rules {
         self.current_rules()
+    }
+
+    fn clock(&self) -> crate::Clock {
+        self.base_clock()
     }
 }
 

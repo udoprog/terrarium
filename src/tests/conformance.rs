@@ -95,10 +95,10 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
             "touch" => fs
                 .set_modified(
                     &path(1),
-                    crate::native::system_time(words[2].parse().unwrap()),
+                    crate::time::system_time(words[2].parse().unwrap()),
                 )
                 .map(|()| String::new())?,
-            "mtime" => crate::native::nanos(fs.metadata(&path(1))?.modified()?)?.to_string(),
+            "mtime" => crate::time::nanos(fs.metadata(&path(1))?.modified()?)?.to_string(),
             "ls" => {
                 let mut names = fs
                     .read_dir(&path(1))?

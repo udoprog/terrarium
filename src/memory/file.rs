@@ -10,7 +10,7 @@ use crate::capabilities::Capabilities;
 use crate::filesystem::{Io, Source, read_slice, seek};
 use crate::metadata::Stat;
 use crate::shared::mode;
-use crate::shared::{Platform, error, guard, now};
+use crate::shared::{Platform, error, guard};
 use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
@@ -98,8 +98,13 @@ impl<O> MemoryFile<O> {
 }
 
 /// A new file.
-pub(crate) fn new_file<O>(id: FileId, data: MemoryData<O>, platform: Platform) -> SharedFile<O> {
-    Arc::new(Mutex::new(MemoryFile::new(id, data, now(), platform)))
+pub(crate) fn new_file<O>(
+    id: FileId,
+    data: MemoryData<O>,
+    now: i64,
+    platform: Platform,
+) -> SharedFile<O> {
+    Arc::new(Mutex::new(MemoryFile::new(id, data, now, platform)))
 }
 
 /// What is in memory.
@@ -113,16 +118,16 @@ pub(crate) fn file_id<O>(file: &SharedFile<O>) -> NodeId {
 }
 
 /// Replace what is in a file.
-pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8]) {
+pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8], now: i64) {
     let mut file = guard(file);
     file.data = memory(data.to_vec());
-    file.written(now());
+    file.written(now);
 }
 
 /// Has to come after a file has got or lost a name, since how many it has
 /// also is something about it.
-pub(crate) fn renamed<O>(file: &SharedFile<O>) {
-    guard(file).changed = now();
+pub(crate) fn renamed<O>(file: &SharedFile<O>, now: i64) {
+    guard(file).changed = now;
 }
 
 pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
@@ -139,7 +144,11 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
 }
 
 /// Change what a file that is there is allowed to do when it runs.
-pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::Result<()> {
+pub(crate) fn set_capabilities<O>(
+    file: &SharedFile<O>,
+    names: &[&str],
+    now: i64,
+) -> io::Result<()> {
     let capabilities = match names {
         [] => Capabilities::NONE,
         names => Capabilities::parse(names.iter().copied())
@@ -148,24 +157,24 @@ pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, names: &[&str]) -> io::R
 
     let mut file = guard(file);
     file.capabilities = capabilities;
-    file.changed = now();
+    file.changed = now;
     Ok(())
 }
 
 /// Change the permission bits of a file that is there, which only those on
 /// Unix have.
-pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32) {
+pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32, now: i64) {
     let mut file = guard(file);
     file.mode = Some(mode & mode::BITS);
-    file.changed = now();
+    file.changed = now;
 }
 
 /// Set when what is in a file was last changed.
-pub(crate) fn set_modified<O>(file: &SharedFile<O>, modified: i64) {
+pub(crate) fn set_modified<O>(file: &SharedFile<O>, modified: i64, now: i64) {
     let mut file = guard(file);
     file.modified = modified;
     file.stamped = true;
-    file.changed = now();
+    file.changed = now;
 }
 
 /// Read a file, where what is in it can be in the lower layer.
@@ -288,6 +297,9 @@ pub(crate) trait Backing: Send + Sync + 'static {
     /// Has to come before anything is changed.
     fn change(&self) -> io::Result<()>;
 
+    /// The time that a change gets.
+    fn now(&self) -> i64;
+
     /// The file in memory, which is copied there if it is not.
     fn writable(&self) -> io::Result<SharedFile<Self::Origin>>;
 
@@ -366,7 +378,7 @@ pub(crate) fn copy_up<L: Lower>(
         Vec::new()
     };
 
-    let mut file = MemoryFile::new(id, memory(data), now(), platform);
+    let mut file = MemoryFile::new(id, memory(data), metadata.changed(), platform);
 
     if let Platform::Unix = platform {
         file.mode = metadata.mode;
@@ -390,7 +402,7 @@ fn read_all(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 /// Empty a file which is opened to write to it.
-pub(crate) fn truncate<O>(file: &SharedFile<O>) -> io::Result<()> {
+pub(crate) fn truncate<O>(file: &SharedFile<O>, now: i64) -> io::Result<()> {
     let mut file = guard(file);
 
     if file.applied {
@@ -398,7 +410,7 @@ pub(crate) fn truncate<O>(file: &SharedFile<O>) -> io::Result<()> {
     }
 
     file.data = memory(Vec::new());
-    file.written(now());
+    file.written(now);
     Ok(())
 }
 
@@ -493,6 +505,10 @@ impl<B: Backing> Handle<B> {
     fn modify(&self, f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
         self.backing.change()?;
 
+        // Before the file is locked, since the filesystem is locked to get
+        // it, and is locked before files everywhere else.
+        let now = self.backing.now();
+
         let file = if let Some(file) = self.file.get() {
             file
         } else {
@@ -512,7 +528,7 @@ impl<B: Backing> Handle<B> {
         };
 
         f(Arc::make_mut(data))?;
-        file.written(now());
+        file.written(now);
         Ok(())
     }
 }

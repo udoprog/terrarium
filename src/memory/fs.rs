@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::Clock;
 use crate::native::{self, NativeMemory, units};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
@@ -18,6 +19,14 @@ use crate::native::{self, NativeMemory, units};
 ///
 /// Clones refer to the same filesystem. Open files read the current contents
 /// of the shared underlying file.
+///
+/// Times come from its [`Clock`], which to begin with goes by the time of the
+/// system. Every change gets a time later than the one before it, by a
+/// nanosecond if need be. Writing to a file moves when it was modified, and
+/// changing anything about it, such as its permission bits or names, moves
+/// when it was changed. A directory's times both move whenever something in it
+/// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
+/// with [`MemoryFs::set_clock`] to have time move only when a test moves it.
 ///
 /// # Examples
 ///
@@ -84,6 +93,57 @@ impl MemoryFs {
         let inner = NativeMemory::new();
 
         Self { inner }
+    }
+
+    /// Where it gets the time from, which is the same clock that it was given
+    /// with [`Self::set_clock`], or a [system](Clock::system) one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.set_clock(Clock::frozen());
+    /// fs.clock().advance(Duration::from_secs(1))?;
+    /// fs.put("/file", b"hello")?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1);
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+
+    /// Get the time from `clock` from now on, which can be shared with other
+    /// filesystems and kept to move the time along. What is staged on top of
+    /// it gets the time from it as well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::Duration;
+    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    ///
+    /// let clock = Clock::manual();
+    /// let fs = MemoryFs::new();
+    /// fs.set_clock(clock.clone());
+    ///
+    /// fs.put("/file", b"hello")?;
+    /// let before = fs.metadata(Path::new("/file"))?.modified()?;
+    /// clock.advance(Duration::from_secs(60))?;
+    /// fs.put("/file", b"there")?;
+    /// let after = fs.metadata(Path::new("/file"))?.modified()?;
+    /// assert!(after >= before + Duration::from_secs(60));
+    /// assert_eq!(after, clock.time());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_clock(&self, clock: Clock) {
+        self.inner.set_clock(clock);
     }
 
     /// Add a drive, which is empty. Only `C` is there to begin with.

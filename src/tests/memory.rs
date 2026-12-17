@@ -840,3 +840,87 @@ fn modified_times_out_of_range() {
         early
     );
 }
+
+/// A file written through a handle gets its time from the clock that the
+/// filesystem has when it is written to, even one that it was given while the
+/// file was open.
+#[test]
+fn clocks_reach_open_files() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let fs = MemoryFs::new();
+    let path = Path::new("/file");
+    let mut file = fs.create(path).unwrap();
+
+    let clock = Clock::frozen();
+    clock.set(UNIX_EPOCH + Duration::from_secs(5)).unwrap();
+    fs.set_clock(clock.clone());
+    file.write_all(b"hello").unwrap();
+    let modified = || fs.metadata(path).unwrap().modified().unwrap();
+    assert_eq!(modified(), UNIX_EPOCH + Duration::from_secs(5));
+
+    clock.advance(Duration::from_secs(1)).unwrap();
+    file.write_all(b" there").unwrap();
+    file.set_len(3).unwrap();
+    assert_eq!(modified(), UNIX_EPOCH + Duration::from_secs(6));
+}
+
+/// A manual clock gives every change its own time, and moves only by as much
+/// as it is told to otherwise.
+#[test]
+fn manual_clocks_tick() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let clock = Clock::manual();
+    let fs = MemoryFs::new();
+    fs.set_clock(clock.clone());
+    let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified().unwrap();
+
+    fs.create_dir_all(Path::new("/dir")).unwrap();
+    assert_eq!(modified("/dir"), UNIX_EPOCH);
+    fs.put("/dir/a", b"a").unwrap();
+    assert_eq!(modified("/dir/a"), UNIX_EPOCH + Duration::from_nanos(2));
+    assert_eq!(modified("/dir"), UNIX_EPOCH + Duration::from_nanos(3));
+    assert_eq!(clock.time(), modified("/dir"));
+
+    clock.advance(Duration::from_secs(1)).unwrap();
+    fs.put("/dir/a", b"b").unwrap();
+    let later = modified("/dir") + Duration::from_secs(1);
+    assert_eq!(modified("/dir/a"), later);
+
+    // It can be set back, which nothing else does.
+    clock.set(UNIX_EPOCH).unwrap();
+    fs.put("/dir/a", b"c").unwrap();
+    assert_eq!(modified("/dir/a"), UNIX_EPOCH);
+}
+
+/// One clock can be shared, and one of the system can't be moved by hand.
+#[test]
+fn clocks_are_shared() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let clock = Clock::frozen();
+    let (a, b) = (MemoryFs::new(), MemoryFs::new());
+    a.set_clock(clock.clone());
+    b.set_clock(clock.clone());
+    clock.advance(Duration::from_secs(1)).unwrap();
+    a.put("/a", b"a").unwrap();
+    b.put("/b", b"b").unwrap();
+
+    let time = UNIX_EPOCH + Duration::from_secs(1);
+    assert_eq!(
+        a.metadata(Path::new("/a")).unwrap().modified().unwrap(),
+        time
+    );
+    assert_eq!(
+        b.metadata(Path::new("/b")).unwrap().modified().unwrap(),
+        time
+    );
+    assert_eq!(b.clock().time(), time);
+
+    let system = MemoryFs::new().clock();
+    let error = system.advance(Duration::from_secs(1)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    let error = system.set(UNIX_EPOCH).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+}
