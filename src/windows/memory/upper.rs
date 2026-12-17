@@ -168,6 +168,9 @@ pub struct Rules {
     pub(crate) trimmed: bool,
     /// Whether `NUL` is the null device.
     pub(crate) nul: bool,
+    /// Whether a link that is the last name of a path is followed only to
+    /// what it was made to lead to, a directory or not.
+    pub(crate) typed: bool,
 }
 
 impl Rules {
@@ -178,6 +181,7 @@ impl Rules {
             errors: true,
             trimmed: true,
             nul: true,
+            typed: true,
         }
     }
 }
@@ -278,6 +282,9 @@ struct Walking<'p> {
     /// Whether the last name of the path has to be a directory, or a link to
     /// one, since the path ends with a separator.
     trailing: bool,
+    /// Whether a link that is the last name is only followed to what it was
+    /// made to lead to, which is not the case where the path is searched in.
+    typed: bool,
 }
 
 /// Where a walk reads steps from.
@@ -369,6 +376,7 @@ impl<'p> Walking<'p> {
             links: Vec::new(),
             base: [None, None],
             trailing: false,
+            typed: true,
         }
     }
 
@@ -935,6 +943,7 @@ where
                 Some(Source::Path(Units::Borrowed(path), cursor, false)),
             ],
             trailing: self.trailing(path),
+            typed: true,
         };
 
         Ok((root, steps))
@@ -987,6 +996,10 @@ where
         mut followed: usize,
         trail: &mut impl Trail,
     ) -> io::Result<Walked<'p>> {
+        // Whether the last name is a link that was made to lead to something
+        // other than a directory, which Windows does not follow to one.
+        let mut to_file = false;
+
         while let Some(next) = steps.next() {
             let name = match next {
                 Next::Parent => {
@@ -1042,6 +1055,10 @@ where
                     return Err(filesystem_loop());
                 }
 
+                if last && !parent {
+                    to_file = self.rules.typed && steps.typed && !self.is_dir_like(next);
+                }
+
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
                 self.follow(target, root, &mut current, &mut steps, trail)?;
                 continue;
@@ -1058,6 +1075,10 @@ where
 
         if parent {
             return error(ErrorKind::InvalidInput);
+        }
+
+        if to_file && self.is_dir(current) {
+            return error(ErrorKind::PermissionDenied);
         }
 
         Ok(Walked::At(Some(current)))
@@ -1086,6 +1107,20 @@ where
         match self.walk(path, follow, &mut ())? {
             Some(id) => Ok(id),
             None => error(ErrorKind::NotFound),
+        }
+    }
+
+    /// The directory that a path leads to, to search what is in it. Windows
+    /// looks for names below it, so a link that is the last name is on the way
+    /// there, and is followed whatever it was made to lead to.
+    fn resolve_searched(&mut self, path: &[u16]) -> io::Result<NodeId> {
+        let (mut root, mut steps) = self.start(path, &mut ())?;
+        steps.typed = false;
+        let start = root;
+
+        match self.walk_on(&mut root, start, steps, true, false, 0, &mut ())? {
+            Walked::At(Some(id)) => Ok(id),
+            _ => error(ErrorKind::NotFound),
         }
     }
 
@@ -1484,8 +1519,12 @@ where
                         self.walk_on(&mut on, at, steps, true, false, 1, &mut ())
                     });
 
+                    // Which is not followed to a directory if it was made to
+                    // lead to something else, see [`Rules::typed`].
+                    let typed = last && !parent && self.rules.typed && !self.is_dir_like(id);
+
                     match found {
-                        Ok(Walked::At(Some(id))) if self.is_dir(id) => {
+                        Ok(Walked::At(Some(id))) if self.is_dir(id) && !typed => {
                             current = id;
                             root = on;
                         }
@@ -1821,7 +1860,7 @@ where
     pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<ReadDir<L>> {
         let mut state = guard(&self.state);
         state.faults.read()?;
-        let id = state.resolve(path, true)?;
+        let id = state.resolve_searched(path)?;
 
         if !state.is_dir(id) {
             return error(ErrorKind::NotADirectory);

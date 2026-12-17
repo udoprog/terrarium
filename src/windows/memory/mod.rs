@@ -337,6 +337,37 @@ mod public {
             self.inner.rules(|rules| rules.nul = yes);
         }
 
+        /// Configure whether a link is followed only to what it was made to lead
+        /// to, where it is the last name of a path. A link is made to lead to a
+        /// directory or not by what is there when it is made, so one made where
+        /// nothing is yet is not followed to a directory that is made there
+        /// later, which fails with [`io::ErrorKind::PermissionDenied`]. What is
+        /// in that directory is still found through it, and it can be read as a
+        /// directory. Otherwise a link is followed to whatever it leads to.
+        ///
+        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new_ntfs();
+        /// fs.symlink(&w("dir"), &w(r"C:\link"))?;
+        /// fs.create_dir_all(&w(r"C:\dir\sub"))?;
+        /// let error = fs.metadata(&w(r"C:\link")).unwrap_err();
+        /// assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        /// assert_eq!(fs.metadata(&w(r"C:\link\sub"))?.kind(), terrarium::Kind::Dir);
+        ///
+        /// fs.typed_links(false);
+        /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), terrarium::Kind::Dir);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn typed_links(&self, yes: bool) {
+            self.inner.rules(|rules| rules.typed = yes);
+        }
+
         /// Create a file or replace its contents, along with the directories that lead
         /// to it. For setting up and interfering with things in tests.
         ///

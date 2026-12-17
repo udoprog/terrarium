@@ -613,6 +613,20 @@ fn symbolic_links() {
             ],
         ),
         (
+            "to a directory made after them",
+            &[
+                "symlink d l",
+                "mkdir d/e",
+                "lstat l",
+                "stat l",
+                "canon l",
+                "stat l/e",
+                "canon l/e",
+                "ls l",
+                "mkdir l",
+            ],
+        ),
+        (
             "dangling into nothing",
             &["symlink missing/f l", "write l x", "mkdir l", "ls ."],
         ),

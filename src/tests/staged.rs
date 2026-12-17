@@ -1589,6 +1589,25 @@ fn windows_memories(f: Run) {
     });
 }
 
+/// Like [`windows_memories`], on NTFS as Win32 sees it.
+fn windows_memories_ntfs(f: Run) {
+    let memory = || -> Arc<dyn Filesystem> {
+        Arc::new(paths::Windows(Arc::new(windows::Memory::new_ntfs())))
+    };
+
+    in_memory(memory(), |a, x| {
+        in_memory(memory(), |b, y| {
+            let plain = Env {
+                fs: a,
+                root: x,
+                windows: true,
+            };
+
+            f(&plain, b, y);
+        });
+    });
+}
+
 /// What is staged in memory compared to the real thing.
 fn both(f: Run) {
     real(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
@@ -1784,6 +1803,15 @@ fn random_unix() {
 fn random_windows() {
     for seed in seeds(100) {
         random::<windows::Staged>(seed, true, windows_memories);
+    }
+}
+
+/// Like [`random_windows`] on NTFS, where a link made where nothing is yet is
+/// not followed to a directory that is made there later.
+#[test]
+fn random_windows_ntfs() {
+    for seed in seeds(30) {
+        random::<windows::Staged>(seed, true, windows_memories_ntfs);
     }
 }
 
@@ -2503,4 +2531,64 @@ fn staged_devices() {
     let applied = base.metadata(b"/file").unwrap();
     assert_eq!(fs.metadata(b"/file").unwrap().dev(), applied.dev());
     assert_eq!(base.metadata(b"/link").unwrap().ino(), applied.ino());
+}
+
+/// A link made where nothing is yet is a link to a file, which Windows does
+/// not follow to the directory that is made there later, though it does go
+/// through it to what is in that directory.
+#[test]
+fn windows_file_link_to_a_later_directory() {
+    use std::io::ErrorKind::{AlreadyExists, PermissionDenied};
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let kind = |result: io::Result<()>| result.unwrap_err().kind();
+
+    let check = |fs: &dyn windows::Filesystem| {
+        fs.create_dir_all(&w(r"C:\b")).unwrap();
+        fs.symlink(&w("A"), &w(r"C:\B\b")).unwrap();
+        fs.create_dir_all(&w(r"C:\b\A\c")).unwrap();
+
+        let link = w(r"C:\b\b");
+        assert!(!fs.is_symlink_dir(&link).unwrap());
+        assert_eq!(
+            fs.symlink_metadata(&link).unwrap().kind(),
+            crate::Kind::Symlink
+        );
+        assert_eq!(kind(fs.metadata(&link).map(drop)), PermissionDenied);
+        assert_eq!(kind(fs.canonicalize(&link).map(drop)), PermissionDenied);
+        assert_eq!(kind(fs.open(&link).map(drop)), PermissionDenied);
+        assert_eq!(kind(fs.create_dir_all(&link)), AlreadyExists);
+
+        let inside = w(r"C:\b\b\c");
+        assert_eq!(fs.metadata(&inside).unwrap().kind(), crate::Kind::Dir);
+        assert_eq!(fs.canonicalize(&inside).unwrap(), w(r"\\?\C:\b\A\c"));
+        assert_eq!(fs.read_dir(&link).unwrap().count(), 1);
+    };
+
+    check(&windows::Memory::new_ntfs());
+
+    let base = Arc::new(windows::Memory::new_ntfs());
+    let staged = windows::Staged::new(base.clone());
+    check(&staged);
+    staged.apply().unwrap();
+    assert!(!windows::Filesystem::is_symlink_dir(&*base, &w(r"C:\b\b")).unwrap());
+    assert_eq!(
+        kind(base.metadata(&w(r"C:\b\b")).map(drop)),
+        PermissionDenied
+    );
+
+    // What is staged on top of such a link sees it as it is below.
+    let staged = windows::Staged::new(base.clone());
+    check_below(&staged);
+
+    fn check_below(fs: &windows::Staged) {
+        let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+        let link = w(r"C:\b\b");
+        assert_eq!(fs.metadata(&link).unwrap_err().kind(), PermissionDenied);
+        assert_eq!(fs.canonicalize(&link).unwrap_err().kind(), PermissionDenied);
+        assert_eq!(
+            fs.metadata(&w(r"C:\b\b\c")).unwrap().kind(),
+            crate::Kind::Dir
+        );
+    }
 }
