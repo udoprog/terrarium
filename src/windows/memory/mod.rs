@@ -29,6 +29,14 @@ mod public {
     /// anything looks at them. Names that differ by case are the same unless
     /// that is changed with [`Memory::case_sensitive`].
     ///
+    /// A path can start from a drive, a share or a device, so `C:file` is in
+    /// the current directory of `C:` and not in its root. Both `\` and `/`
+    /// separate names, and `..` takes away the name before it before anything
+    /// is looked up, unless the path starts with `\\?\`. A symbolic link is
+    /// made to a file or to a directory, and is removed like what it is to.
+    /// Creating a file where a directory is fails as denied rather than as
+    /// already existing, and there are no permission bits.
+    ///
     /// Names are what NTFS allows: no longer than 255 units, without `<`, `>`,
     /// `"`, `|`, `?`, `*` or control characters, which fail with
     /// [`InvalidFilename`]. One dot at the end of a name on the way is taken

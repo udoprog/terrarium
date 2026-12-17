@@ -6,68 +6,41 @@
 [<img alt="docs.rs" src="https://img.shields.io/badge/docs.rs-terrarium-66c2a5?style=for-the-badge&logoColor=white&logo=data:image/svg+xml;base64,PHN2ZyByb2xlPSJpbWciIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDUxMiA1MTIiPjxwYXRoIGZpbGw9IiNmNWY1ZjUiIGQ9Ik00ODguNiAyNTAuMkwzOTIgMjE0VjEwNS41YzAtMTUtOS4zLTI4LjQtMjMuNC0zMy43bC0xMDAtMzcuNWMtOC4xLTMuMS0xNy4xLTMuMS0yNS4zIDBsLTEwMCAzNy41Yy0xNC4xIDUuMy0yMy40IDE4LjctMjMuNCAzMy43VjIxNGwtOTYuNiAzNi4yQzkuMyAyNTUuNSAwIDI2OC45IDAgMjgzLjlWMzk0YzAgMTMuNiA3LjcgMjYuMSAxOS45IDMyLjJsMTAwIDUwYzEwLjEgNS4xIDIyLjEgNS4xIDMyLjIgMGwxMDMuOS01MiAxMDMuOSA1MmMxMC4xIDUuMSAyMi4xIDUuMSAzMi4yIDBsMTAwLTUwYzEyLjItNi4xIDE5LjktMTguNiAxOS45LTMyLjJWMjgzLjljMC0xNS05LjMtMjguNC0yMy40LTMzLjd6TTM1OCAyMTQuOGwtODUgMzEuOXYtNjguMmw4NS0zN3Y3My4zek0xNTQgMTA0LjFsMTAyLTM4LjIgMTAyIDM4LjJ2LjZsLTEwMiA0MS40LTEwMi00MS40di0uNnptODQgMjkxLjFsLTg1IDQyLjV2LTc5LjFsODUtMzguOHY3NS40em0wLTExMmwtMTAyIDQxLjQtMTAyLTQxLjR2LS42bDEwMi0zOC4yIDEwMiAzOC4ydi42em0yNDAgMTEybC04NSA0Mi41di03OS4xbDg1LTM4Ljh2NzUuNHptMC0xMTJsLTEwMiA0MS40LTEwMi00MS40di0uNmwxMDItMzguMiAxMDIgMzguMnYuNnoiPjwvcGF0aD48L3N2Zz4K" height="20">](https://docs.rs/terrarium)
 [<img alt="build status" src="https://img.shields.io/github/actions/workflow/status/udoprog/terrarium/ci.yml?branch=main&style=for-the-badge" height="20">](https://github.com/udoprog/terrarium/actions?query=branch%3Amain)
 
-A filesystem abstraction providing in memory, real, or staged filesystems.
+Write code that works with files once, and test it in memory against how
+Windows and Unix really behave, on any machine.
 
-Code which works with files is written once, against [`Filesystem`], and is
-then given whichever filesystem fits:
+Code that touches files is hard to test well. Tests against a real directory
+are slow, can't easily make things fail, and only show how the platform they
+run on behaves: what Windows does with `C:file`, a name of another case or a
+trailing dot tends to be found by whoever runs it there first.
 
-* [`RealFs`] is the filesystem of the operating system.
-* [`MemoryFs`] only exists in memory, for tests. It behaves like the real
-  one on the platform that it is built for, which is checked by running the
-  same tests against both of them. It can also be told to fail, to test
-  what happens when something does.
-* [`StagedFs`] goes on top of any other filesystem, and holds on to every
-  change instead of making it. What would change can be looked at with
-  [`StagedFs::changes`] and [`StagedFs::operations`], and is only done with
-  [`StagedFs::apply`]. Nothing is done at all if the filesystem below was
-  changed by something else in the meantime.
+terrarium puts every filesystem behind one trait, [`Filesystem`]. Code is
+written once against it and handed the filesystem that fits: [`RealFs`] in
+production, [`MemoryFs`] in tests, and [`StagedFs`] on top of either to
+collect changes, inspect them, and only then apply them.
 
-The filesystems in memory try to be accurate rather than just convenient,
-and the one for Windows is there on every platform. [`windows::Memory`]
-behaves like Windows does:
+**[Try it in the browser]**: the site runs a Unix and a Windows shell over
+staged filesystems in memory, with the changes they would make shown beside
+them.
 
-* A path can start from a drive, a share or a device, and each drive has a
-  current directory of its own, so `C:file` is in that directory and not in
-  the root of `C:`.
-* Both `\` and `/` separate names, and `..` takes away the name before it
-  before anything is looked up, unless the path starts with `\\?\`.
-* Names that only differ by case are the same name.
-* A name loses dots and spaces at its end like Win32 takes them away, can
-  be no longer than 255 units, and can't have a character in it that NTFS
-  does not allow, like `?` or `|`. Alternate data streams, which a colon
-  names, are not kept.
-* A symbolic link is made to be to a file or to a directory, and is removed
-  like what it is to.
-* What fails, fails like it does there, such as creating a file where a
-  directory is being denied rather than told that it already exists.
-* There are no permission bits.
+[Try it in the browser]: https://udoprog.github.io/terrarium/
 
-[`unix::Memory`] does the same for Unix, where `..` after a symbolic link
-goes to the parent of what it leads to, and files have permission bits.
-
-This matters because most code is written and tested on one platform, and
-how the others differ is found by those who use it there. With these, it
-can be found by an ordinary test, on any machine, in no time, without a
-Windows machine to run it on. How close they are to the real thing is
-checked by running the same tests against them and against the real
-filesystem of each platform.
-
-```rust
-use terrarium::windows;
-
-let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-
-// This is Windows, wherever it runs.
-let fs = windows::Memory::new();
-fs.put(&w(r"C:\Projects\Notes.txt"), b"hello")?;
-fs.set_current_dir(&w(r"C:\projects"))?;
-
-// The current directory of `C:`, by a name of another case.
-assert_eq!(fs.metadata(&w("C:NOTES.TXT"))?.len(), 5);
-
-// `missing` is taken away by `..` before it is looked for.
-assert_eq!(fs.metadata(&w("C:/missing/../projects/notes.txt"))?.len(), 5);
-```
+* **Every platform, on any machine.** [`windows::Memory`] behaves like
+  Windows and [`unix::Memory`] like Linux, or like macOS with
+  [`unix::Memory::new_apfs`], wherever the tests run: drives with current
+  directories of their own, names of another case, what NTFS allows in a
+  name, symbolic links and permission bits.
+* **Accurate, not just convenient.** The same tests run against the
+  filesystems in memory and the real one of each platform, down to the
+  errors they fail with.
+* **Failures on demand.** A filesystem in memory can be told to fail, with
+  [`MemoryFs::fail`] and [`MemoryFs::fail_reads`], to test what happens when
+  something does.
+* **Safe changes.** [`StagedFs`] holds on to every change instead of making
+  it, shows what it would do with [`StagedFs::changes`], and does nothing on
+  [`StagedFs::apply`] if the filesystem below was changed in the meantime.
+* **Nothing lost.** Paths are bytes on Unix and UTF-16 on Windows, need not
+  be valid, and are never converted lossily.
 
 <br>
 
@@ -157,13 +130,15 @@ All of these are enabled by default.
   [`windows::Staged`].
 
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
+[`MemoryFs::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail_reads
+[`MemoryFs::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail
 [`MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html
 [`Path`]: https://doc.rust-lang.org/std/path/struct.Path.html
 [`RealFs`]: https://docs.rs/terrarium/latest/terrarium/struct.RealFs.html
 [`StagedFs::apply`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.apply
 [`StagedFs::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.changes
-[`StagedFs::operations`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.operations
 [`StagedFs`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html
+[`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
 [`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
 [`unix::Staged`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html
 [`unix`]: https://docs.rs/terrarium/latest/terrarium/unix/index.html
