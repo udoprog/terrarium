@@ -5,3 +5,9 @@ dist = "dist"
 [style]
 classes = "src/style.rs"
 prefix = "site-"
+
+[[module]]
+package = "trug-icons"
+version = "0.2.0"
+read = ["icons/*.svg", "pkg:sockel/brands/github/*.svg"]
+config = { sets = { "sockel:github" = ["GitHub_Invertocat_Black", "GitHub_Invertocat_White"] } }

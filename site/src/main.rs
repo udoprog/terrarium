@@ -17,7 +17,17 @@ const ICON: &str = include_str!("../art/icon.svg");
 
 use yew::prelude::*;
 
-use sockel::{Cluster, Gap, Justify};
+use sockel::{BrandLogo, Cluster, Gap, Justify};
+
+/// GitHub's logo, beside a label that already says GitHub.
+pub fn github_logo() -> Html {
+    html! {
+        <BrandLogo
+            src={class::Icon::GitHubInvertocatBlack.url()}
+            dark={class::Icon::GitHubInvertocatWhite.url()}
+            alt="" />
+    }
+}
 
 /// Shows the section the address names once the page is there to show it,
 /// since the browser looks for it before it is rendered.
@@ -55,7 +65,7 @@ fn App() -> Html {
                     <Cluster tag="nav" gap={Gap::Loose}>
                         <a href="#shell" class={class::LINK}>{ "Shell" }</a>
                         <a href={DOCS} class={class::LINK}>{ "Docs" }</a>
-                        <a href={GITHUB} class={class::LINK}>{ "GitHub" }</a>
+                        <a href={GITHUB} class={class::LINK}>{ github_logo() }{ " GitHub" }</a>
                     </Cluster>
                 </Cluster>
             </header>
@@ -63,7 +73,7 @@ fn App() -> Html {
             <footer class={class::SECTION}>
                 <Cluster gap={Gap::Loose} justify={Justify::Center} class={class::PAGE}>
                     <a href={DOCS} class={class::LINK}>{ "Docs" }</a>
-                    <a href={GITHUB} class={class::LINK}>{ "GitHub" }</a>
+                    <a href={GITHUB} class={class::LINK}>{ github_logo() }{ " GitHub" }</a>
                     <a href={CRATE} class={class::LINK}>{ "crates.io" }</a>
                     <span class={class::QUIET}>{ "MIT or Apache-2.0" }</span>
                 </Cluster>

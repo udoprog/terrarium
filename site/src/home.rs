@@ -5,7 +5,7 @@ use sockel::{Button, ButtonVariant, Card, CardGrid, Cluster, CodeSnippet, Gap, G
 
 use crate::code::Rust;
 use crate::playground::Playground;
-use crate::{CRATE, DOCS, GITHUB, class};
+use crate::{CRATE, DOCS, GITHUB, class, github_logo};
 
 const CARGO_ADD: &str = "cargo add terrarium";
 
@@ -242,7 +242,7 @@ pub fn Home() -> Html {
                             <Cluster>
                                 <Button variant={ButtonVariant::Primary} href={DOCS}>{ "Read the docs" }</Button>
                                 <Button variant={ButtonVariant::Ghost} href="#shell">{ "Try the shell" }</Button>
-                                <Button variant={ButtonVariant::Ghost} href={GITHUB}>{ "GitHub" }</Button>
+                                <Button variant={ButtonVariant::Ghost} href={GITHUB} icon={github_logo()}>{ "GitHub" }</Button>
                             </Cluster>
                             <Command text={CARGO_ADD} />
                         </Stack>
@@ -374,7 +374,7 @@ pub fn Home() -> Html {
                                 { " covers every public item, with examples." }
                             </p>
                             <p class={class::QUIET}>
-                                { "The source is on " }<a href={GITHUB}>{ "GitHub" }</a>
+                                { "The source is on " }<a href={GITHUB}>{ github_logo() }{ " GitHub" }</a>
                                 { ", and releases are on " }<a href={CRATE}>{ "crates.io" }</a>
                                 { "." }
                             </p>
