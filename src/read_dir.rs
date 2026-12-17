@@ -318,7 +318,14 @@ fn join_unix(dir: &[u8], name: &[u8]) -> Vec<u8> {
 /// [`Path::join`] writes it, so `C:` and a name is `C:name`.
 ///
 /// [`Path::join`]: std::path::Path::join
-fn join_windows(dir: &[u16], name: &[u16]) -> Vec<u16> {
+#[cfg_attr(
+    not(any(windows, feature = "memory", feature = "staged")),
+    allow(
+        dead_code,
+        reason = "only the corresponding platform backends read directories"
+    )
+)]
+pub(crate) fn join_windows(dir: &[u16], name: &[u16]) -> Vec<u16> {
     let separator = |unit: u16| unit == u16::from(b'\\') || unit == u16::from(b'/');
     let drive = matches!(dir, [letter, colon] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == u16::from(b':'));
 

@@ -17,7 +17,8 @@ use core::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-    ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_ALWAYS, CREATE_NEW, CopyFileExW,
@@ -632,14 +633,19 @@ impl Iterator for ReadDir {
 impl core::iter::FusedIterator for ReadDir {}
 
 fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
-    let mut pattern = Vec::with_capacity(path.len() + 2);
-    pattern.extend_from_slice(path);
-
-    if !pattern.last().copied().is_some_and(is_separator) {
-        pattern.push(u16::from(b'\\'));
+    // What is searched for in the empty path is what is in the current
+    // directory, which is not what it is anywhere else, so it is not found,
+    // like std has it.
+    if path.is_empty() {
+        return Err(io::Error::from_raw_os_error(
+            ERROR_PATH_NOT_FOUND.cast_signed(),
+        ));
     }
 
-    pattern.push(u16::from(b'*'));
+    // Written like the path of what is found in it is, so that `C:` is
+    // searched as `C:*`, which is in the current directory of the drive, and
+    // not as `C:\*`, which is in its root.
+    let pattern = crate::read_dir::join_windows(path, &[u16::from(b'*')]);
 
     let mut data = WIN32_FIND_DATAW::default();
 

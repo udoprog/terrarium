@@ -23,6 +23,8 @@ mod read_dir;
 mod staged;
 #[cfg(unix)]
 mod unix_real;
+#[cfg(windows)]
+mod windows_real;
 
 #[cfg(unix)]
 use crate::unix::MetadataExt;

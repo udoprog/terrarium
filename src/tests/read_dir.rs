@@ -206,3 +206,25 @@ fn windows_links_are_to_directories_or_files() {
         .unwrap();
     check(&staged);
 }
+
+/// A drive on its own is the current directory on it, and what is read there
+/// is written after the drive with nothing between them, like std does.
+#[test]
+fn windows_drives_are_their_current_directories() {
+    let base = WindowsMemory::new();
+    base.create_dir_all(&windows("/dir")).unwrap();
+    base.put(&windows("/dir/inner"), b"").unwrap();
+    base.put(&windows("/top"), b"").unwrap();
+    base.set_current_dir(&windows("/dir")).unwrap();
+
+    let read = |fs: &dyn WindowsFilesystem| {
+        fs.read_dir(&windows(""))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+
+    let staged = WindowsStaged::new(Arc::new(base.clone()));
+    assert_eq!(read(&base), [windows("inner")]);
+    assert_eq!(read(&staged), [windows("inner")]);
+}
