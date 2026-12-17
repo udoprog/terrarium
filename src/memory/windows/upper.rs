@@ -23,7 +23,7 @@ use core::ops::Bound;
 
 use crate::metadata::Stat;
 use crate::path::windows::{self, Anchor, At, Cursor, Volume};
-use crate::shared::{Platform, error, guard, now};
+use crate::shared::{Platform, error, filesystem_loop, guard, now};
 use crate::{File, Kind, Lock, WindowsOpenOptions};
 
 use crate::memory::common::{self, Faults, Locked, NodeId};
@@ -955,7 +955,7 @@ where
                 followed += 1;
 
                 if followed > MAX_FOLLOW {
-                    return Err(io::Error::other("the name of a file cannot be resolved"));
+                    return Err(filesystem_loop());
                 }
 
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
