@@ -11,8 +11,8 @@ use crate::shared::{error, guard};
 use crate::time;
 
 /// Where a filesystem in memory gets the time from whenever something in it
-/// changes, which is what [`Metadata::modified`] and [`Metadata::changed`]
-/// then give.
+/// changes, which is what [`Metadata::modified`], [`Metadata::created`] and
+/// `ctime` then give.
 ///
 /// Every change gets a time that is later than the one before it, by a
 /// nanosecond if need be, unless the clock is [frozen](Self::frozen) or
@@ -24,7 +24,7 @@ use crate::time;
 /// [`StagedFs`] goes by the clock of what it is staged over.
 ///
 /// [`Metadata::modified`]: crate::Metadata::modified
-/// [`Metadata::changed`]: crate::Metadata::changed
+/// [`Metadata::created`]: crate::Metadata::created
 /// [`StagedFs`]: crate::StagedFs
 ///
 /// # Examples

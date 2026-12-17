@@ -41,6 +41,9 @@ pub(crate) struct MemoryFile<B> {
     pub(crate) capabilities: Capabilities,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    /// When it was made, unless the lower layer it was copied from does not
+    /// know.
+    pub(crate) created: Option<i64>,
     /// Whether its modified time was set rather than taken from when it was
     /// last written.
     pub(crate) stamped: bool,
@@ -70,6 +73,7 @@ impl<B> MemoryFile<B> {
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
+            created: Some(now),
             stamped: false,
             applied: false,
         }
@@ -139,6 +143,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         mode: file.mode,
         changed: file.changed,
         modified: file.modified,
+        created: file.created,
         id: file.id,
     }
 }
@@ -387,6 +392,7 @@ pub(crate) fn copy_up<L: Lower>(
 
     file.changed = metadata.changed();
     file.modified = metadata.modified();
+    file.created = metadata.created();
     Ok(Arc::new(Mutex::new(file)))
 }
 

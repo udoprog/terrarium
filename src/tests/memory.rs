@@ -78,8 +78,8 @@ fn clock_moves_forward() {
     fs.put("/a", b"a").unwrap();
     fs.put("/b", b"b").unwrap();
 
-    let a = fs.metadata(Path::new("/a")).unwrap().changed().unwrap();
-    let b = fs.metadata(Path::new("/b")).unwrap().changed().unwrap();
+    let a = super::changed(&fs.metadata(Path::new("/a")).unwrap());
+    let b = super::changed(&fs.metadata(Path::new("/b")).unwrap());
     assert!(b > a);
 }
 
@@ -109,7 +109,7 @@ fn directory_times_move_with_entries() {
     fs.remove_file(Path::new("/b/file")).unwrap();
     assert!(modified("/b") > before);
     assert_eq!(
-        fs.metadata(Path::new("/b")).unwrap().changed().unwrap(),
+        super::changed(&fs.metadata(Path::new("/b")).unwrap()),
         modified("/b")
     );
 }
@@ -923,4 +923,55 @@ fn clocks_are_shared() {
     assert_eq!(error.kind(), ErrorKind::Unsupported);
     let error = system.set(UNIX_EPOCH).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unsupported);
+}
+
+/// When something was created stays as it is whatever is done to it, and is
+/// kept by what is staged on top of it.
+#[test]
+fn created_times() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let clock = Clock::frozen();
+    let fs = MemoryFs::new();
+    fs.set_clock(clock.clone());
+    let created = |fs: &dyn Filesystem, path: &str| {
+        fs.symlink_metadata(Path::new(path))
+            .unwrap()
+            .created()
+            .unwrap()
+    };
+
+    fs.create_dir_all(Path::new("/dir")).unwrap();
+    fs.put("/dir/file", b"hello").unwrap();
+    fs.symlink(Path::new("file"), Path::new("/dir/link"))
+        .unwrap();
+
+    clock.advance(Duration::from_secs(1)).unwrap();
+    fs.put("/dir/file", b"there").unwrap();
+    fs.rename(Path::new("/dir/file"), Path::new("/dir/moved"))
+        .unwrap();
+    fs.put("/dir/other", b"other").unwrap();
+
+    for path in ["/dir", "/dir/moved", "/dir/link"] {
+        assert_eq!(created(&fs, path), UNIX_EPOCH, "{path}");
+    }
+
+    let later = UNIX_EPOCH + Duration::from_secs(1);
+    assert_eq!(created(&fs, "/dir/other"), later);
+    assert_eq!(
+        fs.metadata(Path::new("/dir/moved"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        later
+    );
+
+    let staged = crate::StagedFs::new(Arc::new(fs.clone()));
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let options = OpenOptions::new().write(true).truncate(true).clone();
+    let mut file = staged.open_with(Path::new("/dir/moved"), &options).unwrap();
+    file.write_all(b"staged").unwrap();
+    staged.create(Path::new("/dir/new")).unwrap();
+    assert_eq!(created(&staged, "/dir/moved"), UNIX_EPOCH);
+    assert_eq!(created(&staged, "/dir/new"), later + Duration::from_secs(1));
 }

@@ -29,6 +29,7 @@ pub struct Metadata {
     pub(crate) len: u64,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    pub(crate) created: Option<i64>,
     pub(crate) id: FileId,
 }
 
@@ -120,6 +121,26 @@ impl Metadata {
         self.modified
     }
 
+    /// When it was created, in nanoseconds since the Unix epoch, which every
+    /// filesystem on Windows keeps.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Clock, windows};
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.set_clock(Clock::frozen());
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn created(&self) -> Option<i64> {
+        self.created
+    }
+
     /// The same for every hard link to an entry while that entry is live.
     /// This identity is scoped to the filesystem that produced the metadata,
     /// see [`FileId`].
@@ -150,6 +171,7 @@ impl From<Metadata> for Stat {
             mode: None,
             changed: metadata.changed,
             modified: metadata.modified,
+            created: metadata.created,
             id: metadata.id,
         }
     }
@@ -162,6 +184,7 @@ impl From<Stat> for Metadata {
             len: stat.len,
             changed: stat.changed,
             modified: stat.modified,
+            created: stat.created,
             id: stat.id,
         }
     }

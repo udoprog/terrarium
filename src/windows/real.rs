@@ -296,6 +296,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         len: size,
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
+        created: Some(nanos(basic.CreationTime)),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
     };
 

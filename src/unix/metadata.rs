@@ -28,6 +28,7 @@ pub struct Metadata {
     pub(crate) mode: u32,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    pub(crate) created: Option<i64>,
     pub(crate) id: FileId,
 }
 
@@ -154,6 +155,26 @@ impl Metadata {
         self.modified
     }
 
+    /// When it was created, in nanoseconds since the Unix epoch, if the
+    /// filesystem keeps that. Those in memory always do, as do the real ones
+    /// on macOS and the BSDs, and on Linux those that `statx` gives it for.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Clock, unix};
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.set_clock(Clock::frozen());
+    /// fs.put(b"/file", b"hello")?;
+    /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn created(&self) -> Option<i64> {
+        self.created
+    }
+
     /// The same for every hard link to an entry while that entry is live.
     /// This identity is scoped to the filesystem that produced the metadata,
     /// see [`FileId`].
@@ -238,6 +259,7 @@ impl From<Metadata> for Stat {
             mode: Some(metadata.mode),
             changed: metadata.changed,
             modified: metadata.modified,
+            created: metadata.created,
             id: metadata.id,
         }
     }
@@ -253,6 +275,7 @@ impl From<Stat> for Metadata {
             mode: stat.mode.unwrap_or_default(),
             changed: stat.changed,
             modified: stat.modified,
+            created: stat.created,
             id: stat.id,
         }
     }

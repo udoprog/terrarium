@@ -27,6 +27,7 @@ pub(crate) struct Stat {
     pub(crate) mode: Option<u32>,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
+    pub(crate) created: Option<i64>,
     pub(crate) id: FileId,
 }
 
@@ -49,6 +50,10 @@ impl Stat {
 
     pub(crate) const fn modified(&self) -> i64 {
         self.modified
+    }
+
+    pub(crate) const fn created(&self) -> Option<i64> {
+        self.created
     }
 
     pub(crate) const fn id(&self) -> FileId {
@@ -126,37 +131,11 @@ impl Metadata {
         self.0.len()
     }
 
-    /// When anything about a file was last changed. This goes by the clock and not by what programs claim, so
-    /// it can't be set to something else. A directory's moves forward whenever
-    /// something in it is given or loses a name, as does its
-    /// [`modified`](Self::modified).
-    ///
-    /// # Errors
-    ///
-    /// Like [`std::fs::Metadata::modified`], if it is not there on this
-    /// platform, which it always is on those this is built for today.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
-    ///
-    /// let fs = MemoryFs::new();
-    /// fs.put("/file", b"hello")?;
-    /// let before = fs.metadata(Path::new("/file"))?.changed()?;
-    /// fs.put("/file", b"there")?;
-    /// assert!(fs.metadata(Path::new("/file"))?.changed()? > before);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn changed(&self) -> io::Result<SystemTime> {
-        Ok(time::system_time(self.0.changed()))
-    }
-
     /// When the contents of a file were last changed, like
-    /// [`Self::changed`]. Giving it another name or taking one away does not
-    /// count, but programs can set it to anything, such as with
-    /// [`Filesystem::set_modified`].
+    /// [`std::fs::Metadata::modified`]. Giving it another name or taking one
+    /// away does not count, but programs can set it to anything, such as with
+    /// [`Filesystem::set_modified`]. A directory's moves forward whenever
+    /// something in it gets or loses a name.
     ///
     /// [`Filesystem::set_modified`]: crate::Filesystem::set_modified
     ///
@@ -180,6 +159,39 @@ impl Metadata {
     /// ```
     pub fn modified(&self) -> io::Result<SystemTime> {
         Ok(time::system_time(self.0.modified()))
+    }
+
+    /// When it was created, like [`std::fs::Metadata::created`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::Unsupported`] if the filesystem does not keep
+    /// that. Those in memory always do, as do the real ones on Windows, macOS
+    /// and the BSDs. On Linux it is there if `statx` gives it, which depends
+    /// on the kernel and the filesystem.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let created = fs.metadata(Path::new("/file"))?.created()?;
+    /// fs.put("/file", b"there")?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.created()?, created);
+    /// assert!(fs.metadata(Path::new("/file"))?.modified()? > created);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn created(&self) -> io::Result<SystemTime> {
+        match self.0.created() {
+            Some(created) => Ok(time::system_time(created)),
+            None => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "creation time is not available for the filesystem",
+            )),
+        }
     }
 
     /// The same for every hard link to an entry while that entry is live.

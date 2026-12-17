@@ -154,6 +154,8 @@ pub(crate) struct Dir<O> {
     /// When it was set to have been last modified, unless something has been
     /// given or lost a name in it since.
     pub(crate) stamp: Option<i64>,
+    /// When it was made, unless it is in the lower layer.
+    pub(crate) created: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -213,6 +215,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> N
         parent,
         time,
         stamp: None,
+        created: time,
         origin,
         entries: BTreeMap::new(),
         mode: None,
@@ -1100,6 +1103,7 @@ where
                         self.lower.made(dir.id),
                         Some(dir.mode.unwrap_or(mode::DIR)),
                         time.unwrap_or_default(),
+                        dir.created,
                     ),
                 };
 

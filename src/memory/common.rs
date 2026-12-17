@@ -24,13 +24,14 @@ pub(crate) fn next_id() -> NodeId {
 
 /// What is known about a directory, which has permission bits on Unix, and
 /// which was last changed at `time`.
-pub(crate) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64) -> Stat {
+pub(crate) fn dir_metadata(id: FileId, mode: Option<u32>, time: i64, created: Option<i64>) -> Stat {
     Stat {
         kind: Kind::Dir,
         len: 0,
         mode,
         changed: time,
         modified: time,
+        created,
         id,
     }
 }
@@ -47,6 +48,7 @@ pub(crate) fn link_metadata(id: FileId, len: u64, platform: Platform, time: i64)
         },
         changed: time,
         modified: time,
+        created: Some(time),
         id,
     }
 }

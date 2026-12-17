@@ -1583,7 +1583,7 @@ fn identifies_names_in_base() {
         (after.id(), after.modified().unwrap()),
         (before.id(), before.modified().unwrap())
     );
-    assert!(after.changed().unwrap() > before.changed().unwrap());
+    assert!(super::changed(&after) > super::changed(&before));
     assert_eq!(after, fs.metadata(p("/c")).unwrap());
     assert_eq!(base.metadata(p("/b")).unwrap(), before);
 
@@ -2949,5 +2949,5 @@ fn staged_times_follow_the_base_clock() {
         .write_all(b"more")
         .unwrap();
     assert_eq!(modified("/a"), secs(15));
-    assert_eq!(fs.metadata(p("/a")).unwrap().changed().unwrap(), secs(15));
+    assert_eq!(super::changed(&fs.metadata(p("/a")).unwrap()), secs(15));
 }

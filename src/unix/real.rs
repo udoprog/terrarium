@@ -193,13 +193,136 @@ fn metadata(stat: &stat) -> unix::Metadata {
         nanos(stat.st_mtime as i64, stat.st_mtimensec as i64),
     );
 
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd"))]
+    let created = Some(nanos(
+        stat.st_birthtime as i64,
+        stat.st_birthtime_nsec as i64,
+    ));
+
+    #[cfg(target_os = "netbsd")]
+    let created = Some(nanos(
+        stat.st_birthtime as i64,
+        stat.st_birthtimensec as i64,
+    ));
+
+    // Linux only says when something was created through `statx`.
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    let created = None;
+
     unix::Metadata {
         kind: kind(stat.st_mode),
         len: stat.st_size as u64,
         mode: (stat.st_mode & 0o7777) as u32,
         changed,
         modified,
+        created,
         id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),
+    }
+}
+
+/// What `statx` says, which is the only way that Linux says when something
+/// was created, unless the kernel does not have it or it is not allowed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod statx {
+    use core::ffi::{c_char, c_int};
+    use core::mem::MaybeUninit;
+    use core::ptr;
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    use std::io;
+
+    use crate::FileId;
+    use crate::unix;
+
+    use super::{cvt, kind, nanos};
+
+    const UNKNOWN: u8 = 0;
+    const PRESENT: u8 = 1;
+    const ABSENT: u8 = 2;
+
+    /// Whether `statx` can be used, which is found out the first time that
+    /// it fails, as std does.
+    static STATE: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+    fn call(dir: c_int, path: *const c_char, flags: c_int, out: *mut libc::statx) -> c_int {
+        let mask = libc::STATX_BASIC_STATS | libc::STATX_BTIME;
+
+        // SAFETY: What it is given is what `statx` takes, which is checked by
+        // the caller, and the kernel says if it does not have it. A result
+        // that is not -1 is 0.
+        #[allow(clippy::cast_possible_truncation, reason = "it is 0 or -1")]
+        unsafe {
+            libc::syscall(libc::SYS_statx, dir, path, flags, mask, out) as c_int
+        }
+    }
+
+    /// What is known about `path` in `dir` with `flags`, or nothing if
+    /// `stat` is to be used instead.
+    ///
+    /// # Safety
+    ///
+    /// The path has to be ended, and `dir` has to be a directory that is open
+    /// or `AT_FDCWD`, or the file itself with `AT_EMPTY_PATH`.
+    pub(super) unsafe fn metadata(
+        dir: c_int,
+        path: *const c_char,
+        flags: c_int,
+    ) -> Option<io::Result<unix::Metadata>> {
+        if STATE.load(Ordering::Relaxed) == ABSENT {
+            return None;
+        }
+
+        let mut out = MaybeUninit::<libc::statx>::uninit();
+
+        if let Err(error) = cvt(call(dir, path, flags, out.as_mut_ptr())) {
+            if STATE.load(Ordering::Relaxed) == PRESENT {
+                return Some(Err(error));
+            }
+
+            // Something other than the kernel can say no, like seccomp. If
+            // `statx` is there, being given nothing to write to is a fault.
+            let probe = cvt(call(0, ptr::null(), 0, ptr::null_mut()));
+
+            if probe.err().and_then(|e| e.raw_os_error()) == Some(libc::EFAULT) {
+                STATE.store(PRESENT, Ordering::Relaxed);
+                return Some(Err(error));
+            }
+
+            STATE.store(ABSENT, Ordering::Relaxed);
+            return None;
+        }
+
+        STATE.store(PRESENT, Ordering::Relaxed);
+        // SAFETY: It succeeded, so it was written to.
+        let out = unsafe { out.assume_init() };
+        Some(Ok(from(&out)))
+    }
+
+    #[allow(
+        clippy::unnecessary_cast,
+        clippy::cast_possible_wrap,
+        clippy::useless_conversion,
+        reason = "what these are differs between platforms, and this is what std does"
+    )]
+    fn from(out: &libc::statx) -> unix::Metadata {
+        let time = |t: libc::statx_timestamp| nanos(t.tv_sec, i64::from(t.tv_nsec));
+        let mode = libc::mode_t::from(out.stx_mode);
+        let dev = libc::makedev(out.stx_dev_major, out.stx_dev_minor);
+
+        unix::Metadata {
+            kind: kind(mode),
+            len: out.stx_size,
+            mode: u32::from(out.stx_mode) & 0o7777,
+            changed: time(out.stx_ctime),
+            modified: time(out.stx_mtime),
+            created: (out.stx_mask & libc::STATX_BTIME != 0).then(|| time(out.stx_btime)),
+            id: FileId::new(dev as u64, out.stx_ino),
+        }
     }
 }
 
@@ -231,8 +354,38 @@ fn stat_fd(fd: &impl AsRawFd) -> io::Result<stat> {
     stat_with(|out| unsafe { fstat(fd.as_raw_fd(), out) })
 }
 
+/// What is known about a path, following a symbolic link at the end of it
+/// if it is to be followed.
+fn path_metadata(path: &[u8], follow: bool) -> io::Result<unix::Metadata> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+
+        // SAFETY: The path is ended.
+        let found = with_path(path, |path| {
+            Ok(unsafe { statx::metadata(libc::AT_FDCWD, path, flags) })
+        })?;
+
+        if let Some(found) = found {
+            return found;
+        }
+    }
+
+    Ok(metadata(&stat_path(path, follow)?))
+}
+
 /// What is known about an open file.
 pub(crate) fn file_metadata(file: &StdFile) -> io::Result<unix::Metadata> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: The file is open, and the empty path is ended.
+        let found = unsafe { statx::metadata(file.as_raw_fd(), c"".as_ptr(), libc::AT_EMPTY_PATH) };
+
+        if let Some(found) = found {
+            return found;
+        }
+    }
+
     Ok(metadata(&stat_fd(file)?))
 }
 
@@ -836,11 +989,11 @@ impl unix::Filesystem for Real {
     }
 
     fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        Ok(metadata(&stat_path(path, true)?))
+        path_metadata(path, true)
     }
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        Ok(metadata(&stat_path(path, false)?))
+        path_metadata(path, false)
     }
 
     fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {

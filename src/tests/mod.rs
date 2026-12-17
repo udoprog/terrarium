@@ -318,6 +318,7 @@ tests!(
     renaming,
     renaming_by_case,
     directory_times,
+    created_times,
     exchanging,
     removing,
     removing_links,
@@ -459,8 +460,14 @@ fn files(env: &Env) {
     assert_eq!(text, "two");
 }
 
+/// When anything about something was last changed, which only Unix says
+/// through paths, like std.
+fn changed(metadata: &crate::Metadata) -> std::time::SystemTime {
+    crate::time::system_time(metadata.0.changed())
+}
+
 fn changes(env: &Env) {
-    let changed = |path: &str| env.fs.metadata(&env.path(path)).unwrap().changed().unwrap();
+    let changed = |path: &str| changed(&env.fs.metadata(&env.path(path)).unwrap());
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
     env.write("a", "one");
@@ -512,7 +519,7 @@ fn identity(env: &Env) {
     file.flush().unwrap();
     env.write("other", "one");
     let first = look("a");
-    assert_eq!(first.changed().unwrap(), first.modified().unwrap());
+    assert_eq!(changed(&first), first.modified().unwrap());
     assert_ne!(first.id(), look("other").id());
     wait();
 
@@ -523,7 +530,7 @@ fn identity(env: &Env) {
         (linked.id(), linked.modified().unwrap()),
         (first.id(), first.modified().unwrap())
     );
-    assert!(linked.changed().unwrap() > linked.modified().unwrap());
+    assert!(changed(&linked) > linked.modified().unwrap());
     wait();
 
     // Writing to it by either name is writing to both.
@@ -532,8 +539,8 @@ fn identity(env: &Env) {
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     let written = look("b");
     assert_eq!((written.id(), written.len()), (first.id(), 6));
-    assert_eq!(written.changed().unwrap(), written.modified().unwrap());
-    assert!(written.modified().unwrap() > linked.changed().unwrap());
+    assert_eq!(changed(&written), written.modified().unwrap());
+    assert!(written.modified().unwrap() > changed(&linked));
     // Which Windows can't replace while it is open. Once it is closed, what
     // is staged can be applied, which makes it the file below.
     let open = (!env.windows).then_some(file);
@@ -549,7 +556,7 @@ fn identity(env: &Env) {
         (left.id(), left.modified().unwrap()),
         (written.id(), written.modified().unwrap())
     );
-    assert!(left.changed().unwrap() > written.changed().unwrap());
+    assert!(changed(&left) > changed(&written));
     assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
     wait();
 
@@ -565,7 +572,7 @@ fn identity(env: &Env) {
         (after.id(), after.modified().unwrap()),
         (written.id(), written.modified().unwrap())
     );
-    assert!(after.changed().unwrap() > before.changed().unwrap());
+    assert!(changed(&after) > changed(&before));
 
     // Along with everything else, as well.
     env.fs
@@ -579,7 +586,7 @@ fn identity(env: &Env) {
         (after.id(), after.modified().unwrap()),
         (written.id(), written.modified().unwrap())
     );
-    assert!(after.changed().unwrap() > before.changed().unwrap());
+    assert!(changed(&after) > changed(&before));
     drop(open);
 }
 
@@ -805,7 +812,7 @@ fn links(env: &Env) {
 fn directory_times(env: &Env) {
     let times = |path: &str| {
         let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
-        (metadata.modified().unwrap(), metadata.changed().unwrap())
+        (metadata.modified().unwrap(), changed(&metadata))
     };
 
     env.mkdir("a").unwrap();
@@ -831,6 +838,36 @@ fn directory_times(env: &Env) {
     env.symlink("a", "link");
     let link = times("link");
     assert!(link.0 > UNIX_EPOCH && link.1 > UNIX_EPOCH, "{link:?}");
+}
+
+/// When something was created is not kept by every filesystem, but where
+/// it is, it does not move when the file is written to again, and is never
+/// after the file was first modified.
+fn created_times(env: &Env) {
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+
+    env.write("a", "one");
+    let first = look("a");
+
+    let Ok(created) = first.created() else {
+        let error = first.created().unwrap_err();
+        assert_eq!(error.kind(), Unsupported);
+        return;
+    };
+
+    assert!(created <= first.modified().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let append = OpenOptions::new().append(true).clone();
+    let mut file = env.fs.open_with(&env.path("a"), &append).unwrap();
+    file.write_all(b"two").unwrap();
+    file.flush().unwrap();
+    // While it is open, since applying what is staged replaces it.
+    assert_eq!(look("a").created().unwrap(), created);
+    assert!(look("a").modified().unwrap() > created);
+    drop(file);
+
+    env.mkdir("dir").unwrap();
+    assert!(look("dir").created().is_ok());
 }
 
 fn renaming(env: &Env) {

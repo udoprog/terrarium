@@ -174,6 +174,55 @@ pub trait MetadataExt: ext::Sealed {
     /// ```
     #[must_use]
     fn ino(&self) -> u64;
+
+    /// When anything about it was last changed, in whole seconds since the
+    /// Unix epoch, like [`std::os::unix::fs::MetadataExt::ctime`]. This goes
+    /// by the clock and not by what programs claim, so it can't be set to
+    /// something else. A directory's moves forward whenever something in it
+    /// gets or loses a name. The rest of it is [`Self::ctime_nsec`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::ctime`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.ctime
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::unix::MetadataExt;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// let ctime = |fs: &MemoryFs| -> std::io::Result<_> {
+    ///     let metadata = fs.metadata(Path::new("/file"))?;
+    ///     Ok((metadata.ctime(), metadata.ctime_nsec()))
+    /// };
+    /// let before = ctime(&fs)?;
+    /// fs.set_mode(Path::new("/file"), 0o600)?;
+    /// assert!(ctime(&fs)? > before);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn ctime(&self) -> i64;
+
+    /// The nanoseconds after [`Self::ctime`], like
+    /// [`std::os::unix::fs::MetadataExt::ctime_nsec`], from 0 to 999 999 999.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::ctime_nsec`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.ctime_nsec
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::unix::MetadataExt;
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert!((0..1_000_000_000).contains(&fs.metadata(Path::new("/file"))?.ctime_nsec()));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn ctime_nsec(&self) -> i64;
 }
 
 #[cfg(unix)]
@@ -196,6 +245,16 @@ impl MetadataExt for crate::Metadata {
     #[inline]
     fn ino(&self) -> u64 {
         self.0.ino()
+    }
+
+    #[inline]
+    fn ctime(&self) -> i64 {
+        self.0.changed().div_euclid(1_000_000_000)
+    }
+
+    #[inline]
+    fn ctime_nsec(&self) -> i64 {
+        self.0.changed().rem_euclid(1_000_000_000)
     }
 }
 
