@@ -1,0 +1,87 @@
+//! [`FileTimes`], which times to set on something in a filesystem that
+//! behaves like one on Windows.
+
+use crate::time::Times;
+
+/// Which times to set on something in a filesystem that behaves like one on
+/// Windows, in nanoseconds since the Unix epoch, like
+/// [`std::fs::FileTimes`]. Those that are not set are left as they are, and
+/// when it was last accessed always is.
+///
+/// [`FileTimes`](crate::FileTimes) is the one for paths, with
+/// [`SystemTime`](std::time::SystemTime).
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::windows;
+///
+/// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+/// let fs = windows::Memory::new();
+/// fs.put(&w(r"C:\file"), b"hello")?;
+/// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+/// fs.set_times(&w(r"C:\file"), times)?;
+/// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[must_use = "it has to be given to `set_times` to do anything"]
+pub struct FileTimes(pub(crate) Times);
+
+impl FileTimes {
+    /// Set none of the times, so that nothing is changed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let times = windows::FileTimes::new();
+    /// assert_eq!(times, windows::FileTimes::default());
+    /// ```
+    pub const fn new() -> Self {
+        Self(Times {
+            modified: None,
+            created: None,
+        })
+    }
+
+    /// Set when the contents were last modified, which is what
+    /// [`Metadata::modified`] gives.
+    ///
+    /// [`Metadata::modified`]: crate::windows::Metadata::modified
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// assert_ne!(times, windows::FileTimes::new());
+    /// ```
+    pub const fn set_modified(mut self, modified: i64) -> Self {
+        self.0.modified = Some(modified);
+        self
+    }
+
+    /// Set when it was created, which is what [`Metadata::created`] gives.
+    ///
+    /// [`Metadata::created`]: crate::windows::Metadata::created
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.set_times(&w(r"C:\file"), windows::FileTimes::new().set_created(0))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub const fn set_created(mut self, created: i64) -> Self {
+        self.0.created = Some(created);
+        self
+    }
+}

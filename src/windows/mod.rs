@@ -31,6 +31,7 @@
 //! ```
 
 mod dir_builder;
+mod file_times;
 mod file_type;
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -53,6 +54,7 @@ pub(crate) mod real;
 pub(crate) mod staged;
 
 pub use self::dir_builder::DirBuilder;
+pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
@@ -64,6 +66,9 @@ pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
+
+#[cfg(windows)]
+use std::time::SystemTime;
 
 /// What only Windows can say about the type of something in a directory,
 /// for [`FileType`](crate::FileType), like
@@ -112,9 +117,50 @@ impl FileTypeExt for crate::FileType {
     }
 }
 
+/// What only Windows has for setting times, for
+/// [`FileTimes`](crate::FileTimes), like [`std::os::windows::fs::FileTimesExt`].
+/// It can't be implemented outside of this crate.
+///
+/// [`std::os::windows::fs::FileTimesExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::time::{Duration, UNIX_EPOCH};
+/// use terrarium::{FileTimes, Filesystem, MemoryFs};
+/// use terrarium::windows::FileTimesExt;
+///
+/// let fs = MemoryFs::new();
+/// fs.put(r"C:\file", b"hello")?;
+/// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+/// fs.set_times(Path::new(r"C:\file"), FileTimes::new().set_created(time))?;
+/// assert_eq!(fs.metadata(Path::new(r"C:\file"))?.created()?, time);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(windows)]
+pub trait FileTimesExt: ext::Sealed {
+    /// Set when it was created, like
+    /// [`std::os::windows::fs::FileTimesExt::set_created`], which is kept in
+    /// steps of 100 nanoseconds.
+    ///
+    /// [`std::os::windows::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html#tymethod.set_created
+    #[must_use = "it has to be given to `set_times` to do anything"]
+    fn set_created(self, time: SystemTime) -> Self;
+}
+
+#[cfg(windows)]
+impl FileTimesExt for crate::FileTimes {
+    #[inline]
+    fn set_created(self, time: SystemTime) -> Self {
+        self.created(time)
+    }
+}
+
 #[cfg(windows)]
 mod ext {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::FileType {}
+    impl Sealed for crate::FileTimes {}
 }

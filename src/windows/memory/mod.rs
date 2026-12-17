@@ -856,8 +856,11 @@ mod public {
             self.inner.create_dir_with(path, builder)
         }
 
-        /// Set when what a path leads to was last modified, following symbolic
-        /// links, which Windows keeps in steps of 100 nanoseconds.
+        /// Set the times of what a path leads to, following symbolic links,
+        /// like [`std::fs::set_times`], which Windows keeps in steps of 100
+        /// nanoseconds. What is set to have been modified stays so until it is
+        /// written to, or for a directory until something in it gets or loses
+        /// a name.
         ///
         /// # Errors
         ///
@@ -871,12 +874,17 @@ mod public {
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
-        /// fs.set_modified(&w(r"C:\file"), 1_000_000_000)?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+        /// let times = windows::FileTimes::new()
+        ///     .set_modified(1_000_000_000)
+        ///     .set_created(1_000_000_099);
+        /// fs.set_times(&w(r"C:\file"), times)?;
+        /// let metadata = fs.metadata(&w(r"C:\file"))?;
+        /// assert_eq!(metadata.modified(), 1_000_000_000);
+        /// assert_eq!(metadata.created(), Some(1_000_000_000));
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-            self.inner.set_modified(path, modified)
+        pub fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+            self.inner.set_times(path, times.0)
         }
 
         /// Open a file to read it, which reads what is in it at the time.

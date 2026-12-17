@@ -249,7 +249,7 @@ impl<P> Operation<P> {
             OperationKind::Create { .. } => "create",
             OperationKind::CreateWithMode { .. } => "create_with_mode",
             OperationKind::SetMode { .. } => "set_mode",
-            OperationKind::SetModified { .. } => "set_modified",
+            OperationKind::SetTimes { .. } => "set_times",
             OperationKind::Symlink { .. } => "symlink",
             OperationKind::HardLink { .. } => "hard_link",
             OperationKind::Copy { .. } => "copy",
@@ -271,7 +271,7 @@ impl<P> Operation<P> {
             | OperationKind::Create { path, .. }
             | OperationKind::CreateWithMode { path, .. }
             | OperationKind::SetMode { path, .. }
-            | OperationKind::SetModified { path, .. }
+            | OperationKind::SetTimes { path, .. }
             | OperationKind::Symlink { path, .. }
             | OperationKind::HardLink { path, .. }
             | OperationKind::Copy { to: path, .. }
@@ -716,12 +716,18 @@ macro_rules! display {
                     OperationKind::SetMode { path, mode } => {
                         write!(f, "setting the mode of {} to {mode:o}", ($show)(path))
                     }
-                    OperationKind::SetModified { path, modified } => {
-                        write!(
-                            f,
-                            "setting when {} was modified to {modified}",
-                            ($show)(path)
-                        )
+                    OperationKind::SetTimes { path, times } => {
+                        write!(f, "setting the times of {}", ($show)(path))?;
+
+                        if let Some(modified) = times.modified {
+                            write!(f, ", modified to {modified}")?;
+                        }
+
+                        if let Some(created) = times.created {
+                            write!(f, ", created to {created}")?;
+                        }
+
+                        Ok(())
                     }
                     OperationKind::Symlink { target, path } => {
                         write!(f, "linking {} to {}", ($show)(path), ($show)(target))

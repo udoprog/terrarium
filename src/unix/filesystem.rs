@@ -137,13 +137,15 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
 
-    /// Set when what a path leads to was last modified, following symbolic
-    /// links, leaving when it was last accessed as it is.
+    /// Set the times of what a path leads to, following symbolic links,
+    /// like [`std::fs::set_times`]. Those that `times` does not have are
+    /// left as they are, and when it was last accessed always is.
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()>;
+    /// Returns an error if the filesystem operation cannot be completed, and
+    /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
 
     /// Open a file to read it. A directory can be opened too, which can be
     /// synced but not read.
@@ -309,8 +311,8 @@ impl Filesystem for unix::Memory {
         unix::Memory::set_mode(self, path, mode)
     }
 
-    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
-        unix::Memory::set_modified(self, path, modified)
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        unix::Memory::set_times(self, path, times)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
@@ -416,8 +418,8 @@ impl Filesystem for unix::Staged {
         unix::Staged::set_mode(self, path, mode)
     }
 
-    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
-        unix::Staged::set_modified(self, path, modified)
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        unix::Staged::set_times(self, path, times)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {

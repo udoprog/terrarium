@@ -8,7 +8,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -221,7 +220,7 @@ fn windows_builder(builder: &crate::DirBuilder) -> crate::windows::DirBuilder {
 }
 
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, $times:path, {$($extra:tt)*}) => {
         impl Filesystem for $ty {
             $($extra)*
 
@@ -257,8 +256,8 @@ macro_rules! paths {
                 self.0.create_dir_with(&$units(path)?, &$builder(builder))
             }
 
-            fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()> {
-                self.0.set_modified(&$units(path)?, crate::time::nanos(modified)?)
+            fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+                self.0.set_times(&$units(path)?, $times(times.times()?))
             }
 
             fn open(&self, path: &Path) -> io::Result<File> {
@@ -316,44 +315,53 @@ macro_rules! paths {
     };
 }
 
-paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
-    #[cfg(unix)]
-    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
-    }
+paths!(
+    Unix,
+    unix_units,
+    unix_path,
+    unix_options,
+    unix_builder,
+    crate::unix::FileTimes,
+    {
+        #[cfg(unix)]
+        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+            Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
+        }
 
-    /// Names are turned into those of this platform as they are read, which
-    /// fails for those that are not text.
-    #[cfg(not(unix))]
-    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-        let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
-            let (name, kind) = entry?.into_parts();
-            let name = unix_path(name.into_vec())?;
-            let file_type = crate::native::NativeFileType::new(kind, false);
-            Ok((Box::from(&*crate::native::units(&name)), file_type))
-        });
+        /// Names are turned into those of this platform as they are read, which
+        /// fails for those that are not text.
+        #[cfg(not(unix))]
+        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+            let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
+                let (name, kind) = entry?.into_parts();
+                let name = unix_path(name.into_vec())?;
+                let file_type = crate::native::NativeFileType::new(kind, false);
+                Ok((Box::from(&*crate::native::units(&name)), file_type))
+            });
 
-        let lookup = Across(Unix(self.0.clone()));
-        let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
-        Ok(ReadDir::new(entries))
-    }
+            let lookup = Across(Unix(self.0.clone()));
+            let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+            Ok(ReadDir::new(entries))
+        }
 
-    #[cfg(unix)]
-    fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
-        self.0.capabilities(&unix_units(path)?)
-    }
+        #[cfg(unix)]
+        fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
+            self.0.capabilities(&unix_units(path)?)
+        }
 
-    #[cfg(unix)]
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.0.set_mode(&unix_units(path)?, mode)
+        #[cfg(unix)]
+        fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+            self.0.set_mode(&unix_units(path)?, mode)
+        }
     }
-});
+);
 paths!(
     Windows,
     windows_units,
     windows_path,
     windows_options,
     windows_builder,
+    crate::windows::FileTimes,
     {
         #[cfg(windows)]
         fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {

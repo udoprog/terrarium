@@ -14,16 +14,18 @@ use alloc::vec::Vec;
 #[cfg(unix)]
 pub(crate) use crate::{
     unix::DirBuilder as NativeDirBuilder, unix::DirEntry as NativeDirEntry,
-    unix::FileType as NativeFileType, unix::Filesystem as NativeFilesystem,
-    unix::Metadata as NativeMetadata, unix::OpenOptions as NativeOpenOptions,
-    unix::ReadDir as NativeReadDir, unix::Real as NativeReal,
+    unix::FileTimes as NativeFileTimes, unix::FileType as NativeFileType,
+    unix::Filesystem as NativeFilesystem, unix::Metadata as NativeMetadata,
+    unix::OpenOptions as NativeOpenOptions, unix::ReadDir as NativeReadDir,
+    unix::Real as NativeReal,
 };
 #[cfg(windows)]
 pub(crate) use crate::{
     windows::DirBuilder as NativeDirBuilder, windows::DirEntry as NativeDirEntry,
-    windows::FileType as NativeFileType, windows::Filesystem as NativeFilesystem,
-    windows::Metadata as NativeMetadata, windows::OpenOptions as NativeOpenOptions,
-    windows::ReadDir as NativeReadDir, windows::Real as NativeReal,
+    windows::FileTimes as NativeFileTimes, windows::FileType as NativeFileType,
+    windows::Filesystem as NativeFilesystem, windows::Metadata as NativeMetadata,
+    windows::OpenOptions as NativeOpenOptions, windows::ReadDir as NativeReadDir,
+    windows::Real as NativeReal,
 };
 
 #[cfg(all(unix, feature = "memory"))]
@@ -223,11 +225,11 @@ macro_rules! impl_filesystem {
                 $crate::native::NativeFilesystem::set_mode($inner, &$crate::native::units(path), mode)
             }
 
-            fn set_modified(&$this, path: &std::path::Path, modified: std::time::SystemTime) -> std::io::Result<()> {
-                $crate::native::NativeFilesystem::set_modified(
+            fn set_times(&$this, path: &std::path::Path, times: $crate::FileTimes) -> std::io::Result<()> {
+                $crate::native::NativeFilesystem::set_times(
                     $inner,
                     &$crate::native::units(path),
-                    $crate::time::nanos(modified)?,
+                    $crate::native::NativeFileTimes(times.times()?),
                 )
             }
 

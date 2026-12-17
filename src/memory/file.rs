@@ -11,6 +11,7 @@ use crate::filesystem::{Io, Source, read_slice, seek};
 use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
+use crate::time::Times;
 use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
@@ -47,6 +48,8 @@ pub(crate) struct MemoryFile<B> {
     /// Whether its modified time was set rather than taken from when it was
     /// last written.
     pub(crate) stamped: bool,
+    /// Whether when it was created was set rather than when it was made.
+    pub(crate) born: bool,
     /// Whether what is staged has been applied, which it then can't be
     /// written to.
     pub(crate) applied: bool,
@@ -75,6 +78,7 @@ impl<B> MemoryFile<B> {
             modified: now,
             created: Some(now),
             stamped: false,
+            born: false,
             applied: false,
         }
     }
@@ -174,12 +178,29 @@ pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32, now: i64) {
     file.changed = now;
 }
 
-/// Set when what is in a file was last changed.
-pub(crate) fn set_modified<O>(file: &SharedFile<O>, modified: i64, now: i64) {
+/// Set the times of a file.
+pub(crate) fn set_times<O>(file: &SharedFile<O>, times: Times, now: i64) {
     let mut file = guard(file);
-    file.modified = modified;
-    file.stamped = true;
+
+    if let Some(modified) = times.modified {
+        file.modified = modified;
+        file.stamped = true;
+    }
+
+    if let Some(created) = times.created {
+        file.created = Some(created);
+        file.born = true;
+    }
+
     file.changed = now;
+}
+
+/// The times that a file has been set to have.
+pub(crate) fn stamps<O>(file: &MemoryFile<O>) -> Times {
+    Times {
+        modified: file.stamped.then_some(file.modified),
+        created: file.born.then_some(file.created).flatten(),
+    }
 }
 
 /// Read a file, where what is in it can be in the lower layer.
@@ -284,6 +305,10 @@ where
     fn metadata(&self) -> io::Result<Stat> {
         self.file.stat()
     }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.file.stamp(times)
+    }
 }
 
 /// Read a file from the start.
@@ -304,6 +329,9 @@ pub(crate) trait Backing: Send + Sync + 'static {
 
     /// The time that a change gets.
     fn now(&self) -> i64;
+
+    /// Set the times of the file.
+    fn set_times(&self, times: Times) -> io::Result<()>;
 
     /// The file in memory, which is copied there if it is not.
     fn writable(&self) -> io::Result<SharedFile<Self::Origin>>;
@@ -643,5 +671,9 @@ impl<B: Backing> Io for Handle<B> {
             Some(file) => Ok(file_metadata(file)),
             None => self.backing.metadata(),
         }
+    }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.backing.set_times(times)
     }
 }

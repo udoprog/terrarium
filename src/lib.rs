@@ -226,7 +226,7 @@ pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Oper
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::file_type::FileType;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-pub use self::filesystem::{DirBuilder, Filesystem, OpenOptions};
+pub use self::filesystem::{DirBuilder, FileTimes, Filesystem, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub use self::filesystem::{File, FileId, Kind, Lock};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]

@@ -25,6 +25,7 @@ use crate::clock::Clock;
 use crate::filesystem::Io;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard};
+use crate::time::Times;
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::{File, Kind, Lock, windows};
 
@@ -220,6 +221,8 @@ pub(crate) struct Dir<O> {
     pub(crate) stamp: Option<i64>,
     /// When it was made, unless it is in the lower layer.
     pub(crate) created: Option<i64>,
+    /// When it was set to have been created.
+    pub(crate) birth: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -278,6 +281,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> N
         time,
         stamp: None,
         created: time,
+        birth: None,
         origin,
         entries: BTreeMap::new(),
     })
@@ -500,6 +504,41 @@ where
     /// The time that a change gets.
     fn now(&self) -> i64 {
         self.lower.now().unwrap_or_else(|| self.clock.now())
+    }
+
+    /// Set the times of something that is there.
+    fn set_times(&mut self, id: NodeId, times: Times) -> io::Result<()> {
+        // Which Windows keeps in steps of 100 nanoseconds.
+        let times = times.rounded();
+
+        if times.is_empty() {
+            return self.find(id).map(drop);
+        }
+
+        // What it was modified, which a directory keeps if only when it was
+        // created is set, since it has one time for both.
+        let modified = self.metadata(id)?.modified;
+        let now = self.now();
+
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::set_times(file, times, now),
+            Some(Node::Dir(dir)) => {
+                dir.time = Some(now);
+                dir.stamp = Some(times.modified.unwrap_or(modified));
+                dir.birth = times.created.or(dir.birth);
+
+                if let Some(origin) = dir.origin {
+                    self.lower.rely(Rely::Node(origin))?;
+                }
+            }
+            Some(Node::Below(_, origin, _)) => {
+                let origin = *origin;
+                self.lower.set_times(origin, times)?;
+            }
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
     }
 
     fn find(&self, id: NodeId) -> io::Result<&Node<L::Origin>> {
@@ -1471,6 +1510,10 @@ where
                     metadata.modified = stamp;
                 }
 
+                if let Some(birth) = dir.birth {
+                    metadata.created = Some(birth);
+                }
+
                 metadata
             }
             Node::Symlink(id, link) => {
@@ -1939,33 +1982,11 @@ where
         guard(&self.state).create_dir(path)
     }
 
-    pub(crate) fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        // Which Windows keeps in steps of 100 nanoseconds.
-        let modified = modified.div_euclid(100).saturating_mul(100);
+    pub(crate) fn set_times(&self, path: &[u16], times: Times) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
-
-        let now = state.now();
-
-        match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_modified(file, modified, now),
-            Some(Node::Dir(dir)) => {
-                dir.time = Some(now);
-                dir.stamp = Some(modified);
-
-                if let Some(origin) = dir.origin {
-                    state.lower.rely(Rely::Node(origin))?;
-                }
-            }
-            Some(Node::Below(_, origin, _)) => {
-                let origin = *origin;
-                state.lower.set_modified(origin, modified)?;
-            }
-            _ => return error(ErrorKind::NotFound),
-        }
-
-        Ok(())
+        state.set_times(id, times)
     }
 
     /// Which a directory can't be.
@@ -2342,6 +2363,11 @@ where
         guard(&self.fs.state).now()
     }
 
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.fs.change()?;
+        guard(&self.fs.state).set_times(self.id, times)
+    }
+
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {
         guard(&self.fs.state).writable(self.id, true)
     }
@@ -2402,6 +2428,10 @@ impl Io for Null {
 
     /// Which a device has nothing of that a file has.
     fn metadata(&self) -> io::Result<Stat> {
+        error(ErrorKind::Unsupported)
+    }
+
+    fn set_times(&self, _: Times) -> io::Result<()> {
         error(ErrorKind::Unsupported)
     }
 }

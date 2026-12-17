@@ -22,6 +22,7 @@ use crate::clock::Clock;
 use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
+use crate::time::Times;
 use crate::unix::path::{self, Last, Step};
 use crate::{File, Kind, Lock, unix};
 
@@ -156,6 +157,8 @@ pub(crate) struct Dir<O> {
     pub(crate) stamp: Option<i64>,
     /// When it was made, unless it is in the lower layer.
     pub(crate) created: Option<i64>,
+    /// When it was set to have been created.
+    pub(crate) birth: Option<i64>,
 }
 
 /// What a name in a directory is.
@@ -216,6 +219,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> N
         time,
         stamp: None,
         created: time,
+        birth: None,
         origin,
         entries: BTreeMap::new(),
         mode: None,
@@ -401,6 +405,42 @@ where
     /// The time that a change gets.
     fn now(&self) -> i64 {
         self.lower.now().unwrap_or_else(|| self.clock.now())
+    }
+
+    /// Set the times of something that is there.
+    fn set_times(&mut self, id: NodeId, times: Times) -> io::Result<()> {
+        if times.created.is_some() && !self.rules.set_created {
+            return error(ErrorKind::Unsupported);
+        }
+
+        if times.is_empty() {
+            return self.find(id).map(drop);
+        }
+
+        // What it was modified, which a directory keeps if only when it was
+        // created is set, since it has one time for both.
+        let modified = self.metadata(id)?.modified;
+        let now = self.now();
+
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::set_times(file, times, now),
+            Some(Node::Dir(dir)) => {
+                dir.time = Some(now);
+                dir.stamp = Some(times.modified.unwrap_or(modified));
+                dir.birth = times.created.or(dir.birth);
+
+                if let Some(origin) = dir.origin {
+                    self.lower.rely(Rely::Node(origin))?;
+                }
+            }
+            Some(Node::Below(_, origin, _)) => {
+                let origin = *origin;
+                self.lower.set_times(origin, times)?;
+            }
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
     }
 
     fn find(&self, id: NodeId) -> io::Result<&Node<L::Origin>> {
@@ -1111,6 +1151,10 @@ where
                     metadata.modified = stamp;
                 }
 
+                if let Some(birth) = dir.birth {
+                    metadata.created = Some(birth);
+                }
+
                 metadata
             }
             Node::Symlink(id, made, target) => common::link_metadata(
@@ -1664,31 +1708,11 @@ where
         Ok(())
     }
 
-    pub(crate) fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
+    pub(crate) fn set_times(&self, path: &[u8], times: Times) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
-
-        let now = state.now();
-
-        match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_modified(file, modified, now),
-            Some(Node::Dir(dir)) => {
-                dir.time = Some(now);
-                dir.stamp = Some(modified);
-
-                if let Some(origin) = dir.origin {
-                    state.lower.rely(Rely::Node(origin))?;
-                }
-            }
-            Some(Node::Below(_, origin, _)) => {
-                let origin = *origin;
-                state.lower.set_modified(origin, modified)?;
-            }
-            _ => return error(ErrorKind::NotFound),
-        }
-
-        Ok(())
+        state.set_times(id, times)
     }
 
     pub(crate) fn open(&self, path: &[u8]) -> io::Result<File> {
@@ -1705,6 +1729,15 @@ where
 
         state.opened.push(written(at));
         drop(state);
+
+        // Which can be done to what is only open to read on Unix, since that
+        // is up to who owns it.
+        let fs = self.clone();
+        let file = file.with_times(move |times| {
+            fs.change()?;
+            guard(&fs.state).set_times(id, times)
+        });
+
         Ok(self.checked(file))
     }
 
@@ -2134,6 +2167,11 @@ where
 
     fn now(&self) -> i64 {
         guard(&self.fs.state).now()
+    }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.fs.change()?;
+        guard(&self.fs.state).set_times(self.id, times)
     }
 
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {

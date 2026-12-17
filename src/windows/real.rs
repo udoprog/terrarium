@@ -944,8 +944,9 @@ impl windows::Filesystem for Real {
         }
     }
 
-    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        let modified = file_time(modified)?;
+    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
+        let (modified, created) = (time(times.0.modified)?, time(times.0.created)?);
         let handle = open(
             path,
             FILE_WRITE_ATTRIBUTES,
@@ -955,7 +956,7 @@ impl windows::Filesystem for Real {
 
         // What is 0 is left as it is.
         let info = FILE_BASIC_INFO {
-            CreationTime: 0,
+            CreationTime: created,
             LastAccessTime: 0,
             LastWriteTime: modified,
             ChangeTime: 0,

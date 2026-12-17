@@ -16,6 +16,7 @@ use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use crate::shared::{Platform, guard};
+use crate::time::Times;
 #[cfg(any(unix, windows))]
 use crate::{Metadata, ReadDir};
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -109,6 +110,7 @@ struct FileVTable {
     sync_data: fn(NonNull<()>) -> io::Result<()>,
     set_len: fn(NonNull<()>, u64) -> io::Result<()>,
     metadata: fn(NonNull<()>) -> io::Result<Stat>,
+    set_times: fn(NonNull<()>, Times) -> io::Result<()>,
 }
 
 /// What a file does, through a shared reference, so that it can be used from
@@ -136,6 +138,9 @@ pub(crate) trait Io: Send + Sync {
     /// What is known about the file, without moving where the next read or
     /// write happens.
     fn metadata(&self) -> io::Result<Stat>;
+
+    /// Set the times of the file.
+    fn set_times(&self, times: Times) -> io::Result<()>;
 }
 
 #[cfg(any(unix, windows))]
@@ -183,6 +188,35 @@ impl Io for std::fs::File {
     #[inline]
     fn metadata(&self) -> io::Result<Stat> {
         crate::real::file_metadata(self)
+    }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        let mut out = std::fs::FileTimes::new();
+
+        if let Some(modified) = times.modified {
+            out = out.set_modified(crate::time::system_time(modified));
+        }
+
+        if let Some(created) = times.created {
+            #[cfg(windows)]
+            use std::os::windows::fs::FileTimesExt;
+
+            #[cfg(target_vendor = "apple")]
+            use std::os::darwin::fs::FileTimesExt;
+
+            #[cfg(any(windows, target_vendor = "apple"))]
+            {
+                out = out.set_created(crate::time::system_time(created));
+            }
+
+            #[cfg(not(any(windows, target_vendor = "apple")))]
+            {
+                _ = created;
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+        }
+
+        std::fs::File::set_times(self, out)
     }
 }
 
@@ -288,6 +322,10 @@ impl File {
                 let file = unsafe { pointer.cast::<T>().as_ref() };
                 file.metadata()
             },
+            set_times: |pointer, times| {
+                let file = unsafe { pointer.cast::<T>().as_ref() };
+                file.set_times(times)
+            },
         };
 
         Self { pointer, vtable }
@@ -325,6 +363,23 @@ impl File {
             file: self,
             metadata,
         })
+    }
+
+    /// The same file, but its times are set by `set_times`.
+    #[cfg(any(feature = "memory", feature = "staged"))]
+    pub(super) fn with_times<T>(self, set_times: T) -> Self
+    where
+        T: Fn(Times) -> io::Result<()> + Send + Sync + 'static,
+    {
+        Self::new(Timed {
+            file: self,
+            set_times,
+        })
+    }
+
+    /// Set the times of the file.
+    pub(crate) fn stamp(&self, times: Times) -> io::Result<()> {
+        (self.vtable.set_times)(self.pointer, times)
     }
 
     /// Read from `offset` into `buf`, like `read_at` on Unix and `seek_read`
@@ -475,6 +530,65 @@ impl File {
     pub fn set_len(&self, size: u64) -> io::Result<()> {
         (self.vtable.set_len)(self.pointer, size)
     }
+
+    /// Set the times of the file, like [`std::fs::File::set_times`]. Those
+    /// that `times` does not have are left as they are.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they can't be set, such as on Windows if the file
+    /// is only open for reading, [`io::ErrorKind::InvalidInput`] if a time is
+    /// more than about 292 years from the Unix epoch, and
+    /// [`io::ErrorKind::Unsupported`] if one of them can't be set there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let mut file = fs.create(Path::new("/file"))?;
+    /// file.write_all(b"hello")?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// file.set_times(FileTimes::new().set_modified(time))?;
+    /// assert_eq!(file.metadata()?.modified()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(any(unix, windows))]
+    pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
+        self.stamp(times.times()?)
+    }
+
+    /// Set when the contents of the file were last modified, like
+    /// [`std::fs::File::set_modified`], which is
+    /// `set_times(FileTimes::new().set_modified(time))`.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{Filesystem, MemoryFs};
+    ///
+    /// let fs = MemoryFs::new();
+    /// let file = fs.create(Path::new("/file"))?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// file.set_modified(time)?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(any(unix, windows))]
+    #[inline]
+    pub fn set_modified(&self, time: SystemTime) -> io::Result<()> {
+        self.set_times(FileTimes::new().set_modified(time))
+    }
 }
 
 /// What a read-only file reads from.
@@ -624,6 +738,12 @@ where
     fn metadata(&self) -> io::Result<Stat> {
         (self.metadata)()
     }
+
+    /// Which a file that is only open to read can't do, unless it is
+    /// made to with [`File::with_times`].
+    fn set_times(&self, _: Times) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
 }
 
 /// A file which something else says what is known about.
@@ -681,6 +801,75 @@ where
     #[inline]
     fn metadata(&self) -> io::Result<Stat> {
         (self.metadata)(&self.file)
+    }
+
+    /// Never on the file itself, which is somewhere else than where it is
+    /// known to be, unless it is made to with [`File::with_times`].
+    fn set_times(&self, _: Times) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+/// A file whose times something else sets.
+#[cfg(any(feature = "memory", feature = "staged"))]
+struct Timed<T> {
+    file: File,
+    set_times: T,
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl<T> Io for Timed<T>
+where
+    T: Fn(Times) -> io::Result<()> + Send + Sync,
+{
+    #[inline]
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        (&self.file).read(buf)
+    }
+
+    #[inline]
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.file.read_at(buf, offset)
+    }
+
+    #[inline]
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
+    }
+
+    #[inline]
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    #[inline]
+    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(pos)
+    }
+
+    #[inline]
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    #[inline]
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    #[inline]
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
+    }
+
+    #[inline]
+    fn metadata(&self) -> io::Result<Stat> {
+        self.file.stat()
+    }
+
+    #[inline]
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        (self.set_times)(times)
     }
 }
 
@@ -870,6 +1059,75 @@ impl DirBuilder {
     pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
         self.0.recursive(recursive);
         self
+    }
+}
+
+/// Which times to set on something, like [`std::fs::FileTimes`], which is
+/// given to [`Filesystem::set_times`] or [`File::set_times`]. Those that are
+/// not set are left as they are, and when it was last accessed always is.
+/// When it was created can be set through `windows::FileTimesExt` on Windows
+/// and `unix::FileTimesExt` on macOS.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::time::{Duration, UNIX_EPOCH};
+/// use terrarium::{FileTimes, Filesystem, MemoryFs};
+///
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+/// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
+/// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(any(unix, windows))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[must_use = "it has to be given to `set_times` to do anything"]
+pub struct FileTimes {
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+}
+
+#[cfg(any(unix, windows))]
+impl FileTimes {
+    /// Set none of the times, so that nothing is changed, like
+    /// [`std::fs::FileTimes::new`].
+    pub const fn new() -> Self {
+        Self {
+            modified: None,
+            created: None,
+        }
+    }
+
+    /// Set when the contents were last modified, like
+    /// [`std::fs::FileTimes::set_modified`], which is what
+    /// [`Metadata::modified`] gives.
+    pub const fn set_modified(mut self, time: SystemTime) -> Self {
+        self.modified = Some(time);
+        self
+    }
+
+    /// Set when it was created, which `windows::FileTimesExt` and
+    /// `unix::FileTimesExt` do.
+    #[cfg(any(windows, target_vendor = "apple", test))]
+    pub(crate) const fn created(mut self, time: SystemTime) -> Self {
+        self.created = Some(time);
+        self
+    }
+
+    /// The times in nanoseconds since the Unix epoch.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if one is more than about 292
+    /// years from the epoch.
+    pub(crate) fn times(&self) -> io::Result<Times> {
+        Ok(Times {
+            modified: self.modified.map(crate::time::nanos).transpose()?,
+            created: self.created.map(crate::time::nanos).transpose()?,
+        })
     }
 }
 
@@ -1239,32 +1497,33 @@ pub trait Filesystem: sealed::FilesystemSealed + Send + Sync + 'static {
     #[cfg(unix)]
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
 
-    /// Set when what a path leads to was last modified, following symbolic
-    /// links, which is what [`Metadata::modified`] then gives. When it was
-    /// last accessed is left as it is.
+    /// Set the times of what a path leads to, following symbolic links, like
+    /// [`std::fs::set_times`]. Those that `times` does not have are left as
+    /// they are, and when it was last accessed always is.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed, with
-    /// [`io::ErrorKind::NotFound`] if nothing is there, and with
-    /// [`io::ErrorKind::InvalidInput`] if the time is more than about 292
-    /// years from the Unix epoch.
+    /// [`io::ErrorKind::NotFound`] if nothing is there,
+    /// [`io::ErrorKind::InvalidInput`] if a time is more than about 292 years
+    /// from the Unix epoch, and [`io::ErrorKind::Unsupported`] if one of the
+    /// times can't be set there.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{FileTimes, Filesystem, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    /// fs.set_modified(Path::new("/file"), time)?;
+    /// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()>;
+    fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()>;
 
     /// Open a file for reading, following symbolic links.
     ///

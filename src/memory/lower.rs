@@ -11,6 +11,7 @@ use core::marker::PhantomData;
 
 use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
+use crate::time::Times;
 use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
@@ -140,14 +141,14 @@ pub(crate) trait Lower: Send + 'static {
         None
     }
 
-    /// Set when what is in something was last changed, which only those that
-    /// stage changes can do.
+    /// Set the times of something, which only those that stage changes can
+    /// do.
     ///
     /// # Errors
     ///
     /// If it can't be looked at, or can't be changed.
-    fn set_modified(&mut self, node: Self::Origin, modified: i64) -> io::Result<()> {
-        _ = (node, modified);
+    fn set_times(&mut self, node: Self::Origin, times: Times) -> io::Result<()> {
+        _ = (node, times);
         Err(io::ErrorKind::Unsupported.into())
     }
 }

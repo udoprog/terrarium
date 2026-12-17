@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Clock, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
+use super::{Clock, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
 mod conformance;
@@ -319,6 +319,7 @@ tests!(
     renaming_by_case,
     directory_times,
     created_times,
+    setting_times,
     exchanging,
     removing,
     removing_links,
@@ -868,6 +869,67 @@ fn created_times(env: &Env) {
 
     env.mkdir("dir").unwrap();
     assert!(look("dir").created().is_ok());
+}
+
+/// Times can be set through a path or a file, and those that are not set are
+/// left as they are.
+fn setting_times(env: &Env) {
+    use std::time::Duration;
+
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let modified = |path: &str| look(path).modified().unwrap();
+    let set = |path: &str, times: FileTimes| env.fs.set_times(&env.path(path), times);
+
+    let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    env.write("a", "one");
+    set("a", FileTimes::new().set_modified(time)).unwrap();
+    assert_eq!(modified("a"), time);
+    set("a", FileTimes::new()).unwrap();
+    assert_eq!(modified("a"), time);
+
+    let error = set("missing", FileTimes::new().set_modified(time)).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+
+    let later = time + Duration::from_secs(1);
+    let write = OpenOptions::new().write(true).clone();
+    let file = env.fs.open_with(&env.path("a"), &write).unwrap();
+    file.set_modified(later).unwrap();
+    assert_eq!(file.metadata().unwrap().modified().unwrap(), later);
+    drop(file);
+    assert_eq!(modified("a"), later);
+
+    // Which only Unix lets be done through what is only open to read.
+    let file = env.fs.open(&env.path("a")).unwrap();
+    let result = file.set_modified(time);
+
+    if env.windows {
+        assert_eq!(result.unwrap_err().kind(), PermissionDenied);
+    } else {
+        result.unwrap();
+        drop(file);
+        assert_eq!(modified("a"), time);
+    }
+
+    env.mkdir("dir").unwrap();
+    set("dir", FileTimes::new().set_modified(time)).unwrap();
+    assert_eq!(modified("dir"), time);
+
+    let created = time - Duration::from_secs(1);
+
+    for path in ["a", "dir"] {
+        let before = look(path);
+
+        match set(path, FileTimes::new().created(created)) {
+            Ok(()) => {
+                assert_eq!(look(path).created().unwrap(), created, "{path}");
+                assert_eq!(modified(path), before.modified().unwrap(), "{path}");
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), Unsupported, "{path}");
+                assert_eq!(look(path).created().ok(), before.created().ok(), "{path}");
+            }
+        }
+    }
 }
 
 fn renaming(env: &Env) {

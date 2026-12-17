@@ -134,10 +134,10 @@ impl Metadata {
     /// When the contents of a file were last changed, like
     /// [`std::fs::Metadata::modified`]. Giving it another name or taking one
     /// away does not count, but programs can set it to anything, such as with
-    /// [`Filesystem::set_modified`]. A directory's moves forward whenever
+    /// [`Filesystem::set_times`]. A directory's moves forward whenever
     /// something in it gets or loses a name.
     ///
-    /// [`Filesystem::set_modified`]: crate::Filesystem::set_modified
+    /// [`Filesystem::set_times`]: crate::Filesystem::set_times
     ///
     /// # Errors
     ///

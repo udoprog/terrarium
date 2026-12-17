@@ -63,6 +63,8 @@ pub struct Rules {
     pub(crate) reject_renaming_dots: bool,
     /// How paths that end with separators are treated.
     pub(crate) trailing_separators: TrailingSeparators,
+    /// Whether when something was created can be set.
+    pub(crate) set_created: bool,
 }
 
 impl Rules {
@@ -75,6 +77,7 @@ impl Rules {
         deny_unlinking_dirs: true,
         reject_renaming_dots: true,
         trailing_separators: TrailingSeparators::MacOs,
+        set_created: true,
     };
 
     /// How names are compared where case does not matter, which is nowhere
@@ -93,6 +96,7 @@ impl Default for Rules {
             deny_unlinking_dirs: false,
             reject_renaming_dots: false,
             trailing_separators: TrailingSeparators::Linux,
+            set_created: false,
         }
     }
 }

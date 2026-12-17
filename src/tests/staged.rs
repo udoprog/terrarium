@@ -11,11 +11,12 @@ use alloc::{format, vec};
 use crate::filesystem::Io;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
+use crate::time::Times;
 
 use crate::capabilities::Capabilities;
 use crate::{
-    ApplyError, Change, ChangeKind, Clock, Contents, File, Lock, Metadata, OpenOptions, Operation,
-    ReadDir, Reason, StagedFs,
+    ApplyError, Change, ChangeKind, Clock, Contents, File, FileTimes, Lock, Metadata, OpenOptions,
+    Operation, ReadDir, Reason, StagedFs,
 };
 
 use super::*;
@@ -372,6 +373,10 @@ impl Io for Writing {
     fn metadata(&self) -> io::Result<Stat> {
         self.file.stat()
     }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.file.stamp(times)
+    }
 }
 
 impl<S: Staging> Filesystem for Stepwise<S> {
@@ -421,8 +426,8 @@ impl<S: Staging> Filesystem for Stepwise<S> {
         self.fs().set_mode(path, mode)
     }
 
-    fn set_modified(&self, path: &Path, modified: SystemTime) -> io::Result<()> {
-        self.fs().set_modified(path, modified)
+    fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()> {
+        self.fs().set_times(path, times)
     }
 
     fn open(&self, path: &Path) -> io::Result<File> {
@@ -1008,8 +1013,14 @@ fn detects_mode_conflicts() {
 #[test]
 fn detects_modified_conflicts() {
     conflict(
-        |fs| fs.set_modified(p("/dir/a"), secs(1)).unwrap(),
-        |fs| fs.set_modified(p("/dir/a"), secs(2)).unwrap(),
+        |fs| {
+            fs.set_times(p("/dir/a"), FileTimes::new().set_modified(secs(1)))
+                .unwrap()
+        },
+        |fs| {
+            fs.set_times(p("/dir/a"), FileTimes::new().set_modified(secs(2)))
+                .unwrap()
+        },
         "/dir/a",
     );
 }
@@ -1027,23 +1038,32 @@ fn stages_modified_times() {
     let same = base.metadata(b"/same").unwrap().modified();
 
     let fs = unix::Staged::new(base.clone());
-    fs.set_modified(b"/dir/a", T).unwrap();
+    fs.set_times(b"/dir/a", unix::FileTimes::new().set_modified(T))
+        .unwrap();
     fs.set_mode(b"/dir/a", 0o600).unwrap();
     fs.create(b"/dir/new").unwrap().write_all(b"new").unwrap();
-    fs.set_modified(b"/dir", 2 * T).unwrap();
+    fs.set_times(b"/dir", unix::FileTimes::new().set_modified(2 * T))
+        .unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
-    fs.set_modified(b"/moved", 3 * T).unwrap();
+    fs.set_times(b"/moved", unix::FileTimes::new().set_modified(3 * T))
+        .unwrap();
     fs.copy(b"/c", b"/copy").unwrap();
-    fs.set_modified(b"/copy", 4 * T).unwrap();
+    fs.set_times(b"/copy", unix::FileTimes::new().set_modified(4 * T))
+        .unwrap();
     fs.create(b"/made").unwrap().write_all(b"made").unwrap();
-    fs.set_modified(b"/made", 5 * T).unwrap();
+    fs.set_times(b"/made", unix::FileTimes::new().set_modified(5 * T))
+        .unwrap();
     fs.create_dir_all(b"/sub").unwrap();
-    fs.set_modified(b"/sub", 6 * T).unwrap();
+    fs.set_times(b"/sub", unix::FileTimes::new().set_modified(6 * T))
+        .unwrap();
     fs.create(b"/sub/file").unwrap().write_all(b"file").unwrap();
     fs.create_dir_all(b"/stamped/deeper").unwrap();
-    fs.set_modified(b"/stamped", 7 * T).unwrap();
-    fs.set_modified(b"/same", same).unwrap();
-    fs.set_modified(b"/written", 8 * T).unwrap();
+    fs.set_times(b"/stamped", unix::FileTimes::new().set_modified(7 * T))
+        .unwrap();
+    fs.set_times(b"/same", unix::FileTimes::new().set_modified(same))
+        .unwrap();
+    fs.set_times(b"/written", unix::FileTimes::new().set_modified(8 * T))
+        .unwrap();
     fs.open_with(
         b"/written",
         unix::OpenOptions::new().write(true).truncate(true),
@@ -1098,7 +1118,7 @@ fn stages_modified_times() {
     let operations = fs
         .operations()
         .iter()
-        .filter(|op| op.name() == "set_modified")
+        .filter(|op| op.name() == "set_times")
         .map(|op| std::str::from_utf8(op.path()).unwrap().to_owned())
         .collect::<Vec<_>>();
 
@@ -1112,9 +1132,9 @@ fn stages_modified_times() {
         .iter()
         .map(|op| op.name())
         .collect::<Vec<_>>();
-    let last_time = names.iter().rposition(|name| *name == "set_modified");
+    let last_time = names.iter().rposition(|name| *name == "set_times");
     let first_mode = names.iter().position(|name| *name == "set_mode");
-    assert!(last_time < first_mode, "{names:?}");
+    assert!(last_time.is_some() && last_time < first_mode, "{names:?}");
 
     fs.apply().unwrap();
 
@@ -1153,21 +1173,35 @@ fn stages_windows_modified_times() {
     }
 
     let fs = windows::Staged::new(base.clone());
-    fs.set_modified(&w(r"C:\dir\a"), T).unwrap();
+    fs.set_times(&w(r"C:\dir\a"), windows::FileTimes::new().set_modified(T))
+        .unwrap();
     fs.create(&w(r"C:\dir\new"))
         .unwrap()
         .write_all(b"new")
         .unwrap();
-    fs.set_modified(&w(r"C:\dir"), 2 * T).unwrap();
+    fs.set_times(&w(r"C:\dir"), windows::FileTimes::new().set_modified(2 * T))
+        .unwrap();
     fs.rename(&w(r"C:\b"), &w(r"C:\moved")).unwrap();
-    fs.set_modified(&w(r"C:\moved"), 3 * T).unwrap();
+    fs.set_times(
+        &w(r"C:\moved"),
+        windows::FileTimes::new().set_modified(3 * T),
+    )
+    .unwrap();
     fs.copy(&w(r"C:\c"), &w(r"C:\copy")).unwrap();
-    fs.set_modified(&w(r"C:\copy"), 4 * T).unwrap();
+    fs.set_times(
+        &w(r"C:\copy"),
+        windows::FileTimes::new().set_modified(4 * T),
+    )
+    .unwrap();
     fs.create(&w(r"C:\made"))
         .unwrap()
         .write_all(b"made")
         .unwrap();
-    fs.set_modified(&w(r"C:\made"), 5 * T).unwrap();
+    fs.set_times(
+        &w(r"C:\made"),
+        windows::FileTimes::new().set_modified(5 * T),
+    )
+    .unwrap();
 
     let shown = fs
         .changes()
@@ -1191,7 +1225,7 @@ fn stages_windows_modified_times() {
     let operations = fs
         .operations()
         .iter()
-        .filter(|op| op.name() == "set_modified")
+        .filter(|op| op.name() == "set_times")
         .map(|op| String::from_utf16(op.path()).unwrap())
         .collect::<Vec<_>>();
 
@@ -2733,8 +2767,8 @@ impl windows::Filesystem for ShortName {
         windows::Filesystem::create_dir_with(&*self.inner, &self.long(path), builder)
     }
 
-    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        self.inner.set_modified(&self.long(path), modified)
+    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        self.inner.set_times(&self.long(path), times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
@@ -2929,6 +2963,59 @@ fn windows_file_link_to_a_later_directory() {
     }
 }
 
+/// When something was created can only be set where the filesystem lets it
+/// be, and what is staged sets it on the base when it is applied, without
+/// moving when it was modified.
+#[test]
+fn stages_created_times() {
+    const T: i64 = 1_000_000_000;
+
+    let base = unix::Memory::new();
+    base.put(b"/file", b"hello").unwrap();
+    base.create_dir_all(b"/dir").unwrap();
+
+    let created = unix::FileTimes::new().set_created(T);
+    let error = base.set_times(b"/file", created).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+
+    base.set_created(true);
+    let staged = unix::Staged::new(Arc::new(base.clone()));
+    let error = staged.set_times(b"/missing", created).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+
+    for path in [b"/file".as_slice(), b"/dir"] {
+        let before = base.metadata(path).unwrap();
+        staged.set_times(path, created).unwrap();
+        let after = staged.metadata(path).unwrap();
+        assert_eq!(after.created(), Some(T));
+        assert_eq!(after.modified(), before.modified());
+        assert_ne!(base.metadata(path).unwrap().created(), Some(T));
+    }
+
+    let changes = staged
+        .changes()
+        .unwrap()
+        .iter()
+        .map(|change| change.path.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(changes, [b"/dir".to_vec(), b"/file".to_vec()]);
+    assert!(
+        staged
+            .operations()
+            .iter()
+            .all(|op| op.name() == "set_times")
+    );
+
+    let modified = base.metadata(b"/file").unwrap().modified();
+    staged.apply().unwrap();
+
+    for path in [b"/file".as_slice(), b"/dir"] {
+        assert_eq!(base.metadata(path).unwrap().created(), Some(T));
+    }
+
+    assert_eq!(base.metadata(b"/file").unwrap().modified(), modified);
+}
+
 /// What is staged gets the time from the clock of what it is staged over,
 /// whichever that is by then.
 #[test]
@@ -2943,7 +3030,8 @@ fn staged_times_follow_the_base_clock() {
     assert_eq!(modified("/b"), secs(10));
 
     clock.advance(Duration::from_secs(5)).unwrap();
-    fs.set_modified(p("/a"), secs(1)).unwrap();
+    fs.set_times(p("/a"), FileTimes::new().set_modified(secs(1)))
+        .unwrap();
     fs.open_with(p("/a"), OpenOptions::new().append(true))
         .unwrap()
         .write_all(b"more")

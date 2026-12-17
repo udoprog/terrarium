@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
+use crate::time::Times;
 use crate::{File, FileId, Kind};
 
 pub use crate::memory::file::Elsewhere;
@@ -41,11 +42,10 @@ pub(crate) enum OperationKind<P> {
         path: P,
         mode: u32,
     },
-    /// When what is in something was last modified, which is set once
-    /// everything else is done.
-    SetModified {
+    /// The times of something, which are set once everything else is done.
+    SetTimes {
         path: P,
-        modified: i64,
+        times: Times,
     },
     Symlink {
         target: P,
@@ -80,7 +80,7 @@ impl<P> OperationKind<P> {
             | Self::Create { path, .. }
             | Self::CreateWithMode { path, .. }
             | Self::SetMode { path, .. }
-            | Self::SetModified { path, .. }
+            | Self::SetTimes { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
             | Self::Copy { to: path, .. }
@@ -108,9 +108,9 @@ impl<P> OperationKind<P> {
                 path: f(path),
                 mode,
             },
-            Self::SetModified { path, modified } => OperationKind::SetModified {
+            Self::SetTimes { path, times } => OperationKind::SetTimes {
                 path: f(path),
-                modified,
+                times,
             },
             Self::Symlink { target, path } => OperationKind::Symlink {
                 target: f(target),

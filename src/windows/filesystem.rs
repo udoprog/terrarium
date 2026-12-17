@@ -116,13 +116,15 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// Returns an error if the filesystem operation cannot be completed.
     fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()>;
 
-    /// Set when what a path leads to was last modified, following symbolic
-    /// links, leaving when it was last accessed as it is.
+    /// Set the times of what a path leads to, following symbolic links,
+    /// like [`std::fs::set_times`]. Those that `times` does not have are
+    /// left as they are, and when it was last accessed always is.
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()>;
+    /// Returns an error if the filesystem operation cannot be completed, and
+    /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
+    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()>;
 
     /// Open a file to read it.
     ///
@@ -316,8 +318,8 @@ impl Filesystem for windows::Memory {
         windows::Memory::create_dir_with(self, path, builder)
     }
 
-    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        windows::Memory::set_modified(self, path, modified)
+    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        windows::Memory::set_times(self, path, times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
@@ -438,8 +440,8 @@ impl Filesystem for windows::Staged {
         windows::Staged::create_dir_with(self, path, builder)
     }
 
-    fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        windows::Staged::set_modified(self, path, modified)
+    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        windows::Staged::set_times(self, path, times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {

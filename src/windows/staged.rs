@@ -20,10 +20,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::memory::NodeId;
-use crate::memory::file::{MemoryData, SharedFile};
+use crate::memory::file::{self as file, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
+use crate::time::Times;
 use crate::windows;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
@@ -232,8 +233,8 @@ pub(crate) struct Staging {
     seen: Vec<Seen>,
     /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
-    /// When what is in files below is to have been last modified.
-    stamps: HashMap<Id, i64>,
+    /// The times that things below are set to have.
+    stamps: HashMap<Id, Times>,
 }
 
 impl Staging {
@@ -331,7 +332,8 @@ impl Staging {
         }
 
         if let Some(stamp) = self.stamps.get(&metadata.id()) {
-            metadata.modified = *stamp;
+            metadata.modified = stamp.modified.unwrap_or(metadata.modified);
+            metadata.created = stamp.created.or(metadata.created);
         }
 
         Ok(metadata)
@@ -512,11 +514,12 @@ impl Lower for Staging {
 
     /// What it is set to relies on what it was, which is checked before it is
     /// set.
-    fn set_modified(&mut self, node: Found, modified: i64) -> io::Result<()> {
+    fn set_times(&mut self, node: Found, times: Times) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
         self.touched.insert(id, self.base.clock().now());
-        self.stamps.insert(id, modified);
+        let stamp = self.stamps.entry(id).or_default();
+        *stamp = stamp.and(times);
         Ok(())
     }
 }
@@ -952,20 +955,36 @@ impl<'a> State<'a> {
 }
 
 impl State<'_> {
-    /// Whether something has been set to have been modified at some time.
-    fn is_stamped(&self, thing: Thing, metadata: &Stat) -> bool {
+    /// The times that something has been set to have.
+    fn stamps(&self, thing: Thing, metadata: &Stat) -> Times {
         match self.get(thing.key) {
-            Some(Node::Dir(dir)) => dir.stamp.is_some(),
-            Some(Node::File(file)) => guard(file).stamped,
-            Some(Node::Below(..)) => self.lower.stamps.contains_key(&metadata.id()),
-            _ => false,
+            Some(Node::Dir(dir)) => Times {
+                modified: dir.stamp,
+                created: dir.birth,
+            },
+            Some(Node::File(file)) => file::stamps(&guard(file)),
+            Some(Node::Below(..)) => self
+                .lower
+                .stamps
+                .get(&metadata.id())
+                .copied()
+                .unwrap_or_default(),
+            _ => Times::default(),
         }
     }
 
-    /// Whether something has been set to have been modified at another time
-    /// than what it takes the place of was.
+    /// Whether something has been set to have times.
+    fn is_stamped(&self, thing: Thing, metadata: &Stat) -> bool {
+        !self.stamps(thing, metadata).is_empty()
+    }
+
+    /// Whether something has been set to have other times than what it takes
+    /// the place of has.
     fn restamped(&self, thing: Thing, before: &Stat, after: &Stat) -> bool {
-        before.modified() != after.modified() && self.is_stamped(thing, after)
+        let stamps = self.stamps(thing, after);
+        !stamps
+            .other_than(before.modified(), before.created())
+            .is_empty()
     }
 
     /// That something which is where it is in the base has been set to have
@@ -1045,7 +1064,7 @@ enum Action {
     Rename,
     RemoveFile,
     RemoveDir,
-    SetModified,
+    SetTimes,
 }
 
 /// Something that is somewhere when everything is done.
@@ -1141,16 +1160,16 @@ struct Planner<'a> {
     files: HashMap<usize, Loc>,
     /// Where each symbolic link that is made is first.
     symlinks: HashMap<NodeId, Loc>,
-    /// What is set to have been modified at another time once everything is
-    /// in place, and what it was found to be if it was in the base.
-    times: Vec<(Loc, i64, Option<Found>)>,
-    /// What in the base is set to have been modified at another time.
+    /// What is set to have other times once everything is in place, and what
+    /// it was found to be if it was in the base.
+    times: Vec<(Loc, Times, Option<Found>)>,
+    /// What in the base is set to have other times.
     timed: HashSet<Id>,
 }
 
 impl Planner<'_> {
-    /// Set when something in the base was modified, once everything is in
-    /// place, if it is set to another time than it has.
+    /// Set the times of something in the base, once everything is in place,
+    /// if it is set to other times than it has.
     fn time(&mut self, at: &[Name], origin: Found) {
         let Some(was) = self.state.seen(origin).metadata else {
             return;
@@ -1160,18 +1179,32 @@ impl Planner<'_> {
             return;
         };
 
-        if *stamp != was.modified() && self.timed.insert(was.id()) {
-            self.times.push((at.to_vec(), *stamp, Some(origin)));
+        let stamp = stamp.other_than(was.modified(), was.created());
+
+        if !stamp.is_empty() && self.timed.insert(was.id()) {
+            self.times.push((at.to_vec(), stamp, Some(origin)));
         }
     }
 
-    /// Set when a directory was modified, once everything is in place, if it
-    /// was set since anything was last given or lost a name in it.
+    /// Set the times of a directory, once everything is in place, if they
+    /// were set since anything was last given or lost a name in it, or when
+    /// it was created was set.
     fn stamp(&mut self, at: &[Name], key: Key) {
-        if let Some(Node::Dir(dir)) = self.state.get(key)
-            && let Some(stamp) = dir.stamp
-        {
-            self.times.push((at.to_vec(), stamp, dir.origin));
+        if let Some(Node::Dir(dir)) = self.state.get(key) {
+            let stamp = Times {
+                modified: dir.stamp,
+                created: dir.birth,
+            };
+
+            self.set_times(at, stamp, dir.origin);
+        }
+    }
+
+    /// Set the times of something once everything is in place, unless there
+    /// are none to set.
+    fn set_times(&mut self, at: &[Name], times: Times, found: Option<Found>) {
+        if !times.is_empty() {
+            self.times.push((at.to_vec(), times, found));
         }
     }
 
@@ -1319,9 +1352,7 @@ impl Planner<'_> {
                     self.files.insert(id, at.clone());
                     let held = guard(file);
 
-                    if held.stamped {
-                        self.times.push((at.clone(), held.modified, None));
-                    }
+                    self.set_times(&at, file::stamps(&held), None);
 
                     match &held.data {
                         MemoryData::Base(origin, _) => What::Copy(*origin),
@@ -1554,7 +1585,7 @@ struct Emit<'a> {
     replace: Vec<Planned>,
     /// What is set to have been modified at another time, which is done
     /// after everything that would change it.
-    times: Vec<(Loc, i64, Option<Found>)>,
+    times: Vec<(Loc, Times, Option<Found>)>,
 }
 
 impl Emit<'_> {
@@ -1734,13 +1765,13 @@ impl Emit<'_> {
         let mut times = core::mem::take(&mut self.times);
         times.sort_by_key(|(loc, ..)| core::cmp::Reverse(loc.len()));
 
-        for (loc, modified, found) in times {
-            let operation = OperationKind::SetModified {
+        for (loc, times, found) in times {
+            let operation = OperationKind::SetTimes {
                 path: write(&loc),
-                modified,
+                times,
             };
             let watch = found.map(|found| (loc, found)).into_iter().collect();
-            self.push(operation, Action::SetModified, watch);
+            self.push(operation, Action::SetTimes, watch);
         }
 
         self.ops
@@ -1943,8 +1974,8 @@ struct Apply<'a> {
     /// What has been given other names, so that [`Stat::changed`] no longer
     /// is what it was.
     renamed: HashSet<Id>,
-    /// When what has been set to have been modified at another time was.
-    stamped: HashMap<Id, i64>,
+    /// The times that what has been set to have other times has.
+    stamped: HashMap<Id, Times>,
 }
 
 impl<'a> Apply<'a> {
@@ -1966,7 +1997,8 @@ impl<'a> Apply<'a> {
         };
 
         if let Some(stamp) = self.stamped.get(&was.id()) {
-            was.modified = *stamp;
+            was.modified = stamp.modified.unwrap_or(was.modified);
+            was.created = stamp.created.or(was.created);
         }
 
         let path = write(loc);
@@ -2058,7 +2090,7 @@ impl<'a> Apply<'a> {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
-            Action::RemoveFile | Action::SetModified => {}
+            Action::RemoveFile | Action::SetTimes => {}
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
@@ -2075,10 +2107,11 @@ impl<'a> Apply<'a> {
 
         self.perform(step).map_err(Reason::Failed)?;
 
-        if let OperationKind::SetModified { modified, .. } = &step.operation {
+        if let OperationKind::SetTimes { times, .. } = &step.operation {
             for (_, found) in &step.watch {
                 if let Some(was) = self.state.seen(*found).metadata {
-                    self.stamped.insert(was.id(), *modified);
+                    let stamp = self.stamped.entry(was.id()).or_default();
+                    *stamp = stamp.and(*times);
                 }
             }
         }
@@ -2160,8 +2193,8 @@ impl<'a> Apply<'a> {
             }
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
-            (Action::SetModified, OperationKind::SetModified { path, modified }) => {
-                base.set_modified(path, *modified)
+            (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
+                base.set_times(path, windows::FileTimes(*times))
             }
             _ => error(ErrorKind::InvalidInput),
         }
@@ -2728,8 +2761,9 @@ impl Staged {
         self.memory.create_dir_with(&self.absolute(path)?, builder)
     }
 
-    /// Stage when what a path leads to was last modified, following symbolic
-    /// links.
+    /// Stage the times of what a path leads to, following symbolic links,
+    /// like [`std::fs::set_times`]. They are set once everything else is
+    /// applied, and what they are set on relies on what it was.
     ///
     /// # Errors
     ///
@@ -2745,15 +2779,16 @@ impl Staged {
     /// let base = Arc::new(windows::Memory::new());
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base.clone());
-    /// staged.set_modified(&w(r"C:\file"), 1_000_000_000)?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
-    /// assert_ne!(base.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+    /// let times = windows::FileTimes::new().set_created(1_000_000_000);
+    /// staged.set_times(&w(r"C:\file"), times)?;
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
+    /// assert_ne!(base.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+    /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_modified(&self, path: &[u16], modified: i64) -> io::Result<()> {
-        self.memory.set_modified(&self.absolute(path)?, modified)
+    pub fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+        self.memory.set_times(&self.absolute(path)?, times.0)
     }
 
     /// Open a file to read it, which is what is staged or what is below.

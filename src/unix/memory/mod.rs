@@ -167,9 +167,10 @@ mod public {
         /// [`CaseFolding::Full`], what is renamed over something keeps its
         /// name ([`Memory::keep_replaced_case`]), directories are not removed
         /// as files ([`Memory::deny_unlinking_dirs`]), `.` and `..` are not
-        /// renamed ([`Memory::reject_renaming_dots`]), and paths that end with
-        /// separators are treated like [`TrailingSeparators::MacOs`]. Each can
-        /// be changed after.
+        /// renamed ([`Memory::reject_renaming_dots`]), paths that end with
+        /// separators are treated like [`TrailingSeparators::MacOs`], and when
+        /// something was created can be set ([`Memory::set_created`]). Each
+        /// can be changed after.
         ///
         /// # Examples
         ///
@@ -326,6 +327,35 @@ mod public {
         pub fn trailing_separators(&self, separators: TrailingSeparators) {
             self.inner
                 .set_rules(|rules| rules.trailing_separators = separators);
+        }
+
+        /// Configure whether when something was created can be set with
+        /// [`Memory::set_times`], which it can on macOS but not on Linux.
+        ///
+        /// To begin with it can't, like on Linux, where that is
+        /// [`ErrorKind::Unsupported`].
+        ///
+        /// [`ErrorKind::Unsupported`]: std::io::ErrorKind::Unsupported
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.put(b"/file", b"hello")?;
+        /// let times = unix::FileTimes::new().set_created(0);
+        /// let e = fs.set_times(b"/file", times).unwrap_err();
+        /// assert_eq!(e.kind(), ErrorKind::Unsupported);
+        ///
+        /// fs.set_created(true);
+        /// fs.set_times(b"/file", times)?;
+        /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_created(&self, yes: bool) {
+            self.inner.set_rules(|rules| rules.set_created = yes);
         }
 
         /// Create a file or replace its contents, along with the directories that lead
@@ -798,12 +828,16 @@ mod public {
             self.inner.set_mode(path, mode)
         }
 
-        /// Set when what a path leads to was last modified, following symbolic
-        /// links.
+        /// Set the times of what a path leads to, following symbolic links,
+        /// like [`std::fs::set_times`]. What is set to have been modified
+        /// stays so until it is written to, or for a directory until something
+        /// in it gets or loses a name.
         ///
         /// # Errors
         ///
-        /// Returns an error if the filesystem operation cannot be completed.
+        /// Returns an error if the filesystem operation cannot be completed,
+        /// and [`io::ErrorKind::Unsupported`] if it is to be set when it was
+        /// created, unless it behaves like [APFS](Self::new_apfs).
         ///
         /// # Examples
         ///
@@ -812,12 +846,16 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
-        /// fs.set_modified(b"/file", 1_000_000_000)?;
+        /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+        /// fs.set_times(b"/file", times)?;
         /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+        ///
+        /// let created = unix::FileTimes::new().set_created(0);
+        /// assert!(fs.set_times(b"/file", created).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
-            self.inner.set_modified(path, modified)
+        pub fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+            self.inner.set_times(path, times.0)
         }
 
         /// Open a file to read it, which reads what is in it at the time. A

@@ -34,6 +34,7 @@
 //! ```
 
 mod dir_builder;
+mod file_times;
 pub(crate) mod file_type;
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -56,6 +57,7 @@ pub(crate) mod real;
 pub(crate) mod staged;
 
 pub use self::dir_builder::DirBuilder;
+pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
@@ -67,6 +69,9 @@ pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
+
+#[cfg(target_vendor = "apple")]
+use std::time::SystemTime;
 
 /// What only Unix has about [`Metadata`](crate::Metadata), its permission
 /// bits and its device and inode number, like
@@ -393,6 +398,47 @@ impl DirBuilderExt for crate::DirBuilder {
     }
 }
 
+/// What only macOS and its kin have for setting times, for
+/// [`FileTimes`](crate::FileTimes), like [`std::os::darwin::fs::FileTimesExt`].
+/// It can't be implemented outside of this crate.
+///
+/// [`std::os::darwin::fs::FileTimesExt`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use std::time::{Duration, UNIX_EPOCH};
+/// use terrarium::{FileTimes, Filesystem, MemoryFs};
+/// use terrarium::unix::FileTimesExt;
+///
+/// // Which is like APFS on macOS.
+/// let fs = MemoryFs::new();
+/// fs.put("/file", b"hello")?;
+/// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+/// fs.set_times(Path::new("/file"), FileTimes::new().set_created(time))?;
+/// assert_eq!(fs.metadata(Path::new("/file"))?.created()?, time);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(target_vendor = "apple")]
+pub trait FileTimesExt: ext::Sealed {
+    /// Set when it was created, like
+    /// [`std::os::darwin::fs::FileTimesExt::set_created`]. Only APFS-like
+    /// filesystems can, see [`Memory::set_created`].
+    ///
+    /// [`std::os::darwin::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html#tymethod.set_created
+    #[must_use = "it has to be given to `set_times` to do anything"]
+    fn set_created(self, time: SystemTime) -> Self;
+}
+
+#[cfg(target_vendor = "apple")]
+impl FileTimesExt for crate::FileTimes {
+    #[inline]
+    fn set_created(self, time: SystemTime) -> Self {
+        self.created(time)
+    }
+}
+
 #[cfg(unix)]
 mod ext {
     /// What only this crate can implement.
@@ -401,4 +447,6 @@ mod ext {
     impl Sealed for crate::FileType {}
     impl Sealed for crate::OpenOptions {}
     impl Sealed for crate::DirBuilder {}
+    #[cfg(target_vendor = "apple")]
+    impl Sealed for crate::FileTimes {}
 }

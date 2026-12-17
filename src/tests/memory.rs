@@ -824,7 +824,8 @@ fn modified_times_out_of_range() {
 
     let far = Duration::from_secs(300 * 366 * 24 * 60 * 60);
     for time in [UNIX_EPOCH + far, UNIX_EPOCH - far] {
-        let error = fs.set_modified(Path::new("/file"), time).unwrap_err();
+        let times = FileTimes::new().set_modified(time);
+        let error = fs.set_times(Path::new("/file"), times).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
@@ -834,7 +835,8 @@ fn modified_times_out_of_range() {
     );
 
     let early = UNIX_EPOCH - Duration::new(1_000_000_000, 500);
-    fs.set_modified(Path::new("/file"), early).unwrap();
+    let times = FileTimes::new().set_modified(early);
+    fs.set_times(Path::new("/file"), times).unwrap();
     assert_eq!(
         fs.metadata(Path::new("/file")).unwrap().modified().unwrap(),
         early

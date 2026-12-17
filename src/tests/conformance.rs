@@ -24,7 +24,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::{Filesystem, MemoryFs, OpenOptions, RealFs, StagedFs};
+use crate::{FileTimes, Filesystem, MemoryFs, OpenOptions, RealFs, StagedFs};
 
 /// How the real filesystem behaves where it can be set up to behave
 /// differently, which is what is in memory is set up to do as well.
@@ -93,9 +93,10 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
             "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
             "size" => fs.metadata(&path(1))?.len().to_string(),
             "touch" => fs
-                .set_modified(
+                .set_times(
                     &path(1),
-                    crate::time::system_time(words[2].parse().unwrap()),
+                    FileTimes::new()
+                        .set_modified(crate::time::system_time(words[2].parse().unwrap())),
                 )
                 .map(|()| String::new())?,
             "mtime" => crate::time::nanos(fs.metadata(&path(1))?.modified()?)?.to_string(),

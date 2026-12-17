@@ -35,3 +35,48 @@ pub(crate) fn nanos(time: SystemTime) -> io::Result<i64> {
         .and_then(|nanos| i64::try_from(nanos).ok())
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
+
+/// Which times to set on something, in nanoseconds since the Unix epoch,
+/// where those that are not there are left as they are.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Times {
+    pub(crate) modified: Option<i64>,
+    pub(crate) created: Option<i64>,
+}
+
+impl Times {
+    /// Whether there is nothing to set.
+    #[cfg(any(feature = "memory", feature = "staged"))]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.modified.is_none() && self.created.is_none()
+    }
+
+    /// These, with those of `other` where it has them.
+    #[cfg(feature = "staged")]
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            modified: other.modified.or(self.modified),
+            created: other.created.or(self.created),
+        }
+    }
+
+    /// Only those that are not already what `modified` and `created` are.
+    #[cfg(feature = "staged")]
+    pub(crate) fn other_than(self, modified: i64, created: Option<i64>) -> Self {
+        Self {
+            modified: self.modified.filter(|time| *time != modified),
+            created: self.created.filter(|time| Some(*time) != created),
+        }
+    }
+
+    /// The same, in steps of 100 nanoseconds, which is what Windows keeps.
+    #[cfg(any(feature = "memory", feature = "staged"))]
+    pub(crate) fn rounded(self) -> Self {
+        let round = |time: i64| time.div_euclid(100).saturating_mul(100);
+
+        Self {
+            modified: self.modified.map(round),
+            created: self.created.map(round),
+        }
+    }
+}

@@ -159,6 +159,33 @@ fn timespec(nanos: i64) -> io::Result<libc::timespec> {
     Ok(out)
 }
 
+/// Set times along with when something was created, which only macOS can,
+/// through `setattrlist` as std does.
+#[cfg(target_vendor = "apple")]
+fn set_created(path: &[u8], times: crate::time::Times) -> io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::darwin::fs::FileTimesExt;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut out = std::fs::FileTimes::new();
+
+    if let Some(modified) = times.modified {
+        out = out.set_modified(crate::time::system_time(modified));
+    }
+
+    if let Some(created) = times.created {
+        out = out.set_created(crate::time::system_time(created));
+    }
+
+    std::fs::set_times(std::path::Path::new(OsStr::from_bytes(path)), out)
+}
+
+/// When something was created can't be set elsewhere.
+#[cfg(not(target_vendor = "apple"))]
+fn set_created(_: &[u8], _: crate::time::Times) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// A time that is left as it is.
 fn omitted() -> libc::timespec {
     // SAFETY: As in `timespec`.
@@ -1077,8 +1104,19 @@ impl unix::Filesystem for Real {
         })
     }
 
-    fn set_modified(&self, path: &[u8], modified: i64) -> io::Result<()> {
-        let times = [omitted(), timespec(modified)?];
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        let times = times.0;
+
+        if times.created.is_some() {
+            return set_created(path, times);
+        }
+
+        let modified = match times.modified {
+            Some(modified) => timespec(modified)?,
+            None => omitted(),
+        };
+
+        let times = [omitted(), modified];
 
         with_path(path, |path| {
             // SAFETY: The path is ended, and the times are two.
