@@ -38,7 +38,7 @@ macro_rules! check {
         let mut entries = fs.read_dir(&$units("/dir")).unwrap();
         let first = entries.next().unwrap().unwrap();
         assert_eq!(first.file_name(), name("a"));
-        assert_eq!(first.path(), $units("/dir/a"));
+        assert_eq!(first.path().into_vec(), $units("/dir/a"));
         assert!(first.file_type().unwrap().is_file());
         assert_eq!(first.metadata().unwrap().kind(), Kind::File);
 
@@ -218,7 +218,7 @@ fn windows_drives_are_their_current_directories() {
     let read = |fs: &windows::Filesystem| {
         fs.read_dir(windows(""))
             .unwrap()
-            .map(|entry| entry.unwrap().path())
+            .map(|entry| entry.unwrap().path().into_vec())
             .collect::<Vec<_>>()
     };
 

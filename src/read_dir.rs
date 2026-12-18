@@ -120,7 +120,7 @@ impl DirEntry {
     /// ```
     #[must_use]
     pub fn path(&self) -> PathBuf {
-        native::path(self.0.path())
+        PathBuf::from(self.0.path())
     }
 
     /// The name of the entry, without the directory it is in.
@@ -275,7 +275,7 @@ pub(crate) struct Directory<U, M> {
 /// Define `ReadDir` and `DirEntry` for the platform module `$platform`, whose
 /// paths are made of `$unit` and joined with `$join`.
 macro_rules! read_dir {
-    ($platform:ident, $unit:ty, $join:ident, $example:literal) => {
+    ($platform:ident, $unit:ty, $buf:ident, $join:ident, $example:literal) => {
         #[doc = concat!("Directory entries returned by [`Filesystem`](crate::", stringify!($platform), "::Filesystem).")]
         ///
         /// Each is a [`DirEntry`], whose name is in the platform's path
@@ -355,8 +355,8 @@ macro_rules! read_dir {
             /// The path of the entry, which is the path of the directory that
             /// was read with the name of the entry after it.
             #[must_use]
-            pub fn path(&self) -> ::alloc::vec::Vec<$unit> {
-                $join(&self.dir.path, &self.name)
+            pub fn path(&self) -> $crate::$platform::$buf {
+                $crate::$platform::$buf::from($join(&self.dir.path, &self.name))
             }
 
             /// The name of the entry, without the directory it is in.
@@ -373,7 +373,7 @@ macro_rules! read_dir {
             /// Returns an error if the entry can't be looked up, such as if it
             /// has been removed since it was read.
             pub fn metadata(&self) -> ::std::io::Result<$crate::$platform::Metadata> {
-                self.dir.lookup.symlink_metadata(&self.path())
+                self.dir.lookup.symlink_metadata(&$join(&self.dir.path, &self.name))
             }
 
             /// What type the entry is, without following it if it is a symbolic

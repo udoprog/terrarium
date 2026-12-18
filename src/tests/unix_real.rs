@@ -136,7 +136,7 @@ fn read_link_grows() {
         let target = alloc::vec![b'x'; len];
         let link = join(&root, alloc::format!("link{len}").as_bytes());
         fs.symlink(&target, &link).unwrap();
-        assert_eq!(fs.read_link(&link).unwrap(), target);
+        assert_eq!(fs.read_link(&link).unwrap().as_bytes(), target);
         assert_eq!(fs.symlink_metadata(&link).unwrap().kind(), Kind::Symlink);
     }
 }
@@ -146,12 +146,14 @@ fn canonicalize_and_current_dir() {
     let (_dir, root) = root();
     let fs = unix::RealFs;
 
-    let real = fs.canonicalize(&root).unwrap();
+    let real = fs.canonicalize(&root).unwrap().into_vec();
     fs.create_dir_all(join(&real, b"a/b")).unwrap();
     fs.symlink(b"a/b", join(&real, b"link")).unwrap();
 
     assert_eq!(
-        fs.canonicalize(join(&root, b"link/../b/.")).unwrap(),
+        fs.canonicalize(join(&root, b"link/../b/."))
+            .unwrap()
+            .into_vec(),
         join(&real, b"a/b")
     );
 
@@ -160,7 +162,7 @@ fn canonicalize_and_current_dir() {
         NotFound
     );
 
-    let current = fs.current_dir().unwrap();
+    let current = fs.current_dir().unwrap().into_vec();
     assert_eq!(
         current,
         std::env::current_dir().unwrap().as_os_str().as_bytes()

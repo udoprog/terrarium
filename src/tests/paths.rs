@@ -16,6 +16,8 @@ use alloc::vec::Vec;
 use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::native::NativeReadDir;
+use crate::unix::UnixPath;
+use crate::windows::WindowsPath;
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
@@ -62,18 +64,18 @@ fn not_text<T>() -> io::Result<T> {
 }
 
 #[cfg(unix)]
-fn unix_units(path: &Path) -> io::Result<Cow<'_, [u8]>> {
+fn unix_units(path: &Path) -> io::Result<Cow<'_, UnixPath>> {
     use std::os::unix::ffi::OsStrExt;
-    Ok(Cow::Borrowed(path.as_os_str().as_bytes()))
+    Ok(Cow::Borrowed(UnixPath::new(path.as_os_str().as_bytes())))
 }
 
 #[cfg(not(unix))]
-fn unix_units(path: &Path) -> io::Result<Cow<'_, [u8]>> {
+fn unix_units(path: &Path) -> io::Result<Cow<'_, UnixPath>> {
     let Some(path) = path.to_str() else {
         return not_text();
     };
 
-    Ok(Cow::Owned(path.replace('\\', "/").into_bytes()))
+    Ok(Cow::Owned(path.replace('\\', "/").into_bytes().into()))
 }
 
 #[cfg(unix)]
@@ -93,18 +95,20 @@ fn unix_path(units: Vec<u8>) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn windows_units(path: &Path) -> io::Result<Cow<'_, [u16]>> {
+fn windows_units(path: &Path) -> io::Result<Cow<'_, WindowsPath>> {
     use std::os::windows::ffi::OsStrExt;
-    Ok(Cow::Owned(path.as_os_str().encode_wide().collect()))
+    let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    Ok(Cow::Owned(units.into()))
 }
 
 #[cfg(not(windows))]
-fn windows_units(path: &Path) -> io::Result<Cow<'_, [u16]>> {
+fn windows_units(path: &Path) -> io::Result<Cow<'_, WindowsPath>> {
     let Some(path) = path.to_str() else {
         return not_text();
     };
 
-    Ok(Cow::Owned(path.replace('/', "\\").encode_utf16().collect()))
+    let units = path.replace('/', "\\").encode_utf16().collect::<Vec<_>>();
+    Ok(Cow::Owned(units.into()))
 }
 
 #[cfg(windows)]
@@ -125,22 +129,22 @@ fn windows_path(units: Vec<u16>) -> io::Result<PathBuf> {
 
 /// What a path is made of, for a filesystem that behaves like on Unix.
 pub(super) fn unix(path: &Path) -> io::Result<Vec<u8>> {
-    Ok(unix_units(path)?.into_owned())
+    Ok(unix_units(path)?.into_owned().into_vec())
 }
 
 /// What a path is made of, for a filesystem that behaves like on Windows.
 pub(super) fn windows(path: &Path) -> io::Result<Vec<u16>> {
-    Ok(windows_units(path)?.into_owned())
+    Ok(windows_units(path)?.into_owned().into_vec())
 }
 
-/// A path made of what it is made of on Unix.
-pub(super) fn from_unix(units: Vec<u8>) -> PathBuf {
-    unix_path(units).unwrap()
+/// A path that behaves like on Unix, written as it is here.
+pub(super) fn from_unix(path: unix::UnixPathBuf) -> PathBuf {
+    unix_path(path.into_vec()).unwrap()
 }
 
-/// A path made of what it is made of on Windows.
-pub(super) fn from_windows(units: Vec<u16>) -> PathBuf {
-    windows_path(units).unwrap()
+/// A path that behaves like on Windows, written as it is here.
+pub(super) fn from_windows(path: windows::WindowsPathBuf) -> PathBuf {
+    windows_path(path.into_vec()).unwrap()
 }
 
 /// What is known about something, as this platform says it. A filesystem
@@ -204,7 +208,7 @@ macro_rules! paths {
             $($extra)*
 
             fn current_dir(&self) -> io::Result<PathBuf> {
-                $path(self.0.current_dir()?)
+                $path(self.0.current_dir()?.into_vec())
             }
 
             fn set_current_dir(&self, path: &Path) -> io::Result<()> {
@@ -220,11 +224,11 @@ macro_rules! paths {
             }
 
             fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-                $path(self.0.read_link(&$units(path)?)?)
+                $path(self.0.read_link(&$units(path)?)?.into_vec())
             }
 
             fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-                $path(self.0.canonicalize(&$units(path)?)?)
+                $path(self.0.canonicalize(&$units(path)?)?.into_vec())
             }
 
             fn create_dir_all(&self, path: &Path) -> io::Result<()> {

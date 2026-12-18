@@ -544,7 +544,7 @@ impl World {
             if before.is_none()
                 && let StagedFs::Moved(from) = &change.change
             {
-                before = Some(self.original(from)?);
+                before = Some(self.original(from.as_bytes())?);
             }
 
             let after = change.after.as_ref().map(side).transpose()?;
@@ -664,7 +664,7 @@ impl World {
     }
 }
 
-fn side(contents: &Contents<Vec<u8>>) -> io::Result<(Entry, Option<Vec<u8>>)> {
+fn side(contents: &Contents<unix::UnixPathBuf>) -> io::Result<(Entry, Option<Vec<u8>>)> {
     let metadata = contents.metadata();
     changes::entry(&Side {
         kind: metadata.kind(),
@@ -676,8 +676,8 @@ fn side(contents: &Contents<Vec<u8>>) -> io::Result<(Entry, Option<Vec<u8>>)> {
 }
 
 /// A path for showing it.
-pub(crate) fn show(path: &[u8]) -> String {
-    String::from_utf8_lossy(path).into_owned()
+pub(crate) fn show(path: impl AsRef<[u8]>) -> String {
+    String::from_utf8_lossy(path.as_ref()).into_owned()
 }
 
 /// Something in a directory.

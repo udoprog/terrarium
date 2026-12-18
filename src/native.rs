@@ -33,8 +33,12 @@ pub(crate) use crate::{
 
 #[cfg(unix)]
 pub(crate) use crate::unix::Filesystem as NativeFilesystem;
+#[cfg(all(unix, feature = "staged"))]
+pub(crate) use crate::unix::UnixPathBuf as NativePathBuf;
 #[cfg(windows)]
 pub(crate) use crate::windows::Filesystem as NativeFilesystem;
+#[cfg(all(windows, feature = "staged"))]
+pub(crate) use crate::windows::WindowsPathBuf as NativePathBuf;
 
 #[cfg(all(unix, feature = "memory"))]
 pub(crate) use crate::unix::MemoryFs as NativeMemoryFs;
@@ -162,8 +166,8 @@ pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
     clippy::ptr_arg,
     reason = "what it is given to wants this"
 )]
-pub(crate) fn back(path: &PathBuf) -> std::io::Result<Vec<Unit>> {
-    Ok(units(path).to_vec())
+pub(crate) fn back(path: &PathBuf) -> std::io::Result<NativePathBuf> {
+    Ok(NativePathBuf::from(units(path).to_vec()))
 }
 
 /// Implement the path-based [`Dispatch`](crate::filesystem::Dispatch)

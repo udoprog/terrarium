@@ -152,7 +152,6 @@ impl<P: 'static> Below<P> {
 
     /// The same, given paths written as `Q`, which are written as `P` with
     /// `back`. That can fail, since not every path can be written every way.
-    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q: 'static>(
         self: Arc<Self>,
         f: fn(P) -> Q,
@@ -170,7 +169,6 @@ impl<P: 'static> Below<P> {
 
 /// The same changes, with paths written as `Q`, which are written as `P` with
 /// `back` to read what is below.
-#[cfg(any(unix, windows))]
 pub(crate) fn map_changes<P: 'static, Q: 'static>(
     changes: Vec<Change<P>>,
     f: fn(P) -> Q,
@@ -229,7 +227,6 @@ impl<P> Operation<P> {
     }
 
     /// The same, with paths written another way.
-    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> Operation<Q> {
         Operation::new(self.kind.map(f))
     }
@@ -395,7 +392,6 @@ impl<P> ApplyError<P> {
     }
 
     /// The same, with paths written another way.
-    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, f: fn(P) -> Q) -> ApplyError<Q> {
         ApplyError {
             operation: self.operation.map(f),
@@ -490,7 +486,7 @@ impl Contents<PathBuf> {
     }
 }
 
-impl Contents<Vec<u8>> {
+impl Contents<unix::UnixPathBuf> {
     /// What is known about it, staged by a [`unix::StagedFs`].
     ///
     /// [`unix::StagedFs`]: crate::unix::StagedFs
@@ -514,7 +510,7 @@ impl Contents<Vec<u8>> {
     }
 }
 
-impl Contents<Vec<u16>> {
+impl Contents<windows::WindowsPathBuf> {
     /// What is known about it, staged by a [`windows::StagedFs`].
     ///
     /// [`windows::StagedFs`]: crate::windows::StagedFs
@@ -616,7 +612,6 @@ impl<P> Contents<P> {
     }
 
     /// The same, with paths written another way.
-    #[cfg(any(unix, windows))]
     fn map<Q>(self, f: fn(P) -> Q, below: Arc<Below<Q>>) -> Contents<Q> {
         Contents {
             metadata: self.metadata,
@@ -645,7 +640,6 @@ impl<P> Change<P> {
     /// The same, with paths written another way.
     /// Contents are dropped if there is nothing to read them with, which there
     /// always is when there are any.
-    #[cfg(any(unix, windows))]
     fn map<Q>(self, f: fn(P) -> Q, below: Option<&Arc<Below<Q>>>) -> Change<Q> {
         Change {
             path: f(self.path),
@@ -762,6 +756,9 @@ macro_rules! display {
 }
 
 display!(PathBuf, |path: &PathBuf| path.display().to_string());
-display!(Vec<u8>, |path: &Vec<u8>| String::from_utf8_lossy(path)
-    .into_owned());
-display!(Vec<u16>, |path: &Vec<u16>| String::from_utf16_lossy(path));
+display!(unix::UnixPathBuf, |path: &unix::UnixPathBuf| {
+    String::from_utf8_lossy(path.as_bytes()).into_owned()
+});
+display!(windows::WindowsPathBuf, |path: &windows::WindowsPathBuf| {
+    String::from_utf16_lossy(path.as_wide())
+});

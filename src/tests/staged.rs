@@ -14,6 +14,7 @@ use crate::staged::map_changes;
 use crate::time::Times;
 
 use crate::capabilities::Capabilities;
+use crate::unix::UnixPathBuf;
 use crate::{
     ApplyError, Change, ChangeKind, Clock, Contents, File, FileTimes, Lock, Metadata, OpenOptions,
     Operation, ReadDir, Reason, StagedFs,
@@ -810,7 +811,7 @@ fn unix_temporary_names_take_a_prefix() {
     staged.create(b"/a").unwrap().write_all(b"new").unwrap();
 
     let operations = staged.operations();
-    assert_eq!(operations[0].path(), b"/.own\xff1".to_vec());
+    assert_eq!(operations[0].path().as_bytes(), b"/.own\xff1");
     staged.apply().unwrap();
     assert_eq!(base.metadata(b"/a").unwrap().len(), 3);
     assert_eq!(base.metadata(b"/.own\xff0").unwrap().len(), 0);
@@ -849,7 +850,7 @@ fn windows_temporary_names_take_a_prefix() {
         .write_all(b"new")
         .unwrap();
 
-    assert_eq!(staged.operations()[0].path(), numbered("1"));
+    assert_eq!(staged.operations()[0].path().as_wide(), numbered("1"));
     staged.apply().unwrap();
     assert_eq!(base.metadata(w(r"C:\a")).unwrap().len(), 3);
     assert_eq!(base.metadata(numbered("0")).unwrap().len(), 0);
@@ -1107,9 +1108,9 @@ fn stages_modified_times() {
     let times = |path: &str| {
         let change = changed
             .iter()
-            .find(|change| change.path == path.as_bytes())
+            .find(|change| change.path.as_bytes() == path.as_bytes())
             .unwrap();
-        let time = |contents: &Option<Contents<Vec<u8>>>| {
+        let time = |contents: &Option<Contents<UnixPathBuf>>| {
             contents.as_ref().map(|c| c.metadata().modified())
         };
         (time(&change.before), time(&change.after))
@@ -1122,7 +1123,11 @@ fn stages_modified_times() {
         .operations()
         .iter()
         .filter(|op| op.name() == "set_times")
-        .map(|op| std::str::from_utf8(op.path()).unwrap().to_owned())
+        .map(|op| {
+            std::str::from_utf8(op.path().as_bytes())
+                .unwrap()
+                .to_owned()
+        })
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -1204,7 +1209,7 @@ fn stages_windows_modified_times() {
         .changes()
         .unwrap()
         .into_iter()
-        .map(|change| String::from_utf16(&change.path).unwrap())
+        .map(|change| String::from_utf16(change.path.as_wide()).unwrap())
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -1223,7 +1228,7 @@ fn stages_windows_modified_times() {
         .operations()
         .iter()
         .filter(|op| op.name() == "set_times")
-        .map(|op| String::from_utf16(op.path()).unwrap())
+        .map(|op| String::from_utf16(op.path().as_wide()).unwrap())
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -1440,10 +1445,11 @@ fn stages_modes() {
     let modes = |path: &str| {
         let change = changed
             .iter()
-            .find(|change| change.path == path.as_bytes())
+            .find(|change| change.path.as_bytes() == path.as_bytes())
             .unwrap();
-        let mode =
-            |contents: &Option<Contents<Vec<u8>>>| contents.as_ref().map(|c| c.metadata().mode());
+        let mode = |contents: &Option<Contents<UnixPathBuf>>| {
+            contents.as_ref().map(|c| c.metadata().mode())
+        };
         (mode(&change.before), mode(&change.after))
     };
 
@@ -1459,7 +1465,7 @@ fn stages_modes() {
             format!(
                 "{} {}{mode}",
                 op.name(),
-                std::str::from_utf8(op.path()).unwrap()
+                std::str::from_utf8(op.path().as_bytes()).unwrap()
             )
         })
         .collect::<Vec<_>>();
@@ -2200,7 +2206,7 @@ macro_rules! staging {
             }
 
             fn changes(&self) -> io::Result<Vec<Change>> {
-                let back: fn(&PathBuf) -> io::Result<Vec<_>> = |path| paths::$units(path);
+                let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::$units(path)?.into());
                 Ok(map_changes(<$ty>::changes(self)?, paths::$path, back))
             }
 
@@ -2552,8 +2558,11 @@ fn names_below_by_another_case() {
 
     let changes = staged.changes().unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, w(r"C:\d\ReadMe.txt"));
-    assert_eq!(changes[0].change, ChangeKind::Moved(w(r"C:\d\README.txt")));
+    assert_eq!(changes[0].path.as_wide(), w(r"C:\d\ReadMe.txt"));
+    assert_eq!(
+        changes[0].change,
+        ChangeKind::Moved(w(r"C:\d\README.txt").into())
+    );
     assert_eq!(staged.file_name(w(r"C:\D")).unwrap(), w("d"));
 
     let base = unix::MemoryFs::new();
@@ -2564,10 +2573,10 @@ fn names_below_by_another_case() {
 
     let changes = staged.changes().unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, b"/d/ReadMe.txt");
+    assert_eq!(changes[0].path.as_bytes(), b"/d/ReadMe.txt");
     assert_eq!(
         changes[0].change,
-        ChangeKind::Moved(b"/d/README.txt".to_vec())
+        ChangeKind::Moved(b"/d/README.txt".to_vec().into())
     );
     assert_eq!(staged.file_name(b"/D").unwrap(), b"d");
 }
@@ -2620,7 +2629,7 @@ fn windows_names_like_below() {
 
     let changes = staged.changes().unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].path, w(r"C:\made"));
+    assert_eq!(changes[0].path.as_wide(), w(r"C:\made"));
 }
 
 /// What is written through another case of its name and then given that case
@@ -2693,7 +2702,7 @@ impl crate::windows::filesystem::sealed::Sealed for ShortName {
 
 impl windows::filesystem::Dispatch for ShortName {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
-        Ok(self.inner.current_dir())
+        Ok(self.inner.current_dir().into_vec())
     }
 
     fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
@@ -2713,11 +2722,11 @@ impl windows::filesystem::Dispatch for ShortName {
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.read_link(self.long(path))
+        self.inner.read_link(self.long(path)).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.canonicalize(self.long(path))
+        self.inner.canonicalize(self.long(path)).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
@@ -2837,7 +2846,7 @@ fn windows_short_names_below() {
         .unwrap();
     let error = staged.apply().unwrap_err();
     assert!(
-        matches!(&error.reason, Reason::Changed(path) if *path == w(r"C:\Users\RUNNER~1")),
+        matches!(&error.reason, Reason::Changed(path) if path.as_wide() == w(r"C:\Users\RUNNER~1")),
         "{error:?}"
     );
 }
@@ -2900,7 +2909,10 @@ fn windows_file_link_to_a_later_directory() {
 
         let inside = w(r"C:\b\b\c");
         assert_eq!(fs.metadata(&inside).unwrap().kind(), crate::Kind::Dir);
-        assert_eq!(fs.canonicalize(&inside).unwrap(), w(r"\\?\C:\b\A\c"));
+        assert_eq!(
+            fs.canonicalize(&inside).unwrap().as_wide(),
+            w(r"\\?\C:\b\A\c")
+        );
         assert_eq!(kind(fs.read_dir(&link).map(drop)), NotADirectory);
     };
 
@@ -2953,7 +2965,7 @@ fn stages_link_times() {
         .changes()
         .unwrap()
         .iter()
-        .map(|change| change.path.clone())
+        .map(|change| change.path.clone().into_vec())
         .collect::<Vec<_>>();
     assert_eq!(changes, [b"/new".to_vec(), b"/old".to_vec()]);
     assert_ne!(base.symlink_metadata(b"/old").unwrap().modified(), T);
@@ -3036,7 +3048,7 @@ fn stages_created_times() {
         .changes()
         .unwrap()
         .iter()
-        .map(|change| change.path.clone())
+        .map(|change| change.path.clone().into_vec())
         .collect::<Vec<_>>();
     assert_eq!(changes, [b"/dir".to_vec(), b"/file".to_vec()]);
     assert!(

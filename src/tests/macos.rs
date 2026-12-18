@@ -479,7 +479,7 @@ fn applied_case_after_writing() {
     let operations = staged
         .operations()
         .iter()
-        .map(|operation| (operation.name(), operation.path().to_vec()))
+        .map(|operation| (operation.name(), operation.path().as_bytes().to_vec()))
         .collect::<Vec<_>>();
     let expected = [
         ("create", b"/.terrarium-0".to_vec()),
@@ -547,5 +547,5 @@ fn applied_moved_case_after_replacing() {
     assert_eq!(listed(&staged, b"/"), ["L", "Notes.txt"]);
     applies_as_shown(&staged, &base, &[b"/"]);
     assert_eq!(contents(&base, b"/Notes.txt"), b"a");
-    assert_eq!(base.read_link(b"/L").unwrap(), b"y");
+    assert_eq!(base.read_link(b"/L").unwrap().as_bytes(), b"y");
 }

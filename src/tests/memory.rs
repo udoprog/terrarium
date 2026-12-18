@@ -185,7 +185,7 @@ mod unix {
 
         assert_eq!(read(&fs, b"/link/../sub/file").unwrap(), b"in dir");
         assert_eq!(read(&fs, b"/link/../../file").unwrap(), b"at root");
-        assert_eq!(fs.canonicalize(b"/link/..").unwrap(), b"/dir");
+        assert_eq!(fs.canonicalize(b"/link/..").unwrap().as_bytes(), b"/dir");
         // Through a file is not a directory.
         assert_eq!(
             read(&fs, b"/file/../file").unwrap_err().kind(),
@@ -333,7 +333,7 @@ mod windows {
     }
 
     fn current(fs: &windows::MemoryFs) -> String {
-        text(&fs.current_dir())
+        text(fs.current_dir().as_wide())
     }
 
     /// Names are what NTFS allows, from paths that are made whole like Win32
@@ -437,7 +437,7 @@ mod windows {
         fs.set_current_dir(&dir).unwrap();
         assert_eq!(read(&fs, r"\file").unwrap(), b"share");
         let canonical = fs.canonicalize(w("..")).unwrap();
-        assert_eq!(text(&canonical), r"\\?\UNC\server\share\");
+        assert_eq!(text(canonical.as_wide()), r"\\?\UNC\server\share\");
     }
 
     /// Paths are made whole before anything looks at them.
@@ -465,7 +465,7 @@ mod windows {
         assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), InvalidFilename);
 
         let canonical = fs.canonicalize(w(r"c:\LINK\file")).unwrap();
-        assert_eq!(text(&canonical), r"\\?\C:\dir\sub\file");
+        assert_eq!(text(canonical.as_wide()), r"\\?\C:\dir\sub\file");
     }
 
     /// Links that are not relative are made whole when they are made, which
@@ -480,7 +480,7 @@ mod windows {
         fs.symlink(w(r"\x\..\y"), w("rooted")).unwrap();
         fs.symlink(w(r"a\..\b"), w("relative")).unwrap();
 
-        let link = |path: &str| text(&fs.read_link(w(path)).unwrap());
+        let link = |path: &str| text(fs.read_link(w(path)).unwrap().as_wide());
         assert_eq!(link("verbatim"), r"C:\dir");
         assert_eq!(link("rooted"), r"C:\y");
         assert_eq!(link("relative"), r"a\..\b");

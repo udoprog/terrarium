@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use alloc::vec::Vec;
 
@@ -178,7 +178,7 @@ impl StagedFs {
     /// ```
     pub fn changes(&self) -> io::Result<Vec<Change>> {
         let changes = self.inner.changes()?;
-        Ok(map_changes(changes, native::path, native::back))
+        Ok(map_changes(changes, PathBuf::from, native::back))
     }
 
     /// Everything that applying what is staged would do, in order. This is worked
@@ -203,7 +203,7 @@ impl StagedFs {
     pub fn operations(&self) -> Vec<Operation> {
         let operations = self.inner.operations().into_iter();
         operations
-            .map(|operation| operation.map(native::path))
+            .map(|operation| operation.map(PathBuf::from))
             .collect()
     }
 
@@ -239,7 +239,7 @@ impl StagedFs {
         reason = "it is only over the limit on Windows, where paths are larger, and applying is not done often"
     )]
     pub fn apply(&self) -> Result<(), ApplyError> {
-        self.inner.apply().map_err(|error| error.map(native::path))
+        self.inner.apply().map_err(|error| error.map(PathBuf::from))
     }
 }
 

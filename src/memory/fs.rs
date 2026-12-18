@@ -425,7 +425,7 @@ impl MemoryFs {
     #[must_use]
     pub fn opened(&self) -> Vec<PathBuf> {
         let opened = self.inner.opened();
-        opened.into_iter().map(native::path).collect()
+        opened.into_iter().map(PathBuf::from).collect()
     }
 
     /// How many times the metadata of something has been asked for since the last

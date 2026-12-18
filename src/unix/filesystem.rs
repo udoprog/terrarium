@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use crate::Capabilities;
 use crate::erased;
 use crate::unix;
+use crate::unix::{UnixPath, UnixPathBuf};
 use crate::{File, Lock};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
@@ -51,8 +52,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Dispatch::current_dir(self)
+    pub fn current_dir(&self) -> io::Result<UnixPathBuf> {
+        Dispatch::current_dir(self).map(UnixPathBuf::from)
     }
 
     /// Change the current directory.
@@ -60,8 +61,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::set_current_dir(self, path.as_ref())
+    pub fn set_current_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::set_current_dir(self, path.as_ref().as_bytes())
     }
 
     /// What is known about what a path leads to, following symbolic links.
@@ -69,8 +70,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
-        Dispatch::metadata(self, path.as_ref())
+    pub fn metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        Dispatch::metadata(self, path.as_ref().as_bytes())
     }
 
     /// What is known about what is at a path, which is not followed if it is a
@@ -79,8 +80,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
-        Dispatch::symlink_metadata(self, path.as_ref())
+    pub fn symlink_metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
     }
 
     /// What the last name of a path is called in the directory that it is
@@ -91,8 +92,8 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, or if
     /// the path does not end in a name.
-    pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::file_name(self, path.as_ref())
+    pub fn file_name(&self, path: impl AsRef<UnixPath>) -> io::Result<Vec<u8>> {
+        Dispatch::file_name(self, path.as_ref().as_bytes())
     }
 
     /// Where a symbolic link leads.
@@ -100,8 +101,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::read_link(self, path.as_ref())
+    pub fn read_link(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        Dispatch::read_link(self, path.as_ref().as_bytes()).map(UnixPathBuf::from)
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -109,8 +110,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::canonicalize(self, path.as_ref())
+    pub fn canonicalize(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(UnixPathBuf::from)
     }
 
     /// Iterate over the name and kind of everything in a directory.
@@ -120,8 +121,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
-        Dispatch::read_dir(self, path.as_ref())
+    pub fn read_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::ReadDir> {
+        Dispatch::read_dir(self, path.as_ref().as_bytes())
     }
 
     /// The capabilities that a file gives what runs it.
@@ -129,8 +130,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref())
+    pub fn capabilities(&self, path: impl AsRef<UnixPath>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref().as_bytes())
     }
 
     /// Create a directory along with those that lead to it, unless it is there
@@ -145,8 +146,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::create_dir_all(self, path.as_ref())
+    pub fn create_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::create_dir_all(self, path.as_ref().as_bytes())
     }
 
     /// Create a directory as `builder` says, like
@@ -158,10 +159,10 @@ impl Filesystem {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn create_dir_with(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        Dispatch::create_dir_with(self, path.as_ref(), builder)
+        Dispatch::create_dir_with(self, path.as_ref().as_bytes(), builder)
     }
 
     /// Set the permission bits of what a path leads to, following symbolic
@@ -170,8 +171,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref(), mode)
+    pub fn set_mode(&self, path: impl AsRef<UnixPath>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
     }
 
     /// Set the times of what a path leads to, following symbolic links,
@@ -182,8 +183,8 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, and
     /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
-    pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
-        Dispatch::set_times(self, path.as_ref(), times)
+    pub fn set_times(&self, path: impl AsRef<UnixPath>, times: unix::FileTimes) -> io::Result<()> {
+        Dispatch::set_times(self, path.as_ref().as_bytes(), times)
     }
 
     /// Set the times of what is at a path, which is not followed if it is a
@@ -194,10 +195,10 @@ impl Filesystem {
     /// Like [`Self::set_times`].
     pub fn set_times_nofollow(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
-        Dispatch::set_times_nofollow(self, path.as_ref(), times)
+        Dispatch::set_times_nofollow(self, path.as_ref().as_bytes(), times)
     }
 
     /// Open a file to read it. A directory can be opened too, which can be
@@ -206,8 +207,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
-        Dispatch::open(self, path.as_ref())
+    pub fn open(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        Dispatch::open(self, path.as_ref().as_bytes())
     }
 
     /// Open a file as `options` say, see [`unix::OpenOptions`].
@@ -217,10 +218,10 @@ impl Filesystem {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn open_with(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
-        Dispatch::open_with(self, path.as_ref(), options)
+        Dispatch::open_with(self, path.as_ref().as_bytes(), options)
     }
 
     /// Create a file to write to, which nothing can be at already, with
@@ -229,8 +230,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref())
+    pub fn create(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        Dispatch::create(self, path.as_ref().as_bytes())
     }
 
     /// Make a symbolic link at `path` that leads to `target`.
@@ -238,8 +239,12 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::symlink(self, target.as_ref(), path.as_ref())
+    pub fn symlink(
+        &self,
+        target: impl AsRef<UnixPath>,
+        path: impl AsRef<UnixPath>,
+    ) -> io::Result<()> {
+        Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
 
     /// Give what is at `original` another name, which is `path`.
@@ -247,8 +252,12 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn hard_link(&self, original: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
+    pub fn hard_link(
+        &self,
+        original: impl AsRef<UnixPath>,
+        path: impl AsRef<UnixPath>,
+    ) -> io::Result<()> {
+        Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
 
     /// Copy a file to where nothing is.
@@ -256,8 +265,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::copy(self, from.as_ref(), to.as_ref())
+    pub fn copy(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
 
     /// Move what is at `from` to `to`.
@@ -265,8 +274,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::rename(self, from.as_ref(), to.as_ref())
+    pub fn rename(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
 
     /// Exchange what is at two paths at once, which only some filesystems can
@@ -275,8 +284,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::exchange(self, a.as_ref(), b.as_ref())
+    pub fn exchange(&self, a: impl AsRef<UnixPath>, b: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
     }
 
     /// Remove something that is not a directory.
@@ -284,8 +293,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_file(self, path.as_ref())
+    pub fn remove_file(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_file(self, path.as_ref().as_bytes())
     }
 
     /// Remove a directory that is empty.
@@ -293,8 +302,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_dir(self, path.as_ref())
+    pub fn remove_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_dir(self, path.as_ref().as_bytes())
     }
 
     /// Remove a directory along with everything in it.
@@ -302,8 +311,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_dir_all(self, path.as_ref())
+    pub fn remove_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
     }
 
     /// Lock a file, which is made if it is not there, unless something else
@@ -312,8 +321,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock(self, path.as_ref())
+    pub fn try_lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock(self, path.as_ref().as_bytes())
     }
 
     /// Lock a file, which is made if it is not there, waiting until nothing
@@ -322,8 +331,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
-        Dispatch::lock(self, path.as_ref())
+    pub fn lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Lock> {
+        Dispatch::lock(self, path.as_ref().as_bytes())
     }
 
     /// Whether `this` and `other` are the same filesystem, like
@@ -718,8 +727,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Dispatch::current_dir(self)
+    pub fn current_dir(&self) -> io::Result<UnixPathBuf> {
+        Dispatch::current_dir(self).map(UnixPathBuf::from)
     }
 
     /// See [`Filesystem::set_current_dir`].
@@ -727,8 +736,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::set_current_dir(self, path.as_ref())
+    pub fn set_current_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::set_current_dir(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::metadata`].
@@ -736,8 +745,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
-        Dispatch::metadata(self, path.as_ref())
+    pub fn metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        Dispatch::metadata(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::symlink_metadata`].
@@ -745,8 +754,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
-        Dispatch::symlink_metadata(self, path.as_ref())
+    pub fn symlink_metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::file_name`].
@@ -754,8 +763,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::file_name(self, path.as_ref())
+    pub fn file_name(&self, path: impl AsRef<UnixPath>) -> io::Result<Vec<u8>> {
+        Dispatch::file_name(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::read_link`].
@@ -763,8 +772,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::read_link(self, path.as_ref())
+    pub fn read_link(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        Dispatch::read_link(self, path.as_ref().as_bytes()).map(UnixPathBuf::from)
     }
 
     /// See [`Filesystem::canonicalize`].
@@ -772,8 +781,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
-        Dispatch::canonicalize(self, path.as_ref())
+    pub fn canonicalize(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(UnixPathBuf::from)
     }
 
     /// See [`Filesystem::read_dir`].
@@ -781,8 +790,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
-        Dispatch::read_dir(self, path.as_ref())
+    pub fn read_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::ReadDir> {
+        Dispatch::read_dir(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::capabilities`].
@@ -790,8 +799,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref())
+    pub fn capabilities(&self, path: impl AsRef<UnixPath>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::create_dir_all`].
@@ -799,8 +808,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::create_dir_all(self, path.as_ref())
+    pub fn create_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::create_dir_all(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::create_dir_with`].
@@ -810,10 +819,10 @@ impl unix::RealFs {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn create_dir_with(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        Dispatch::create_dir_with(self, path.as_ref(), builder)
+        Dispatch::create_dir_with(self, path.as_ref().as_bytes(), builder)
     }
 
     /// See [`Filesystem::set_mode`].
@@ -821,8 +830,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref(), mode)
+    pub fn set_mode(&self, path: impl AsRef<UnixPath>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
     }
 
     /// See [`Filesystem::set_times`].
@@ -830,8 +839,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
-        Dispatch::set_times(self, path.as_ref(), times)
+    pub fn set_times(&self, path: impl AsRef<UnixPath>, times: unix::FileTimes) -> io::Result<()> {
+        Dispatch::set_times(self, path.as_ref().as_bytes(), times)
     }
 
     /// See [`Filesystem::set_times_nofollow`].
@@ -841,10 +850,10 @@ impl unix::RealFs {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn set_times_nofollow(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
-        Dispatch::set_times_nofollow(self, path.as_ref(), times)
+        Dispatch::set_times_nofollow(self, path.as_ref().as_bytes(), times)
     }
 
     /// See [`Filesystem::open`].
@@ -852,8 +861,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
-        Dispatch::open(self, path.as_ref())
+    pub fn open(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        Dispatch::open(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::open_with`].
@@ -863,10 +872,10 @@ impl unix::RealFs {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn open_with(
         &self,
-        path: impl AsRef<[u8]>,
+        path: impl AsRef<UnixPath>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
-        Dispatch::open_with(self, path.as_ref(), options)
+        Dispatch::open_with(self, path.as_ref().as_bytes(), options)
     }
 
     /// See [`Filesystem::create`].
@@ -874,8 +883,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref())
+    pub fn create(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        Dispatch::create(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::symlink`].
@@ -883,8 +892,12 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::symlink(self, target.as_ref(), path.as_ref())
+    pub fn symlink(
+        &self,
+        target: impl AsRef<UnixPath>,
+        path: impl AsRef<UnixPath>,
+    ) -> io::Result<()> {
+        Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::hard_link`].
@@ -892,8 +905,12 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn hard_link(&self, original: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
+    pub fn hard_link(
+        &self,
+        original: impl AsRef<UnixPath>,
+        path: impl AsRef<UnixPath>,
+    ) -> io::Result<()> {
+        Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::copy`].
@@ -901,8 +918,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::copy(self, from.as_ref(), to.as_ref())
+    pub fn copy(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::rename`].
@@ -910,8 +927,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::rename(self, from.as_ref(), to.as_ref())
+    pub fn rename(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::exchange`].
@@ -919,8 +936,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::exchange(self, a.as_ref(), b.as_ref())
+    pub fn exchange(&self, a: impl AsRef<UnixPath>, b: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::remove_file`].
@@ -928,8 +945,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_file(self, path.as_ref())
+    pub fn remove_file(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_file(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::remove_dir`].
@@ -937,8 +954,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_dir(self, path.as_ref())
+    pub fn remove_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_dir(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::remove_dir_all`].
@@ -946,8 +963,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
-        Dispatch::remove_dir_all(self, path.as_ref())
+    pub fn remove_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::try_lock`].
@@ -955,8 +972,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock(self, path.as_ref())
+    pub fn try_lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock(self, path.as_ref().as_bytes())
     }
 
     /// See [`Filesystem::lock`].
@@ -964,8 +981,8 @@ impl unix::RealFs {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
-        Dispatch::lock(self, path.as_ref())
+    pub fn lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Lock> {
+        Dispatch::lock(self, path.as_ref().as_bytes())
     }
 }
 
@@ -1013,7 +1030,7 @@ pub(crate) mod sealed {
 #[cfg(feature = "memory")]
 impl Dispatch for unix::MemoryFs {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(unix::MemoryFs::current_dir(self))
+        Ok(unix::MemoryFs::current_dir(self).into())
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
@@ -1033,11 +1050,11 @@ impl Dispatch for unix::MemoryFs {
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::MemoryFs::read_link(self, path)
+        unix::MemoryFs::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::MemoryFs::canonicalize(self, path)
+        unix::MemoryFs::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
@@ -1124,7 +1141,7 @@ impl Dispatch for unix::MemoryFs {
 #[cfg(feature = "staged")]
 impl Dispatch for unix::StagedFs {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        unix::StagedFs::current_dir(self)
+        unix::StagedFs::current_dir(self).map(Into::into)
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
@@ -1144,11 +1161,11 @@ impl Dispatch for unix::StagedFs {
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::StagedFs::read_link(self, path)
+        unix::StagedFs::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::StagedFs::canonicalize(self, path)
+        unix::StagedFs::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {

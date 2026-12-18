@@ -92,7 +92,6 @@ impl<P> OperationKind<P> {
     }
 
     /// The same, with paths written in another way.
-    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, mut f: impl FnMut(P) -> Q) -> OperationKind<Q> {
         match self {
             Self::CreateDir { path } => OperationKind::CreateDir { path: f(path) },
@@ -155,7 +154,6 @@ pub(crate) enum Source<P> {
 }
 
 impl<P> Source<P> {
-    #[cfg(any(unix, windows))]
     pub(crate) fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Source<Q> {
         match self {
             Self::Dir => Source::Dir,

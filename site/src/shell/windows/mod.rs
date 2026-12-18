@@ -466,7 +466,7 @@ impl World {
                     return None;
                 }
 
-                let is_dir = self.is_dir(&entry.path());
+                let is_dir = self.is_dir(entry.path().as_wide());
                 let path = format!("{dir}{name}");
                 let quote = path.contains([' ', '&', '^', '%', '(', ')', ',', ';', '=']);
 
@@ -499,7 +499,7 @@ impl World {
             if before.is_none()
                 && let StagedFs::Moved(from) = &change.change
             {
-                before = Some(self.original(from)?);
+                before = Some(self.original(from.as_wide())?);
             }
 
             let after = change.after.as_ref().map(side).transpose()?;
@@ -615,7 +615,7 @@ impl World {
     }
 }
 
-fn side(contents: &Contents<Vec<u16>>) -> io::Result<(Entry, Option<Vec<u8>>)> {
+fn side(contents: &Contents<windows::WindowsPathBuf>) -> io::Result<(Entry, Option<Vec<u8>>)> {
     let metadata = contents.metadata();
     changes::entry(&Side {
         kind: metadata.kind(),
@@ -627,8 +627,8 @@ fn side(contents: &Contents<Vec<u16>>) -> io::Result<(Entry, Option<Vec<u8>>)> {
 }
 
 /// A path for showing it.
-pub(crate) fn show(path: &[u16]) -> String {
-    String::from_utf16_lossy(path)
+pub(crate) fn show(path: impl AsRef<[u16]>) -> String {
+    String::from_utf16_lossy(path.as_ref())
 }
 
 pub(crate) fn units(text: &str) -> Vec<u16> {

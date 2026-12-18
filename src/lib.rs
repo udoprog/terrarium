@@ -187,6 +187,8 @@ mod native;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod open_options;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod platform_path;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod read_dir;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod real;

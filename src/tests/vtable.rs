@@ -21,6 +21,8 @@ use crate::{
 };
 
 use super::paths;
+use crate::unix::UnixPath;
+use crate::windows::WindowsPath;
 
 fn w(path: &str) -> Vec<u16> {
     path.encode_utf16().collect()
@@ -112,7 +114,7 @@ fn every_entry(fs: &Filesystem) {
 /// Like [`every_entry`], for one that behaves like on Unix.
 fn every_unix_entry(fs: &unix::Filesystem) {
     fs.set_current_dir(b"/").unwrap();
-    assert_eq!(fs.current_dir().unwrap(), b"/");
+    assert_eq!(fs.current_dir().unwrap(), UnixPath::new("/"));
 
     fs.create_dir_all(b"/dir").unwrap();
     fs.create_dir_with(b"/built", unix::DirBuilder::new().recursive(true))
@@ -138,8 +140,11 @@ fn every_unix_entry(fs: &unix::Filesystem) {
 
     fs.symlink(b"/dir/file", b"/link").unwrap();
     assert_eq!(fs.symlink_metadata(b"/link").unwrap().kind(), Kind::Symlink);
-    assert_eq!(fs.read_link(b"/link").unwrap(), b"/dir/file");
-    assert_eq!(fs.canonicalize(b"/link").unwrap(), b"/dir/file");
+    assert_eq!(fs.read_link(b"/link").unwrap(), UnixPath::new("/dir/file"));
+    assert_eq!(
+        fs.canonicalize(b"/link").unwrap(),
+        UnixPath::new("/dir/file")
+    );
 
     fs.hard_link(b"/dir/file", b"/hard").unwrap();
     fs.copy(b"/dir/file", b"/copy").unwrap();
@@ -172,7 +177,7 @@ fn every_windows_entry(fs: &windows::Filesystem) {
     let p = |name: &str| w(&(String::from(r"C:\") + name));
 
     fs.set_current_dir(&root).unwrap();
-    assert_eq!(fs.current_dir().unwrap(), root);
+    assert_eq!(fs.current_dir().unwrap(), WindowsPath::new(&root));
 
     fs.create_dir_all(p("dir")).unwrap();
     fs.create_dir_with(p("built"), windows::DirBuilder::new().recursive(true))
@@ -205,7 +210,10 @@ fn every_windows_entry(fs: &windows::Filesystem) {
         fs.symlink_metadata(p("link")).unwrap().kind(),
         Kind::Symlink
     );
-    assert_eq!(fs.read_link(p("link")).unwrap(), p(r"dir\file"));
+    assert_eq!(
+        fs.read_link(p("link")).unwrap(),
+        WindowsPath::new(&p(r"dir\file"))
+    );
     assert_eq!(
         fs.canonicalize(p("link")).unwrap(),
         fs.canonicalize(p(r"dir\file")).unwrap()

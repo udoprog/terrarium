@@ -25,7 +25,7 @@ fn both(path: &Path) -> (Entries, Entries) {
             let entry = entry.unwrap();
             (
                 OsString::from_wide(entry.file_name()),
-                OsString::from_wide(&entry.path()),
+                std::path::PathBuf::from(entry.path()).into_os_string(),
             )
         })
         .collect::<Vec<_>>();

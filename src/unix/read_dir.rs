@@ -44,6 +44,7 @@ pub(crate) fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 crate::read_dir::read_dir!(
     unix,
     u8,
+    UnixPathBuf,
     join,
-    "use terrarium::unix;\n\nlet fs = unix::MemoryFs::new();\nfs.put(b\"/dir/file\", b\"hello\")?;\nlet entry = fs.read_dir(b\"/dir\")?.next().unwrap()?;\nassert_eq!(entry.path(), b\"/dir/file\");\nassert_eq!(entry.file_name(), b\"file\");\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
+    "use terrarium::unix;\n\nlet fs = unix::MemoryFs::new();\nfs.put(b\"/dir/file\", b\"hello\")?;\nlet entry = fs.read_dir(b\"/dir\")?.next().unwrap()?;\nassert_eq!(entry.path(), unix::UnixPath::new(b\"/dir/file\"));\nassert_eq!(entry.file_name(), b\"file\");\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
 );

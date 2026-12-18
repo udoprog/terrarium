@@ -19,6 +19,7 @@ mod macos;
 mod memory;
 mod path;
 mod paths;
+mod platform_path;
 mod read_dir;
 mod staged;
 #[cfg(unix)]

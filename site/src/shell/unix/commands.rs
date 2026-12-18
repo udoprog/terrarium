@@ -400,7 +400,7 @@ impl World {
             let entry = entry?;
             let name = entry.file_name();
             let kind = self.fs.symlink_metadata(entry.path())?.kind();
-            self.copy_one(kind, &entry.path(), &join(to, name))?;
+            self.copy_one(kind, entry.path().as_bytes(), &join(to, name))?;
         }
 
         Ok(())
@@ -532,7 +532,7 @@ impl World {
                             written.trim_end_matches('/'),
                             show(entry.file_name())
                         );
-                        (written, entry.path())
+                        (written, entry.path().into_vec())
                     })
                     .collect();
 
@@ -745,7 +745,7 @@ impl World {
 
             let mut listed: Vec<(String, Vec<u8>)> = entries
                 .filter_map(Result::ok)
-                .map(|entry| (show(entry.file_name()), entry.path()))
+                .map(|entry| (show(entry.file_name()), entry.path().into_vec()))
                 .filter(|(name, _)| {
                     !name.starts_with('.') || flags.contains('a') || flags.contains('A')
                 })
@@ -1136,7 +1136,7 @@ impl World {
 
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = entries
             .filter_map(Result::ok)
-            .map(|entry| (entry.file_name().to_vec(), entry.path()))
+            .map(|entry| (entry.file_name().to_vec(), entry.path().into_vec()))
             .filter(|(name, _)| !name.starts_with(b"."))
             .collect();
 

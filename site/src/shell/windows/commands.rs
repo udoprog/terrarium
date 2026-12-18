@@ -107,7 +107,7 @@ impl World {
 
             found.push(Found {
                 name: entry.file_name().to_vec(),
-                path: entry.path(),
+                path: entry.path().into_vec(),
                 metadata: entry.metadata()?,
             });
         }
@@ -145,7 +145,7 @@ impl World {
             let entry = entry?;
             found.push(Found {
                 name: entry.file_name().to_vec(),
-                path: entry.path(),
+                path: entry.path().into_vec(),
                 metadata: entry.metadata()?,
             });
         }
@@ -307,7 +307,7 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     io.error(&format!(
                         "Could Not Find {}",
-                        show(&self.cased(&self.path(operand)))
+                        show(self.cased(&self.path(operand)))
                     ));
                     status = 1;
                     continue;
@@ -385,7 +385,7 @@ impl World {
             io.line(" Volume in drive C has no label.");
             io.line(" Volume Serial Number is 7E44-1F2A");
             io.line("");
-            io.line(&format!(" Directory of {}", show(&self.cased(&dir))));
+            io.line(&format!(" Directory of {}", show(self.cased(&dir))));
             io.line("");
 
             if whole && parent(&dir).is_some() {
@@ -736,7 +736,7 @@ impl World {
 
         io.line("Folder PATH listing");
         io.line("Volume serial number is 7E44-1F2A");
-        io.line(&show(&self.cased(&path)).to_uppercase());
+        io.line(&show(self.cased(&path)).to_uppercase());
 
         let shape = Shape {
             files: flags.contains('f'),
