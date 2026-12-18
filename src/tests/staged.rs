@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::filesystem::Io;
+use crate::filesystem::{Dispatch, Io};
 use crate::metadata::Stat;
 use crate::staged::map_changes;
 use crate::time::Times;
@@ -26,9 +26,9 @@ pub(super) trait Staging: Clone + Send + Sync + 'static {
     /// Whether it behaves like on Windows.
     const WINDOWS: bool;
 
-    fn stage(base: Arc<dyn Filesystem>) -> Self;
+    fn stage(base: Filesystem) -> Self;
     /// What is staged, with paths.
-    fn fs(&self) -> Arc<dyn Filesystem>;
+    fn fs(&self) -> Filesystem;
     fn changes(&self) -> io::Result<Vec<Change>>;
     fn operations(&self) -> Vec<Operation>;
     #[allow(clippy::result_large_err, reason = "the same as StagedFs::apply")]
@@ -38,12 +38,12 @@ pub(super) trait Staging: Clone + Send + Sync + 'static {
 impl Staging for StagedFs {
     const WINDOWS: bool = cfg!(windows);
 
-    fn stage(base: Arc<dyn Filesystem>) -> Self {
+    fn stage(base: Filesystem) -> Self {
         Self::new(base)
     }
 
-    fn fs(&self) -> Arc<dyn Filesystem> {
-        Arc::new(self.clone())
+    fn fs(&self) -> Filesystem {
+        self.clone().into()
     }
 
     fn changes(&self) -> io::Result<Vec<Change>> {
@@ -60,7 +60,7 @@ impl Staging for StagedFs {
 }
 
 /// An [`Env`] for what is staged by `S`.
-fn env<'a, S: Staging>(fs: Arc<dyn Filesystem>, root: &'a Path) -> Env<'a> {
+fn env<'a, S: Staging>(fs: Filesystem, root: &'a Path) -> Env<'a> {
     Env {
         fs,
         root,
@@ -87,11 +87,11 @@ fn link(target: PathBuf) -> Vec<u8> {
 }
 
 /// Everything in a directory, and the paths of those that are the same file.
-fn look(fs: &dyn Filesystem, root: &Path) -> (Tree, Vec<Vec<PathBuf>>) {
+fn look(fs: &impl Dispatch, root: &Path) -> (Tree, Vec<Vec<PathBuf>>) {
     try_look(fs, root).unwrap()
 }
 
-fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBuf>>)> {
+fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBuf>>)> {
     let mut tree = Tree::new();
     let mut names = BTreeMap::<_, Vec<_>>::new();
     let mut queue = vec![root.to_owned()];
@@ -120,7 +120,7 @@ fn try_look(fs: &dyn Filesystem, root: &Path) -> io::Result<(Tree, Vec<Vec<PathB
                 }
                 Kind::Symlink => link(fs.read_link(&path)?),
                 _ => {
-                    let data = fs.read(&path)?;
+                    let data = crate::filesystem::read(fs, &path)?;
 
                     if metadata.len() != data.len() as u64 {
                         return Err(io::Error::other("not the size it should be"));
@@ -243,10 +243,10 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
 }
 
 /// Apply what is staged, and verify that it turns out like it looked.
-fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
+fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
     let fs = staged.fs();
     let before = look(base, root);
-    let after = look(&*fs, root);
+    let after = look(&fs, root);
     let changes = staged.changes().unwrap();
     let shown = self::changes(staged);
     let operations = staged.operations();
@@ -256,13 +256,13 @@ fn applies<S: Staging>(staged: &S, base: &dyn Filesystem, root: &Path) {
 
     staged.apply().unwrap();
     assert_eq!(look(base, root), after);
-    assert_eq!(look(&*fs, root), after);
+    assert_eq!(look(&fs, root), after);
     assert!(staged.changes().unwrap().is_empty());
     assert!(staged.operations().is_empty());
 }
 
 /// Run a test with everything staged, and apply it at the end.
-pub(super) fn staged<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
+pub(super) fn staged<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<'_>)) {
     let staged = S::stage(base.clone());
 
     let env = env::<S>(staged.fs(), root);
@@ -270,63 +270,60 @@ pub(super) fn staged<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: f
     test(&env);
 
     // Locks are not staged.
-    let (mut tree, _) = look(&*base, env.root);
+    let (mut tree, _) = look(&base, env.root);
     tree.remove(&env.path("lock"));
     assert!(tree.is_empty());
 
-    applies(&staged, &*base, env.root);
+    applies(&staged, &base, env.root);
 }
 
 /// Run a test where what has been done is applied before anything else, as long
 /// as nothing is being written to, so that all that is staged is on top of things
 /// in the base.
-pub(super) fn stepwise<S: Staging>(base: Arc<dyn Filesystem>, root: &Path, test: fn(&Env<'_>)) {
+pub(super) fn stepwise<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<'_>)) {
     let staged = S::stage(base.clone());
 
-    let fs = Arc::new(Stepwise {
+    let fs: Filesystem = Stepwise {
         view: staged.fs(),
         staged: staged.clone(),
         base: base.clone(),
         root: root.to_path_buf(),
         open: Arc::new(()),
         applying: Mutex::new(()),
-    });
+    }
+    .into();
 
     test(&env::<S>(fs, root));
 
-    applies(&staged, &*base, root);
+    applies(&staged, &base, root);
 }
 
 struct Stepwise<S> {
     staged: S,
     /// What is staged, with paths.
-    view: Arc<dyn Filesystem>,
-    base: Arc<dyn Filesystem>,
+    view: Filesystem,
+    base: Filesystem,
     root: PathBuf,
     /// Shared with every file that is open for writing.
     open: Arc<()>,
     applying: Mutex<()>,
 }
 
-impl<S: Staging> crate::filesystem::sealed::FilesystemSealed for Stepwise<S> {
-    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
-        self.fs().to_native()
-    }
-
-    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
-        self.fs().unix()
+impl<S: Staging> From<Stepwise<S>> for Filesystem {
+    fn from(value: Stepwise<S>) -> Self {
+        Self::erase(value)
     }
 }
 
 impl<S: Staging> Stepwise<S> {
-    fn fs(&self) -> &dyn Filesystem {
+    fn fs(&self) -> &Filesystem {
         let _guard = self.applying.lock().unwrap();
 
         if Arc::strong_count(&self.open) == 1 && !self.staged.operations().is_empty() {
-            applies(&self.staged, &*self.base, &self.root);
+            applies(&self.staged, &self.base, &self.root);
         }
 
-        &*self.view
+        &self.view
     }
 }
 
@@ -379,7 +376,7 @@ impl Io for Writing {
     }
 }
 
-impl<S: Staging> Filesystem for Stepwise<S> {
+impl<S: Staging> Dispatch for Stepwise<S> {
     fn current_dir(&self) -> io::Result<PathBuf> {
         self.fs().current_dir()
     }
@@ -494,6 +491,16 @@ impl<S: Staging> Filesystem for Stepwise<S> {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         self.fs().lock(path)
     }
+
+    #[cfg(feature = "staged")]
+    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
+        self.fs().to_native()
+    }
+
+    #[cfg(test)]
+    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
+        self.fs().unix()
+    }
 }
 
 /// A time this many seconds after the Unix epoch.
@@ -514,7 +521,7 @@ fn with(files: &[&str]) -> (MemoryFs, StagedFs) {
         base.put(path, path.as_bytes()).unwrap();
     }
 
-    let staged = StagedFs::new(Arc::new(base.clone()));
+    let staged = StagedFs::new(base.clone());
     (base, staged)
 }
 
@@ -536,7 +543,7 @@ fn changes<S: Staging>(fs: &S) -> Vec<String> {
         .collect()
 }
 
-fn write(fs: &dyn Filesystem, path: &str, data: &str) {
+fn write(fs: &impl Dispatch, path: &str, data: &str) {
     let mut file = fs.create(p(path)).unwrap();
     file.write_all(data.as_bytes()).unwrap();
     file.flush().unwrap();
@@ -687,14 +694,16 @@ fn reads_from_elsewhere() {
     assert_eq!(changes(&fs).len(), 2);
     assert_eq!(*reads.lock().unwrap(), 0);
 
-    let read = |fs: &dyn Filesystem, path| fs.read(p(path)).unwrap();
-    assert_eq!(read(&fs, "/b"), b"data");
+    fn read_contents(fs: &impl Dispatch, path: &str) -> Vec<u8> {
+        crate::filesystem::read(fs, p(path)).unwrap()
+    }
+    assert_eq!(read_contents(&fs, "/b"), b"data");
     assert_eq!(*reads.lock().unwrap(), 1);
 
     fs.apply().unwrap();
 
     for path in ["/b", "/c"] {
-        assert_eq!(read(&base, path), b"data");
+        assert_eq!(read_contents(&base, path), b"data");
         #[cfg(unix)]
         assert!(base.metadata(p(path)).unwrap().executable());
     }
@@ -745,18 +754,16 @@ fn replaces_at_once() {
         assert_eq!(error.operation, expected[done]);
         assert_eq!(error.applied, expected[..done]);
 
-        let base: &dyn Filesystem = &base;
         assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "/dir/a");
 
         // There is nothing left of it.
         assert!(fs.operations().is_empty());
-        assert_eq!(look(&fs, p("/")), look(base, p("/")));
+        assert_eq!(look(&fs, p("/")), look(&base, p("/")));
         assert!(a.write_all(b"more").is_err());
         assert!(a.set_len(0).is_err());
     }
 
     applies(&fs, &base, p("/"));
-    let base: &dyn Filesystem = &base;
     assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "onetwothree");
 }
 
@@ -786,7 +793,6 @@ fn temporary_names_take_a_prefix() {
 
     fs.apply().unwrap();
 
-    let base: &dyn Filesystem = &base;
     assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "new");
     assert_eq!(
         base.read_to_string(p("/dir/.own-0")).unwrap(),
@@ -880,19 +886,17 @@ fn writes_to_what_is_below() {
     // What is there is read once, to have something to write to.
     assert_eq!(base.opened(), [p("/dir/a")]);
     assert_eq!(changes(&fs), natives(["~ /dir/a"]));
-    let fs_ref: &dyn Filesystem = &fs;
-    assert_eq!(fs_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
-    let base_ref: &dyn Filesystem = &base;
-    assert_eq!(base_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a");
+    assert_eq!(fs.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
+    assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "/dir/a");
 
     applies(&fs, &base, p("/"));
-    assert_eq!(base_ref.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
-    assert_eq!(base_ref.read_to_string(p("/dir/b")).unwrap(), "/dir/b");
+    assert_eq!(base.read_to_string(p("/dir/a")).unwrap(), "/dir/a+-");
+    assert_eq!(base.read_to_string(p("/dir/b")).unwrap(), "/dir/b");
 }
 
 /// Stage something, let something else happen, and then try to apply it.
 #[track_caller]
-fn conflict(stage: fn(&dyn Filesystem), meanwhile: fn(&MemoryFs), changed: &str) {
+fn conflict(stage: fn(&StagedFs), meanwhile: fn(&MemoryFs), changed: &str) {
     let files = ["/dir/a", "/dir/sub/b", "/other"];
     let (base, fs) = with(&files);
     write(&fs, "/first", "");
@@ -1521,8 +1525,7 @@ fn moves_what_is_there() {
     base.put("/dir/a", b"saved").unwrap();
     base.put("/dir/b", b"saved").unwrap();
 
-    let view: &dyn Filesystem = &fs;
-    assert_eq!(view.read(p("/to/b")).unwrap(), b"saved");
+    assert_eq!(fs.read(p("/to/b")).unwrap(), b"saved");
     applies(&fs, &base, p("/"));
     assert_eq!(base.list("/"), [p("/to/a"), p("/to/b")]);
 }
@@ -1564,10 +1567,10 @@ fn looks_up_directories_once() {
             base.put(format!("{dir}/from/{n}"), b"").unwrap();
         }
 
-        let mut fs: Arc<dyn Filesystem> = Arc::new(base.clone());
+        let mut fs: Filesystem = base.clone().into();
 
         for _ in 0..layers {
-            fs = Arc::new(StagedFs::new(fs));
+            fs = StagedFs::new(fs).into();
         }
 
         let [from, to] = ["from", "to"].map(|name| p(dir).join(name));
@@ -1576,9 +1579,9 @@ fn looks_up_directories_once() {
 
         for entry in fs.read_dir(&from).unwrap() {
             let entry = entry.unwrap();
-            fs.metadata(&entry.path()).unwrap();
+            fs.metadata(entry.path()).unwrap();
             let to = to.join(entry.file_name());
-            fs.hard_link(&entry.path(), &to).unwrap();
+            fs.hard_link(entry.path(), &to).unwrap();
         }
 
         base.looked()
@@ -1597,7 +1600,7 @@ fn looks_up_directories_once() {
 fn directories_keep_their_time_from_below_until_changed() {
     let (base, fs) = with(&["/d/a"]);
     let below = base.metadata(p("/d")).unwrap();
-    let modified = |fs: &dyn Filesystem| fs.metadata(p("/d")).unwrap().modified().unwrap();
+    let modified = |fs: &StagedFs| fs.metadata(p("/d")).unwrap().modified().unwrap();
 
     fs.read_dir(p("/d")).unwrap();
     assert_eq!(modified(&fs), below.modified().unwrap());
@@ -1611,7 +1614,7 @@ fn directories_keep_their_time_from_below_until_changed() {
 fn identifies_names_in_base() {
     let (base, _) = with(&["/a", "/other"]);
     base.hard_link(p("/a"), p("/b")).unwrap();
-    let fs = StagedFs::new(Arc::new(base.clone()));
+    let fs = StagedFs::new(base.clone());
 
     let before = fs.metadata(p("/a")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1647,8 +1650,8 @@ fn dropping_does_nothing() {
 
 #[test]
 fn relative_paths() {
-    let base: Arc<dyn Filesystem> = Arc::new(RealFs);
-    let fs: Arc<dyn Filesystem> = Arc::new(StagedFs::new(base.clone()));
+    let base: Filesystem = RealFs.into();
+    let fs: Filesystem = StagedFs::new(base.clone()).into();
     let path = p("Cargo.toml");
     assert_eq!(fs.read(path).unwrap(), base.read(path).unwrap());
     let real = base.canonicalize(path).unwrap();
@@ -1752,7 +1755,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
             file.write_all(b.as_bytes())?;
             file.flush()
         })(),
-        5 => fs.symlink(&link_target(b), &x),
+        5 => fs.symlink(link_target(b), &x),
         6 | 7 => fs.hard_link(&x, &y),
         8 => fs.copy(&x, &y),
         9..=12 => fs.rename(&x, &y),
@@ -1842,7 +1845,7 @@ fn relative((tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path) -> (Tree, Vec
 /// depends on the system if there is more than one.
 fn compare<S: Staging>(
     plain: &Env,
-    base: Arc<dyn Filesystem>,
+    base: Filesystem,
     root: &Path,
     log: &[Do],
     exact: bool,
@@ -1861,8 +1864,8 @@ fn compare<S: Staging>(
                     return Err(format!("{n}: {found:?} rather than {expected:?}"));
                 }
 
-                let expected = relative(look(&*plain.fs, plain.root), plain.root);
-                let found = relative(look(&*staged.fs(), root), root);
+                let expected = relative(look(&plain.fs, plain.root), plain.root);
+                let found = relative(look(&staged.fs(), root), root);
 
                 if found != expected {
                     return Err(format!("{n}: shows {found:#?} rather than {expected:#?}"));
@@ -1875,17 +1878,17 @@ fn compare<S: Staging>(
                     return Err(format!("{n}: {path} is {found:?} rather than {expected:?}"));
                 }
             }
-            Do::Apply => applies(&staged, &*base, root),
+            Do::Apply => applies(&staged, &base, root),
         }
     }
 
-    applies(&staged, &*base, root);
+    applies(&staged, &base, root);
     Ok(())
 }
 
 /// Something that is run with a plain filesystem, and a base to stage things on
 /// top of, both of them new.
-type Run<'a> = &'a mut dyn FnMut(&Env, Arc<dyn Filesystem>, &Path);
+type Run<'a> = &'a mut dyn FnMut(&Env, Filesystem, &Path);
 
 fn memories(f: Run) {
     memory(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
@@ -1929,7 +1932,7 @@ fn unix_memories_apfs(f: Run) {
 }
 
 fn unix_memories_with(new: fn() -> unix::Memory, f: Run) {
-    let memory = || -> Arc<dyn Filesystem> { Arc::new(paths::Unix(Arc::new(new()))) };
+    let memory = || -> Filesystem { paths::Unix(Arc::new(new())).into() };
 
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| {
@@ -1961,9 +1964,7 @@ fn windows_memories(f: Run) {
 
 /// Like [`windows_memories`], on NTFS as Win32 sees it.
 fn windows_memories_ntfs(f: Run) {
-    let memory = || -> Arc<dyn Filesystem> {
-        Arc::new(paths::Windows(Arc::new(windows::Memory::new_ntfs())))
-    };
+    let memory = || -> Filesystem { paths::Windows(Arc::new(windows::Memory::new_ntfs())).into() };
 
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| {
@@ -2076,12 +2077,12 @@ fn random_meanwhile_unix_ignoring_case() {
     meanwhile_with::<unix::Staged>(CASED, |f| {
         let fs = unix::Memory::new();
         fs.case_sensitive(false);
-        in_memory(Arc::new(paths::Unix(Arc::new(fs))), f);
+        in_memory(paths::Unix(Arc::new(fs)).into(), f);
     });
 }
 
 /// Something that is run with a new filesystem.
-type Base = fn(&mut dyn FnMut(Arc<dyn Filesystem>, &Path));
+type Base = fn(&mut dyn FnMut(Filesystem, &Path));
 
 fn meanwhile<S: Staging>(base: Base) {
     meanwhile_with::<S>(names::<S>(), base);
@@ -2115,16 +2116,16 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
 
                 let (who, ok) = match random.next(6) {
                     0 => ("base", step(&base, what, &a, &b).is_ok()),
-                    1 => ("look", try_look(&*staged.fs(), root).is_ok()),
+                    1 => ("look", try_look(&staged.fs(), root).is_ok()),
                     _ => ("staged", step(&env, what, &a, &b).is_ok()),
                 };
 
                 log.push((who, what, a, b, ok));
             }
 
-            let before = look(&*base.fs, base.root);
+            let before = look(&base.fs, base.root);
             // What something was copied from can be gone by now.
-            let after = try_look(&*staged.fs(), env.root).ok();
+            let after = try_look(&staged.fs(), env.root).ok();
             let operations = staged.operations();
 
             // If there is nothing to do, that is what is done.
@@ -2135,7 +2136,7 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
 
             match staged.apply() {
                 Ok(()) => {
-                    let found = Some(look(&*base.fs, base.root));
+                    let found = Some(look(&base.fs, base.root));
                     assert_eq!(found, after, "{log:#?} {operations:#?}");
                     applied += 1;
                 }
@@ -2143,7 +2144,7 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
                     let reason = &error.reason;
                     assert!(matches!(reason, Reason::Changed(..)), "{reason} {log:#?}");
                     assert!(error.applied.is_empty(), "{error} {log:#?}");
-                    assert_eq!(look(&*base.fs, base.root), before, "{log:#?}");
+                    assert_eq!(look(&base.fs, base.root), before, "{log:#?}");
                     failed += 1;
                 }
             }
@@ -2230,12 +2231,12 @@ macro_rules! staging {
         impl Staging for $ty {
             const WINDOWS: bool = $windows;
 
-            fn stage(base: Arc<dyn Filesystem>) -> Self {
+            fn stage(base: Filesystem) -> Self {
                 <$ty>::new(base.$hook().unwrap())
             }
 
-            fn fs(&self) -> Arc<dyn Filesystem> {
-                Arc::new(paths::$adapter(Arc::new(self.clone())))
+            fn fs(&self) -> Filesystem {
+                paths::$adapter(Arc::new(self.clone())).into()
             }
 
             fn changes(&self) -> io::Result<Vec<Change>> {
@@ -2327,7 +2328,7 @@ fn replaces_another_name_of_the_same_file() {
     for stage in stages {
         let (base, _) = with(&["/a"]);
         base.hard_link(p("/a"), p("/b")).unwrap();
-        let fs = StagedFs::new(Arc::new(base.clone()));
+        let fs = StagedFs::new(base.clone());
         stage(&fs);
         applies(&fs, &base, p("/"));
     }
@@ -2340,7 +2341,10 @@ fn links_staged_symbolic_links() {
     let (base, fs) = with(&[]);
     fs.symlink(p("c"), p("/a")).unwrap();
     fs.hard_link(p("/a"), p("/b")).unwrap();
-    let id = |fs: &dyn Filesystem, path| fs.symlink_metadata(p(path)).unwrap().id();
+    fn id(fs: &impl Dispatch, path: &str) -> crate::FileId {
+        fs.symlink_metadata(p(path)).unwrap().id()
+    }
+
     assert_eq!(id(&fs, "/a"), id(&fs, "/b"));
     applies(&fs, &base, p("/"));
     assert_eq!(id(&base, "/a"), id(&base, "/b"));
@@ -2371,11 +2375,10 @@ fn keeps_what_is_in_a_directory_that_is_moved_meanwhile() {
     base.create_dir_all(p("/a")).unwrap();
     base.rename(p("/old/b"), p("/a/b")).unwrap();
 
-    let view: &dyn Filesystem = &fs;
-    assert_eq!(view.read(p("/a/b/c")).unwrap(), b"staged");
-    view.metadata(p("/a")).unwrap();
-    view.read_dir(p("/")).unwrap();
-    assert_eq!(view.read(p("/a/b/c")).unwrap(), b"staged");
+    assert_eq!(fs.read(p("/a/b/c")).unwrap(), b"staged");
+    fs.metadata(p("/a")).unwrap();
+    fs.read_dir(p("/")).unwrap();
+    assert_eq!(fs.read(p("/a/b/c")).unwrap(), b"staged");
     assert!(!fs.operations().is_empty());
 
     let before = look(&base, p("/"));
@@ -2404,7 +2407,7 @@ fn replaces_what_is_copied_at_once() {
         stage(&fs);
         _ = base.fail(after, 1);
         let result = fs.apply();
-        let base: &dyn Filesystem = &base;
+        let base: Filesystem = Filesystem::from(base);
         assert!(result.is_err(), "{after}");
         assert!(base.read(p("/a")).is_ok(), "{after}");
     }

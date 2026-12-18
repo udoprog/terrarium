@@ -158,10 +158,11 @@ pub(crate) fn back(path: &PathBuf) -> std::io::Result<Vec<Unit>> {
     Ok(units(path).to_vec())
 }
 
-/// Implement the path-based interface directly on a concrete native backend.
-macro_rules! impl_filesystem {
+/// Implement the path-based [`Dispatch`](crate::filesystem::Dispatch)
+/// interface directly on a concrete native backend.
+macro_rules! impl_dispatch {
     ($ty:ty, |$this:ident| $inner:expr) => {
-        impl $crate::Filesystem for $ty {
+        impl $crate::filesystem::Dispatch for $ty {
             fn current_dir(&$this) -> std::io::Result<std::path::PathBuf> {
                 Ok($crate::native::path(
                     $crate::native::NativeFilesystem::current_dir($inner)?,
@@ -316,8 +317,13 @@ macro_rules! impl_filesystem {
             fn lock(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
                 $crate::native::NativeFilesystem::lock($inner, &$crate::native::units(path))
             }
+
+            #[cfg(feature = "staged")]
+            fn to_native(&$this) -> alloc::sync::Arc<dyn $crate::native::NativeFilesystem> {
+                alloc::sync::Arc::new($inner.clone())
+            }
         }
     };
 }
 
-pub(crate) use impl_filesystem;
+pub(crate) use impl_dispatch;

@@ -11,6 +11,8 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::filesystem::Dispatch;
+
 use super::{Clock, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
@@ -30,7 +32,7 @@ mod windows_real;
 use crate::unix::MetadataExt;
 
 struct Env<'a> {
-    fs: Arc<dyn Filesystem>,
+    fs: Filesystem,
     root: &'a Path,
     /// Whether the filesystem behaves like on Windows rather than on Unix.
     windows: bool,
@@ -38,7 +40,7 @@ struct Env<'a> {
 
 impl<'a> Env<'a> {
     /// One that behaves like on this platform.
-    fn new(fs: Arc<dyn Filesystem>, root: &'a Path) -> Self {
+    fn new(fs: Filesystem, root: &'a Path) -> Self {
         Self {
             fs,
             root,
@@ -80,7 +82,7 @@ impl<'a> Env<'a> {
 
     /// Create a file which can be executed if [`Self::executables`].
     fn executable_file(&self, path: &str) -> crate::File {
-        let file = self.fs.create(&self.path(path)).unwrap();
+        let file = self.fs.create(self.path(path)).unwrap();
 
         if self.executables() {
             self.set_mode(&self.path(path), 0o755).unwrap();
@@ -94,7 +96,7 @@ impl<'a> Env<'a> {
     fn ignores_case(&self) -> bool {
         let probe = self.path("CaseProbe");
         drop(self.fs.create(&probe).unwrap());
-        let ignores = self.fs.symlink_metadata(&self.path("caseprobe")).is_ok();
+        let ignores = self.fs.symlink_metadata(self.path("caseprobe")).is_ok();
         self.fs.remove_file(&probe).unwrap();
         ignores
     }
@@ -118,34 +120,34 @@ impl<'a> Env<'a> {
 
     fn write(&self, path: &str, data: &str) {
         let data = data.as_bytes();
-        let mut file = self.fs.create(&self.path(path)).unwrap();
+        let mut file = self.fs.create(self.path(path)).unwrap();
         file.write_all(data).unwrap();
         file.flush().unwrap();
     }
 
     fn read(&self, path: &str) -> Result<String, ErrorKind> {
-        let result = self.fs.read_to_string(&self.path(path));
+        let result = self.fs.read_to_string(self.path(path));
         result.map_err(|e| e.kind())
     }
 
     fn kind(&self, path: &str) -> Result<Kind, ErrorKind> {
-        let result = self.fs.symlink_metadata(&self.path(path));
+        let result = self.fs.symlink_metadata(self.path(path));
         result.map(|m| m.kind()).map_err(|e| e.kind())
     }
 
     fn symlink(&self, target: &str, path: &str) {
         self.fs
-            .symlink(&link_target(target), &self.path(path))
+            .symlink(link_target(target), self.path(path))
             .unwrap();
     }
 
     fn mkdir(&self, path: &str) -> Result<(), ErrorKind> {
-        let result = self.fs.create_dir_all(&self.path(path));
+        let result = self.fs.create_dir_all(self.path(path));
         result.map_err(|e| e.kind())
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), ErrorKind> {
-        let result = self.fs.rename(&self.path(from), &self.path(to));
+        let result = self.fs.rename(self.path(from), self.path(to));
         result.map_err(|e| e.kind())
     }
 
@@ -200,7 +202,7 @@ macro_rules! tests {
     };
 }
 
-fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
+fn real(f: impl FnOnce(Filesystem, &Path)) {
     let dir = tempfile::tempdir().unwrap();
     let mut root = dir.path().to_path_buf();
 
@@ -211,7 +213,7 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
         root = root.canonicalize().unwrap();
     }
 
-    let fs: Arc<dyn Filesystem> = Arc::new(RealFs);
+    let fs: Filesystem = RealFs.into();
     f(fs.clone(), &root);
     drop(fs);
 
@@ -221,30 +223,27 @@ fn real(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
 }
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
-fn unix_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(Arc::new(paths::Unix(Arc::new(unix::Memory::new()))), f);
+fn unix_memory(f: impl FnOnce(Filesystem, &Path)) {
+    in_memory(paths::Unix(Arc::new(unix::Memory::new())).into(), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
-fn windows_memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
-    in_memory(
-        Arc::new(paths::Windows(Arc::new(windows::Memory::new()))),
-        f,
-    );
+fn windows_memory(f: impl FnOnce(Filesystem, &Path)) {
+    in_memory(paths::Windows(Arc::new(windows::Memory::new())).into(), f);
 }
 
-fn in_memory(fs: Arc<dyn Filesystem>, f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
+fn in_memory(fs: Filesystem, f: impl FnOnce(Filesystem, &Path)) {
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
     f(fs, &root);
 }
 
-fn memory(f: impl FnOnce(Arc<dyn Filesystem>, &Path)) {
+fn memory(f: impl FnOnce(Filesystem, &Path)) {
     let fs = MemoryFs::new();
 
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
-    f(Arc::new(fs), &root);
+    f(fs.into(), &root);
 }
 
 /// What a symbolic link leads to, written with what separates names on this
@@ -282,12 +281,12 @@ fn natives<const N: usize>(lines: [&str; N]) -> [String; N] {
     })
 }
 
-fn plain(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
+fn plain(fs: Filesystem, root: &Path, test: fn(&Env)) {
     test(&Env::new(fs, root));
 }
 
 /// Like [`plain`], for one which behaves like on Unix.
-fn as_unix(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
+fn as_unix(fs: Filesystem, root: &Path, test: fn(&Env)) {
     test(&Env {
         fs,
         root,
@@ -296,7 +295,7 @@ fn as_unix(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
 }
 
 /// Like [`plain`], for one which behaves like on Windows.
-fn as_windows(fs: Arc<dyn Filesystem>, root: &Path, test: fn(&Env)) {
+fn as_windows(fs: Filesystem, root: &Path, test: fn(&Env)) {
     test(&Env {
         fs,
         root,
@@ -395,7 +394,7 @@ fn entries(env: &Env<'_>) {
     assert_eq!(sub.metadata().unwrap().kind(), Kind::Dir);
 
     // What is removed after it is read can't be looked up.
-    env.fs.remove_file(&env.path("dir/file")).unwrap();
+    env.fs.remove_file(env.path("dir/file")).unwrap();
     assert_eq!(file.metadata().unwrap_err().kind(), NotFound);
 }
 
@@ -405,20 +404,20 @@ fn metadata_follows_links(env: &Env<'_>) {
     env.symlink("missing", "dangling");
 
     assert_eq!(
-        env.fs.metadata(&env.path("link")).unwrap().kind(),
+        env.fs.metadata(env.path("link")).unwrap().kind(),
         Kind::File
     );
     assert_eq!(
-        env.fs.symlink_metadata(&env.path("link")).unwrap().kind(),
+        env.fs.symlink_metadata(env.path("link")).unwrap().kind(),
         Kind::Symlink
     );
     assert_eq!(
-        env.fs.metadata(&env.path("dangling")).unwrap_err().kind(),
+        env.fs.metadata(env.path("dangling")).unwrap_err().kind(),
         NotFound
     );
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("dangling"))
+            .symlink_metadata(env.path("dangling"))
             .unwrap()
             .kind(),
         Kind::Symlink
@@ -439,7 +438,7 @@ fn files(env: &Env) {
     let error = env.fs.create(&path).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
 
-    let error = env.fs.create(&env.path("x/y")).err().unwrap();
+    let error = env.fs.create(env.path("x/y")).err().unwrap();
     assert_eq!(error.kind(), NotFound);
 
     let metadata = env.fs.metadata(&path).unwrap();
@@ -451,11 +450,11 @@ fn files(env: &Env) {
     file.write_all(b"two").unwrap();
     file.flush().unwrap();
 
-    let metadata = env.fs.metadata(&env.path("b")).unwrap();
+    let metadata = env.fs.metadata(env.path("b")).unwrap();
     assert_eq!(metadata.len(), 6);
     assert_eq!(env.executable("b"), env.executables());
 
-    let mut file = env.fs.open(&env.path("b")).unwrap();
+    let mut file = env.fs.open(env.path("b")).unwrap();
     let mut text = String::new();
     file.seek(std::io::SeekFrom::End(-3)).unwrap();
     file.read_to_string(&mut text).unwrap();
@@ -469,7 +468,7 @@ fn changed(metadata: &crate::Metadata) -> std::time::SystemTime {
 }
 
 fn changes(env: &Env) {
-    let changed = |path: &str| changed(&env.fs.metadata(&env.path(path)).unwrap());
+    let changed = |path: &str| changed(&env.fs.metadata(env.path(path)).unwrap());
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
     env.write("a", "one");
@@ -482,13 +481,13 @@ fn changes(env: &Env) {
     env.mkdir("dir").unwrap();
     assert_eq!(changed("a"), first);
 
-    env.fs.remove_file(&env.path("a")).unwrap();
+    env.fs.remove_file(env.path("a")).unwrap();
     env.write("a", "two");
     let second = changed("a");
     assert!(second > first);
     wait();
 
-    let mut file = env.fs.create(&env.path("dir/b")).unwrap();
+    let mut file = env.fs.create(env.path("dir/b")).unwrap();
     let created = changed("dir/b");
     assert!(created > second);
     wait();
@@ -505,7 +504,7 @@ fn changes(env: &Env) {
 
     // It is the same file by any name.
     env.fs
-        .hard_link(&env.path("other/b"), &env.path("c"))
+        .hard_link(env.path("other/b"), env.path("c"))
         .unwrap();
     assert!(changed("c") > written);
     assert_eq!(changed("c"), changed("other/b"));
@@ -513,10 +512,10 @@ fn changes(env: &Env) {
 
 /// What tells if a file only got or lost a name, or if somebody wrote to it.
 fn identity(env: &Env) {
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
-    let mut file = env.fs.create(&env.path("a")).unwrap();
+    let mut file = env.fs.create(env.path("a")).unwrap();
     file.write_all(b"one").unwrap();
     file.flush().unwrap();
     env.write("other", "one");
@@ -525,7 +524,7 @@ fn identity(env: &Env) {
     assert_ne!(first.id(), look("other").id());
     wait();
 
-    env.fs.hard_link(&env.path("a"), &env.path("b")).unwrap();
+    env.fs.hard_link(env.path("a"), env.path("b")).unwrap();
     let linked = look("a");
     assert_eq!(linked, look("b"));
     assert_eq!(
@@ -563,10 +562,10 @@ fn identity(env: &Env) {
     wait();
 
     // So does removing it, and it is the same file wherever it is.
-    env.fs.hard_link(&env.path("b"), &env.path("c")).unwrap();
+    env.fs.hard_link(env.path("b"), env.path("c")).unwrap();
     let before = look("b");
     wait();
-    env.fs.remove_file(&env.path("b")).unwrap();
+    env.fs.remove_file(env.path("b")).unwrap();
     env.mkdir("dir").unwrap();
     env.rename("c", "dir/c").unwrap();
     let after = look("dir/c");
@@ -577,12 +576,10 @@ fn identity(env: &Env) {
     assert!(changed(&after) > changed(&before));
 
     // Along with everything else, as well.
-    env.fs
-        .hard_link(&env.path("dir/c"), &env.path("d"))
-        .unwrap();
+    env.fs.hard_link(env.path("dir/c"), env.path("d")).unwrap();
     let before = look("d");
     wait();
-    env.fs.remove_dir_all(&env.path("dir")).unwrap();
+    env.fs.remove_dir_all(env.path("dir")).unwrap();
     let after = look("d");
     assert_eq!(
         (after.id(), after.modified().unwrap()),
@@ -607,25 +604,25 @@ fn inode_numbers(env: &Env) {
 
     env.write("a", "one");
     env.write("other", "two");
-    env.fs.hard_link(&env.path("a"), &env.path("b")).unwrap();
+    env.fs.hard_link(env.path("a"), env.path("b")).unwrap();
     let (dev, ino) = look("a");
     assert_eq!(look("b"), (dev, ino));
     assert_ne!(look("other").1, ino);
 
     #[cfg(unix)]
     {
-        let native = env.fs.metadata(&env.path("b")).unwrap();
+        let native = env.fs.metadata(env.path("b")).unwrap();
         assert_eq!((native.dev(), native.ino()), (dev, ino));
     }
 
     // Under its other name, once the first is gone.
-    env.fs.remove_file(&env.path("a")).unwrap();
+    env.fs.remove_file(env.path("a")).unwrap();
     assert_eq!(look("b"), (dev, ino));
 }
 
 fn copying(env: &Env) {
     let copy = |from: &str, to: &str| {
-        let result = env.fs.copy(&env.path(from), &env.path(to));
+        let result = env.fs.copy(env.path(from), env.path(to));
         result.map_err(|e| e.kind())
     };
 
@@ -640,13 +637,13 @@ fn copying(env: &Env) {
     copy("link", "dir/link").unwrap();
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
     assert_eq!(env.kind("dir/link"), Ok(Kind::File));
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
     assert_eq!(env.executable("dir/run"), env.executables());
     assert!(!env.executable("dir/a"));
     assert_ne!(look("a").id(), look("dir/a").id());
 
     // They have nothing to do with each other.
-    env.fs.remove_file(&env.path("a")).unwrap();
+    env.fs.remove_file(env.path("a")).unwrap();
     env.write("a", "two");
     assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
 
@@ -699,7 +696,7 @@ fn directories(env: &Env) {
 /// given permission bits as it is created on Unix.
 fn building_directories(env: &Env) {
     let create = |path: &str, builder: &crate::DirBuilder| {
-        let result = env.fs.create_dir_with(&env.path(path), builder);
+        let result = env.fs.create_dir_with(env.path(path), builder);
         result.map_err(|e| e.kind())
     };
 
@@ -762,11 +759,11 @@ fn links(env: &Env) {
     assert!(!matches!(env.read("loop"), Ok(..) | Err(NotFound)));
 
     let canonical = |path: &str| {
-        let result = env.fs.canonicalize(&env.path(path));
+        let result = env.fs.canonicalize(env.path(path));
         result.map_err(|e| e.kind())
     };
 
-    let error = env.fs.canonicalize(&env.path("dangling")).unwrap_err();
+    let error = env.fs.canonicalize(env.path("dangling")).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 
     if env.windows {
@@ -784,15 +781,15 @@ fn links(env: &Env) {
         assert_eq!(canonical("dir/file/../file"), Err(NotADirectory));
     }
 
-    let target = env.fs.read_link(&env.path("link")).unwrap();
+    let target = env.fs.read_link(env.path("link")).unwrap();
     assert_eq!(target, Path::new("dir/file"));
     // Which Windows does not say in a way that can be named.
-    let error = env.fs.read_link(&env.path("dir")).unwrap_err();
+    let error = env.fs.read_link(env.path("dir")).unwrap_err();
     assert!(env.windows || error.kind() == InvalidInput);
 
     // Neither writes through a link, nor replaces it.
     for path in ["link", "dangling"] {
-        let error = env.fs.create(&env.path(path)).err().unwrap();
+        let error = env.fs.create(env.path(path)).err().unwrap();
         assert_eq!(error.kind(), AlreadyExists);
     }
 
@@ -813,7 +810,7 @@ fn links(env: &Env) {
 /// backward, since a real filesystem's clock can be too coarse to see it move.
 fn directory_times(env: &Env) {
     let times = |path: &str| {
-        let metadata = env.fs.symlink_metadata(&env.path(path)).unwrap();
+        let metadata = env.fs.symlink_metadata(env.path(path)).unwrap();
         (metadata.modified().unwrap(), changed(&metadata))
     };
 
@@ -833,7 +830,7 @@ fn directory_times(env: &Env) {
     let into = times("b");
     assert!(into >= before, "{into:?} < {before:?}");
 
-    env.fs.remove_file(&env.path("b/file")).unwrap();
+    env.fs.remove_file(env.path("b/file")).unwrap();
     let removed = times("b");
     assert!(removed >= into, "{removed:?} < {into:?}");
 
@@ -846,7 +843,7 @@ fn directory_times(env: &Env) {
 /// it is, it does not move when the file is written to again, and is never
 /// after the file was first modified.
 fn created_times(env: &Env) {
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
 
     env.write("a", "one");
     let first = look("a");
@@ -860,7 +857,7 @@ fn created_times(env: &Env) {
     assert!(created <= first.modified().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(50));
     let append = OpenOptions::new().append(true).clone();
-    let mut file = env.fs.open_with(&env.path("a"), &append).unwrap();
+    let mut file = env.fs.open_with(env.path("a"), &append).unwrap();
     file.write_all(b"two").unwrap();
     file.flush().unwrap();
     // While it is open, since applying what is staged replaces it.
@@ -877,9 +874,9 @@ fn created_times(env: &Env) {
 fn setting_times(env: &Env) {
     use std::time::Duration;
 
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
     let modified = |path: &str| look(path).modified().unwrap();
-    let set = |path: &str, times: FileTimes| env.fs.set_times(&env.path(path), times);
+    let set = |path: &str, times: FileTimes| env.fs.set_times(env.path(path), times);
 
     let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     env.write("a", "one");
@@ -893,14 +890,14 @@ fn setting_times(env: &Env) {
 
     let later = time + Duration::from_secs(1);
     let write = OpenOptions::new().write(true).clone();
-    let file = env.fs.open_with(&env.path("a"), &write).unwrap();
+    let file = env.fs.open_with(env.path("a"), &write).unwrap();
     file.set_modified(later).unwrap();
     assert_eq!(file.metadata().unwrap().modified().unwrap(), later);
     drop(file);
     assert_eq!(modified("a"), later);
 
     // Which only Unix lets be done through what is only open to read.
-    let file = env.fs.open(&env.path("a")).unwrap();
+    let file = env.fs.open(env.path("a")).unwrap();
     let result = file.set_modified(time);
 
     if env.windows {
@@ -938,16 +935,10 @@ fn setting_times(env: &Env) {
 fn setting_link_times(env: &Env) {
     use std::time::Duration;
 
-    let modified = |path: &str| {
-        env.fs
-            .metadata(&env.path(path))
-            .unwrap()
-            .modified()
-            .unwrap()
-    };
+    let modified = |path: &str| env.fs.metadata(env.path(path)).unwrap().modified().unwrap();
     let link_modified = |path: &str| {
         env.fs
-            .symlink_metadata(&env.path(path))
+            .symlink_metadata(env.path(path))
             .unwrap()
             .modified()
             .unwrap()
@@ -960,25 +951,25 @@ fn setting_link_times(env: &Env) {
     env.symlink("missing", "dangling");
     let before = modified("a");
 
-    env.fs.set_times_nofollow(&env.path("link"), times).unwrap();
+    env.fs.set_times_nofollow(env.path("link"), times).unwrap();
     assert_eq!(link_modified("link"), time);
     assert_eq!(modified("a"), before);
 
     env.fs
-        .set_times_nofollow(&env.path("dangling"), times)
+        .set_times_nofollow(env.path("dangling"), times)
         .unwrap();
     assert_eq!(link_modified("dangling"), time);
 
-    let error = env.fs.set_times(&env.path("dangling"), times).unwrap_err();
+    let error = env.fs.set_times(env.path("dangling"), times).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 
     let later = time + Duration::from_secs(1);
     let times = FileTimes::new().set_modified(later);
-    env.fs.set_times(&env.path("link"), times).unwrap();
+    env.fs.set_times(env.path("link"), times).unwrap();
     assert_eq!(modified("a"), later);
     assert_eq!(link_modified("link"), time);
 
-    env.fs.set_times_nofollow(&env.path("a"), times).unwrap();
+    env.fs.set_times_nofollow(env.path("a"), times).unwrap();
     assert_eq!(modified("a"), later);
 }
 
@@ -1011,7 +1002,7 @@ fn renaming(env: &Env) {
 
     if env.windows {
         assert_eq!(env.rename("x", "y/z"), Err(PermissionDenied));
-        env.fs.remove_dir(&env.path("y/z")).unwrap();
+        env.fs.remove_dir(env.path("y/z")).unwrap();
     } else {
         assert_eq!(env.rename("x", "a.txt"), Err(NotADirectory));
     }
@@ -1022,7 +1013,7 @@ fn renaming(env: &Env) {
     // Nothing happens on Unix if both are names of the same file, which
     // Windows replaces like any other.
     env.fs
-        .hard_link(&env.path("a.txt"), &env.path("b.txt"))
+        .hard_link(env.path("a.txt"), env.path("b.txt"))
         .unwrap();
     env.rename("a.txt", "b.txt").unwrap();
     let left = env.either(Ok(String::from("new")), Err(NotFound));
@@ -1070,9 +1061,9 @@ fn renaming_by_case(env: &Env) {
 }
 
 fn exchanging(env: &Env) {
-    let id = |path: &str| env.fs.symlink_metadata(&env.path(path)).unwrap().id();
+    let id = |path: &str| env.fs.symlink_metadata(env.path(path)).unwrap().id();
     let exchange = |a: &str, b: &str| {
-        let result = env.fs.exchange(&env.path(a), &env.path(b));
+        let result = env.fs.exchange(env.path(a), env.path(b));
         result.map_err(|e| e.kind())
     };
 
@@ -1116,11 +1107,11 @@ fn removing(env: &Env) {
     let dir = env.path("a");
     let error = env.fs.remove_dir(&dir).unwrap_err();
     assert_eq!(error.kind(), DirectoryNotEmpty);
-    let error = env.fs.remove_dir(&env.path("a.txt")).unwrap_err();
+    let error = env.fs.remove_dir(env.path("a.txt")).unwrap_err();
     assert_eq!(error.kind(), NotADirectory);
-    let error = env.fs.remove_file(&env.path("x")).unwrap_err();
+    let error = env.fs.remove_file(env.path("x")).unwrap_err();
     assert_eq!(error.kind(), NotFound);
-    let error = env.fs.remove_dir_all(&env.path("x")).unwrap_err();
+    let error = env.fs.remove_dir_all(env.path("x")).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 
     // Which error this is depends on the system.
@@ -1128,11 +1119,11 @@ fn removing(env: &Env) {
 
     // Not what it leads to, which on Windows is done like for a directory.
     if env.windows {
-        let error = env.fs.remove_file(&env.path("link")).unwrap_err();
+        let error = env.fs.remove_file(env.path("link")).unwrap_err();
         assert_eq!(error.kind(), PermissionDenied);
-        env.fs.remove_dir(&env.path("link")).unwrap();
+        env.fs.remove_dir(env.path("link")).unwrap();
     } else {
-        env.fs.remove_file(&env.path("link")).unwrap();
+        env.fs.remove_file(env.path("link")).unwrap();
     }
 
     assert_eq!(env.read("a/b/c").as_deref(), Ok("c"));
@@ -1161,38 +1152,38 @@ fn removing_links(env: &Env) {
     env.symlink("missing", "prefix/drive_c/users/dangling");
     env.symlink("loop", "prefix/drive_c/users/loop");
 
-    env.fs.remove_dir_all(&env.path("prefix")).unwrap();
+    env.fs.remove_dir_all(env.path("prefix")).unwrap();
     assert_eq!(env.list("").unwrap(), ["outside"]);
     assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
 
     // Nor is it followed if it is the directory itself, which on Windows is
     // only what a link to a directory is removed like.
     env.symlink("outside", "link");
-    env.fs.remove_dir_all(&env.path("link")).unwrap();
+    env.fs.remove_dir_all(env.path("link")).unwrap();
     assert_eq!(env.list("").unwrap(), ["outside"]);
 
     env.symlink("missing", "link");
-    let result = env.fs.remove_dir_all(&env.path("link"));
+    let result = env.fs.remove_dir_all(env.path("link"));
     assert_eq!(
         result.map_err(|e| e.kind()),
         env.either(Ok(()), Err(NotADirectory))
     );
 
     if env.windows {
-        env.fs.remove_file(&env.path("link")).unwrap();
+        env.fs.remove_file(env.path("link")).unwrap();
     }
 
     assert_eq!(env.list("").unwrap(), ["outside"]);
 
     env.symlink("outside", "link");
-    let result = env.fs.remove_file(&env.path("link"));
+    let result = env.fs.remove_file(env.path("link"));
     assert_eq!(
         result.map_err(|e| e.kind()),
         env.either(Ok(()), Err(PermissionDenied))
     );
 
     if env.windows {
-        env.fs.remove_dir(&env.path("link")).unwrap();
+        env.fs.remove_dir(env.path("link")).unwrap();
     }
 
     assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
@@ -1219,7 +1210,7 @@ fn locking(env: &Env) {
 }
 
 fn syncing(env: &Env) {
-    let mut file = env.fs.create(&env.path("a")).unwrap();
+    let mut file = env.fs.create(env.path("a")).unwrap();
     file.write_all(b"one").unwrap();
     file.sync_data().unwrap();
     file.write_all(b"two").unwrap();
@@ -1228,7 +1219,7 @@ fn syncing(env: &Env) {
     assert_eq!(env.read("a").as_deref(), Ok("onetwo"));
 
     // Windows only does this for what can be written to.
-    let file = env.fs.open(&env.path("a")).unwrap();
+    let file = env.fs.open(env.path("a")).unwrap();
     let expected = env.either(Ok(()), Err(PermissionDenied));
     assert_eq!(file.sync_all().map_err(|e| e.kind()), expected);
     assert_eq!(file.sync_data().map_err(|e| e.kind()), expected);
@@ -1237,7 +1228,7 @@ fn syncing(env: &Env) {
 fn opening_directories(env: &Env) {
     env.mkdir("dir").unwrap();
     env.symlink("dir", "link");
-    let open = |path: &str| env.fs.open(&env.path(path));
+    let open = |path: &str| env.fs.open(env.path(path));
 
     // Windows needs a flag to open a directory, which std does not give.
     if env.windows {
@@ -1255,7 +1246,7 @@ fn opening_directories(env: &Env) {
     assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
     let metadata = dir.metadata().unwrap();
     assert_eq!(metadata.kind(), Kind::Dir);
-    assert_eq!(metadata, env.fs.metadata(&env.path("dir")).unwrap());
+    assert_eq!(metadata, env.fs.metadata(env.path("dir")).unwrap());
     drop(dir);
 
     let mut link = open("link").unwrap();
@@ -1272,25 +1263,25 @@ fn opening_directories(env: &Env) {
     ];
 
     for options in &options {
-        let error = env.fs.open_with(&env.path("dir"), options).err().unwrap();
+        let error = env.fs.open_with(env.path("dir"), options).err().unwrap();
         assert_eq!(error.kind(), IsADirectory, "{options:?}");
     }
 
     let read = OpenOptions::new().read(true).clone();
-    drop(env.fs.open_with(&env.path("dir"), &read).unwrap());
+    drop(env.fs.open_with(env.path("dir"), &read).unwrap());
     let create_new = OpenOptions::new().write(true).create_new(true).clone();
     let error = env
         .fs
-        .open_with(&env.path("dir"), &create_new)
+        .open_with(env.path("dir"), &create_new)
         .err()
         .unwrap();
     assert_eq!(error.kind(), AlreadyExists);
 }
 
 fn resizing(env: &Env) {
-    let look = || env.fs.metadata(&env.path("a")).unwrap();
+    let look = || env.fs.metadata(env.path("a")).unwrap();
 
-    let mut file = env.fs.create(&env.path("a")).unwrap();
+    let mut file = env.fs.create(env.path("a")).unwrap();
     file.write_all(b"hello").unwrap();
     file.set_len(2).unwrap();
     assert_eq!(env.read("a").as_deref(), Ok("he"));
@@ -1319,16 +1310,16 @@ fn resizing(env: &Env) {
 
     let before = look().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let file = env.fs.create(&env.path("b")).unwrap();
+    let file = env.fs.create(env.path("b")).unwrap();
     file.set_len(3).unwrap();
     drop(file);
     assert_eq!(env.read("b").as_deref(), Ok("\0\0\0"));
-    assert!(env.fs.metadata(&env.path("b")).unwrap().modified().unwrap() > before);
+    assert!(env.fs.metadata(env.path("b")).unwrap().modified().unwrap() > before);
 }
 
 fn resizing_what_is_read(env: &Env) {
     env.write("a", "hello");
-    let file = env.fs.open(&env.path("a")).unwrap();
+    let file = env.fs.open(env.path("a")).unwrap();
     let denied = env.either(InvalidInput, PermissionDenied);
 
     for size in [0, 5, 10] {
@@ -1343,9 +1334,9 @@ fn resizing_what_is_read(env: &Env) {
 fn open_metadata(env: &Env) {
     use std::io::SeekFrom;
 
-    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
 
-    let mut file = env.fs.create(&env.path("a")).unwrap();
+    let mut file = env.fs.create(env.path("a")).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 0);
     file.write_all(b"hello").unwrap();
     file.seek(SeekFrom::Start(1)).unwrap();
@@ -1361,10 +1352,10 @@ fn open_metadata(env: &Env) {
 
     // What is written through something else is seen at once, by what is
     // only open for reading too.
-    let read = env.fs.open(&env.path("a")).unwrap();
+    let read = env.fs.open(env.path("a")).unwrap();
     assert_eq!(read.metadata().unwrap(), look("a"));
     let append = OpenOptions::new().append(true).clone();
-    let mut other = env.fs.open_with(&env.path("a"), &append).unwrap();
+    let mut other = env.fs.open_with(env.path("a"), &append).unwrap();
     other.write_all(b"!!").unwrap();
     drop(other);
     assert_eq!(file.metadata().unwrap().len(), 5);
@@ -1383,7 +1374,7 @@ fn open_metadata(env: &Env) {
     assert_eq!(file.metadata().unwrap(), look("b"));
     assert_eq!(read.metadata().unwrap(), look("b"));
 
-    env.fs.remove_file(&env.path("b")).unwrap();
+    env.fs.remove_file(env.path("b")).unwrap();
 
     for file in [&file, &read] {
         let metadata = file.metadata().unwrap();
@@ -1490,7 +1481,7 @@ fn reading_and_writing(env: &Env) {
     drop((reader, writer));
 
     // What is created can be written anywhere as well.
-    let mut file = env.fs.create(&env.path("b")).unwrap();
+    let mut file = env.fs.create(env.path("b")).unwrap();
     file.write_all(b"hello").unwrap();
     file.rewind().unwrap();
     file.write_all(b"J").unwrap();
@@ -1504,7 +1495,7 @@ fn shared_reads(env: &Env) {
     use std::io::SeekFrom;
 
     env.write("a", "hello world");
-    let file = env.fs.open(&env.path("a")).unwrap();
+    let file = env.fs.open(env.path("a")).unwrap();
     let (mut first, mut second) = (&file, &file);
     let mut buf = [0; 5];
     first.read_exact(&mut buf).unwrap();
@@ -1523,7 +1514,7 @@ fn shared_reads(env: &Env) {
     drop(file);
 
     let read_write = OpenOptions::new().read(true).write(true).clone();
-    let file = env.fs.open_with(&env.path("a"), &read_write).unwrap();
+    let file = env.fs.open_with(env.path("a"), &read_write).unwrap();
     (&file).write_all(b"J").unwrap();
     (&file).flush().unwrap();
     (&file).read_exact(&mut buf[..4]).unwrap();
@@ -1588,7 +1579,7 @@ fn reading_at(env: &Env) {
 fn reading_at_what_is_written(env: &Env) {
     env.write("a", "hello");
     let read_write = OpenOptions::new().read(true).write(true).clone();
-    let file = env.fs.open_with(&env.path("a"), &read_write).unwrap();
+    let file = env.fs.open_with(env.path("a"), &read_write).unwrap();
     let mut buf = [0; 5];
     assert_eq!(file.read_at(&mut buf[..3], 2).unwrap(), 3);
     assert_eq!(&buf[..3], b"llo");
@@ -1606,7 +1597,7 @@ fn reading_at_what_is_written(env: &Env) {
 /// where the next one happens in the same step.
 fn reading_from_threads(env: &Env) {
     env.write("a", "0123456789abcdef");
-    let file = Arc::new(env.fs.open(&env.path("a")).unwrap());
+    let file = Arc::new(env.fs.open(env.path("a")).unwrap());
 
     let threads = (0..2).map(|_| {
         let file = Arc::clone(&file);
@@ -1639,43 +1630,43 @@ fn opening_to_create(env: &Env) {
     env.write("a", "hello");
     env.mkdir("dir").unwrap();
 
-    let error = env.fs.open_with(&env.path("a"), &create_new).err().unwrap();
+    let error = env.fs.open_with(env.path("a"), &create_new).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
     // Windows does not let a directory be opened to make a file where it is.
     let in_the_way = env.either(AlreadyExists, PermissionDenied);
     let error = env
         .fs
-        .open_with(&env.path("dir"), &create_new)
+        .open_with(env.path("dir"), &create_new)
         .err()
         .unwrap();
     assert_eq!(error.kind(), in_the_way);
-    let error = env.fs.create(&env.path("dir")).err().unwrap();
+    let error = env.fs.create(env.path("dir")).err().unwrap();
     assert_eq!(error.kind(), in_the_way);
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
 
-    let mut file = env.fs.open_with(&env.path("b"), &create_new).unwrap();
+    let mut file = env.fs.open_with(env.path("b"), &create_new).unwrap();
     file.write_all(b"new").unwrap();
     drop(file);
     assert_eq!(env.read("b").as_deref(), Ok("new"));
 
     // Which overrides truncating and appending.
     let options = create_new.clone().append(true).truncate(true).clone();
-    let mut file = env.fs.open_with(&env.path("c"), &options).unwrap();
+    let mut file = env.fs.open_with(env.path("c"), &options).unwrap();
     file.write_all(b"c").unwrap();
     drop(file);
     assert_eq!(env.read("c").as_deref(), Ok("c"));
 
     // Something that is there is opened as it is.
     let create = OpenOptions::new().write(true).create(true).clone();
-    drop(env.fs.open_with(&env.path("a"), &create).unwrap());
+    drop(env.fs.open_with(env.path("a"), &create).unwrap());
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
     let truncate = create.clone().truncate(true).clone();
-    drop(env.fs.open_with(&env.path("a"), &truncate).unwrap());
+    drop(env.fs.open_with(env.path("a"), &truncate).unwrap());
     assert_eq!(env.read("a").as_deref(), Ok(""));
 
-    let error = env.fs.open_with(&env.path("x/y"), &create).err().unwrap();
+    let error = env.fs.open_with(env.path("x/y"), &create).err().unwrap();
     assert_eq!(error.kind(), NotFound);
-    let error = env.fs.open_with(&env.path("dir"), &create).err().unwrap();
+    let error = env.fs.open_with(env.path("dir"), &create).err().unwrap();
     assert_eq!(error.kind(), env.either(IsADirectory, PermissionDenied));
 }
 
@@ -1700,7 +1691,7 @@ fn opening_with_invalid_options(env: &Env) {
 
     for options in &invalid {
         for path in ["a", "b"] {
-            let error = env.fs.open_with(&env.path(path), options).err().unwrap();
+            let error = env.fs.open_with(env.path(path), options).err().unwrap();
             assert_eq!(error.kind(), InvalidInput, "{options:?} {path}");
         }
     }
@@ -1709,7 +1700,7 @@ fn opening_with_invalid_options(env: &Env) {
     assert_eq!(env.read("b"), Err(NotFound));
 
     // Reading alone is the same as opening.
-    let mut file = env.fs.open_with(&env.path("a"), new().read(true)).unwrap();
+    let mut file = env.fs.open_with(env.path("a"), new().read(true)).unwrap();
     let mut text = String::new();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
@@ -1730,13 +1721,13 @@ fn opening_with_invalid_options(env: &Env) {
         .truncate(false)
         .create(false)
         .create_new(false);
-    let mut file = env.fs.open_with(&env.path("a"), &options).unwrap();
+    let mut file = env.fs.open_with(env.path("a"), &options).unwrap();
     text.clear();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
     assert_eq!(
         env.fs
-            .open_with(&env.path("b"), &options)
+            .open_with(env.path("b"), &options)
             .err()
             .unwrap()
             .kind(),
@@ -1744,7 +1735,7 @@ fn opening_with_invalid_options(env: &Env) {
     );
     assert_eq!(
         env.fs
-            .open_with(&env.path("a"), &creating)
+            .open_with(env.path("a"), &creating)
             .err()
             .unwrap()
             .kind(),
@@ -1771,23 +1762,23 @@ fn modes(env: &Env) {
     assert!(look("file").executable());
     assert_eq!(env.read("file").as_deref(), Ok("hello"));
 
-    drop(env.fs.create(&env.path("secret")).unwrap());
+    drop(env.fs.create(env.path("secret")).unwrap());
     set("secret", 0o600).unwrap();
     assert_eq!(mode("secret"), 0o600);
 
     // Writing to a file keeps them, and opening to create gives what creating
     // does.
     let write = OpenOptions::new().write(true).truncate(true).clone();
-    let mut file = env.fs.open_with(&env.path("secret"), &write).unwrap();
+    let mut file = env.fs.open_with(env.path("secret"), &write).unwrap();
     file.write_all(b"hidden").unwrap();
     drop(file);
     assert_eq!(mode("secret"), 0o600);
     assert_eq!(env.read("secret").as_deref(), Ok("hidden"));
     let create = OpenOptions::new().write(true).create(true).clone();
-    drop(env.fs.open_with(&env.path("opened"), &create).unwrap());
-    drop(env.fs.create(&env.path("created")).unwrap());
+    drop(env.fs.open_with(env.path("opened"), &create).unwrap());
+    drop(env.fs.create(env.path("created")).unwrap());
     assert_eq!(mode("opened"), mode("created"));
-    drop(env.fs.create(&env.path("program")).unwrap());
+    drop(env.fs.create(env.path("program")).unwrap());
     set("program", 0o755).unwrap();
     assert!(look("program").executable());
 
@@ -1837,14 +1828,35 @@ fn modes(env: &Env) {
 
     // They go with the file, whatever it is called.
     env.fs
-        .hard_link(&env.path("file"), &env.path("other"))
+        .hard_link(env.path("file"), env.path("other"))
         .unwrap();
     set("other", 0o604).unwrap();
     assert_eq!(mode("file"), 0o604);
     env.rename("dir", "moved").unwrap();
     assert_eq!(mode("moved"), 0o700);
-    env.fs.copy(&env.path("file"), &env.path("copy")).unwrap();
+    env.fs.copy(env.path("file"), env.path("copy")).unwrap();
     assert_eq!(mode("copy"), 0o604);
     set("copy", 0o644).unwrap();
     assert_eq!(mode("file"), 0o604);
+}
+
+/// What is erased is shared by its clones, and kept alive by any of them,
+/// whether it has a size or not.
+#[test]
+fn erased_filesystems_are_shared() {
+    let memory = MemoryFs::new();
+    memory.put("/file", b"hello").unwrap();
+    let a = Filesystem::from(memory);
+    let b = a.clone();
+    assert!(Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    assert_eq!(b.read("/file").unwrap(), b"hello");
+
+    let real = Filesystem::from(RealFs);
+    let other = real.clone();
+    assert!(Filesystem::ptr_eq(&real, &other));
+    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(RealFs)));
+    assert!(!Filesystem::ptr_eq(&real, &b));
+    drop(real);
+    drop(other);
 }

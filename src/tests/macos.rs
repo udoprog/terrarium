@@ -22,19 +22,19 @@ use super::paths;
 type Script<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 
 /// What a script is run in, along with a name for it.
-fn subjects() -> Vec<(&'static str, Arc<dyn Filesystem>)> {
+fn subjects() -> Vec<(&'static str, Filesystem)> {
     let staged = unix::Staged::new(Arc::new(unix::Memory::new_apfs()));
 
     Vec::from([
         (
             "memory",
-            Arc::new(paths::Unix(Arc::new(unix::Memory::new_apfs()))) as Arc<dyn Filesystem>,
+            Filesystem::from(paths::Unix(Arc::new(unix::Memory::new_apfs()))),
         ),
-        ("staged", Arc::new(paths::Unix(Arc::new(staged)))),
+        ("staged", paths::Unix(Arc::new(staged)).into()),
     ])
 }
 
-fn root(fs: &dyn Filesystem) -> PathBuf {
+fn root(fs: &Filesystem) -> PathBuf {
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
     root
@@ -46,10 +46,10 @@ fn check(scripts: &[Script<'_>]) {
 
     for (name, lines) in scripts {
         for (subject, fs) in subjects() {
-            let root = root(&*fs);
+            let root = root(&fs);
 
             for (n, (line, expected)) in lines.iter().enumerate() {
-                let got = step(&*fs, &root, line);
+                let got = step(&fs, &root, line);
 
                 if got != *expected {
                     failures.push(format!(

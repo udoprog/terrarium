@@ -120,10 +120,7 @@ fn case_sensitivity_is_configurable() {
     fs.case_sensitive(false);
     fs.put("/File", b"hello").unwrap();
 
-    assert_eq!(
-        (&fs as &dyn Filesystem).read(Path::new("/file")).unwrap(),
-        b"hello"
-    );
+    assert_eq!(fs.read(Path::new("/file")).unwrap(), b"hello");
     assert_eq!(
         fs.create(Path::new("/FILE")).err().unwrap().kind(),
         AlreadyExists
@@ -132,14 +129,8 @@ fn case_sensitivity_is_configurable() {
 
     fs.case_sensitive(true);
     fs.put("/file", b"different").unwrap();
-    assert_eq!(
-        (&fs as &dyn Filesystem).read(Path::new("/File")).unwrap(),
-        b"hello"
-    );
-    assert_eq!(
-        (&fs as &dyn Filesystem).read(Path::new("/file")).unwrap(),
-        b"different"
-    );
+    assert_eq!(fs.read(Path::new("/File")).unwrap(), b"hello");
+    assert_eq!(fs.read(Path::new("/file")).unwrap(), b"different");
 }
 
 #[test]
@@ -150,10 +141,7 @@ fn current_dir_resolves_relative_paths() {
     fs.put("file", b"hello").unwrap();
 
     assert_eq!(fs.current_dir().unwrap(), native("/work"));
-    assert_eq!(
-        (&fs as &dyn Filesystem).read(Path::new("file")).unwrap(),
-        b"hello"
-    );
+    assert_eq!(fs.read(Path::new("file")).unwrap(), b"hello");
     assert_eq!(fs.metadata(Path::new("/work/file")).unwrap().len(), 5);
     assert_eq!(
         fs.set_current_dir(Path::new("file")).unwrap_err().kind(),
@@ -936,12 +924,12 @@ fn created_times() {
     let clock = Clock::frozen();
     let fs = MemoryFs::new();
     fs.set_clock(clock.clone());
-    let created = |fs: &dyn Filesystem, path: &str| {
+    fn created(fs: &impl crate::filesystem::Dispatch, path: &str) -> std::time::SystemTime {
         fs.symlink_metadata(Path::new(path))
             .unwrap()
             .created()
             .unwrap()
-    };
+    }
 
     fs.create_dir_all(Path::new("/dir")).unwrap();
     fs.put("/dir/file", b"hello").unwrap();
@@ -968,7 +956,7 @@ fn created_times() {
         later
     );
 
-    let staged = crate::StagedFs::new(Arc::new(fs.clone()));
+    let staged = crate::StagedFs::new(fs.clone());
     clock.advance(Duration::from_secs(1)).unwrap();
     let options = OpenOptions::new().write(true).truncate(true).clone();
     let mut file = staged.open_with(Path::new("/dir/moved"), &options).unwrap();

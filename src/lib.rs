@@ -44,17 +44,16 @@
 //! ## Examples
 //!
 //! Here something is staged on top of a filesystem in memory, and the same
-//! `install` would work just as well with `&RealFs`.
+//! `install` would work just as well with `RealFs` turned into a `Filesystem`.
 //!
 //! ```
 //! use std::io::{self, Write};
 //! use std::path::Path;
-//! use std::sync::Arc;
 //!
 //! use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
 //!
 //! /// Write a configuration, unless there already is one.
-//! fn install(fs: &dyn Filesystem, dir: &Path) -> io::Result<()> {
+//! fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
 //!     fs.create_dir_all(dir)?;
 //!
 //!     let mut file = match fs.create(&dir.join("config.toml")) {
@@ -66,9 +65,9 @@
 //!     file.flush()
 //! }
 //!
-//! let base = Arc::new(MemoryFs::new());
+//! let base = MemoryFs::new();
 //! let staged = StagedFs::new(base.clone());
-//! install(&staged, Path::new("/app"))?;
+//! install(&staged.clone().into(), Path::new("/app"))?;
 //!
 //! // Nothing has been done to the filesystem below yet, but what would be done
 //! // can be looked at.
@@ -80,8 +79,7 @@
 //!
 //! staged.apply()?;
 //!
-//! let fs: &dyn Filesystem = &*base;
-//! assert_eq!(fs.read_to_string(Path::new("/app/config.toml"))?, "verbose = true\n");
+//! assert_eq!(base.read_to_string("/app/config.toml")?, "verbose = true\n");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

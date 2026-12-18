@@ -416,8 +416,8 @@ fn special_file_types() {
     use std::os::unix::net::UnixListener;
     use std::path::Path;
 
+    use crate::RealFs;
     use crate::unix::FileTypeExt;
-    use crate::{Filesystem, RealFs};
 
     let (dir, root) = root();
     let fs = unix::Real;

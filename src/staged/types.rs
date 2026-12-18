@@ -32,10 +32,9 @@ use super::common::{self, Diff, OperationKind, Source};
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{ChangeKind, MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
 /// assert_eq!(staged.changes()?[0].change, ChangeKind::Created);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -62,10 +61,9 @@ pub enum ChangeKind<P = PathBuf> {
 /// # #[cfg(unix)] {
 /// use std::io::Write;
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
 /// let change = &staged.changes()?[0];
 /// assert_eq!(change.path, Path::new("/file"));
@@ -81,10 +79,9 @@ pub enum ChangeKind<P = PathBuf> {
 /// # #[cfg(windows)] {
 /// use std::io::Write;
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create(Path::new(r"C:\file"))?.write_all(b"hello")?;
 /// let change = &staged.changes()?[0];
 /// assert_eq!(change.path, Path::new(r"C:\file"));
@@ -112,10 +109,9 @@ pub struct Change<P = PathBuf> {
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
 /// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
 /// assert_eq!(contents.metadata().len(), 5);
@@ -198,10 +194,9 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 /// ```
 /// # #[cfg(unix)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create_dir_all(Path::new("/dir"))?;
 /// assert_eq!(staged.operations()[0].name(), "create_dir");
 /// assert_eq!(staged.operations()[0].path(), Path::new("/dir"));
@@ -214,10 +209,9 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 /// ```
 /// # #[cfg(windows)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let staged = StagedFs::new(Arc::new(MemoryFs::new()));
+/// let staged = StagedFs::new(MemoryFs::new());
 /// staged.create_dir_all(Path::new(r"C:\dir"))?;
 /// assert_eq!(staged.operations()[0].name(), "create_dir");
 /// assert_eq!(staged.operations()[0].path(), Path::new(r"C:\dir"));
@@ -346,10 +340,9 @@ impl<P> Operation<P> {
 /// ```
 /// # #[cfg(unix)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let base = Arc::new(MemoryFs::new());
+/// let base = MemoryFs::new();
 /// base.put("/file", b"before")?;
 /// let staged = StagedFs::new(base.clone());
 /// staged.remove_file(Path::new("/file"))?;
@@ -366,10 +359,9 @@ impl<P> Operation<P> {
 /// ```
 /// # #[cfg(windows)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, StagedFs};
+/// use terrarium::{MemoryFs, StagedFs};
 ///
-/// let base = Arc::new(MemoryFs::new());
+/// let base = MemoryFs::new();
 /// base.put(r"C:\file", b"before")?;
 /// let staged = StagedFs::new(base.clone());
 /// staged.remove_file(Path::new(r"C:\file"))?;
@@ -430,10 +422,9 @@ impl<P> ApplyError<P> {
 /// ```
 /// # #[cfg(unix)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
+/// use terrarium::{MemoryFs, Reason, StagedFs};
 ///
-/// let base = Arc::new(MemoryFs::new());
+/// let base = MemoryFs::new();
 /// base.put("/file", b"before")?;
 /// let staged = StagedFs::new(base.clone());
 /// staged.remove_file(Path::new("/file"))?;
@@ -452,10 +443,9 @@ impl<P> ApplyError<P> {
 /// ```
 /// # #[cfg(windows)] {
 /// use std::path::Path;
-/// use std::sync::Arc;
-/// use terrarium::{Filesystem, MemoryFs, Reason, StagedFs};
+/// use terrarium::{MemoryFs, Reason, StagedFs};
 ///
-/// let base = Arc::new(MemoryFs::new());
+/// let base = MemoryFs::new();
 /// base.put(r"C:\file", b"before")?;
 /// let staged = StagedFs::new(base.clone());
 /// staged.remove_file(Path::new(r"C:\file"))?;
@@ -485,10 +475,9 @@ impl Contents<PathBuf> {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    /// use terrarium::{Kind, MemoryFs, StagedFs};
     ///
-    /// let base = Arc::new(MemoryFs::new());
+    /// let base = MemoryFs::new();
     /// let staged = StagedFs::new(base);
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
@@ -563,10 +552,9 @@ impl<P> Contents<P> {
     /// ```
     /// use std::io::{Read, Write};
     /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    /// use terrarium::{MemoryFs, StagedFs};
     ///
-    /// let base = Arc::new(MemoryFs::new());
+    /// let base = MemoryFs::new();
     /// let staged = StagedFs::new(base);
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let mut file = staged.changes()?[0].after.as_ref().unwrap().open()?;
@@ -599,10 +587,9 @@ impl<P> Contents<P> {
     ///
     /// ```
     /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    /// use terrarium::{MemoryFs, StagedFs};
     ///
-    /// let base = Arc::new(MemoryFs::new());
+    /// let base = MemoryFs::new();
     /// let staged = StagedFs::new(base);
     /// staged.symlink(Path::new("target"), Path::new("/link"))?;
     /// let contents = &staged.changes()?[0].after;
@@ -683,10 +670,9 @@ impl<P> Change<P> {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use std::sync::Arc;
-    /// use terrarium::{Filesystem, Kind, MemoryFs, StagedFs};
+    /// use terrarium::{Kind, MemoryFs, StagedFs};
     ///
-    /// let base = Arc::new(MemoryFs::new());
+    /// let base = MemoryFs::new();
     /// let staged = StagedFs::new(base);
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));

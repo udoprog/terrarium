@@ -2,9 +2,6 @@
 //! which are given paths made of what they are made of there, and [`RealFs`],
 //! which is the one for this platform with paths.
 
-#[cfg(feature = "staged")]
-use alloc::sync::Arc;
-
 use crate::metadata::Stat;
 use crate::native::NativeReal;
 
@@ -34,24 +31,23 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 ///
 /// ```
 /// use std::io::Write;
-/// use std::path::Path;
-/// use terrarium::{Filesystem, RealFs};
+/// use terrarium::RealFs;
 ///
 /// let dir = tempfile::tempdir()?;
 /// let path = dir.path().join("file");
 /// let fs = RealFs;
 /// fs.create(&path)?.write_all(b"hello")?;
-/// assert_eq!((&fs as &dyn Filesystem).read(&path)?, b"hello");
+/// assert_eq!(fs.read(&path)?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealFs;
 
-impl crate::filesystem::sealed::FilesystemSealed for RealFs {
-    #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
-        Arc::new(NativeReal)
+crate::native::impl_dispatch!(RealFs, |self| &NativeReal);
+crate::filesystem::impl_dispatch_api!(RealFs);
+
+impl From<RealFs> for crate::Filesystem {
+    fn from(value: RealFs) -> Self {
+        Self::erase(value)
     }
 }
-
-crate::native::impl_filesystem!(RealFs, |self| &NativeReal);

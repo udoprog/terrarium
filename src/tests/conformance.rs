@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::{FileTimes, Filesystem, MemoryFs, OpenOptions, RealFs, StagedFs};
@@ -35,81 +34,81 @@ struct Profile {
 
 impl Profile {
     /// Find out how the filesystem that `root` is in behaves.
-    fn of(fs: &dyn Filesystem, root: &Path) -> Self {
+    fn of(fs: &Filesystem, root: &Path) -> Self {
         let probe = root.join("CaseProbe");
         fs.create(&probe).unwrap();
-        let case_sensitive = fs.symlink_metadata(&root.join("caseprobe")).is_err();
+        let case_sensitive = fs.symlink_metadata(root.join("caseprobe")).is_err();
         fs.remove_file(&probe).unwrap();
         Self { case_sensitive }
     }
 }
 
 /// What a step did, written so that it can be compared.
-pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
+pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
     let words = line.split(' ').collect::<Vec<_>>();
     let path = |n: usize| -> PathBuf { root.join(words[n]) };
 
     let result = (|| -> io::Result<String> {
         let out = match words[0] {
-            "mkdir" => fs.create_dir_all(&path(1)).map(|()| String::new())?,
+            "mkdir" => fs.create_dir_all(path(1)).map(|()| String::new())?,
             "write" => {
-                let mut file = fs.create(&path(1))?;
+                let mut file = fs.create(path(1))?;
                 file.write_all(words.get(2).unwrap_or(&"").as_bytes())?;
                 String::new()
             }
             "new" => {
                 let options = OpenOptions::new().write(true).create_new(true).clone();
-                fs.open_with(&path(1), &options)?;
+                fs.open_with(path(1), &options)?;
                 String::new()
             }
             "append" => {
                 let options = OpenOptions::new().append(true).clone();
-                fs.open_with(&path(1), &options)?
+                fs.open_with(path(1), &options)?
                     .write_all(words.get(2).unwrap_or(&"").as_bytes())?;
                 String::new()
             }
             "open" => {
                 let mut data = String::new();
-                fs.open(&path(1))?.read_to_string(&mut data)?;
+                fs.open(path(1))?.read_to_string(&mut data)?;
                 data
             }
-            "cat" => fs.read_to_string(&path(1))?,
-            "rm" => fs.remove_file(&path(1)).map(|()| String::new())?,
-            "rmdir" => fs.remove_dir(&path(1)).map(|()| String::new())?,
-            "rmall" => fs.remove_dir_all(&path(1)).map(|()| String::new())?,
-            "mv" => fs.rename(&path(1), &path(2)).map(|()| String::new())?,
-            "swap" => fs.exchange(&path(1), &path(2)).map(|()| String::new())?,
-            "cp" => fs.copy(&path(1), &path(2)).map(|()| String::new())?,
+            "cat" => fs.read_to_string(path(1))?,
+            "rm" => fs.remove_file(path(1)).map(|()| String::new())?,
+            "rmdir" => fs.remove_dir(path(1)).map(|()| String::new())?,
+            "rmall" => fs.remove_dir_all(path(1)).map(|()| String::new())?,
+            "mv" => fs.rename(path(1), path(2)).map(|()| String::new())?,
+            "swap" => fs.exchange(path(1), path(2)).map(|()| String::new())?,
+            "cp" => fs.copy(path(1), path(2)).map(|()| String::new())?,
             "symlink" => {
                 let target = super::link_target(words[1]);
-                fs.symlink(&target, &path(2)).map(|()| String::new())?
+                fs.symlink(&target, path(2)).map(|()| String::new())?
             }
             // What a link leads to as it is written, separators and all.
             "rawlink" => fs
-                .symlink(Path::new(words[1]), &path(2))
+                .symlink(Path::new(words[1]), path(2))
                 .map(|()| String::new())?,
-            "link" => fs.hard_link(&path(1), &path(2)).map(|()| String::new())?,
-            "stat" => format!("{:?}", fs.metadata(&path(1))?.kind()),
-            "lstat" => format!("{:?}", fs.symlink_metadata(&path(1))?.kind()),
-            "size" => fs.metadata(&path(1))?.len().to_string(),
+            "link" => fs.hard_link(path(1), path(2)).map(|()| String::new())?,
+            "stat" => format!("{:?}", fs.metadata(path(1))?.kind()),
+            "lstat" => format!("{:?}", fs.symlink_metadata(path(1))?.kind()),
+            "size" => fs.metadata(path(1))?.len().to_string(),
             "touch" => fs
                 .set_times(
-                    &path(1),
+                    path(1),
                     FileTimes::new()
                         .set_modified(crate::time::system_time(words[2].parse().unwrap())),
                 )
                 .map(|()| String::new())?,
-            "mtime" => crate::time::nanos(fs.metadata(&path(1))?.modified()?)?.to_string(),
+            "mtime" => crate::time::nanos(fs.metadata(path(1))?.modified()?)?.to_string(),
             "ls" => {
                 let mut names = fs
-                    .read_dir(&path(1))?
+                    .read_dir(path(1))?
                     .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
                     .collect::<io::Result<Vec<_>>>()?;
                 names.sort();
                 names.join(",")
             }
             "canon" => {
-                let real = fs.canonicalize(&path(1))?;
+                let real = fs.canonicalize(path(1))?;
                 let root = fs.canonicalize(root)?;
 
                 match real.strip_prefix(&root) {
@@ -117,10 +116,10 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
                     Err(..) => String::from("<outside>"),
                 }
             }
-            "readlink" => fs.read_link(&path(1))?.to_string_lossy().replace('\\', "/"),
+            "readlink" => fs.read_link(path(1))?.to_string_lossy().replace('\\', "/"),
             "same" => {
-                let a = fs.metadata(&path(1))?.id();
-                let b = fs.metadata(&path(2))?.id();
+                let a = fs.metadata(path(1))?.id();
+                let b = fs.metadata(path(2))?.id();
                 (a == b).to_string()
             }
             other => panic!("there is no step called {other}"),
@@ -139,7 +138,7 @@ pub(super) fn step(fs: &dyn Filesystem, root: &Path, line: &str) -> String {
 /// run in.
 struct Subject {
     name: &'static str,
-    fs: Arc<dyn Filesystem>,
+    fs: Filesystem,
     root: PathBuf,
     /// What is kept alive for as long as it is used.
     _keep: Option<tempfile::TempDir>,
@@ -158,22 +157,22 @@ fn real_root() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn memory(profile: Profile) -> (Arc<MemoryFs>, PathBuf) {
+fn memory(profile: Profile) -> (MemoryFs, PathBuf) {
     let fs = MemoryFs::new_platform();
     fs.case_sensitive(profile.case_sensitive);
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
-    (Arc::new(fs), root)
+    (fs, root)
 }
 
 /// Everything that a script is compared on, with the real filesystem first.
 fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
-    let profile = Profile::of(&RealFs, &root);
+    let profile = Profile::of(&RealFs.into(), &root);
 
     let mut out = Vec::from([Subject {
         name: "real",
-        fs: Arc::new(RealFs),
+        fs: RealFs.into(),
         root,
         _keep: Some(dir),
     }]);
@@ -181,7 +180,7 @@ fn subjects() -> Vec<Subject> {
     let (fs, root) = memory(profile);
     out.push(Subject {
         name: "memory",
-        fs,
+        fs: fs.into(),
         root,
         _keep: None,
     });
@@ -189,7 +188,7 @@ fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
     out.push(Subject {
         name: "staged on real",
-        fs: Arc::new(StagedFs::new(Arc::new(RealFs))),
+        fs: StagedFs::new(RealFs).into(),
         root,
         _keep: Some(dir),
     });
@@ -197,7 +196,7 @@ fn subjects() -> Vec<Subject> {
     let (base, root) = memory(profile);
     out.push(Subject {
         name: "staged on memory",
-        fs: Arc::new(StagedFs::new(base)),
+        fs: StagedFs::new(base).into(),
         root,
         _keep: None,
     });
@@ -215,10 +214,10 @@ fn check(scripts: &[(&str, &[&str])]) {
         let mut transcript = Vec::new();
 
         'lines: for (n, line) in lines.iter().enumerate() {
-            let expected = step(&*subjects[0].fs, &subjects[0].root, line);
+            let expected = step(&subjects[0].fs, &subjects[0].root, line);
 
             for subject in &subjects[1..] {
-                let got = step(&*subject.fs, &subject.root, line);
+                let got = step(&subject.fs, &subject.root, line);
 
                 if got != expected {
                     failures.push(format!(
@@ -241,12 +240,12 @@ fn check(scripts: &[(&str, &[&str])]) {
 #[test]
 fn set_up_like_what_is_real() {
     let (_dir, root) = real_root();
-    let real = Profile::of(&RealFs, &root);
+    let real = Profile::of(&RealFs.into(), &root);
 
     let fs = MemoryFs::new_platform();
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
-    let memory = Profile::of(&fs, &root);
+    let memory = Profile::of(&fs.into(), &root);
 
     assert_eq!(
         memory.case_sensitive, real.case_sensitive,

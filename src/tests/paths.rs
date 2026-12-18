@@ -14,7 +14,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::filesystem::sealed::FilesystemSealed;
+use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::native::{NativeFilesystem, NativeReadDir};
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
@@ -24,6 +24,18 @@ pub(super) struct Unix(pub(super) Arc<dyn unix::Filesystem>);
 
 /// A [`windows::Filesystem`] given paths.
 pub(super) struct Windows(pub(super) Arc<dyn windows::Filesystem>);
+
+impl From<Unix> for Filesystem {
+    fn from(value: Unix) -> Self {
+        Self::erase(value)
+    }
+}
+
+impl From<Windows> for Filesystem {
+    fn from(value: Windows) -> Self {
+        Self::erase(value)
+    }
+}
 
 /// Looks up what is in a directory of a filesystem of the other platform, by
 /// how it is given paths here.
@@ -35,7 +47,7 @@ struct Across<F>(F);
 
 impl<F> crate::read_dir::Lookup<crate::native::Unit, crate::native::NativeMetadata> for Across<F>
 where
-    F: Filesystem,
+    F: Dispatch,
 {
     fn symlink_metadata(
         &self,
@@ -132,38 +144,6 @@ pub(super) fn from_windows(units: Vec<u16>) -> PathBuf {
     windows_path(units).unwrap()
 }
 
-impl FilesystemSealed for Unix {
-    #[cfg(unix)]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
-        self.0.clone()
-    }
-
-    #[cfg(not(unix))]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
-        unreachable!("this is only staged by what behaves like on Unix")
-    }
-
-    fn unix(&self) -> Option<Arc<dyn unix::Filesystem>> {
-        Some(self.0.clone())
-    }
-}
-
-impl FilesystemSealed for Windows {
-    #[cfg(windows)]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
-        self.0.clone()
-    }
-
-    #[cfg(not(windows))]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
-        unreachable!("this is only staged by what behaves like on Windows")
-    }
-
-    fn windows(&self) -> Option<Arc<dyn windows::Filesystem>> {
-        Some(self.0.clone())
-    }
-}
-
 /// What is known about something, as this platform says it. A filesystem
 /// that behaves like on Windows has no permission bits to give one on Unix,
 /// so it has none set there, which only these tests ever see.
@@ -221,7 +201,7 @@ fn windows_builder(builder: &crate::DirBuilder) -> crate::windows::DirBuilder {
 
 macro_rules! paths {
     ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, $times:path, {$($extra:tt)*}) => {
-        impl Filesystem for $ty {
+        impl Dispatch for $ty {
             $($extra)*
 
             fn current_dir(&self) -> io::Result<PathBuf> {
@@ -357,6 +337,20 @@ paths!(
         fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
             self.0.set_mode(&unix_units(path)?, mode)
         }
+
+        #[cfg(unix)]
+        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+            self.0.clone()
+        }
+
+        #[cfg(not(unix))]
+        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+            unreachable!("this is only staged by what behaves like on Unix")
+        }
+
+        fn unix(&self) -> Option<Arc<dyn unix::Filesystem>> {
+            Some(self.0.clone())
+        }
     }
 );
 paths!(
@@ -396,6 +390,20 @@ paths!(
         #[cfg(unix)]
         fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
             Err(io::ErrorKind::Unsupported.into())
+        }
+
+        #[cfg(windows)]
+        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+            self.0.clone()
+        }
+
+        #[cfg(not(windows))]
+        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+            unreachable!("this is only staged by what behaves like on Windows")
+        }
+
+        fn windows(&self) -> Option<Arc<dyn windows::Filesystem>> {
+            Some(self.0.clone())
         }
     }
 );

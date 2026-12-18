@@ -4,8 +4,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "staged")]
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::Clock;
@@ -32,11 +30,11 @@ use crate::native::{self, NativeMemory, units};
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::MemoryFs;
 ///
 /// let fs = MemoryFs::new();
 /// fs.put("/file", b"hello")?;
-/// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+/// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone)]
@@ -103,7 +101,7 @@ impl MemoryFs {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    /// use terrarium::{Clock, MemoryFs};
     ///
     /// let fs = MemoryFs::new();
     /// fs.set_clock(Clock::frozen());
@@ -127,7 +125,7 @@ impl MemoryFs {
     /// ```
     /// use std::path::Path;
     /// use std::time::Duration;
-    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    /// use terrarium::{Clock, MemoryFs};
     ///
     /// let clock = Clock::manual();
     /// let fs = MemoryFs::new();
@@ -156,14 +154,14 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// assert!(fs.set_current_dir(Path::new(r"D:\")).is_err());
     /// fs.add_drive(b'd')?;
     /// fs.put(r"D:\file", b"on d")?;
     /// fs.set_current_dir(Path::new(r"D:\"))?;
-    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("file"))?, b"on d");
+    /// assert_eq!(fs.read(Path::new("file"))?, b"on d");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(windows)]
@@ -187,14 +185,14 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// let share = Path::new(r"\\server\share\");
     /// fs.add_root(share)?;
     /// fs.put(share.join("file"), b"shared")?;
     /// let file = Path::new(r"\\?\UNC\SERVER\share\file");
-    /// assert_eq!((&fs as &dyn Filesystem).read(file)?, b"shared");
+    /// assert_eq!(fs.read(file)?, b"shared");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(windows)]
@@ -212,12 +210,12 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.case_sensitive(false);
     /// fs.put("/File", b"hello")?;
-    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/file"))?, b"hello");
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn case_sensitive(&self, yes: bool) {
@@ -235,11 +233,11 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/nested/file", b"hello")?;
-    /// assert_eq!((&fs as &dyn Filesystem).read(Path::new("/nested/file"))?, b"hello");
+    /// assert_eq!(fs.read(Path::new("/nested/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
@@ -257,7 +255,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/program", b"binary")?;
@@ -280,7 +278,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/a", b"one")?;
@@ -301,7 +299,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
@@ -322,7 +320,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.fail(0, 1);
@@ -356,7 +354,7 @@ impl MemoryFs {
     /// ```
     /// use std::io::{ErrorKind, Read};
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/save", b"hello")?;
@@ -389,7 +387,7 @@ impl MemoryFs {
     /// ```
     /// use std::sync::Arc;
     /// use std::sync::atomic::{AtomicBool, Ordering};
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// let called = Arc::new(AtomicBool::new(false));
@@ -415,11 +413,11 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
-    /// (&fs as &dyn Filesystem).read(Path::new("/file"))?;
+    /// fs.read(Path::new("/file"))?;
     /// assert_eq!(fs.opened(), [fs.current_dir()?.join("file")]);
     /// assert!(fs.opened().is_empty());
     /// # Ok::<(), std::io::Error>(())
@@ -437,7 +435,7 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::MemoryFs;
     ///
     /// let fs = MemoryFs::new();
     /// fs.put("/file", b"hello")?;
@@ -452,11 +450,11 @@ impl MemoryFs {
     }
 }
 
-impl crate::filesystem::sealed::FilesystemSealed for MemoryFs {
-    #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
-        Arc::new(self.inner.clone())
+crate::native::impl_dispatch!(MemoryFs, |self| &self.inner);
+crate::filesystem::impl_dispatch_api!(MemoryFs);
+
+impl From<MemoryFs> for crate::Filesystem {
+    fn from(value: MemoryFs) -> Self {
+        Self::erase(value)
     }
 }
-
-crate::native::impl_filesystem!(MemoryFs, |self| &self.inner);
