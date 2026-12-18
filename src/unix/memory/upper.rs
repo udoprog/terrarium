@@ -1029,28 +1029,6 @@ where
         })
     }
 
-    fn paths(&self, at: &mut PathBuf, id: NodeId, out: &mut Vec<PathBuf>) {
-        let Ok(dir) = self.dir(id) else {
-            return;
-        };
-
-        for (name, slot) in &dir.entries {
-            let Slot::At(child) = slot else {
-                continue;
-            };
-
-            Trail::push(at, name);
-
-            if self.is_dir(*child) {
-                self.paths(at, *child, out);
-            } else {
-                out.push(at.clone());
-            }
-
-            Trail::pop(at);
-        }
-    }
-
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
         match self.find(id)? {
@@ -1452,18 +1430,6 @@ impl Upper {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
         file::set_capabilities(state.file(id)?, names, state.now())
-    }
-
-    pub(crate) fn list(&self, dir: &Path) -> Vec<PathBuf> {
-        let mut state = guard(&self.state);
-
-        let Ok((mut at, id)) = state.resolve_traced(dir, true) else {
-            return Vec::new();
-        };
-
-        let mut out = Vec::new();
-        state.paths(&mut at, id, &mut out);
-        out
     }
 
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {

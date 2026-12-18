@@ -515,7 +515,9 @@ impl Filesystem {
     /// memory.put(&w(r"C:\b"), b"two")?;
     /// let fs = windows::Filesystem::from(memory.clone());
     /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
-    /// assert_eq!(memory.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\b"))]);
+    /// let mut entries = memory.read_dir(&w(r"C:\"))?;
+    /// assert_eq!(entries.next().unwrap()?.file_name(), w("b"));
+    /// assert!(entries.next().is_none());
     /// assert_eq!(fs.metadata(&w(r"C:\b"))?.len(), 3);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -609,7 +611,7 @@ impl Filesystem {
     /// memory.put(&w(r"C:\dir\sub\file"), b"hello")?;
     /// let fs = windows::Filesystem::from(memory.clone());
     /// fs.remove_dir_all(&w(r"C:\dir"))?;
-    /// assert!(memory.list(&w(r"C:\")).is_empty());
+    /// assert!(memory.read_dir(&w(r"C:\"))?.next().is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

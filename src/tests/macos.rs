@@ -15,7 +15,7 @@ use alloc::{format, string::String};
 use crate::{Filesystem, unix};
 
 use super::conformance::step;
-use super::paths;
+use super::{paths, unix_walked};
 
 /// A script, as lines and what each did.
 type Script<'a> = (&'a str, &'a [(&'a str, &'a str)]);
@@ -374,7 +374,7 @@ fn applied() {
     assert_eq!(shown(&staged.clone().into()), expected);
     staged.apply().unwrap();
     assert_eq!(shown(&base.clone().into()), expected);
-    assert_eq!(base.list(b"/m"), [unix::Path::new(b"/m/x")]);
+    assert_eq!(unix_walked(base.clone(), b"/m"), [unix::Path::new(b"/m/x")]);
     let mut data = Vec::new();
     base.open(b"/G").unwrap().read_to_end(&mut data).unwrap();
     assert_eq!(data, b"a");
@@ -411,10 +411,10 @@ fn settings() {
     assert_eq!(kind(fs.create(b"/g/").map(drop)), IsADirectory);
 
     fs.rename(b"/f", b"/a").unwrap();
-    assert!(fs.list(b"/").contains(&unix::PathBuf::from(b"/A".to_vec())));
+    assert!(unix_walked(fs.clone(), b"/").contains(&unix::PathBuf::from(b"/A".to_vec())));
     fs.keep_replaced_case(false);
     fs.rename(b"/a", b"/B").unwrap();
-    assert!(fs.list(b"/").contains(&unix::PathBuf::from(b"/B".to_vec())));
+    assert!(unix_walked(fs.clone(), b"/").contains(&unix::PathBuf::from(b"/B".to_vec())));
 
     fs.case_sensitive(true);
     assert!(fs.metadata(b"/b").is_err());

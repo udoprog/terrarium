@@ -23,7 +23,7 @@ fn basic() {
     let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), Unsupported);
     fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
-    assert_eq!(fs.list("/"), [native("/a"), native("/b")]);
+    assert_eq!(walked(fs.clone(), "/"), [native("/a"), native("/b")]);
 
     let error = fs.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), Unsupported);
@@ -38,7 +38,7 @@ fn fails() {
 
     let error = fs.remove_file(Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), StorageFull);
-    assert_eq!(fs.list("/"), [native("/b")]);
+    assert_eq!(walked(fs.clone(), "/"), [native("/b")]);
 
     fs.remove_file(Path::new("/b")).unwrap();
 }
@@ -125,7 +125,7 @@ fn case_sensitivity_is_configurable() {
         fs.create(Path::new("/FILE")).err().unwrap().kind(),
         AlreadyExists
     );
-    assert_eq!(fs.list("/"), [native("/File")]);
+    assert_eq!(walked(fs.clone(), "/"), [native("/File")]);
 
     fs.case_sensitive(true);
     fs.put("/file", b"different").unwrap();
@@ -155,6 +155,7 @@ mod unix {
 
     use alloc::vec::Vec;
 
+    use crate::tests::unix_walked;
     use crate::unix;
     use crate::unix::OpenOptions;
 
@@ -174,7 +175,7 @@ mod unix {
         assert_eq!(read(&fs, br"/a\b").unwrap(), b"backslash");
         assert_eq!(read(&fs, b"/a").unwrap_err().kind(), NotFound);
         assert_eq!(
-            fs.list(b"/"),
+            unix_walked(fs.clone(), b"/"),
             [unix::Path::new(b"/\\xff\\n"), unix::Path::new(br"/a\b")]
         );
     }
@@ -206,7 +207,7 @@ mod unix {
         assert_eq!(read(&fs, b"/file").unwrap(), b"a");
         // Renaming to another case changes what it is called.
         fs.rename(b"/file", b"/FILE").unwrap();
-        assert_eq!(fs.list(b"/"), [unix::Path::new(b"/FILE")]);
+        assert_eq!(unix_walked(fs.clone(), b"/"), [unix::Path::new(b"/FILE")]);
     }
 
     #[test]
@@ -314,6 +315,7 @@ mod windows {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use crate::tests::windows_walked;
     use crate::windows;
     use crate::windows::OpenOptions;
 
@@ -352,7 +354,7 @@ mod windows {
         put(&fs, r"C:\dir.\file. . ", b"a");
         assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"a");
         assert_eq!(
-            fs.list(w(r"C:\")),
+            windows_walked(fs.clone(), w(r"C:\")),
             [windows::PathBuf::from(w(r"C:\dir\file"))]
         );
         // More than one stays.
@@ -551,7 +553,7 @@ mod windows {
         assert_eq!(read(&fs, r"C:\FILE").unwrap(), b"a");
 
         fs.rename(w(r"C:\file"), w(r"C:\FILE")).unwrap();
-        let listed = fs.list(w(r"C:\"));
+        let listed = windows_walked(fs.clone(), w(r"C:\"));
         assert_eq!(
             listed
                 .iter()
@@ -666,7 +668,7 @@ mod windows {
         fs.create(w(r"C:\new\")).unwrap();
         fs.rename(w(r"C:\new\"), w(r"C:\renamed")).unwrap();
         assert_eq!(
-            fs.list(w(r"C:\")),
+            windows_walked(fs.clone(), w(r"C:\")),
             [
                 w(r"C:\dangling"),
                 w(r"C:\file"),
@@ -740,7 +742,7 @@ mod windows {
         assert_eq!(kind(r"C:\made..\e"), NotFound);
         assert_eq!(kind(r"C:\space \e"), NotFound);
         assert_eq!(kind(r"C:\...\e"), NotFound);
-        assert!(fs.list(w(r"C:\")).is_empty());
+        assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
         assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
         assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
 
@@ -784,7 +786,7 @@ mod windows {
             assert_eq!(read(&fs, path).unwrap(), b"", "{path}");
         }
 
-        assert!(fs.list(w(r"C:\")).is_empty());
+        assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
 
         // Not after `\\?\`, or before a separator.
         fs.create(w(r"\\?\C:\dir\NUL"))
@@ -798,7 +800,7 @@ mod windows {
         fs.create(w(r"C:\NUL")).unwrap().write_all(b"kept").unwrap();
         assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
         assert_eq!(
-            fs.list(w(r"C:\")),
+            windows_walked(fs.clone(), w(r"C:\")),
             [
                 windows::PathBuf::from(w(r"C:\NUL")),
                 windows::PathBuf::from(w(r"C:\dir\NUL"))

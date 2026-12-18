@@ -544,7 +544,9 @@ impl Filesystem {
     /// memory.put(b"/b", b"two")?;
     /// let fs = unix::Filesystem::from(memory.clone());
     /// fs.rename(b"/a", b"/b")?;
-    /// assert_eq!(memory.list(b"/"), [unix::Path::new("/b")]);
+    /// let mut entries = memory.read_dir(b"/")?;
+    /// assert_eq!(entries.next().unwrap()?.file_name(), b"b");
+    /// assert!(entries.next().is_none());
     /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -634,7 +636,7 @@ impl Filesystem {
     /// memory.put(b"/dir/sub/file", b"hello")?;
     /// let fs = unix::Filesystem::from(memory.clone());
     /// fs.remove_dir_all(b"/dir")?;
-    /// assert!(memory.list(b"/").is_empty());
+    /// assert!(memory.read_dir(b"/")?.next().is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

@@ -92,7 +92,8 @@ mod public {
         /// use terrarium::unix;
         ///
         /// let fs = unix::Memory::new();
-        /// assert!(fs.list(b"/").is_empty());
+        /// assert!(fs.read_dir(b"/")?.next().is_none());
+        /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
         pub fn new() -> Self {
@@ -235,7 +236,9 @@ mod public {
         /// fs.put(b"/from", b"a")?;
         /// fs.put(b"/To", b"b")?;
         /// fs.rename(b"/from", b"/to")?;
-        /// assert_eq!(fs.list(b"/"), [unix::Path::new("/To")]);
+        /// let mut entries = fs.read_dir(b"/")?;
+        /// assert_eq!(entries.next().unwrap()?.file_name(), b"To");
+        /// assert!(entries.next().is_none());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn keep_replaced_case(&self, yes: bool) {
@@ -403,25 +406,6 @@ mod public {
         pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
             let path = path.as_ref();
             self.inner.set_capabilities(path, names)
-        }
-
-        /// The paths of everything other than directories inside of `dir`, in order.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::unix;
-        ///
-        /// let fs = unix::Memory::new();
-        /// fs.put(b"/a", b"one")?;
-        /// fs.put(b"/b/c", b"two")?;
-        /// assert_eq!(fs.list(b"/"), [unix::Path::new("/a"), unix::Path::new("/b/c")]);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[must_use]
-        pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-            let dir = dir.as_ref();
-            self.inner.list(dir)
         }
 
         /// Whether making hard links and exchanging things fails, like on a filesystem
@@ -1081,7 +1065,9 @@ mod public {
         /// fs.put(b"/a", b"one")?;
         /// fs.put(b"/b", b"two")?;
         /// fs.rename(b"/a", b"/b")?;
-        /// assert_eq!(fs.list(b"/"), [unix::Path::new("/b")]);
+        /// let mut entries = fs.read_dir(b"/")?;
+        /// assert_eq!(entries.next().unwrap()?.file_name(), b"b");
+        /// assert!(entries.next().is_none());
         /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -1177,7 +1163,7 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/sub/file", b"hello")?;
         /// fs.remove_dir_all(b"/dir")?;
-        /// assert!(fs.list(b"/").is_empty());
+        /// assert!(fs.read_dir(b"/")?.next().is_none());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

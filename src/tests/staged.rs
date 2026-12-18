@@ -609,7 +609,10 @@ fn shows_moves_to_the_same_path() {
     fs.rename(p("/a"), p("/d")).unwrap();
     assert_eq!(changes(&fs), natives(["/d > /b", "/a > /d", "/d/c > /d/c"]));
     applies(&fs, &base, p("/"));
-    assert_eq!(base.list("/"), [p("/b/z"), p("/d/c/y"), p("/d/x")]);
+    assert_eq!(
+        walked(base.clone(), "/"),
+        [p("/b/z"), p("/d/c/y"), p("/d/x")]
+    );
 }
 
 #[test]
@@ -659,7 +662,7 @@ fn does_not_read() {
 
     fs.apply().unwrap();
     let left = ["/d", "/e/c", "/f"].map(native);
-    assert_eq!(base.list("/"), left);
+    assert_eq!(walked(base.clone(), "/"), left);
 }
 
 #[test]
@@ -1319,7 +1322,7 @@ fn stages_files_opened_with_a_mode() {
     }
 
     fn watch(fs: &unix::Memory, seen: Seen) {
-        for path in fs.list(b"/") {
+        for path in unix_walked(fs.clone(), b"/") {
             if let Ok(data) = read(fs, path.as_bytes()) {
                 let mode = fs.metadata(&path).unwrap().mode();
                 seen.lock().unwrap().push((data, mode));
@@ -1388,7 +1391,7 @@ fn stages_files_opened_with_a_mode() {
     assert_eq!(mode(&base, b"/replaced"), 0o600);
     assert_eq!(mode(&base, b"/kept"), 0o640);
     assert_eq!(mode(&base, b"/wide"), 0o755);
-    assert_eq!(base.list(b"/").len(), 3);
+    assert_eq!(unix_walked(base.clone(), b"/").len(), 3);
 
     for path in [b"/replaced".as_slice(), b"/kept", b"/wide"] {
         assert_eq!(read(&base, path).unwrap(), path);
@@ -1525,7 +1528,7 @@ fn moves_what_is_there() {
 
     assert_eq!(fs.read(p("/to/b")).unwrap(), b"saved");
     applies(&fs, &base, p("/"));
-    assert_eq!(base.list("/"), [p("/to/a"), p("/to/b")]);
+    assert_eq!(walked(base.clone(), "/"), [p("/to/a"), p("/to/b")]);
 }
 
 /// A directory that is replaced by an empty one is made empty rather than
@@ -1549,7 +1552,7 @@ fn keeps_what_is_saved_while_applying() {
 
     base.later(0, |fs| fs.put("/current/saved", b"saved").unwrap());
     fs.apply().unwrap();
-    assert_eq!(base.list("/"), [p("/current/saved"), p("/done")]);
+    assert_eq!(walked(base.clone(), "/"), [p("/current/saved"), p("/done")]);
 }
 
 /// How much there is to look up for each file does not depend on how deep it is,
@@ -2651,7 +2654,7 @@ fn windows_case_after_writing() {
 
     staged.apply().unwrap();
     assert_eq!(
-        base.list(w(r"C:\")),
+        windows_walked(base.clone(), w(r"C:\")),
         [windows::PathBuf::from(w(r"C:\Notes.txt"))]
     );
     let mut data = Vec::new();

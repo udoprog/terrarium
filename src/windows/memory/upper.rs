@@ -1307,28 +1307,6 @@ where
         Ok(self.children(id)?.is_empty())
     }
 
-    fn paths(&self, at: &mut Location, id: NodeId, out: &mut Vec<PathBuf>) {
-        let Ok(dir) = self.dir(id) else {
-            return;
-        };
-
-        for (name, slot) in &dir.entries {
-            let Slot::At(child) = slot else {
-                continue;
-            };
-
-            at.names.push(name.clone());
-
-            if self.is_dir(*child) {
-                self.paths(at, *child, out);
-            } else {
-                out.push(at.write());
-            }
-
-            at.names.pop();
-        }
-    }
-
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
         match self.find(id)? {
@@ -1743,18 +1721,6 @@ impl Upper {
         }
 
         Ok(())
-    }
-
-    pub(crate) fn list(&self, dir: &Path) -> Vec<PathBuf> {
-        let mut state = guard(&self.state);
-
-        let Ok((mut at, id)) = state.resolve_traced(dir, true) else {
-            return Vec::new();
-        };
-
-        let mut out = Vec::new();
-        state.paths(&mut at, id, &mut out);
-        out
     }
 
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {

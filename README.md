@@ -74,7 +74,7 @@ install(&staged.clone().into(), Path::new("/app"))?;
 
 // Nothing has been done to the filesystem below yet, but what would be done
 // can be looked at.
-assert!(base.list("/").is_empty());
+assert!(base.read_dir("/")?.next().is_none());
 
 let changes = staged.changes()?;
 assert!(changes.iter().any(|c| c.path.ends_with("app/config.toml")));

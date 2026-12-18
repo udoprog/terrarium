@@ -315,6 +315,48 @@ fn native(path: &str) -> PathBuf {
     out
 }
 
+/// Define a function that reads where everything but directories is in a
+/// directory and what is in it, through the [`ReadDir`] of a filesystem, in
+/// the order that reading each directory gives them. Links are not followed.
+///
+/// [`ReadDir`]: crate::ReadDir
+macro_rules! walked {
+    ($name:ident, $fs:ty, $path:ty, $buf:ty) => {
+        fn $name(fs: impl Into<$fs>, dir: impl AsRef<$path>) -> Vec<$buf> {
+            fn walk(fs: &$fs, dir: &$path, out: &mut Vec<$buf>) {
+                for entry in fs.read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+
+                    if entry.file_type().unwrap().is_dir() {
+                        walk(fs, &entry.path(), out);
+                    } else {
+                        out.push(entry.path());
+                    }
+                }
+            }
+
+            let mut out = Vec::new();
+            walk(&fs.into(), dir.as_ref(), &mut out);
+            out
+        }
+    };
+}
+
+walked!(walked_from, Filesystem, Path, PathBuf);
+walked!(unix_walked, unix::Filesystem, unix::Path, unix::PathBuf);
+walked!(
+    windows_walked,
+    windows::Filesystem,
+    windows::Path,
+    windows::PathBuf
+);
+
+/// What [`walked_from`] finds where a path written from the root the Unix way
+/// is in a [`Memory`], see [`native`].
+fn walked(fs: impl Into<Filesystem>, dir: &str) -> Vec<PathBuf> {
+    walked_from(fs, native(dir))
+}
+
 /// The same as [`native`] for every path in lines of text, which is what starts
 /// with a `/`.
 fn natives<const N: usize>(lines: [&str; N]) -> [String; N] {

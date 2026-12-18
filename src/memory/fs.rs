@@ -58,7 +58,8 @@ impl Memory {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// assert!(fs.list("/").is_empty());
+    /// assert!(fs.read_dir("/")?.next().is_none());
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub fn new() -> Self {
@@ -79,7 +80,8 @@ impl Memory {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new_platform();
-    /// assert!(fs.list("/").is_empty());
+    /// assert!(fs.read_dir("/")?.next().is_none());
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub fn new_platform() -> Self {
@@ -270,27 +272,6 @@ impl Memory {
     pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
         self.inner
             .set_capabilities(&*native::path(path.as_ref()), names)
-    }
-
-    /// The paths of everything other than directories inside of `dir`, in
-    /// order.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/a", b"one")?;
-    /// fs.put("/b", b"two")?;
-    /// let root = fs.current_dir()?;
-    /// assert_eq!(fs.list("/"), [root.join("a"), root.join("b")]);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-        let paths = self.inner.list(&*native::path(dir.as_ref()));
-        paths.into_iter().map(PathBuf::from).collect()
     }
 
     /// Whether making hard links and exchanging things fails, like on a

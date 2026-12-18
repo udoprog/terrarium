@@ -103,7 +103,8 @@ mod public {
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new();
-        /// assert!(fs.list(&w(r"C:\")).is_empty());
+        /// assert!(fs.read_dir(&w(r"C:\"))?.next().is_none());
+        /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
         pub fn new() -> Self {
@@ -381,11 +382,13 @@ mod public {
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new_ntfs();
         /// fs.create(&w(r"C:\nul"))?.write_all(b"gone")?;
-        /// assert!(fs.list(&w(r"C:\")).is_empty());
+        /// assert!(fs.read_dir(&w(r"C:\"))?.next().is_none());
         ///
         /// fs.nul_device(false);
         /// fs.create(&w(r"C:\nul"))?.write_all(b"kept")?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\nul"))]);
+        /// let mut entries = fs.read_dir(&w(r"C:\"))?;
+        /// assert_eq!(entries.next().unwrap()?.file_name(), w("nul"));
+        /// assert!(entries.next().is_none());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn nul_device(&self, yes: bool) {
@@ -447,26 +450,6 @@ mod public {
         pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
             let path = path.as_ref();
             self.inner.put(path, data)
-        }
-
-        /// The paths of everything other than directories inside of `dir`, in order.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::windows;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = windows::Memory::new();
-        /// fs.put(&w(r"C:\a"), b"one")?;
-        /// fs.put(&w(r"C:\b\c"), b"two")?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\a")), windows::Path::new(&w(r"C:\b\c"))]);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        #[must_use]
-        pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-            let dir = dir.as_ref();
-            self.inner.list(dir)
         }
 
         /// Whether making hard links fails, like on a filesystem that does not know of
@@ -1116,7 +1099,9 @@ mod public {
         /// fs.put(&w(r"C:\a"), b"one")?;
         /// fs.put(&w(r"C:\b"), b"two")?;
         /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\b"))]);
+        /// let mut entries = fs.read_dir(&w(r"C:\"))?;
+        /// assert_eq!(entries.next().unwrap()?.file_name(), w("b"));
+        /// assert!(entries.next().is_none());
         /// assert_eq!(fs.metadata(&w(r"C:\b"))?.len(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -1215,7 +1200,7 @@ mod public {
         /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\dir\sub\file"), b"hello")?;
         /// fs.remove_dir_all(&w(r"C:\dir"))?;
-        /// assert!(fs.list(&w(r"C:\")).is_empty());
+        /// assert!(fs.read_dir(&w(r"C:\"))?.next().is_none());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
