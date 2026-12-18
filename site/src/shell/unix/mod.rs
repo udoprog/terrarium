@@ -664,7 +664,7 @@ impl World {
     }
 }
 
-fn side(contents: &Contents<unix::UnixPathBuf>) -> io::Result<(Entry, Option<Vec<u8>>)> {
+fn side(contents: &Contents<unix::PathBuf>) -> io::Result<(Entry, Option<Vec<u8>>)> {
     let metadata = contents.metadata();
     changes::entry(&Side {
         kind: metadata.kind(),

@@ -70,7 +70,7 @@ pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
-pub use self::unix_path::{UnixPath, UnixPathBuf};
+pub use self::unix_path::{Path, PathBuf};
 
 #[cfg(target_vendor = "apple")]
 use std::time::SystemTime;

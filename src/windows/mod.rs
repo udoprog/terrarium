@@ -67,7 +67,7 @@ pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
-pub use self::windows_path::{WindowsPath, WindowsPathBuf};
+pub use self::windows_path::{Path, PathBuf};
 
 #[cfg(windows)]
 use std::time::SystemTime;

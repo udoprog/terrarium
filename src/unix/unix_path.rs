@@ -3,7 +3,7 @@ use core::fmt;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::path::PathBuf as StdPathBuf;
 
 use alloc::string::String;
 
@@ -16,16 +16,16 @@ crate::platform_path::platform_path! {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UnixPath};
+    /// use terrarium::unix;
     ///
     /// let fs = unix::Memory::new();
-    /// fs.create_dir_all(UnixPath::new("/dir"))?;
+    /// fs.create_dir_all(unix::Path::new("/dir"))?;
     /// fs.create_dir_all(b"/other")?;
-    /// assert_eq!(fs.canonicalize("/dir")?, UnixPath::new(b"/dir"));
+    /// assert_eq!(fs.canonicalize("/dir")?, unix::Path::new(b"/dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    UnixPath,
-    /// An owned [`UnixPath`], which is what filesystems that behave like on
+    Path,
+    /// An owned [`Path`], which is what filesystems that behave like on
     /// Unix give paths as.
     ///
     /// On Unix it is a [`PathBuf`](std::path::PathBuf), and back.
@@ -38,7 +38,7 @@ crate::platform_path::platform_path! {
     /// let fs = unix::Memory::new();
     /// assert_eq!(fs.current_dir().into_vec(), b"/");
     /// ```
-    UnixPathBuf,
+    PathBuf,
     u8, as_bytes, debug,
     [str, String]
 }
@@ -61,17 +61,17 @@ fn debug(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 #[cfg(unix)]
-impl From<UnixPathBuf> for PathBuf {
+impl From<PathBuf> for StdPathBuf {
     #[inline]
-    fn from(path: UnixPathBuf) -> Self {
-        PathBuf::from(std::ffi::OsString::from_vec(path.into_vec()))
+    fn from(path: PathBuf) -> Self {
+        StdPathBuf::from(std::ffi::OsString::from_vec(path.into_vec()))
     }
 }
 
 #[cfg(unix)]
-impl From<PathBuf> for UnixPathBuf {
+impl From<StdPathBuf> for PathBuf {
     #[inline]
-    fn from(path: PathBuf) -> Self {
-        UnixPathBuf::from(path.into_os_string().into_vec())
+    fn from(path: StdPathBuf) -> Self {
+        PathBuf::from(path.into_os_string().into_vec())
     }
 }

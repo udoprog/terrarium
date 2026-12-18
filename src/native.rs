@@ -34,11 +34,11 @@ pub(crate) use crate::{
 #[cfg(unix)]
 pub(crate) use crate::unix::Filesystem as NativeFilesystem;
 #[cfg(all(unix, feature = "staged"))]
-pub(crate) use crate::unix::UnixPathBuf as NativePathBuf;
+pub(crate) use crate::unix::PathBuf as NativePathBuf;
 #[cfg(windows)]
 pub(crate) use crate::windows::Filesystem as NativeFilesystem;
 #[cfg(all(windows, feature = "staged"))]
-pub(crate) use crate::windows::WindowsPathBuf as NativePathBuf;
+pub(crate) use crate::windows::PathBuf as NativePathBuf;
 
 #[cfg(all(unix, feature = "memory"))]
 pub(crate) use crate::unix::Memory as NativeMemory;

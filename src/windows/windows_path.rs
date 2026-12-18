@@ -3,7 +3,7 @@ use core::fmt;
 #[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 #[cfg(windows)]
-use std::path::PathBuf;
+use std::path::PathBuf as StdPathBuf;
 
 crate::platform_path::platform_path! {
     /// A path that behaves like on Windows, which is made of the units of
@@ -15,18 +15,18 @@ crate::platform_path::platform_path! {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows::{self, WindowsPath};
+    /// use terrarium::windows;
     ///
     /// let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     ///
     /// let fs = windows::Memory::new();
-    /// fs.create_dir_all(WindowsPath::new(&w(r"C:\dir")))?;
+    /// fs.create_dir_all(windows::Path::new(&w(r"C:\dir")))?;
     /// fs.create_dir_all(w(r"C:\other"))?;
-    /// assert_eq!(fs.canonicalize(w(r"C:\DIR"))?, WindowsPath::new(&w(r"\\?\C:\dir")));
+    /// assert_eq!(fs.canonicalize(w(r"C:\DIR"))?, windows::Path::new(&w(r"\\?\C:\dir")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    WindowsPath,
-    /// An owned [`WindowsPath`], which is what filesystems that behave like on
+    Path,
+    /// An owned [`Path`], which is what filesystems that behave like on
     /// Windows give paths as.
     ///
     /// On Windows it is a [`PathBuf`](std::path::PathBuf), and back.
@@ -39,7 +39,7 @@ crate::platform_path::platform_path! {
     /// let fs = windows::Memory::new();
     /// assert_eq!(String::from_utf16(&fs.current_dir().into_vec()).unwrap(), r"C:\");
     /// ```
-    WindowsPathBuf,
+    PathBuf,
     u16, as_wide, debug,
     []
 }
@@ -59,18 +59,18 @@ fn debug(units: &[u16], f: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 #[cfg(windows)]
-impl From<WindowsPathBuf> for PathBuf {
+impl From<PathBuf> for StdPathBuf {
     #[inline]
-    fn from(path: WindowsPathBuf) -> Self {
-        PathBuf::from(std::ffi::OsString::from_wide(&path.into_vec()))
+    fn from(path: PathBuf) -> Self {
+        StdPathBuf::from(std::ffi::OsString::from_wide(&path.into_vec()))
     }
 }
 
 #[cfg(windows)]
-impl From<PathBuf> for WindowsPathBuf {
+impl From<StdPathBuf> for PathBuf {
     #[inline]
-    fn from(path: PathBuf) -> Self {
-        WindowsPathBuf::from(
+    fn from(path: StdPathBuf) -> Self {
+        PathBuf::from(
             path.as_os_str()
                 .encode_wide()
                 .collect::<alloc::vec::Vec<_>>(),

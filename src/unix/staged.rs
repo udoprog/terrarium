@@ -50,7 +50,7 @@ use crate::unix;
 use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path;
-use crate::unix::{UnixPath, UnixPathBuf};
+use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
 use crate::staged::common::{
@@ -723,7 +723,7 @@ impl<'a> State<'a> {
     fn target(&self, contents: &Contents<Vec<u8>>) -> io::Result<Vec<u8>> {
         match &contents.source {
             Source::Symlink(target) => Ok(target.clone()),
-            Source::Base(path) => self.base.read_link(path).map(UnixPathBuf::into_vec),
+            Source::Base(path) => self.base.read_link(path).map(PathBuf::into_vec),
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -2549,10 +2549,10 @@ impl Staged {
     /// let staged = unix::Staged::new(base).with_temporary_prefix(b".example-")?;
     /// staged.remove_file(b"/file")?;
     /// staged.create(b"/file")?.write_all(b"hello")?;
-    /// assert_eq!(staged.operations()[0].path(), unix::UnixPath::new("/.example-0"));
+    /// assert_eq!(staged.operations()[0].path(), unix::Path::new("/.example-0"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn with_temporary_prefix(mut self, prefix: impl AsRef<UnixPath>) -> io::Result<Self> {
+    pub fn with_temporary_prefix(mut self, prefix: impl AsRef<Path>) -> io::Result<Self> {
         let prefix = prefix.as_ref().as_bytes();
         if prefix.iter().any(|unit| matches!(unit, b'/' | 0)) {
             return error(ErrorKind::InvalidInput);
@@ -2625,7 +2625,7 @@ impl Staged {
     /// ```
     pub fn create_from(
         &self,
-        path: impl AsRef<UnixPath>,
+        path: impl AsRef<Path>,
         size: u64,
         read: Elsewhere,
     ) -> io::Result<()> {
@@ -2657,11 +2657,11 @@ impl Staged {
     /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
-    /// assert_eq!(changes[0].path, unix::UnixPath::new("/file"));
+    /// assert_eq!(changes[0].path, unix::Path::new("/file"));
     /// assert_eq!(changes[0].change, ChangeKind::Created);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn changes(&self) -> io::Result<Vec<types::Change<UnixPathBuf>>> {
+    pub fn changes(&self) -> io::Result<Vec<types::Change<PathBuf>>> {
         let changes = self
             .memory
             .inspect(|overlay| State::new(overlay).changes())?;
@@ -2669,16 +2669,12 @@ impl Staged {
         let below = Below::new(
             Platform::Unix,
             move |path: &Vec<u8>| open.open(path),
-            move |path: &Vec<u8>| read_link.read_link(path).map(UnixPathBuf::into_vec),
+            move |path: &Vec<u8>| read_link.read_link(path).map(PathBuf::into_vec),
         );
         let changes = changes.into_iter();
         let changes = changes.map(|change| types::Change::new(change, &below));
-        let back: fn(&UnixPathBuf) -> io::Result<Vec<u8>> = |path| Ok(path.as_bytes().to_vec());
-        Ok(types::map_changes(
-            changes.collect(),
-            UnixPathBuf::from,
-            back,
-        ))
+        let back: fn(&PathBuf) -> io::Result<Vec<u8>> = |path| Ok(path.as_bytes().to_vec());
+        Ok(types::map_changes(changes.collect(), PathBuf::from, back))
     }
 
     /// Everything that applying what is staged would do, in order. This is worked
@@ -2694,15 +2690,15 @@ impl Staged {
     /// staged.create_dir_all(b"/dir")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
-    /// assert_eq!(operations[0].path(), unix::UnixPath::new("/dir"));
+    /// assert_eq!(operations[0].path(), unix::Path::new("/dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn operations(&self) -> Vec<types::Operation<UnixPathBuf>> {
+    pub fn operations(&self) -> Vec<types::Operation<PathBuf>> {
         self.memory.inspect(|overlay| {
             plan(&State::new(overlay), &self.temporary_prefix)
                 .into_iter()
-                .map(|step| types::Operation::new(step.operation).map(UnixPathBuf::from))
+                .map(|step| types::Operation::new(step.operation).map(PathBuf::from))
                 .collect()
         })
     }
@@ -2733,12 +2729,12 @@ impl Staged {
     /// assert!(staged.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn apply(&self) -> Result<(), types::ApplyError<UnixPathBuf>> {
+    pub fn apply(&self) -> Result<(), types::ApplyError<PathBuf>> {
         // Held until the end, so that nobody sees half of it.
         let fresh = Staging::new(self.base.clone());
         self.memory
             .restart(fresh, |overlay| apply(overlay, &self.temporary_prefix))
-            .map_err(|failure| types::ApplyError::new(failure).map(UnixPathBuf::from))
+            .map_err(|failure| types::ApplyError::new(failure).map(PathBuf::from))
     }
 
     /// The current directory, which is that of the filesystem below.
@@ -2757,7 +2753,7 @@ impl Staged {
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn current_dir(&self) -> io::Result<UnixPathBuf> {
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
         self.base.current_dir()
     }
 
@@ -2778,10 +2774,10 @@ impl Staged {
     /// base.create_dir_all(b"/dir")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.set_current_dir(b"/dir")?;
-    /// assert_eq!(base.current_dir(), unix::UnixPath::new("/dir"));
+    /// assert_eq!(base.current_dir(), unix::Path::new("/dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_current_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.base.set_current_dir(path)
     }
@@ -2805,7 +2801,7 @@ impl Staged {
     /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn capabilities(&self, path: impl AsRef<UnixPath>) -> io::Result<Capabilities> {
+    pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         let path = path.as_ref().as_bytes();
         self.memory.capabilities(&self.absolute(path)?)
     }
@@ -2829,7 +2825,7 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         let path = path.as_ref().as_bytes();
         self.memory
             .metadata(&self.absolute(path)?)
@@ -2854,7 +2850,7 @@ impl Staged {
     /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink_metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         let path = path.as_ref().as_bytes();
         self.memory
             .symlink_metadata(&self.absolute(path)?)
@@ -2884,7 +2880,7 @@ impl Staged {
     /// assert_eq!(staged.file_name(b"/NEW")?, b"New");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn file_name(&self, path: impl AsRef<UnixPath>) -> io::Result<Vec<u8>> {
+    pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         let path = path.as_ref().as_bytes();
         self.memory.file_name(&self.absolute(path)?)
     }
@@ -2903,14 +2899,14 @@ impl Staged {
     ///
     /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.symlink(b"target", b"/link")?;
-    /// assert_eq!(staged.read_link(b"/link")?, unix::UnixPath::new("target"));
+    /// assert_eq!(staged.read_link(b"/link")?, unix::Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_link(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref().as_bytes();
         self.memory
             .read_link(&self.absolute(path)?)
-            .map(UnixPathBuf::from)
+            .map(PathBuf::from)
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -2928,14 +2924,14 @@ impl Staged {
     /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create_dir_all(b"/dir")?;
     /// staged.symlink(b"dir", b"/link")?;
-    /// assert_eq!(staged.canonicalize(b"/link")?, unix::UnixPath::new("/dir"));
+    /// assert_eq!(staged.canonicalize(b"/link")?, unix::Path::new("/dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn canonicalize(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref().as_bytes();
         self.memory
             .canonicalize(&self.absolute(path)?)
-            .map(UnixPathBuf::from)
+            .map(PathBuf::from)
     }
 
     /// The name and kind of everything in a directory, in order.
@@ -2959,7 +2955,7 @@ impl Staged {
     /// assert_eq!(entries, [(b"below".to_vec(), false), (b"staged".to_vec(), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::ReadDir> {
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         let path = path.as_ref().as_bytes();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
         Ok(unix::ReadDir::new(
@@ -2989,7 +2985,7 @@ impl Staged {
     /// assert!(base.metadata(b"/a/b").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.create_dir_all(&self.absolute(path)?)
     }
@@ -3022,7 +3018,7 @@ impl Staged {
     /// ```
     pub fn create_dir_with(
         &self,
-        path: impl AsRef<UnixPath>,
+        path: impl AsRef<Path>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
@@ -3052,7 +3048,7 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o600);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_mode(&self, path: impl AsRef<UnixPath>, mode: u32) -> io::Result<()> {
+    pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.set_mode(&self.absolute(path)?, mode)
     }
@@ -3083,7 +3079,7 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/file")?.modified(), 1_000_000_000);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_times(&self, path: impl AsRef<UnixPath>, times: unix::FileTimes) -> io::Result<()> {
+    pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.set_times(&self.absolute(path)?, times.0, true)
     }
@@ -3113,7 +3109,7 @@ impl Staged {
     /// ```
     pub fn set_times_nofollow(
         &self,
-        path: impl AsRef<UnixPath>,
+        path: impl AsRef<Path>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
@@ -3141,7 +3137,7 @@ impl Staged {
     /// assert_eq!(data, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref().as_bytes();
         self.memory.open(&self.absolute(path)?)
     }
@@ -3171,7 +3167,7 @@ impl Staged {
     /// ```
     pub fn open_with(
         &self,
-        path: impl AsRef<UnixPath>,
+        path: impl AsRef<Path>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
         let path = path.as_ref().as_bytes();
@@ -3199,7 +3195,7 @@ impl Staged {
     /// assert!(base.metadata(b"/file").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref().as_bytes();
         self.memory.create(&self.absolute(path)?)
     }
@@ -3224,11 +3220,7 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/link")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink(
-        &self,
-        target: impl AsRef<UnixPath>,
-        path: impl AsRef<UnixPath>,
-    ) -> io::Result<()> {
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let target = target.as_ref().as_bytes();
         let path = path.as_ref().as_bytes();
         self.memory.symlink(target, &self.absolute(path)?)
@@ -3254,11 +3246,7 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/file")?.id(), staged.metadata(b"/other")?.id());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn hard_link(
-        &self,
-        original: impl AsRef<UnixPath>,
-        path: impl AsRef<UnixPath>,
-    ) -> io::Result<()> {
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let original = original.as_ref().as_bytes();
         let path = path.as_ref().as_bytes();
         let original = self.absolute(original)?;
@@ -3285,7 +3273,7 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/copy")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn copy(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref().as_bytes();
         let to = to.as_ref().as_bytes();
         self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
@@ -3311,7 +3299,7 @@ impl Staged {
     /// assert!(base.metadata(b"/a").is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn rename(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref().as_bytes();
         let to = to.as_ref().as_bytes();
         self.memory
@@ -3338,7 +3326,7 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/a")?.len(), 2);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn exchange(&self, a: impl AsRef<UnixPath>, b: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         let a = a.as_ref().as_bytes();
         let b = b.as_ref().as_bytes();
         self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
@@ -3363,7 +3351,7 @@ impl Staged {
     /// assert!(base.metadata(b"/file").is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_file(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.remove_file(&self.absolute(path)?)
     }
@@ -3387,7 +3375,7 @@ impl Staged {
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.remove_dir(&self.absolute(path)?)
     }
@@ -3413,7 +3401,7 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/dir/sub/file")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref().as_bytes();
         self.memory.remove_dir_all(&self.absolute(path)?)
     }
@@ -3437,7 +3425,7 @@ impl Staged {
     /// assert!(staged.try_lock(b"/lock")?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn try_lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Option<Lock>> {
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
         let path = path.as_ref().as_bytes();
         self.base.try_lock(path)
     }
@@ -3461,7 +3449,7 @@ impl Staged {
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Lock> {
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         let path = path.as_ref().as_bytes();
         self.base.lock(path)
     }

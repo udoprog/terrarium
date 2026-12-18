@@ -486,7 +486,7 @@ impl Contents<PathBuf> {
     }
 }
 
-impl Contents<unix::UnixPathBuf> {
+impl Contents<unix::PathBuf> {
     /// What is known about it, staged by a [`unix::Staged`].
     ///
     /// [`unix::Staged`]: crate::unix::Staged
@@ -510,7 +510,7 @@ impl Contents<unix::UnixPathBuf> {
     }
 }
 
-impl Contents<windows::WindowsPathBuf> {
+impl Contents<windows::PathBuf> {
     /// What is known about it, staged by a [`windows::Staged`].
     ///
     /// [`windows::Staged`]: crate::windows::Staged
@@ -756,9 +756,9 @@ macro_rules! display {
 }
 
 display!(PathBuf, |path: &PathBuf| path.display().to_string());
-display!(unix::UnixPathBuf, |path: &unix::UnixPathBuf| {
+display!(unix::PathBuf, |path: &unix::PathBuf| {
     String::from_utf8_lossy(path.as_bytes()).into_owned()
 });
-display!(windows::WindowsPathBuf, |path: &windows::WindowsPathBuf| {
+display!(windows::PathBuf, |path: &windows::PathBuf| {
     String::from_utf16_lossy(path.as_wide())
 });

@@ -14,7 +14,7 @@ use crate::staged::map_changes;
 use crate::time::Times;
 
 use crate::capabilities::Capabilities;
-use crate::unix::UnixPathBuf;
+use crate::unix;
 use crate::{
     ApplyError, Change, ChangeKind, Clock, Contents, File, FileTimes, Lock, Metadata, OpenOptions,
     Operation, ReadDir, Reason, Staged,
@@ -1110,7 +1110,7 @@ fn stages_modified_times() {
             .iter()
             .find(|change| change.path.as_bytes() == path.as_bytes())
             .unwrap();
-        let time = |contents: &Option<Contents<UnixPathBuf>>| {
+        let time = |contents: &Option<Contents<unix::PathBuf>>| {
             contents.as_ref().map(|c| c.metadata().modified())
         };
         (time(&change.before), time(&change.after))
@@ -1447,7 +1447,7 @@ fn stages_modes() {
             .iter()
             .find(|change| change.path.as_bytes() == path.as_bytes())
             .unwrap();
-        let mode = |contents: &Option<Contents<UnixPathBuf>>| {
+        let mode = |contents: &Option<Contents<unix::PathBuf>>| {
             contents.as_ref().map(|c| c.metadata().mode())
         };
         (mode(&change.before), mode(&change.after))

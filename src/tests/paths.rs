@@ -16,8 +16,6 @@ use alloc::vec::Vec;
 use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::native::NativeReadDir;
-use crate::unix::UnixPath;
-use crate::windows::WindowsPath;
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
@@ -64,13 +62,13 @@ fn not_text<T>() -> io::Result<T> {
 }
 
 #[cfg(unix)]
-fn unix_units(path: &Path) -> io::Result<Cow<'_, UnixPath>> {
+fn unix_units(path: &Path) -> io::Result<Cow<'_, unix::Path>> {
     use std::os::unix::ffi::OsStrExt;
-    Ok(Cow::Borrowed(UnixPath::new(path.as_os_str().as_bytes())))
+    Ok(Cow::Borrowed(unix::Path::new(path.as_os_str().as_bytes())))
 }
 
 #[cfg(not(unix))]
-fn unix_units(path: &Path) -> io::Result<Cow<'_, UnixPath>> {
+fn unix_units(path: &Path) -> io::Result<Cow<'_, unix::Path>> {
     let Some(path) = path.to_str() else {
         return not_text();
     };
@@ -95,14 +93,14 @@ fn unix_path(units: Vec<u8>) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn windows_units(path: &Path) -> io::Result<Cow<'_, WindowsPath>> {
+fn windows_units(path: &Path) -> io::Result<Cow<'_, windows::Path>> {
     use std::os::windows::ffi::OsStrExt;
     let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
     Ok(Cow::Owned(units.into()))
 }
 
 #[cfg(not(windows))]
-fn windows_units(path: &Path) -> io::Result<Cow<'_, WindowsPath>> {
+fn windows_units(path: &Path) -> io::Result<Cow<'_, windows::Path>> {
     let Some(path) = path.to_str() else {
         return not_text();
     };
@@ -138,12 +136,12 @@ pub(super) fn windows(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 /// A path that behaves like on Unix, written as it is here.
-pub(super) fn from_unix(path: unix::UnixPathBuf) -> PathBuf {
+pub(super) fn from_unix(path: unix::PathBuf) -> PathBuf {
     unix_path(path.into_vec()).unwrap()
 }
 
 /// A path that behaves like on Windows, written as it is here.
-pub(super) fn from_windows(path: windows::WindowsPathBuf) -> PathBuf {
+pub(super) fn from_windows(path: windows::PathBuf) -> PathBuf {
     windows_path(path.into_vec()).unwrap()
 }
 

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::erased;
 use crate::windows;
-use crate::windows::{WindowsPath, WindowsPathBuf};
+use crate::windows::{Path, PathBuf};
 use crate::{File, Lock};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
@@ -54,8 +54,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn current_dir(&self) -> io::Result<WindowsPathBuf> {
-        Dispatch::current_dir(self).map(WindowsPathBuf::from)
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
+        Dispatch::current_dir(self).map(PathBuf::from)
     }
 
     /// Change the current directory.
@@ -63,7 +63,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_current_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::set_current_dir(self, path.as_ref().as_wide())
     }
 
@@ -72,7 +72,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn metadata(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::Metadata> {
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         Dispatch::metadata(self, path.as_ref().as_wide())
     }
 
@@ -82,7 +82,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_metadata(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::Metadata> {
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         Dispatch::symlink_metadata(self, path.as_ref().as_wide())
     }
 
@@ -94,7 +94,7 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, or if
     /// `path` is the root of a volume.
-    pub fn file_name(&self, path: impl AsRef<WindowsPath>) -> io::Result<Vec<u16>> {
+    pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
         Dispatch::file_name(self, path.as_ref().as_wide())
     }
 
@@ -103,8 +103,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_link(&self, path: impl AsRef<WindowsPath>) -> io::Result<WindowsPathBuf> {
-        Dispatch::read_link(self, path.as_ref().as_wide()).map(WindowsPathBuf::from)
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        Dispatch::read_link(self, path.as_ref().as_wide()).map(PathBuf::from)
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -112,8 +112,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn canonicalize(&self, path: impl AsRef<WindowsPath>) -> io::Result<WindowsPathBuf> {
-        Dispatch::canonicalize(self, path.as_ref().as_wide()).map(WindowsPathBuf::from)
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        Dispatch::canonicalize(self, path.as_ref().as_wide()).map(PathBuf::from)
     }
 
     /// Iterate over the name and kind of everything in a directory.
@@ -123,7 +123,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::ReadDir> {
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
         Dispatch::read_dir(self, path.as_ref().as_wide())
     }
 
@@ -133,7 +133,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create_dir_all(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::create_dir_all(self, path.as_ref().as_wide())
     }
 
@@ -146,7 +146,7 @@ impl Filesystem {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn create_dir_with(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
         Dispatch::create_dir_with(self, path.as_ref().as_wide(), builder)
@@ -160,11 +160,7 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, and
     /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
-    pub fn set_times(
-        &self,
-        path: impl AsRef<WindowsPath>,
-        times: windows::FileTimes,
-    ) -> io::Result<()> {
+    pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
         Dispatch::set_times(self, path.as_ref().as_wide(), times)
     }
 
@@ -176,7 +172,7 @@ impl Filesystem {
     /// Like [`Self::set_times`].
     pub fn set_times_nofollow(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         times: windows::FileTimes,
     ) -> io::Result<()> {
         Dispatch::set_times_nofollow(self, path.as_ref().as_wide(), times)
@@ -188,7 +184,7 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, or
     /// with [`io::ErrorKind::PermissionDenied`] if it is a directory.
-    pub fn open(&self, path: impl AsRef<WindowsPath>) -> io::Result<File> {
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::open(self, path.as_ref().as_wide())
     }
 
@@ -199,7 +195,7 @@ impl Filesystem {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn open_with(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
         Dispatch::open_with(self, path.as_ref().as_wide(), options)
@@ -210,7 +206,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create(&self, path: impl AsRef<WindowsPath>) -> io::Result<File> {
+    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::create(self, path.as_ref().as_wide())
     }
 
@@ -219,11 +215,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -232,11 +224,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn hard_link(
-        &self,
-        original: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::hard_link(self, original.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -245,11 +233,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn copy(
-        &self,
-        from: impl AsRef<WindowsPath>,
-        to: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::copy(self, from.as_ref().as_wide(), to.as_ref().as_wide())
     }
 
@@ -258,11 +242,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn rename(
-        &self,
-        from: impl AsRef<WindowsPath>,
-        to: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::rename(self, from.as_ref().as_wide(), to.as_ref().as_wide())
     }
 
@@ -272,11 +252,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn exchange(
-        &self,
-        a: impl AsRef<WindowsPath>,
-        b: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::exchange(self, a.as_ref().as_wide(), b.as_ref().as_wide())
     }
 
@@ -285,7 +261,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_file(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_file(self, path.as_ref().as_wide())
     }
 
@@ -294,7 +270,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir(self, path.as_ref().as_wide())
     }
 
@@ -303,7 +279,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir_all(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir_all(self, path.as_ref().as_wide())
     }
 
@@ -313,7 +289,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn try_lock(&self, path: impl AsRef<WindowsPath>) -> io::Result<Option<Lock>> {
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
         Dispatch::try_lock(self, path.as_ref().as_wide())
     }
 
@@ -323,7 +299,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn lock(&self, path: impl AsRef<WindowsPath>) -> io::Result<Lock> {
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         Dispatch::lock(self, path.as_ref().as_wide())
     }
 
@@ -333,7 +309,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn is_symlink_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<bool> {
+    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
         Dispatch::is_symlink_dir(self, path.as_ref().as_wide())
     }
 
@@ -342,11 +318,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_dir(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_dir(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -355,11 +327,7 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_file(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_file(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -768,8 +736,8 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn current_dir(&self) -> io::Result<WindowsPathBuf> {
-        Dispatch::current_dir(self).map(WindowsPathBuf::from)
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
+        Dispatch::current_dir(self).map(PathBuf::from)
     }
 
     /// See [`Filesystem::set_current_dir`].
@@ -777,7 +745,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_current_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::set_current_dir(self, path.as_ref().as_wide())
     }
 
@@ -786,7 +754,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn metadata(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::Metadata> {
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         Dispatch::metadata(self, path.as_ref().as_wide())
     }
 
@@ -795,7 +763,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_metadata(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::Metadata> {
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         Dispatch::symlink_metadata(self, path.as_ref().as_wide())
     }
 
@@ -804,7 +772,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn file_name(&self, path: impl AsRef<WindowsPath>) -> io::Result<Vec<u16>> {
+    pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
         Dispatch::file_name(self, path.as_ref().as_wide())
     }
 
@@ -813,8 +781,8 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_link(&self, path: impl AsRef<WindowsPath>) -> io::Result<WindowsPathBuf> {
-        Dispatch::read_link(self, path.as_ref().as_wide()).map(WindowsPathBuf::from)
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        Dispatch::read_link(self, path.as_ref().as_wide()).map(PathBuf::from)
     }
 
     /// See [`Filesystem::canonicalize`].
@@ -822,8 +790,8 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn canonicalize(&self, path: impl AsRef<WindowsPath>) -> io::Result<WindowsPathBuf> {
-        Dispatch::canonicalize(self, path.as_ref().as_wide()).map(WindowsPathBuf::from)
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        Dispatch::canonicalize(self, path.as_ref().as_wide()).map(PathBuf::from)
     }
 
     /// See [`Filesystem::read_dir`].
@@ -831,7 +799,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn read_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<windows::ReadDir> {
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
         Dispatch::read_dir(self, path.as_ref().as_wide())
     }
 
@@ -840,7 +808,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create_dir_all(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::create_dir_all(self, path.as_ref().as_wide())
     }
 
@@ -851,7 +819,7 @@ impl windows::Real {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn create_dir_with(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
         Dispatch::create_dir_with(self, path.as_ref().as_wide(), builder)
@@ -862,11 +830,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn set_times(
-        &self,
-        path: impl AsRef<WindowsPath>,
-        times: windows::FileTimes,
-    ) -> io::Result<()> {
+    pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
         Dispatch::set_times(self, path.as_ref().as_wide(), times)
     }
 
@@ -877,7 +841,7 @@ impl windows::Real {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn set_times_nofollow(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         times: windows::FileTimes,
     ) -> io::Result<()> {
         Dispatch::set_times_nofollow(self, path.as_ref().as_wide(), times)
@@ -888,7 +852,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn open(&self, path: impl AsRef<WindowsPath>) -> io::Result<File> {
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::open(self, path.as_ref().as_wide())
     }
 
@@ -899,7 +863,7 @@ impl windows::Real {
     /// Returns an error if the filesystem operation cannot be completed.
     pub fn open_with(
         &self,
-        path: impl AsRef<WindowsPath>,
+        path: impl AsRef<Path>,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
         Dispatch::open_with(self, path.as_ref().as_wide(), options)
@@ -910,7 +874,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn create(&self, path: impl AsRef<WindowsPath>) -> io::Result<File> {
+    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::create(self, path.as_ref().as_wide())
     }
 
@@ -919,11 +883,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -932,11 +892,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn hard_link(
-        &self,
-        original: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::hard_link(self, original.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -945,11 +901,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn copy(
-        &self,
-        from: impl AsRef<WindowsPath>,
-        to: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::copy(self, from.as_ref().as_wide(), to.as_ref().as_wide())
     }
 
@@ -958,11 +910,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn rename(
-        &self,
-        from: impl AsRef<WindowsPath>,
-        to: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::rename(self, from.as_ref().as_wide(), to.as_ref().as_wide())
     }
 
@@ -971,11 +919,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn exchange(
-        &self,
-        a: impl AsRef<WindowsPath>,
-        b: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::exchange(self, a.as_ref().as_wide(), b.as_ref().as_wide())
     }
 
@@ -984,7 +928,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_file(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_file(self, path.as_ref().as_wide())
     }
 
@@ -993,7 +937,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir(self, path.as_ref().as_wide())
     }
 
@@ -1002,7 +946,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn remove_dir_all(&self, path: impl AsRef<WindowsPath>) -> io::Result<()> {
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir_all(self, path.as_ref().as_wide())
     }
 
@@ -1011,7 +955,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn try_lock(&self, path: impl AsRef<WindowsPath>) -> io::Result<Option<Lock>> {
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
         Dispatch::try_lock(self, path.as_ref().as_wide())
     }
 
@@ -1020,7 +964,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn lock(&self, path: impl AsRef<WindowsPath>) -> io::Result<Lock> {
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         Dispatch::lock(self, path.as_ref().as_wide())
     }
 
@@ -1029,7 +973,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn is_symlink_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<bool> {
+    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
         Dispatch::is_symlink_dir(self, path.as_ref().as_wide())
     }
 
@@ -1038,11 +982,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_dir(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_dir(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -1051,11 +991,7 @@ impl windows::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_file(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_file(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 }
@@ -1067,7 +1003,7 @@ impl windows::Memory {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn is_symlink_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<bool> {
+    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
         Dispatch::is_symlink_dir(self, path.as_ref().as_wide())
     }
 
@@ -1076,11 +1012,7 @@ impl windows::Memory {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_dir(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_dir(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -1089,11 +1021,7 @@ impl windows::Memory {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_file(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_file(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 }
@@ -1105,7 +1033,7 @@ impl windows::Staged {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn is_symlink_dir(&self, path: impl AsRef<WindowsPath>) -> io::Result<bool> {
+    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
         Dispatch::is_symlink_dir(self, path.as_ref().as_wide())
     }
 
@@ -1114,11 +1042,7 @@ impl windows::Staged {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_dir(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_dir(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 
@@ -1127,11 +1051,7 @@ impl windows::Staged {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    pub fn symlink_file(
-        &self,
-        target: impl AsRef<WindowsPath>,
-        path: impl AsRef<WindowsPath>,
-    ) -> io::Result<()> {
+    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink_file(self, target.as_ref().as_wide(), path.as_ref().as_wide())
     }
 }

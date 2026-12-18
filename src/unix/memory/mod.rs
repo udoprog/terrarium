@@ -24,7 +24,7 @@ mod public {
     use crate::capabilities::Capabilities;
     use crate::unix;
     use crate::unix::{CaseFolding, TrailingSeparators};
-    use crate::unix::{UnixPath, UnixPathBuf};
+    use crate::unix::{Path, PathBuf};
     use crate::{Clock, File, Lock};
 
     use super::Upper;
@@ -376,7 +376,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/nested/file")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn put(&self, path: impl AsRef<UnixPath>, data: &[u8]) -> io::Result<()> {
+        pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.put(path, data)
         }
@@ -400,11 +400,7 @@ mod public {
         /// assert_eq!(fs.capabilities(b"/program")?.argument(), "cap_net_raw");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_capabilities(
-            &self,
-            path: impl AsRef<UnixPath>,
-            names: &[&str],
-        ) -> io::Result<()> {
+        pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.set_capabilities(path, names)
         }
@@ -423,7 +419,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
-        pub fn list(&self, dir: impl AsRef<UnixPath>) -> Vec<Vec<u8>> {
+        pub fn list(&self, dir: impl AsRef<Path>) -> Vec<Vec<u8>> {
             let dir = dir.as_ref().as_bytes();
             self.inner.list(dir)
         }
@@ -532,17 +528,13 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.open(b"/file")?;
-        /// assert_eq!(fs.opened(), [unix::UnixPath::new("/file")]);
+        /// assert_eq!(fs.opened(), [unix::Path::new("/file")]);
         /// assert!(fs.opened().is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
-        pub fn opened(&self) -> Vec<UnixPathBuf> {
-            self.inner
-                .opened()
-                .into_iter()
-                .map(UnixPathBuf::from)
-                .collect()
+        pub fn opened(&self) -> Vec<PathBuf> {
+            self.inner.opened().into_iter().map(PathBuf::from).collect()
         }
 
         /// How many times the metadata of something has been asked for since the last
@@ -573,11 +565,11 @@ mod public {
         /// use terrarium::unix;
         ///
         /// let fs = unix::Memory::new();
-        /// assert_eq!(fs.current_dir(), unix::UnixPath::new("/"));
+        /// assert_eq!(fs.current_dir(), unix::Path::new("/"));
         /// ```
         #[must_use]
-        pub fn current_dir(&self) -> UnixPathBuf {
-            UnixPathBuf::from(self.inner.current_dir())
+        pub fn current_dir(&self) -> PathBuf {
+            PathBuf::from(self.inner.current_dir())
         }
 
         /// Change the current directory, which relative paths start from.
@@ -598,7 +590,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"file")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_current_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.set_current_dir(path)
         }
@@ -621,7 +613,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
             let path = path.as_ref().as_bytes();
             self.inner.metadata(path).map(unix::Metadata::from)
         }
@@ -645,7 +637,7 @@ mod public {
         /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink_metadata(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::Metadata> {
+        pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
             let path = path.as_ref().as_bytes();
             self.inner.symlink_metadata(path).map(unix::Metadata::from)
         }
@@ -672,7 +664,7 @@ mod public {
         /// assert_eq!(fs.file_name(b"/dir/readme.TXT")?, b"README.txt");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn file_name(&self, path: impl AsRef<UnixPath>) -> io::Result<Vec<u8>> {
+        pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
             let path = path.as_ref().as_bytes();
             self.inner.file_name(path)
         }
@@ -691,12 +683,12 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.symlink(b"target", b"/link")?;
-        /// assert_eq!(fs.read_link(b"/link")?, unix::UnixPath::new("target"));
+        /// assert_eq!(fs.read_link(b"/link")?, unix::Path::new("target"));
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_link(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
             let path = path.as_ref().as_bytes();
-            self.inner.read_link(path).map(UnixPathBuf::from)
+            self.inner.read_link(path).map(PathBuf::from)
         }
 
         /// Where a path leads, from the root and without symbolic links.
@@ -714,12 +706,12 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.symlink(b"dir", b"/link")?;
-        /// assert_eq!(fs.canonicalize(b"/link/file")?, unix::UnixPath::new("/dir/file"));
+        /// assert_eq!(fs.canonicalize(b"/link/file")?, unix::Path::new("/dir/file"));
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn canonicalize(&self, path: impl AsRef<UnixPath>) -> io::Result<UnixPathBuf> {
+        pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
             let path = path.as_ref().as_bytes();
-            self.inner.canonicalize(path).map(UnixPathBuf::from)
+            self.inner.canonicalize(path).map(PathBuf::from)
         }
 
         /// The name and kind of everything in a directory, in order.
@@ -742,7 +734,7 @@ mod public {
         /// assert_eq!(entries, [(b"file".to_vec(), false), (b"sub".to_vec(), true)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<unix::ReadDir> {
+        pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
             let path = path.as_ref().as_bytes();
             let entries = self.inner.read_dir(path)?;
             Ok(unix::ReadDir::new(
@@ -768,7 +760,7 @@ mod public {
         /// assert!(fs.capabilities(b"/program")?.is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn capabilities(&self, path: impl AsRef<UnixPath>) -> io::Result<Capabilities> {
+        pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
             let path = path.as_ref().as_bytes();
             self.inner.capabilities(path)
         }
@@ -792,7 +784,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.create_dir_all(path)
         }
@@ -825,7 +817,7 @@ mod public {
         /// ```
         pub fn create_dir_with(
             &self,
-            path: impl AsRef<UnixPath>,
+            path: impl AsRef<Path>,
             builder: &unix::DirBuilder,
         ) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
@@ -850,7 +842,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_mode(&self, path: impl AsRef<UnixPath>, mode: u32) -> io::Result<()> {
+        pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.set_mode(path, mode)
         }
@@ -881,11 +873,7 @@ mod public {
         /// assert!(fs.set_times(b"/file", created).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_times(
-            &self,
-            path: impl AsRef<UnixPath>,
-            times: unix::FileTimes,
-        ) -> io::Result<()> {
+        pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.set_times(path, times.0, true)
         }
@@ -913,7 +901,7 @@ mod public {
         /// ```
         pub fn set_times_nofollow(
             &self,
-            path: impl AsRef<UnixPath>,
+            path: impl AsRef<Path>,
             times: unix::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
@@ -940,7 +928,7 @@ mod public {
         /// assert_eq!(data, "hello");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
             let path = path.as_ref().as_bytes();
             self.inner.open(path)
         }
@@ -966,7 +954,7 @@ mod public {
         /// ```
         pub fn open_with(
             &self,
-            path: impl AsRef<UnixPath>,
+            path: impl AsRef<Path>,
             options: &unix::OpenOptions,
         ) -> io::Result<File> {
             let path = path.as_ref().as_bytes();
@@ -992,7 +980,7 @@ mod public {
         /// assert!(fs.create(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create(&self, path: impl AsRef<UnixPath>) -> io::Result<File> {
+        pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
             let path = path.as_ref().as_bytes();
             self.inner.create(path)
         }
@@ -1016,11 +1004,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/link")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink(
-            &self,
-            target: impl AsRef<UnixPath>,
-            path: impl AsRef<UnixPath>,
-        ) -> io::Result<()> {
+        pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
             let target = target.as_ref().as_bytes();
             let path = path.as_ref().as_bytes();
             self.inner.symlink(target, path)
@@ -1047,8 +1031,8 @@ mod public {
         /// ```
         pub fn hard_link(
             &self,
-            original: impl AsRef<UnixPath>,
-            path: impl AsRef<UnixPath>,
+            original: impl AsRef<Path>,
+            path: impl AsRef<Path>,
         ) -> io::Result<()> {
             let original = original.as_ref().as_bytes();
             let path = path.as_ref().as_bytes();
@@ -1074,7 +1058,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/copy")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn copy(&self, from: impl AsRef<UnixPath>, to: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
             let from = from.as_ref().as_bytes();
             let to = to.as_ref().as_bytes();
             self.inner.copy(from, to)
@@ -1101,11 +1085,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn rename(
-            &self,
-            from: impl AsRef<UnixPath>,
-            to: impl AsRef<UnixPath>,
-        ) -> io::Result<()> {
+        pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
             let from = from.as_ref().as_bytes();
             let to = to.as_ref().as_bytes();
             self.inner.rename(from, to)
@@ -1130,7 +1110,7 @@ mod public {
         /// assert_eq!(fs.metadata(b"/a")?.len(), 2);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn exchange(&self, a: impl AsRef<UnixPath>, b: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
             let a = a.as_ref().as_bytes();
             let b = b.as_ref().as_bytes();
             self.inner.exchange(a, b)
@@ -1153,7 +1133,7 @@ mod public {
         /// assert!(fs.metadata(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_file(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.remove_file(path)
         }
@@ -1176,7 +1156,7 @@ mod public {
         /// assert!(fs.metadata(b"/dir").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_dir(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.remove_dir(path)
         }
@@ -1200,7 +1180,7 @@ mod public {
         /// assert!(fs.list(b"/").is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_dir_all(&self, path: impl AsRef<UnixPath>) -> io::Result<()> {
+        pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref().as_bytes();
             self.inner.remove_dir_all(path)
         }
@@ -1225,7 +1205,7 @@ mod public {
         /// assert!(fs.try_lock(b"/lock")?.is_some());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn try_lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Option<Lock>> {
+        pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
             let path = path.as_ref().as_bytes();
             self.inner.try_lock(path)
         }
@@ -1248,7 +1228,7 @@ mod public {
         /// drop(lock);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn lock(&self, path: impl AsRef<UnixPath>) -> io::Result<Lock> {
+        pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
             let path = path.as_ref().as_bytes();
             self.inner.lock(path)
         }
