@@ -52,6 +52,16 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// assert_eq!(fs.current_dir()?, unix::Path::new("/"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
         Dispatch::current_dir(self).map(PathBuf::from)
     }
@@ -61,6 +71,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/dir/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.set_current_dir(b"/dir")?;
+    /// assert_eq!(fs.metadata(b"file")?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::set_current_dir(self, path.as_ref().as_bytes())
     }
@@ -70,6 +93,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use terrarium::Kind;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.symlink(b"file", b"/link")?;
+    /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         Dispatch::metadata(self, path.as_ref().as_bytes())
     }
@@ -80,6 +117,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use terrarium::Kind;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.symlink(b"file", b"/link")?;
+    /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
     }
@@ -92,6 +143,19 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, or if
     /// the path does not end in a name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// let fs = unix::Filesystem::from(memory.clone());
+    /// memory.case_sensitive(false);
+    /// memory.put(b"/Dir/README.txt", b"hello")?;
+    /// assert_eq!(fs.file_name(b"/dir/readme.TXT")?, b"README.txt");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         Dispatch::file_name(self, path.as_ref().as_bytes())
     }
@@ -101,6 +165,17 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.symlink(b"target", b"/link")?;
+    /// assert_eq!(fs.read_link(b"/link")?, unix::Path::new("target"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         Dispatch::read_link(self, path.as_ref().as_bytes()).map(PathBuf::from)
     }
@@ -110,6 +185,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/dir/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.symlink(b"dir", b"/link")?;
+    /// assert_eq!(fs.canonicalize(b"/link/file")?, unix::Path::new("/dir/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(PathBuf::from)
     }
@@ -121,6 +209,21 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/dir/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.create_dir_all(b"/dir/sub")?;
+    /// let entries = fs.read_dir(b"/dir")?;
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
+    /// assert_eq!(entries, [(b"file".to_vec(), false), (b"sub".to_vec(), true)]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         Dispatch::read_dir(self, path.as_ref().as_bytes())
     }
@@ -130,6 +233,18 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/program", b"binary")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// assert!(fs.capabilities(b"/program")?.is_empty());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         Dispatch::capabilities(self, path.as_ref().as_bytes())
     }
@@ -146,6 +261,18 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use terrarium::Kind;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.create_dir_all(b"/a/b")?;
+    /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::create_dir_all(self, path.as_ref().as_bytes())
     }
@@ -157,6 +284,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// let mut builder = unix::DirBuilder::new();
+    /// assert!(fs.create_dir_with(b"/a/b", builder.mode(0o700)).is_err());
+    /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
+    /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create_dir_with(
         &self,
         path: impl AsRef<Path>,
@@ -171,6 +311,18 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.set_mode(b"/dir", 0o700)?;
+    /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
         Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
     }
@@ -183,6 +335,23 @@ impl Filesystem {
     ///
     /// Returns an error if the filesystem operation cannot be completed, and
     /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// fs.set_times(b"/file", times)?;
+    /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+    ///
+    /// let created = unix::FileTimes::new().set_created(0);
+    /// assert!(fs.set_times(b"/file", created).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         Dispatch::set_times(self, path.as_ref().as_bytes(), times)
     }
@@ -193,6 +362,22 @@ impl Filesystem {
     /// # Errors
     ///
     /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.symlink(b"file", b"/link")?;
+    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// fs.set_times_nofollow(b"/link", times)?;
+    /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
+    /// assert_ne!(fs.metadata(b"/link")?.modified(), 1_000_000_000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_times_nofollow(
         &self,
         path: impl AsRef<Path>,
@@ -207,6 +392,21 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use std::io::Read;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// let mut data = String::new();
+    /// fs.open(b"/file")?.read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::open(self, path.as_ref().as_bytes())
     }
@@ -216,6 +416,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use std::io::Write;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/log", b"one\n")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.open_with(b"/log", unix::OpenOptions::new().append(true))?.write_all(b"two\n")?;
+    /// assert_eq!(fs.metadata(b"/log")?.len(), 8);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn open_with(
         &self,
         path: impl AsRef<Path>,
@@ -230,6 +444,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    /// use std::io::Write;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.create(b"/file")?.write_all(b"hello")?;
+    /// assert_eq!(fs.metadata(b"/file")?.len(), 5);
+    /// assert!(fs.create(b"/file").is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::create(self, path.as_ref().as_bytes())
     }
@@ -239,6 +466,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.symlink(b"file", b"/link")?;
+    /// assert_eq!(fs.metadata(b"/link")?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
@@ -248,6 +488,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.hard_link(b"/file", b"/other")?;
+    /// assert_eq!(fs.metadata(b"/file")?.id(), fs.metadata(b"/other")?.id());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
@@ -257,6 +510,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.copy(b"/file", b"/copy")?;
+    /// assert_ne!(fs.metadata(b"/file")?.id(), fs.metadata(b"/copy")?.id());
+    /// assert_eq!(fs.metadata(b"/copy")?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
@@ -266,6 +533,21 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/a", b"one")?;
+    /// memory.put(b"/b", b"two")?;
+    /// let fs = unix::Filesystem::from(memory.clone());
+    /// fs.rename(b"/a", b"/b")?;
+    /// assert_eq!(memory.list(b"/"), [b"/b".to_vec()]);
+    /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
@@ -276,6 +558,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/a", b"a")?;
+    /// memory.put(b"/b", b"bb")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.exchange(b"/a", b"/b")?;
+    /// assert_eq!(fs.metadata(b"/a")?.len(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
     }
@@ -285,6 +581,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory);
+    /// fs.remove_file(b"/file")?;
+    /// assert!(fs.metadata(b"/file").is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_file(self, path.as_ref().as_bytes())
     }
@@ -294,6 +603,18 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.remove_dir(b"/dir")?;
+    /// assert!(fs.metadata(b"/dir").is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir(self, path.as_ref().as_bytes())
     }
@@ -303,6 +624,19 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/dir/sub/file", b"hello")?;
+    /// let fs = unix::Filesystem::from(memory.clone());
+    /// fs.remove_dir_all(b"/dir")?;
+    /// assert!(memory.list(b"/").is_empty());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
     }
@@ -313,6 +647,20 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// let lock = fs.try_lock(b"/lock")?;
+    /// assert!(lock.is_some());
+    /// assert!(fs.try_lock(b"/lock")?.is_none());
+    /// drop(lock);
+    /// assert!(fs.try_lock(b"/lock")?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
         Dispatch::try_lock(self, path.as_ref().as_bytes())
     }
@@ -323,6 +671,18 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// let lock = fs.lock(b"/lock")?;
+    /// assert!(fs.try_lock(b"/lock")?.is_none());
+    /// drop(lock);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         Dispatch::lock(self, path.as_ref().as_bytes())
     }
@@ -330,6 +690,16 @@ impl Filesystem {
     /// Whether `this` and `other` are the same filesystem, like
     /// [`Arc::ptr_eq`](alloc::sync::Arc::ptr_eq). This is only `true` for
     /// clones of one, not for ones that are merely alike.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// assert!(unix::Filesystem::ptr_eq(&fs, &fs.clone()));
+    /// assert!(!unix::Filesystem::ptr_eq(&fs, &unix::Memory::new().into()));
+    /// ```
     #[must_use]
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
         this.pointer == other.pointer
@@ -719,6 +1089,17 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Real;
+    /// let current = std::path::PathBuf::from(fs.current_dir()?);
+    /// assert_eq!(current, std::env::current_dir()?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
         Dispatch::current_dir(self).map(PathBuf::from)
     }
@@ -728,6 +1109,24 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// This changes the current directory of the process.
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// # let previous = fs.current_dir()?;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.set_current_dir(path("."))?;
+    /// assert_eq!(fs.metadata(b"file")?.len(), 5);
+    /// # fs.set_current_dir(previous)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::set_current_dir(self, path.as_ref().as_bytes())
     }
@@ -737,6 +1136,22 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Kind;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink(path("file"), path("link"))?;
+    /// assert_eq!(fs.metadata(path("link"))?.kind(), Kind::File);
+    /// assert_eq!(fs.metadata(path("link"))?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         Dispatch::metadata(self, path.as_ref().as_bytes())
     }
@@ -746,6 +1161,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Kind;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink(path("file"), path("link"))?;
+    /// assert_eq!(fs.symlink_metadata(path("link"))?.kind(), Kind::Symlink);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
     }
@@ -755,6 +1185,19 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// assert_eq!(fs.file_name(path("file"))?, b"file");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         Dispatch::file_name(self, path.as_ref().as_bytes())
     }
@@ -764,6 +1207,19 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// fs.symlink(b"target", path("link"))?;
+    /// assert_eq!(fs.read_link(path("link"))?, unix::Path::new(&b"target"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         Dispatch::read_link(self, path.as_ref().as_bytes()).map(PathBuf::from)
     }
@@ -773,6 +1229,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// fs.create_dir_all(path("dir"))?;
+    /// fs.symlink(path("dir"), path("link"))?;
+    /// assert_eq!(fs.canonicalize(path("link"))?, fs.canonicalize(path("dir"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(PathBuf::from)
     }
@@ -782,6 +1252,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// let entry = fs.read_dir(path("."))?.next().unwrap()?;
+    /// assert_eq!(entry.file_name(), b"file");
+    /// assert!(entry.file_type()?.is_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         Dispatch::read_dir(self, path.as_ref().as_bytes())
     }
@@ -791,6 +1276,19 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("program"), b"binary")?;
+    /// assert!(fs.capabilities(path("program"))?.is_empty());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         Dispatch::capabilities(self, path.as_ref().as_bytes())
     }
@@ -800,6 +1298,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Kind;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let nested = unix::PathBuf::from(dir.path().join("one").join("two"));
+    /// fs.create_dir_all(&nested)?;
+    /// assert_eq!(fs.metadata(&nested)?.kind(), Kind::Dir);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::create_dir_all(self, path.as_ref().as_bytes())
     }
@@ -809,6 +1322,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let builder = unix::DirBuilder::new();
+    /// fs.create_dir_with(path("dir"), &builder)?;
+    /// assert!(fs.create_dir_with(path("dir"), &builder).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create_dir_with(
         &self,
         path: impl AsRef<Path>,
@@ -822,6 +1349,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// fs.create_dir_all(path("dir"))?;
+    /// fs.set_mode(path("dir"), 0o700)?;
+    /// assert_eq!(fs.metadata(path("dir"))?.mode(), 0o700);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
         Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
     }
@@ -831,6 +1372,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// fs.set_times(path("file"), times)?;
+    /// assert_eq!(fs.metadata(path("file"))?.modified(), 1_000_000_000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         Dispatch::set_times(self, path.as_ref().as_bytes(), times)
     }
@@ -840,6 +1396,23 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink(path("file"), path("link"))?;
+    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// fs.set_times_nofollow(path("link"), times)?;
+    /// assert_eq!(fs.symlink_metadata(path("link"))?.modified(), 1_000_000_000);
+    /// assert_ne!(fs.metadata(path("link"))?.modified(), 1_000_000_000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_times_nofollow(
         &self,
         path: impl AsRef<Path>,
@@ -853,6 +1426,22 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// let mut data = String::new();
+    /// fs.open(path("file"))?.read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::open(self, path.as_ref().as_bytes())
     }
@@ -862,6 +1451,22 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("log"), b"one\n")?;
+    /// fs.open_with(path("log"), unix::OpenOptions::new().append(true))?
+    ///     .write_all(b"two\n")?;
+    /// assert_eq!(std::fs::read(dir.path().join("log"))?, b"one\ntwo\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn open_with(
         &self,
         path: impl AsRef<Path>,
@@ -875,6 +1480,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// fs.create(path("file"))?.write_all(b"hello")?;
+    /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         Dispatch::create(self, path.as_ref().as_bytes())
     }
@@ -884,6 +1503,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink(path("file"), path("link"))?;
+    /// assert_eq!(std::fs::read(dir.path().join("link"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
@@ -893,6 +1526,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.hard_link(path("file"), path("other"))?;
+    /// assert_eq!(fs.metadata(path("file"))?.id(), fs.metadata(path("other"))?.id());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
     }
@@ -902,6 +1549,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.copy(path("file"), path("copy"))?;
+    /// assert_eq!(std::fs::read(dir.path().join("copy"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
@@ -911,6 +1572,22 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("a"), b"one")?;
+    /// std::fs::write(dir.path().join("b"), b"two")?;
+    /// fs.rename(path("a"), path("b"))?;
+    /// assert!(fs.metadata(path("a")).is_err());
+    /// assert_eq!(std::fs::read(dir.path().join("b"))?, b"one");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
     }
@@ -920,6 +1597,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("a"), b"a")?;
+    /// std::fs::write(dir.path().join("b"), b"bb")?;
+    /// fs.exchange(path("a"), path("b"))?;
+    /// assert_eq!(fs.metadata(path("a"))?.len(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
     }
@@ -929,6 +1621,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.remove_file(path("file"))?;
+    /// assert!(fs.metadata(path("file")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_file(self, path.as_ref().as_bytes())
     }
@@ -938,6 +1644,20 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// fs.create_dir_all(path("dir"))?;
+    /// fs.remove_dir(path("dir"))?;
+    /// assert!(fs.metadata(path("dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir(self, path.as_ref().as_bytes())
     }
@@ -947,6 +1667,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::create_dir_all(dir.path().join("dir").join("sub"))?;
+    /// std::fs::write(dir.path().join("dir").join("sub").join("file"), b"hello")?;
+    /// fs.remove_dir_all(path("dir"))?;
+    /// assert!(fs.metadata(path("dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
         Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
     }
@@ -956,6 +1691,22 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let lock = fs.try_lock(path("lock"))?;
+    /// assert!(lock.is_some());
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// drop(lock);
+    /// assert!(fs.try_lock(path("lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
         Dispatch::try_lock(self, path.as_ref().as_bytes())
     }
@@ -965,6 +1716,21 @@ impl unix::Real {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let lock = fs.lock(path("lock"))?;
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// drop(lock);
+    /// assert!(fs.try_lock(path("lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         Dispatch::lock(self, path.as_ref().as_bytes())
     }
