@@ -23,6 +23,7 @@ mod read_dir;
 mod staged;
 #[cfg(unix)]
 mod unix_real;
+mod vtable;
 #[cfg(windows)]
 mod windows_real;
 
@@ -1864,103 +1865,4 @@ fn modes(env: &Env) {
     assert_eq!(mode("copy"), 0o604);
     set("copy", 0o644).unwrap();
     assert_eq!(mode("file"), 0o604);
-}
-
-/// What is erased is shared by its clones, and kept alive by any of them,
-/// whether it has a size or not.
-#[test]
-fn erased_filesystems_are_shared() {
-    let memory = MemoryFs::new();
-    memory.put("/file", b"hello").unwrap();
-    let a = Filesystem::from(memory);
-    let b = a.clone();
-    assert!(Filesystem::ptr_eq(&a, &b));
-    drop(a);
-    assert_eq!(b.read("/file").unwrap(), b"hello");
-
-    let real = Filesystem::from(RealFs);
-    let other = real.clone();
-    assert!(Filesystem::ptr_eq(&real, &other));
-    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(RealFs)));
-    assert!(!Filesystem::ptr_eq(&real, &b));
-    drop(real);
-    drop(other);
-}
-
-/// Like [`erased_filesystems_are_shared`], for those that behave like on one
-/// platform, whichever this is.
-#[test]
-fn erased_platform_filesystems_are_shared() {
-    let memory = unix::MemoryFs::new();
-    memory.put("/file", b"unix").unwrap();
-    let a = unix::Filesystem::from(memory);
-    let b = a.clone();
-    assert!(unix::Filesystem::ptr_eq(&a, &b));
-    drop(a);
-    assert_eq!(b.metadata("/file").unwrap().len(), 4);
-
-    let staged = unix::Filesystem::from(unix::StagedFs::new(b.clone()));
-    assert!(staged.metadata("/file").is_ok());
-    assert!(!unix::Filesystem::ptr_eq(&staged, &b));
-
-    let memory = windows::MemoryFs::new();
-    let path = r"C:\file".encode_utf16().collect::<Vec<_>>();
-    memory.put(&path, b"windows").unwrap();
-    let a = windows::Filesystem::from(memory);
-    let b = a.clone();
-    drop(a);
-    assert_eq!(b.metadata(&path).unwrap().len(), 7);
-
-    #[cfg(unix)]
-    {
-        let real = unix::Filesystem::from(unix::RealFs);
-        assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!unix::Filesystem::ptr_eq(&real, &unix::RealFs.into()));
-    }
-
-    #[cfg(windows)]
-    {
-        let real = windows::Filesystem::from(windows::RealFs);
-        assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!windows::Filesystem::ptr_eq(&real, &windows::RealFs.into()));
-    }
-}
-
-/// A filesystem for this platform is given paths, and back, as the same one,
-/// which is what [`MemoryFs`] is as well.
-#[test]
-fn bridged_filesystems_are_the_same() {
-    use crate::native::{NativeFilesystem, NativeMemoryFs};
-
-    let native = NativeFilesystem::from(NativeMemoryFs::new());
-    let paths = Filesystem::from(native.clone());
-    paths.create_dir_all("/dir").unwrap();
-    let back = NativeFilesystem::from(paths.clone());
-    assert!(NativeFilesystem::ptr_eq(&native, &back));
-    assert!(
-        native
-            .metadata(&*crate::native::units(Path::new("/dir")))
-            .is_ok()
-    );
-    drop(paths);
-    drop(native);
-    assert!(
-        back.metadata(&*crate::native::units(Path::new("/dir")))
-            .is_ok()
-    );
-
-    let memory = MemoryFs::new();
-    let fs = Filesystem::from(memory.clone());
-    fs.create("/file").unwrap();
-    assert!(memory.metadata("/file").is_ok());
-    assert!(Filesystem::ptr_eq(
-        &fs,
-        &Filesystem::from(NativeFilesystem::from(fs.clone()))
-    ));
-
-    let real = Filesystem::from(RealFs);
-    assert!(Filesystem::ptr_eq(
-        &real,
-        &Filesystem::from(NativeFilesystem::from(real.clone()))
-    ));
 }

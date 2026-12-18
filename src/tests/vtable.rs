@@ -1,0 +1,440 @@
+//! The vtables behind [`Filesystem`], [`unix::Filesystem`] and
+//! [`windows::Filesystem`], the bridges between them, and what [`read_dir`]
+//! boxes, which is where the unsafe code is. These are the tests that Miri
+//! runs, with `cargo miri test --lib tests::vtable`. Everything is in memory,
+//! so all that Miri needs from the system is the time.
+//!
+//! [`read_dir`]: Filesystem::read_dir
+
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::native::{NativeFilesystem, NativeMemoryFs};
+use crate::{
+    DirBuilder, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, StagedFs, unix, windows,
+};
+
+use super::paths;
+
+fn w(path: &str) -> Vec<u16> {
+    path.encode_utf16().collect()
+}
+
+/// The filesystem for this platform, given paths by what the tests erase
+/// rather than by a bridge.
+fn erased() -> Filesystem {
+    #[cfg(unix)]
+    return paths::Unix(unix::MemoryFs::new().into()).into();
+    #[cfg(windows)]
+    return paths::Windows(windows::MemoryFs::new().into()).into();
+}
+
+/// Go through every entry of the vtable of `fs` once.
+fn every_entry(fs: &Filesystem) {
+    let root = fs.current_dir().unwrap();
+    fs.set_current_dir(&root).unwrap();
+    let p = |name: &str| -> PathBuf { root.join(name) };
+
+    fs.create_dir_all(p("dir")).unwrap();
+    fs.create_dir_with(p("built"), DirBuilder::new().recursive(true))
+        .unwrap();
+    fs.create(p("dir/file"))
+        .unwrap()
+        .write_all(b"hello")
+        .unwrap();
+
+    let mut data = String::new();
+    fs.open(p("dir/file"))
+        .unwrap()
+        .read_to_string(&mut data)
+        .unwrap();
+    assert_eq!(data, "hello");
+    let options = OpenOptions::new().append(true).clone();
+    fs.open_with(p("dir/file"), &options)
+        .unwrap()
+        .write_all(b"!")
+        .unwrap();
+    assert_eq!(fs.metadata(p("dir/file")).unwrap().len(), 6);
+
+    fs.symlink(p("dir/file"), p("link")).unwrap();
+    assert_eq!(
+        fs.symlink_metadata(p("link")).unwrap().kind(),
+        Kind::Symlink
+    );
+    assert_eq!(fs.read_link(p("link")).unwrap(), p("dir/file"));
+    assert_eq!(
+        fs.canonicalize(p("link")).unwrap(),
+        fs.canonicalize(p("dir/file")).unwrap()
+    );
+
+    fs.hard_link(p("dir/file"), p("hard")).unwrap();
+    fs.copy(p("dir/file"), p("copy")).unwrap();
+    fs.rename(p("copy"), p("moved")).unwrap();
+    // Windows has nothing that exchanges two files.
+    match fs.exchange(p("moved"), p("hard")) {
+        Err(error) if cfg!(windows) => assert_eq!(error.kind(), ErrorKind::Unsupported),
+        result => result.unwrap(),
+    }
+
+    let times = FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1));
+    fs.set_times(p("moved"), times).unwrap();
+    fs.set_times_nofollow(p("link"), times).unwrap();
+
+    #[cfg(unix)]
+    {
+        fs.set_mode(p("moved"), 0o600).unwrap();
+        assert!(fs.capabilities(p("moved")).unwrap().is_empty());
+    }
+
+    let lock = fs.try_lock(p("lock")).unwrap();
+    assert!(lock.is_some());
+    drop(lock);
+    drop(fs.lock(p("lock")).unwrap());
+
+    let entries = fs.read_dir(&root).unwrap();
+    assert_eq!(entries.count(), 6);
+
+    for name in ["moved", "hard", "link", "lock"] {
+        fs.remove_file(p(name)).unwrap();
+    }
+
+    fs.remove_dir(p("built")).unwrap();
+    fs.remove_dir_all(p("dir")).unwrap();
+    assert_eq!(fs.read_dir(&root).unwrap().count(), 0);
+}
+
+/// Like [`every_entry`], for one that behaves like on Unix.
+fn every_unix_entry(fs: &unix::Filesystem) {
+    fs.set_current_dir(b"/").unwrap();
+    assert_eq!(fs.current_dir().unwrap(), b"/");
+
+    fs.create_dir_all(b"/dir").unwrap();
+    fs.create_dir_with(b"/built", unix::DirBuilder::new().recursive(true))
+        .unwrap();
+    fs.create(b"/dir/file")
+        .unwrap()
+        .write_all(b"hello")
+        .unwrap();
+
+    let mut data = Vec::new();
+    fs.open(b"/dir/file")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"hello");
+    let options = unix::OpenOptions::new().append(true).clone();
+    fs.open_with(b"/dir/file", &options)
+        .unwrap()
+        .write_all(b"!")
+        .unwrap();
+    assert_eq!(fs.metadata(b"/dir/file").unwrap().len(), 6);
+    assert_eq!(fs.file_name(b"/dir/file").unwrap(), b"file");
+
+    fs.symlink(b"/dir/file", b"/link").unwrap();
+    assert_eq!(fs.symlink_metadata(b"/link").unwrap().kind(), Kind::Symlink);
+    assert_eq!(fs.read_link(b"/link").unwrap(), b"/dir/file");
+    assert_eq!(fs.canonicalize(b"/link").unwrap(), b"/dir/file");
+
+    fs.hard_link(b"/dir/file", b"/hard").unwrap();
+    fs.copy(b"/dir/file", b"/copy").unwrap();
+    fs.rename(b"/copy", b"/moved").unwrap();
+    fs.exchange(b"/moved", b"/hard").unwrap();
+
+    let times = unix::FileTimes::new().set_modified(1);
+    fs.set_times(b"/moved", times).unwrap();
+    fs.set_times_nofollow(b"/link", times).unwrap();
+    fs.set_mode(b"/moved", 0o600).unwrap();
+    assert!(fs.capabilities(b"/moved").unwrap().is_empty());
+
+    assert!(fs.try_lock(b"/lock").unwrap().is_some());
+    drop(fs.lock(b"/lock").unwrap());
+
+    assert_eq!(fs.read_dir(b"/").unwrap().count(), 6);
+
+    for name in ["/moved", "/hard", "/link", "/lock"] {
+        fs.remove_file(name).unwrap();
+    }
+
+    fs.remove_dir(b"/built").unwrap();
+    fs.remove_dir_all(b"/dir").unwrap();
+    assert_eq!(fs.read_dir(b"/").unwrap().count(), 0);
+}
+
+/// Like [`every_entry`], for one that behaves like on Windows.
+fn every_windows_entry(fs: &windows::Filesystem) {
+    let root = w(r"C:\");
+    let p = |name: &str| w(&(String::from(r"C:\") + name));
+
+    fs.set_current_dir(&root).unwrap();
+    assert_eq!(fs.current_dir().unwrap(), root);
+
+    fs.create_dir_all(p("dir")).unwrap();
+    fs.create_dir_with(p("built"), windows::DirBuilder::new().recursive(true))
+        .unwrap();
+    fs.create(p(r"dir\file"))
+        .unwrap()
+        .write_all(b"hello")
+        .unwrap();
+
+    let mut data = Vec::new();
+    fs.open(p(r"dir\file"))
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"hello");
+    let options = windows::OpenOptions::new().append(true).clone();
+    fs.open_with(p(r"dir\file"), &options)
+        .unwrap()
+        .write_all(b"!")
+        .unwrap();
+    assert_eq!(fs.metadata(p(r"dir\file")).unwrap().len(), 6);
+    assert_eq!(fs.file_name(p(r"dir\FILE")).unwrap(), w("file"));
+
+    fs.symlink(p(r"dir\file"), p("link")).unwrap();
+    fs.symlink_file(p(r"dir\file"), p("file_link")).unwrap();
+    fs.symlink_dir(p("dir"), p("dir_link")).unwrap();
+    assert!(fs.is_symlink_dir(p("dir_link")).unwrap());
+    assert!(!fs.is_symlink_dir(p("file_link")).unwrap());
+    assert_eq!(
+        fs.symlink_metadata(p("link")).unwrap().kind(),
+        Kind::Symlink
+    );
+    assert_eq!(fs.read_link(p("link")).unwrap(), p(r"dir\file"));
+    assert_eq!(
+        fs.canonicalize(p("link")).unwrap(),
+        fs.canonicalize(p(r"dir\file")).unwrap()
+    );
+
+    fs.hard_link(p(r"dir\file"), p("hard")).unwrap();
+    fs.copy(p(r"dir\file"), p("copy")).unwrap();
+    fs.rename(p("copy"), p("moved")).unwrap();
+    let error = fs.exchange(p("moved"), p("hard")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+    let times = windows::FileTimes::new().set_modified(1);
+    fs.set_times(p("moved"), times).unwrap();
+    fs.set_times_nofollow(p("link"), times).unwrap();
+
+    assert!(fs.try_lock(p("lock")).unwrap().is_some());
+    drop(fs.lock(p("lock")).unwrap());
+
+    assert_eq!(fs.read_dir(&root).unwrap().count(), 8);
+
+    for name in ["moved", "hard", "link", "file_link", "lock"] {
+        fs.remove_file(p(name)).unwrap();
+    }
+
+    fs.remove_dir(p("dir_link")).unwrap();
+    fs.remove_dir(p("built")).unwrap();
+    fs.remove_dir_all(p("dir")).unwrap();
+    assert_eq!(fs.read_dir(&root).unwrap().count(), 0);
+}
+
+/// Every entry is reached through the vtable of each kind of filesystem, and
+/// through those that are staged on top of it, which reach the one below
+/// through it as well.
+#[test]
+fn dispatches_every_entry() {
+    let fs: Filesystem = MemoryFs::new().into();
+    every_entry(&fs);
+    every_entry(&StagedFs::new(fs.clone()).into());
+    every_entry(&StagedFs::new(StagedFs::new(fs)).into());
+    every_entry(&erased());
+
+    let fs: unix::Filesystem = unix::MemoryFs::new().into();
+    every_unix_entry(&fs);
+    every_unix_entry(&unix::StagedFs::new(fs.clone()).into());
+    every_unix_entry(&unix::StagedFs::new(unix::StagedFs::new(fs)).into());
+
+    let fs: windows::Filesystem = windows::MemoryFs::new().into();
+    every_windows_entry(&fs);
+    every_windows_entry(&windows::StagedFs::new(fs.clone()).into());
+    every_windows_entry(&windows::StagedFs::new(windows::StagedFs::new(fs)).into());
+}
+
+/// What is erased is shared by its clones, and kept alive by any of them,
+/// whether it has a size or not.
+#[test]
+fn clones_are_shared() {
+    let memory = MemoryFs::new();
+    memory.put("/file", b"hello").unwrap();
+    let a = Filesystem::from(memory);
+    let b = a.clone();
+    assert!(Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    assert_eq!(b.read("/file").unwrap(), b"hello");
+
+    let real = Filesystem::from(RealFs);
+    let other = real.clone();
+    assert!(Filesystem::ptr_eq(&real, &other));
+    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(RealFs)));
+    assert!(!Filesystem::ptr_eq(&real, &b));
+    drop(real);
+    drop(other);
+
+    let a = erased();
+    let b = a.clone();
+    assert!(Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    b.create_dir_all("/dir").unwrap();
+}
+
+/// Like [`clones_are_shared`], for those that behave like on one platform.
+#[test]
+fn platform_clones_are_shared() {
+    let memory = unix::MemoryFs::new();
+    memory.put("/file", b"unix").unwrap();
+    let a = unix::Filesystem::from(memory);
+    let b = a.clone();
+    assert!(unix::Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    assert_eq!(b.metadata("/file").unwrap().len(), 4);
+
+    let staged = unix::Filesystem::from(unix::StagedFs::new(b.clone()));
+    drop(b);
+    assert!(staged.metadata("/file").is_ok());
+
+    let memory = windows::MemoryFs::new();
+    memory.put(w(r"C:\file"), b"windows").unwrap();
+    let a = windows::Filesystem::from(memory);
+    let b = a.clone();
+    assert!(windows::Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    assert_eq!(b.metadata(w(r"C:\file")).unwrap().len(), 7);
+
+    let staged = windows::Filesystem::from(windows::StagedFs::new(b.clone()));
+    drop(b);
+    assert!(staged.metadata(w(r"C:\file")).is_ok());
+
+    #[cfg(unix)]
+    {
+        let real = unix::Filesystem::from(unix::RealFs);
+        assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
+        assert!(!unix::Filesystem::ptr_eq(&real, &unix::RealFs.into()));
+    }
+
+    #[cfg(windows)]
+    {
+        let real = windows::Filesystem::from(windows::RealFs);
+        assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
+        assert!(!windows::Filesystem::ptr_eq(&real, &windows::RealFs.into()));
+    }
+}
+
+/// A filesystem for this platform is given paths, and back, as the same one,
+/// whichever of them is dropped first.
+#[test]
+fn bridges_keep_the_same_filesystem() {
+    let units = |path: &str| crate::native::units(Path::new(path)).to_vec();
+
+    let native = NativeFilesystem::from(NativeMemoryFs::new());
+    let paths = Filesystem::from(native.clone());
+    paths.create_dir_all("/dir").unwrap();
+    let back = NativeFilesystem::from(paths.clone());
+    assert!(NativeFilesystem::ptr_eq(&native, &back));
+    assert!(native.metadata(units("/dir")).is_ok());
+    drop(paths);
+    drop(native);
+    assert!(back.metadata(units("/dir")).is_ok());
+
+    // Back and forth, with every one of them kept until the end.
+    let mut kept = Vec::new();
+    let mut fs = Filesystem::from(MemoryFs::new());
+
+    for _ in 0..3 {
+        let native = NativeFilesystem::from(fs.clone());
+        fs = Filesystem::from(native.clone());
+        kept.push((native, fs.clone()));
+    }
+
+    for (native, paths) in &kept {
+        assert!(Filesystem::ptr_eq(paths, &fs));
+        assert!(NativeFilesystem::ptr_eq(native, &kept[0].0));
+    }
+
+    drop(fs);
+    kept.reverse();
+    drop(kept);
+
+    for fs in [Filesystem::from(MemoryFs::new()), Filesystem::from(RealFs)] {
+        let back = Filesystem::from(NativeFilesystem::from(fs.clone()));
+        assert!(Filesystem::ptr_eq(&fs, &back));
+    }
+
+    let staged = Filesystem::from(StagedFs::new(MemoryFs::new()));
+    let native = NativeFilesystem::from(staged.clone());
+    drop(staged);
+    native.create_dir_all(units("/staged")).unwrap();
+}
+
+/// Clones are used and dropped on other threads at the same time.
+#[test]
+fn shared_across_threads() {
+    let fs = Filesystem::from(MemoryFs::new());
+    let unix = unix::Filesystem::from(unix::MemoryFs::new());
+    let windows = windows::Filesystem::from(windows::MemoryFs::new());
+
+    let threads = (0..2)
+        .map(|n| {
+            let (fs, unix, windows) = (fs.clone(), unix.clone(), windows.clone());
+
+            thread::spawn(move || {
+                let root = fs.current_dir().unwrap();
+                fs.create_dir_all(root.join(format!("{n}"))).unwrap();
+                unix.create_dir_all(format!("/{n}")).unwrap();
+                windows.create_dir_all(w(&format!(r"C:\{n}"))).unwrap();
+                let native = NativeFilesystem::from(fs);
+                drop(Filesystem::from(native));
+            })
+        })
+        .collect::<Vec<_>>();
+
+    drop(fs);
+
+    for thread in threads {
+        thread.join().unwrap();
+    }
+
+    assert_eq!(unix.read_dir(b"/").unwrap().count(), 2);
+    assert_eq!(windows.read_dir(w(r"C:\")).unwrap().count(), 2);
+}
+
+/// What is read from a directory is dropped part way, and after the
+/// filesystem it was read from.
+#[test]
+fn reading_directories() {
+    let fs = Filesystem::from(MemoryFs::new());
+    let root = fs.current_dir().unwrap();
+
+    for name in ["a", "b", "c"] {
+        fs.create(root.join(name)).unwrap();
+    }
+
+    let mut entries = fs.read_dir(&root).unwrap();
+    entries.next().unwrap().unwrap();
+    drop(entries);
+
+    let entries = fs.read_dir(&root).unwrap();
+    drop(fs);
+    assert_eq!(entries.count(), 3);
+
+    let fs = unix::Filesystem::from(unix::StagedFs::new(unix::MemoryFs::new()));
+    fs.create(b"/a").unwrap();
+    let mut entries = fs.read_dir(b"/").unwrap();
+    entries.next().unwrap().unwrap();
+    drop(fs);
+    drop(entries);
+
+    let fs = windows::Filesystem::from(windows::StagedFs::new(windows::MemoryFs::new()));
+    fs.create(w(r"C:\a")).unwrap();
+    let mut entries = fs.read_dir(w(r"C:\")).unwrap();
+    entries.next().unwrap().unwrap();
+    drop(fs);
+    drop(entries);
+}
