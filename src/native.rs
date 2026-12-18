@@ -8,6 +8,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use core::marker::PhantomData;
+use core::ptr::NonNull;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -28,9 +31,9 @@ pub(crate) use crate::{
     windows::filesystem::Dispatch as NativeDispatch,
 };
 
-#[cfg(all(unix, feature = "staged"))]
+#[cfg(unix)]
 pub(crate) use crate::unix::Filesystem as NativeFilesystem;
-#[cfg(all(windows, feature = "staged"))]
+#[cfg(windows)]
 pub(crate) use crate::windows::Filesystem as NativeFilesystem;
 
 #[cfg(all(unix, feature = "memory"))]
@@ -323,7 +326,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::lock($inner, &$crate::native::units(path))
             }
 
-            #[cfg(feature = "staged")]
+            #[cfg(any(test, feature = "staged"))]
             fn to_native(&$this) -> $crate::native::NativeFilesystem {
                 $crate::native::NativeFilesystem::from($inner.clone())
             }
@@ -332,3 +335,43 @@ macro_rules! impl_dispatch {
 }
 
 pub(crate) use impl_dispatch;
+
+impl_dispatch!(NativeFilesystem, |self| self);
+
+/// What the vtable of a [`Filesystem`] that is a bridge to a filesystem for
+/// this platform, made from a `T`, gets at: that filesystem, whose own vtable
+/// is the one for `T`.
+///
+/// [`Filesystem`]: crate::Filesystem
+pub(crate) struct Bridge<T>(PhantomData<T>);
+
+impl<T> crate::filesystem::Access for Bridge<T>
+where
+    T: NativeDispatch,
+{
+    type Value = NativeFilesystem;
+
+    #[inline]
+    unsafe fn drop(pointer: NonNull<()>) {
+        // SAFETY: Upheld by the caller.
+        unsafe { crate::erased::drop::<T>(pointer) }
+    }
+
+    #[inline]
+    unsafe fn clone(pointer: NonNull<()>) -> NonNull<()> {
+        // SAFETY: Upheld by the caller.
+        unsafe { crate::erased::clone::<T>(pointer) }
+    }
+
+    #[inline]
+    unsafe fn with<R>(pointer: NonNull<()>, f: impl FnOnce(&NativeFilesystem) -> R) -> R {
+        // SAFETY: Upheld by the caller.
+        f(&*unsafe { NativeFilesystem::view::<T>(pointer) })
+    }
+
+    #[inline]
+    unsafe fn into_native(pointer: NonNull<()>) -> NativeFilesystem {
+        // SAFETY: Upheld by the caller.
+        unsafe { NativeFilesystem::from_raw::<T>(pointer) }
+    }
+}

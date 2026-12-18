@@ -248,7 +248,8 @@ crate::native::impl_dispatch!(StagedFs, |self| &self.inner);
 crate::filesystem::impl_dispatch_api!(StagedFs);
 
 impl From<StagedFs> for Filesystem {
+    #[inline]
     fn from(value: StagedFs) -> Self {
-        Self::erase(value)
+        crate::native::NativeFilesystem::from(value.inner).into()
     }
 }

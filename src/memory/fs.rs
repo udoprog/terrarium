@@ -454,7 +454,8 @@ crate::native::impl_dispatch!(MemoryFs, |self| &self.inner);
 crate::filesystem::impl_dispatch_api!(MemoryFs);
 
 impl From<MemoryFs> for crate::Filesystem {
+    #[inline]
     fn from(value: MemoryFs) -> Self {
-        Self::erase(value)
+        crate::native::NativeFilesystem::from(value.inner).into()
     }
 }

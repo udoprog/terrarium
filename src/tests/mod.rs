@@ -1898,3 +1898,42 @@ fn erased_platform_filesystems_are_shared() {
         assert!(!windows::Filesystem::ptr_eq(&real, &windows::Real.into()));
     }
 }
+
+/// A filesystem for this platform is given paths, and back, as the same one,
+/// which is what [`MemoryFs`] is as well.
+#[test]
+fn bridged_filesystems_are_the_same() {
+    use crate::native::{NativeFilesystem, NativeMemory};
+
+    let native = NativeFilesystem::from(NativeMemory::new());
+    let paths = Filesystem::from(native.clone());
+    paths.create_dir_all("/dir").unwrap();
+    let back = NativeFilesystem::from(paths.clone());
+    assert!(NativeFilesystem::ptr_eq(&native, &back));
+    assert!(
+        native
+            .metadata(&*crate::native::units(Path::new("/dir")))
+            .is_ok()
+    );
+    drop(paths);
+    drop(native);
+    assert!(
+        back.metadata(&*crate::native::units(Path::new("/dir")))
+            .is_ok()
+    );
+
+    let memory = MemoryFs::new();
+    let fs = Filesystem::from(memory.clone());
+    fs.create("/file").unwrap();
+    assert!(memory.metadata("/file").is_ok());
+    assert!(Filesystem::ptr_eq(
+        &fs,
+        &Filesystem::from(NativeFilesystem::from(fs.clone()))
+    ));
+
+    let real = Filesystem::from(RealFs);
+    assert!(Filesystem::ptr_eq(
+        &real,
+        &Filesystem::from(NativeFilesystem::from(real.clone()))
+    ));
+}

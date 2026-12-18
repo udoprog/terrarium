@@ -3,6 +3,8 @@
 use std::io;
 
 use core::marker::PhantomData;
+#[cfg(unix)]
+use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 
 use alloc::vec::Vec;
@@ -403,6 +405,10 @@ struct VTable {
     rules: fn(NonNull<()>) -> crate::unix::memory::Rules,
     #[cfg(feature = "staged")]
     clock: fn(NonNull<()>) -> crate::Clock,
+    /// The vtable of the crate-level filesystem that this is, which turns
+    /// paths into what they are made of here and calls this one.
+    #[cfg(unix)]
+    paths: &'static crate::filesystem::FilesystemVTable,
     current_dir: fn(NonNull<()>) -> io::Result<Vec<u8>>,
     set_current_dir: fn(NonNull<()>, &[u8]) -> io::Result<()>,
     metadata: fn(NonNull<()>, &[u8]) -> io::Result<unix::Metadata>,
@@ -453,6 +459,8 @@ where
         clone: erased::clone::<T>,
         #[cfg(feature = "staged")]
         rules: |pointer| sealed::Sealed::rules(unsafe { erased::get::<T>(pointer) }),
+        #[cfg(unix)]
+        paths: crate::filesystem::VTable::<crate::native::Bridge<T>>::VTABLE,
         #[cfg(feature = "staged")]
         clock: |pointer| sealed::Sealed::clock(unsafe { erased::get::<T>(pointer) }),
         current_dir: |pointer| T::current_dir(unsafe { erased::get::<T>(pointer) }),
@@ -1221,5 +1229,66 @@ impl Dispatch for unix::Staged {
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
         unix::Staged::lock(self, path)
+    }
+}
+
+#[cfg(unix)]
+impl Filesystem {
+    /// The filesystem that `pointer` is, without a strong reference of its
+    /// own, so it is not to be dropped.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must have come from erasing a `T`, and be alive for as long
+    /// as what this gives is.
+    #[inline]
+    pub(crate) unsafe fn view<T>(pointer: NonNull<()>) -> ManuallyDrop<Self>
+    where
+        T: Dispatch,
+    {
+        ManuallyDrop::new(Self {
+            pointer,
+            vtable: VTableOf::<T>::VTABLE,
+        })
+    }
+
+    /// The filesystem that `pointer` is, which takes over the strong reference
+    /// that it is.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must have come from erasing a `T`, and its strong reference
+    /// must not be given back by anything else.
+    #[inline]
+    pub(crate) unsafe fn from_raw<T>(pointer: NonNull<()>) -> Self
+    where
+        T: Dispatch,
+    {
+        Self {
+            pointer,
+            vtable: VTableOf::<T>::VTABLE,
+        }
+    }
+}
+
+/// The same filesystem, given paths, which keeps what this has and calls it
+/// through a vtable that turns paths into what they are made of here.
+#[cfg(unix)]
+impl From<Filesystem> for crate::Filesystem {
+    #[inline]
+    fn from(value: Filesystem) -> Self {
+        let value = ManuallyDrop::new(value);
+        // SAFETY: The vtable is the bridge for what the pointer is, and the
+        // strong reference of `value`, which is not dropped, is taken over.
+        unsafe { crate::Filesystem::from_raw(value.pointer, value.vtable.paths) }
+    }
+}
+
+/// The filesystem that one given paths is.
+#[cfg(unix)]
+impl From<crate::Filesystem> for Filesystem {
+    #[inline]
+    fn from(value: crate::Filesystem) -> Self {
+        value.into_native()
     }
 }

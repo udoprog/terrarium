@@ -47,7 +47,8 @@ crate::native::impl_dispatch!(RealFs, |self| &NativeReal);
 crate::filesystem::impl_dispatch_api!(RealFs);
 
 impl From<RealFs> for crate::Filesystem {
-    fn from(value: RealFs) -> Self {
-        Self::erase(value)
+    #[inline]
+    fn from(RealFs: RealFs) -> Self {
+        crate::native::NativeFilesystem::from(NativeReal).into()
     }
 }
