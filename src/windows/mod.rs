@@ -52,7 +52,6 @@ pub(crate) mod read_dir;
 pub(crate) mod real;
 #[cfg(feature = "staged")]
 pub(crate) mod staged;
-mod windows_path;
 
 pub use self::dir_builder::DirBuilder;
 pub use self::file_times::FileTimes;
@@ -62,12 +61,12 @@ pub use self::filesystem::Filesystem;
 pub use self::memory::Memory;
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
+pub use self::path::{Path, PathBuf};
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(windows)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
-pub use self::windows_path::{Path, PathBuf};
 
 #[cfg(windows)]
 use std::time::SystemTime;

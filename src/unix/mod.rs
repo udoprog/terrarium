@@ -55,7 +55,6 @@ pub(crate) mod read_dir;
 pub(crate) mod real;
 #[cfg(feature = "staged")]
 pub(crate) mod staged;
-mod unix_path;
 
 pub use self::dir_builder::DirBuilder;
 pub use self::file_times::FileTimes;
@@ -65,12 +64,12 @@ pub use self::filesystem::Filesystem;
 pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
+pub use self::path::{Path, PathBuf};
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(unix)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
-pub use self::unix_path::{Path, PathBuf};
 
 #[cfg(target_vendor = "apple")]
 use std::time::SystemTime;
