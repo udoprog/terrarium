@@ -1738,16 +1738,19 @@ unsafe impl Sync for Filesystem {}
 impl Filesystem {
     /// Get the process-style current directory used to resolve relative paths.
     ///
-    /// ```
-    /// use terrarium::Memory;
-    ///
-    /// let fs = Memory::new();
-    /// assert!(fs.current_dir()?.is_absolute());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// assert!(fs.current_dir()?.is_absolute());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
         Dispatch::current_dir(self)
     }
@@ -1765,9 +1768,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new("/work"))?;
     /// fs.set_current_dir(Path::new("/work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new("/work"));
@@ -1780,9 +1783,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(windows)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new(r"C:\work"))?;
     /// fs.set_current_dir(Path::new(r"C:\work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new(r"C:\work"));
@@ -1803,10 +1806,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, Memory};
+    /// use terrarium::{Filesystem, Kind, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// assert_eq!(fs.metadata(Path::new("/file"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -1824,10 +1828,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, Memory};
+    /// use terrarium::{Filesystem, Kind, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
     /// assert_eq!(fs.metadata(Path::new("/link"))?.kind(), Kind::File);
     /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind(), Kind::Symlink);
@@ -1847,9 +1852,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.symlink(Path::new("target"), Path::new("/link"))?;
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
@@ -1871,9 +1876,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
@@ -1886,9 +1891,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(windows)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new(r"C:\dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
     /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
@@ -1911,10 +1916,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// let mut entries = fs.read_dir(Path::new("/"))?;
     /// assert_eq!(entries.next().unwrap()?.path(), Path::new("/file"));
     /// # Ok::<(), std::io::Error>(())
@@ -1936,10 +1942,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Capabilities, Memory};
+    /// use terrarium::{Capabilities, Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/program", b"binary")?;
+    /// let memory = Memory::new();
+    /// memory.put("/program", b"binary")?;
+    /// let fs = Filesystem::from(memory);
     /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -1964,9 +1971,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new("/one/two"))?;
     /// assert!(fs.metadata(Path::new("/one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
@@ -1990,9 +1997,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{DirBuilder, Memory};
+    /// use terrarium::{DirBuilder, Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_with(Path::new("/one"), &DirBuilder::new())?;
     /// assert!(fs.create_dir_with(Path::new("/one"), &DirBuilder::new()).is_err());
     /// assert!(fs.metadata(Path::new("/one")).is_ok());
@@ -2013,11 +2020,12 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/secret", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/secret", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.set_mode(Path::new("/secret"), 0o600)?;
     /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
     /// # Ok::<(), std::io::Error>(())
@@ -2044,10 +2052,11 @@ impl Filesystem {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, Memory};
+    /// use terrarium::{FileTimes, Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
@@ -2069,10 +2078,11 @@ impl Filesystem {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, Memory};
+    /// use terrarium::{FileTimes, Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.symlink(Path::new("file"), Path::new("/link"))?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// let times = FileTimes::new().set_modified(time);
@@ -2103,10 +2113,11 @@ impl Filesystem {
     /// ```
     /// use std::io::Read;
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// let mut text = String::new();
     /// fs.open(Path::new("/file"))?.read_to_string(&mut text)?;
     /// assert_eq!(text, "hello");
@@ -2118,10 +2129,11 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/dir/new", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/dir/new", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.rename(Path::new("/dir/new"), Path::new("/dir/file"))?;
     /// fs.open(Path::new("/dir"))?.sync_all()?;
     /// # }
@@ -2147,10 +2159,11 @@ impl Filesystem {
     /// ```
     /// use std::io::{Read, Seek, SeekFrom, Write};
     /// use std::path::Path;
-    /// use terrarium::{Memory, OpenOptions};
+    /// use terrarium::{Filesystem, Memory, OpenOptions};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello world")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello world")?;
+    /// let fs = Filesystem::from(memory);
     ///
     /// let mut file = fs.open_with(Path::new("/file"), OpenOptions::new().read(true).write(true))?;
     /// file.seek(SeekFrom::Start(6))?;
@@ -2179,9 +2192,9 @@ impl Filesystem {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
@@ -2202,9 +2215,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.symlink(Path::new("target"), Path::new("/link"))?;
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
@@ -2223,10 +2236,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/original", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/original", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.hard_link(Path::new("/original"), Path::new("/other"))?;
     /// assert_eq!(fs.read(Path::new("/other"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -2246,10 +2260,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/from", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/from", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.copy(Path::new("/from"), Path::new("/to"))?;
     /// assert_eq!(fs.read(Path::new("/to"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -2268,10 +2283,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/from", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/from", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.rename(Path::new("/from"), Path::new("/to"))?;
     /// assert_eq!(fs.read(Path::new("/to"))?, b"hello");
     /// assert!(fs.metadata(Path::new("/from")).is_err());
@@ -2297,11 +2313,12 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/a", b"a")?;
-    /// fs.put("/b", b"b")?;
+    /// let memory = Memory::new();
+    /// memory.put("/a", b"a")?;
+    /// memory.put("/b", b"b")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
     /// assert_eq!(fs.read(Path::new("/a"))?, b"b");
     /// # }
@@ -2314,11 +2331,12 @@ impl Filesystem {
     /// # #[cfg(windows)] {
     /// use std::io::ErrorKind;
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put(r"C:\a", b"a")?;
-    /// fs.put(r"C:\b", b"b")?;
+    /// let memory = Memory::new();
+    /// memory.put(r"C:\a", b"a")?;
+    /// memory.put(r"C:\b", b"b")?;
+    /// let fs = Filesystem::from(memory);
     /// let error = fs.exchange(Path::new(r"C:\a"), Path::new(r"C:\b")).unwrap_err();
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
     /// # }
@@ -2338,10 +2356,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.remove_file(Path::new("/file"))?;
     /// assert!(fs.metadata(Path::new("/file")).is_err());
     /// # Ok::<(), std::io::Error>(())
@@ -2360,9 +2379,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// fs.create_dir_all(Path::new("/empty"))?;
     /// fs.remove_dir(Path::new("/empty"))?;
     /// assert!(fs.metadata(Path::new("/empty")).is_err());
@@ -2382,10 +2401,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/dir/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/dir/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// fs.remove_dir_all(Path::new("/dir"))?;
     /// assert!(fs.metadata(Path::new("/dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
@@ -2405,9 +2425,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// let lock = fs.try_lock(Path::new("/lock"))?.unwrap();
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
     /// drop(lock);
@@ -2428,9 +2448,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
+    /// let fs = Filesystem::from(Memory::new());
     /// let lock = fs.lock(Path::new("/lock"))?;
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
     /// drop(lock);
@@ -2450,10 +2470,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2471,10 +2492,11 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
     /// assert_eq!(fs.read_to_string(Path::new("/file"))?, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2515,22 +2537,44 @@ impl Filesystem {
 /// it first.
 #[cfg(any(unix, windows))]
 macro_rules! impl_dispatch_api {
-    ($ty:ty) => {
+    (
+        $ty:ty;
+        $(#[$current_dir:meta])* current_dir;
+        $(#[$set_current_dir:meta])* set_current_dir;
+        $(#[$metadata:meta])* metadata;
+        $(#[$symlink_metadata:meta])* symlink_metadata;
+        $(#[$read_link:meta])* read_link;
+        $(#[$canonicalize:meta])* canonicalize;
+        $(#[$read_dir:meta])* read_dir;
+        $(#[$capabilities:meta])* capabilities;
+        $(#[$create_dir_all:meta])* create_dir_all;
+        $(#[$create_dir_with:meta])* create_dir_with;
+        $(#[$set_mode:meta])* set_mode;
+        $(#[$set_times:meta])* set_times;
+        $(#[$set_times_nofollow:meta])* set_times_nofollow;
+        $(#[$open:meta])* open;
+        $(#[$open_with:meta])* open_with;
+        $(#[$create:meta])* create;
+        $(#[$symlink:meta])* symlink;
+        $(#[$hard_link:meta])* hard_link;
+        $(#[$copy:meta])* copy;
+        $(#[$rename:meta])* rename;
+        $(#[$exchange:meta])* exchange;
+        $(#[$remove_file:meta])* remove_file;
+        $(#[$remove_dir:meta])* remove_dir;
+        $(#[$remove_dir_all:meta])* remove_dir_all;
+        $(#[$try_lock:meta])* try_lock;
+        $(#[$lock:meta])* lock;
+        $(#[$read:meta])* read;
+        $(#[$read_to_string:meta])* read_to_string;
+    ) => {
         impl $ty {
-            /// See [`Filesystem::current_dir`](crate::Filesystem::current_dir).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$current_dir])*
             pub fn current_dir(&self) -> std::io::Result<std::path::PathBuf> {
                 $crate::filesystem::Dispatch::current_dir(self)
             }
 
-            /// See [`Filesystem::set_current_dir`](crate::Filesystem::set_current_dir).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$set_current_dir])*
             pub fn set_current_dir(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2538,11 +2582,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::set_current_dir(self, path.as_ref())
             }
 
-            /// See [`Filesystem::metadata`](crate::Filesystem::metadata).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$metadata])*
             pub fn metadata(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2550,11 +2590,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::metadata(self, path.as_ref())
             }
 
-            /// See [`Filesystem::symlink_metadata`](crate::Filesystem::symlink_metadata).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$symlink_metadata])*
             pub fn symlink_metadata(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2562,11 +2598,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::symlink_metadata(self, path.as_ref())
             }
 
-            /// See [`Filesystem::read_link`](crate::Filesystem::read_link).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$read_link])*
             pub fn read_link(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2574,11 +2606,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::read_link(self, path.as_ref())
             }
 
-            /// See [`Filesystem::canonicalize`](crate::Filesystem::canonicalize).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$canonicalize])*
             pub fn canonicalize(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2586,11 +2614,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::canonicalize(self, path.as_ref())
             }
 
-            /// See [`Filesystem::read_dir`](crate::Filesystem::read_dir).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$read_dir])*
             pub fn read_dir(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2598,11 +2622,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::read_dir(self, path.as_ref())
             }
 
-            /// See [`Filesystem::capabilities`](crate::Filesystem::capabilities).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$capabilities])*
             #[cfg(unix)]
             pub fn capabilities(
                 &self,
@@ -2611,20 +2631,12 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::capabilities(self, path.as_ref())
             }
 
-            /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$create_dir_all])*
             pub fn create_dir_all(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::create_dir_all(self, path.as_ref())
             }
 
-            /// See [`Filesystem::create_dir_with`](crate::Filesystem::create_dir_with).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$create_dir_with])*
             pub fn create_dir_with(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2633,11 +2645,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::create_dir_with(self, path.as_ref(), builder)
             }
 
-            /// See [`Filesystem::set_mode`](crate::Filesystem::set_mode).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$set_mode])*
             #[cfg(unix)]
             pub fn set_mode(
                 &self,
@@ -2647,11 +2655,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::set_mode(self, path.as_ref(), mode)
             }
 
-            /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$set_times])*
             pub fn set_times(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2660,11 +2664,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::set_times(self, path.as_ref(), times)
             }
 
-            /// See [`Filesystem::set_times_nofollow`](crate::Filesystem::set_times_nofollow).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$set_times_nofollow])*
             pub fn set_times_nofollow(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2673,20 +2673,12 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::set_times_nofollow(self, path.as_ref(), times)
             }
 
-            /// See [`Filesystem::open`](crate::Filesystem::open).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$open])*
             pub fn open(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<$crate::File> {
                 $crate::filesystem::Dispatch::open(self, path.as_ref())
             }
 
-            /// See [`Filesystem::open_with`](crate::Filesystem::open_with).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$open_with])*
             pub fn open_with(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2695,11 +2687,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::open_with(self, path.as_ref(), options)
             }
 
-            /// See [`Filesystem::create`](crate::Filesystem::create).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$create])*
             pub fn create(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2707,11 +2695,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::create(self, path.as_ref())
             }
 
-            /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$symlink])*
             pub fn symlink(
                 &self,
                 target: impl AsRef<std::path::Path>,
@@ -2720,11 +2704,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::symlink(self, target.as_ref(), path.as_ref())
             }
 
-            /// See [`Filesystem::hard_link`](crate::Filesystem::hard_link).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$hard_link])*
             pub fn hard_link(
                 &self,
                 original: impl AsRef<std::path::Path>,
@@ -2733,11 +2713,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::hard_link(self, original.as_ref(), path.as_ref())
             }
 
-            /// See [`Filesystem::copy`](crate::Filesystem::copy).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$copy])*
             pub fn copy(
                 &self,
                 from: impl AsRef<std::path::Path>,
@@ -2746,11 +2722,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::copy(self, from.as_ref(), to.as_ref())
             }
 
-            /// See [`Filesystem::rename`](crate::Filesystem::rename).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$rename])*
             pub fn rename(
                 &self,
                 from: impl AsRef<std::path::Path>,
@@ -2759,11 +2731,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::rename(self, from.as_ref(), to.as_ref())
             }
 
-            /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$exchange])*
             pub fn exchange(
                 &self,
                 a: impl AsRef<std::path::Path>,
@@ -2772,38 +2740,22 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::exchange(self, a.as_ref(), b.as_ref())
             }
 
-            /// See [`Filesystem::remove_file`](crate::Filesystem::remove_file).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$remove_file])*
             pub fn remove_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::remove_file(self, path.as_ref())
             }
 
-            /// See [`Filesystem::remove_dir`](crate::Filesystem::remove_dir).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$remove_dir])*
             pub fn remove_dir(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::remove_dir(self, path.as_ref())
             }
 
-            /// See [`Filesystem::remove_dir_all`](crate::Filesystem::remove_dir_all).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$remove_dir_all])*
             pub fn remove_dir_all(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::remove_dir_all(self, path.as_ref())
             }
 
-            /// See [`Filesystem::try_lock`](crate::Filesystem::try_lock).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$try_lock])*
             pub fn try_lock(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2811,20 +2763,12 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::try_lock(self, path.as_ref())
             }
 
-            /// See [`Filesystem::lock`](crate::Filesystem::lock).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$lock])*
             pub fn lock(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<$crate::Lock> {
                 $crate::filesystem::Dispatch::lock(self, path.as_ref())
             }
 
-            /// See [`Filesystem::read`](crate::Filesystem::read).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$read])*
             pub fn read(
                 &self,
                 path: impl AsRef<std::path::Path>,
@@ -2832,11 +2776,7 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::read(self, path.as_ref())
             }
 
-            /// See [`Filesystem::read_to_string`](crate::Filesystem::read_to_string).
-            ///
-            /// # Errors
-            ///
-            /// Returns an error if the filesystem operation cannot be completed.
+            $(#[$read_to_string])*
             pub fn read_to_string(
                 &self,
                 path: impl AsRef<std::path::Path>,
