@@ -1216,10 +1216,12 @@ where
     fn create_dir(&mut self, path: &Path, mode: Option<u32>) -> io::Result<()> {
         let (parent, name, slash) = self.parent(path, ErrorKind::AlreadyExists)?;
 
-        if self.lookup(parent, name, true)?.is_some() {
-            // Like on macOS, what is written as a directory has to be one.
-            if slash && self.macos_separators() {
-                self.walk(path, true, &mut ())?;
+        if let Some(id) = self.lookup(parent, name, true)? {
+            // Like on macOS, what is written as a directory has to be one, and
+            // is made where a link there leads if nothing is there.
+            if slash && self.macos_separators() && self.walk(path, true, &mut ())?.is_none() {
+                let at = self.dangling(path, id)?;
+                return self.create_dir(&at, mode);
             }
 
             return error(ErrorKind::AlreadyExists);
@@ -1227,6 +1229,30 @@ where
 
         let id = self.insert(made_dir(parent, mode, self.now()));
         self.name(parent, name.into(), id)
+    }
+
+    /// Where the link `id`, which is the last name of `path`, leads to, with a
+    /// separator after it, written from the root unless what it leads to is
+    /// relative to where the link is.
+    fn dangling(&mut self, path: &Path, id: NodeId) -> io::Result<PathBuf> {
+        let target = self.target(id)?.ok_or(ErrorKind::InvalidInput)?;
+        let mut at = Vec::new();
+
+        if !target.is_absolute() {
+            let (leading, ..) = path.last()?;
+            let leading = if leading.is_empty() {
+                Path::new(".")
+            } else {
+                leading
+            };
+            let (dir, _) = self.resolve_traced(leading, true)?;
+            at.extend_from_slice(dir.rooted().as_bytes());
+            at.push(b'/');
+        }
+
+        at.extend_from_slice(target.as_bytes());
+        at.push(b'/');
+        Ok(PathBuf::from(at))
     }
 
     /// Make the directories that a path leads through. Those that are not

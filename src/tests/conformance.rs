@@ -1014,6 +1014,20 @@ fn making_directories() {
             &["symlink missing l", "mkdir l/", "ls ."],
         ),
         (
+            "through a dangling link in a directory with a separator after it",
+            &[
+                "mkdir d",
+                "symlink ../missing d/l",
+                "mkdir d/l/",
+                "ls .",
+                "ls d",
+            ],
+        ),
+        (
+            "through dangling links with a separator after them",
+            &["symlink missing l", "symlink l m", "mkdir m/", "ls ."],
+        ),
+        (
             "through links that lead to each other",
             &["symlink a b", "symlink b a", "mkdir a", "mkdir a/e", "ls ."],
         ),

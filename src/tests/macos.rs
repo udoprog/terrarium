@@ -340,6 +340,14 @@ fn trailing_separators() {
                 ("rm l/", "NotFound"),
             ],
         ),
+        (
+            "after a dangling link that a directory is made at",
+            &[
+                ("symlink missing l", "ok "),
+                ("mkdir l/", "ok "),
+                ("ls .", "ok l,missing"),
+            ],
+        ),
     ]);
 }
 
