@@ -83,9 +83,10 @@ jobs:
     - run: cargo clippy --workspace --all-features --all-targets
 
   miri:
-    # Only what is unsafe, which is the vtables and the bridges between them,
-    # for each platform with a bridge of its own. Making a filesystem in
-    # memory reads the time, which needs isolation disabled.
+    # Only what is unsafe, which is the vtables, the bridges between them and
+    # the paths of each platform, for each platform with a bridge of its own.
+    # Making a filesystem in memory reads the time, which needs isolation
+    # disabled.
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +99,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@nightly
       with:
         components: miri, rust-src
-    - run: cargo miri test --lib --all-features --target ${{ matrix.target }} tests::vtable
+    - run: cargo miri test --lib --all-features --target ${{ matrix.target }} -- tests::vtable tests::platform_path
 
   rustfmt:
     runs-on: ubuntu-latest
