@@ -1270,24 +1270,6 @@ pub(crate) trait Dispatch: Send + Sync + 'static {
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
     fn lock(&self, path: &Path) -> io::Result<Lock>;
-
-    /// The filesystem for this platform that this is, with shared ownership.
-    #[cfg(any(test, feature = "staged"))]
-    fn to_native(&self) -> NativeFilesystem;
-
-    /// The filesystem that behaves like on Unix that this is, which is how
-    /// tests stage on top of it on any platform.
-    #[cfg(test)]
-    fn unix(&self) -> Option<crate::unix::Filesystem> {
-        None
-    }
-
-    /// The filesystem that behaves like on Windows that this is, see
-    /// [`Self::unix`].
-    #[cfg(test)]
-    fn windows(&self) -> Option<crate::windows::Filesystem> {
-        None
-    }
 }
 
 /// Read an entire file of whichever [`Dispatch`] says.
@@ -1340,10 +1322,6 @@ pub(crate) struct FilesystemVTable {
     try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
     into_native: unsafe fn(NonNull<()>) -> NativeFilesystem,
-    #[cfg(test)]
-    unix_fs: fn(NonNull<()>) -> Option<crate::unix::Filesystem>,
-    #[cfg(test)]
-    windows_fs: fn(NonNull<()>) -> Option<crate::windows::Filesystem>,
 }
 
 /// A filesystem, with shared ownership of whichever one it is, erased behind
@@ -1494,12 +1472,8 @@ where
         f(unsafe { erased::get::<T>(pointer) })
     }
 
-    unsafe fn into_native(pointer: NonNull<()>) -> NativeFilesystem {
-        // SAFETY: Upheld by the caller.
-        let native = unsafe { erased::get::<T>(pointer) }.to_native();
-        // SAFETY: Upheld by the caller.
-        unsafe { erased::drop::<T>(pointer) };
-        native
+    unsafe fn into_native(_: NonNull<()>) -> NativeFilesystem {
+        panic!("only what a filesystem for this platform turned into turns back into one")
     }
 }
 
@@ -1594,10 +1568,6 @@ where
             A::with(pointer, |value| Dispatch::try_lock(value, path))
         },
         lock: |pointer, path| unsafe { A::with(pointer, |value| Dispatch::lock(value, path)) },
-        #[cfg(test)]
-        unix_fs: |pointer| unsafe { A::with(pointer, Dispatch::unix) },
-        #[cfg(test)]
-        windows_fs: |pointer| unsafe { A::with(pointer, Dispatch::windows) },
     };
 }
 
@@ -1733,26 +1703,6 @@ impl Dispatch for Filesystem {
     #[inline]
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         (self.vtable.lock)(self.pointer, path)
-    }
-
-    #[cfg(any(test, feature = "staged"))]
-    #[inline]
-    fn to_native(&self) -> NativeFilesystem {
-        // SAFETY: This holds a strong reference, of which this is another,
-        // which the filesystem for this platform takes over.
-        unsafe { (self.vtable.into_native)((self.vtable.clone)(self.pointer)) }
-    }
-
-    #[cfg(test)]
-    #[inline]
-    fn unix(&self) -> Option<crate::unix::Filesystem> {
-        (self.vtable.unix_fs)(self.pointer)
-    }
-
-    #[cfg(test)]
-    #[inline]
-    fn windows(&self) -> Option<crate::windows::Filesystem> {
-        (self.vtable.windows_fs)(self.pointer)
     }
 }
 

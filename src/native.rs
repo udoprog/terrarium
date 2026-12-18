@@ -325,11 +325,6 @@ macro_rules! impl_dispatch {
             fn lock(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
                 $crate::native::NativeDispatch::lock($inner, &$crate::native::units(path))
             }
-
-            #[cfg(any(test, feature = "staged"))]
-            fn to_native(&$this) -> $crate::native::NativeFilesystem {
-                $crate::native::NativeFilesystem::from($inner.clone())
-            }
         }
     };
 }

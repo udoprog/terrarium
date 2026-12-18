@@ -23,12 +23,19 @@ use super::*;
 
 /// What the tests that stage everything need of what stages it.
 pub(super) trait Staging: Clone + Send + Sync + 'static {
-    /// Whether it behaves like on Windows.
-    const WINDOWS: bool;
+    /// What it stages on top of, which is the kind of filesystem that it is.
+    type Base: Subject;
 
-    fn stage(base: Filesystem) -> Self;
+    /// Whether it behaves like on Windows.
+    const WINDOWS: bool = <Self::Base as Subject>::WINDOWS;
+
+    fn stage(base: Self::Base) -> Self;
+    /// What is staged, as the kind of filesystem that it stages on top of.
+    fn view(&self) -> Self::Base;
     /// What is staged, with paths.
-    fn fs(&self) -> Filesystem;
+    fn fs(&self) -> Filesystem {
+        self.view().paths()
+    }
     fn changes(&self) -> io::Result<Vec<Change>>;
     fn operations(&self) -> Vec<Operation>;
     #[allow(clippy::result_large_err, reason = "the same as StagedFs::apply")]
@@ -36,13 +43,13 @@ pub(super) trait Staging: Clone + Send + Sync + 'static {
 }
 
 impl Staging for StagedFs {
-    const WINDOWS: bool = cfg!(windows);
+    type Base = Filesystem;
 
     fn stage(base: Filesystem) -> Self {
         Self::new(base)
     }
 
-    fn fs(&self) -> Filesystem {
+    fn view(&self) -> Filesystem {
         self.clone().into()
     }
 
@@ -56,15 +63,6 @@ impl Staging for StagedFs {
 
     fn apply(&self) -> Result<(), ApplyError> {
         StagedFs::apply(self)
-    }
-}
-
-/// An [`Env`] for what is staged by `S`.
-fn env<'a, S: Staging>(fs: Filesystem, root: &'a Path) -> Env<'a> {
-    Env {
-        fs,
-        root,
-        windows: S::WINDOWS,
     }
 }
 
@@ -262,10 +260,11 @@ fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
 }
 
 /// Run a test with everything staged, and apply it at the end.
-pub(super) fn staged<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<'_>)) {
+pub(super) fn staged<S: Staging>(base: S::Base, root: &Path, test: fn(&Env<'_>)) {
     let staged = S::stage(base.clone());
+    let base = base.paths();
 
-    let env = env::<S>(staged.fs(), root);
+    let env = Env::of(&staged.view(), root);
 
     test(&env);
 
@@ -280,8 +279,9 @@ pub(super) fn staged<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<'_
 /// Run a test where what has been done is applied before anything else, as long
 /// as nothing is being written to, so that all that is staged is on top of things
 /// in the base.
-pub(super) fn stepwise<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<'_>)) {
+pub(super) fn stepwise<S: Staging>(base: S::Base, root: &Path, test: fn(&Env<'_>)) {
     let staged = S::stage(base.clone());
+    let base = base.paths();
 
     let fs: Filesystem = Stepwise {
         view: staged.fs(),
@@ -293,7 +293,12 @@ pub(super) fn stepwise<S: Staging>(base: Filesystem, root: &Path, test: fn(&Env<
     }
     .into();
 
-    test(&env::<S>(fs, root));
+    test(&Env {
+        fs,
+        root,
+        windows: S::WINDOWS,
+        unix: staged.view().unix(),
+    });
 
     applies(&staged, &base, root);
 }
@@ -490,16 +495,6 @@ impl<S: Staging> Dispatch for Stepwise<S> {
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         self.fs().lock(path)
-    }
-
-    #[cfg(feature = "staged")]
-    fn to_native(&self) -> crate::native::NativeFilesystem {
-        self.fs().to_native()
-    }
-
-    #[cfg(test)]
-    fn unix(&self) -> Option<crate::unix::Filesystem> {
-        self.fs().unix()
     }
 }
 
@@ -1842,14 +1837,15 @@ fn relative((tree, names): (Tree, Vec<Vec<PathBuf>>), root: &Path) -> (Tree, Vec
 /// depends on the system if there is more than one.
 fn compare<S: Staging>(
     plain: &Env,
-    base: Filesystem,
+    base: S::Base,
     root: &Path,
     log: &[Do],
     exact: bool,
 ) -> Result<(), String> {
     let staged = S::stage(base.clone());
+    let base = base.paths();
 
-    let env = env::<S>(staged.fs(), root);
+    let env = Env::of(&staged.view(), root);
 
     for (n, what) in log.iter().enumerate() {
         match what {
@@ -1885,34 +1881,24 @@ fn compare<S: Staging>(
 
 /// Something that is run with a plain filesystem, and a base to stage things on
 /// top of, both of them new.
-type Run<'a> = &'a mut dyn FnMut(&Env, Filesystem, &Path);
+type Run<'a, B> = &'a mut dyn FnMut(&Env, B, &Path);
 
-fn memories(f: Run) {
-    memory(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
+fn memories(f: Run<Filesystem>) {
+    memory(|a, x| memory(|b, y| f(&Env::of(&a, x), b, y)));
 }
 
-fn reals(f: Run) {
-    real(|a, x| real(|b, y| f(&Env::new(a, x), b, y)));
+fn reals(f: Run<Filesystem>) {
+    real(|a, x| real(|b, y| f(&Env::of(&a, x), b, y)));
 }
 
 /// What is staged like on Unix, compared to its filesystem in memory.
-fn unix_memories(f: Run) {
-    unix_memory(|a, x| {
-        unix_memory(|b, y| {
-            let plain = Env {
-                fs: a,
-                root: x,
-                windows: false,
-            };
-
-            f(&plain, b, y);
-        });
-    });
+fn unix_memories(f: Run<unix::Filesystem>) {
+    unix_memory(|a, x| unix_memory(|b, y| f(&Env::of(&a, x), b, y)));
 }
 
 /// Like [`unix_memories`], where names that differ only by case are the same,
 /// as on macOS.
-fn unix_memories_ignoring_case(f: Run) {
+fn unix_memories_ignoring_case(f: Run<unix::Filesystem>) {
     unix_memories_with(
         || {
             let fs = unix::Memory::new();
@@ -1924,65 +1910,37 @@ fn unix_memories_ignoring_case(f: Run) {
 }
 
 /// Like [`unix_memories`], on APFS as macOS has it.
-fn unix_memories_apfs(f: Run) {
+fn unix_memories_apfs(f: Run<unix::Filesystem>) {
     unix_memories_with(unix::Memory::new_apfs, f);
 }
 
-fn unix_memories_with(new: fn() -> unix::Memory, f: Run) {
-    let memory = || -> Filesystem { paths::Unix(new().into()).into() };
-
+fn unix_memories_with(new: fn() -> unix::Memory, f: Run<unix::Filesystem>) {
+    let memory = || unix::Filesystem::from(new());
     in_memory(memory(), |a, x| {
-        in_memory(memory(), |b, y| {
-            let plain = Env {
-                fs: a,
-                root: x,
-                windows: false,
-            };
-
-            f(&plain, b, y);
-        });
+        in_memory(memory(), |b, y| f(&Env::of(&a, x), b, y))
     });
 }
 
 /// What is staged like on Windows, compared to its filesystem in memory.
-fn windows_memories(f: Run) {
-    windows_memory(|a, x| {
-        windows_memory(|b, y| {
-            let plain = Env {
-                fs: a,
-                root: x,
-                windows: true,
-            };
-
-            f(&plain, b, y);
-        });
-    });
+fn windows_memories(f: Run<windows::Filesystem>) {
+    windows_memory(|a, x| windows_memory(|b, y| f(&Env::of(&a, x), b, y)));
 }
 
 /// Like [`windows_memories`], on NTFS as Win32 sees it.
-fn windows_memories_ntfs(f: Run) {
-    let memory = || -> Filesystem { paths::Windows(windows::Memory::new_ntfs().into()).into() };
-
+fn windows_memories_ntfs(f: Run<windows::Filesystem>) {
+    let memory = || windows::Filesystem::from(windows::Memory::new_ntfs());
     in_memory(memory(), |a, x| {
-        in_memory(memory(), |b, y| {
-            let plain = Env {
-                fs: a,
-                root: x,
-                windows: true,
-            };
-
-            f(&plain, b, y);
-        });
+        in_memory(memory(), |b, y| f(&Env::of(&a, x), b, y))
     });
 }
 
 /// What is staged in memory compared to the real thing.
-fn both(f: Run) {
-    real(|a, x| memory(|b, y| f(&Env::new(a, x), b, y)));
+fn both(f: Run<Filesystem>) {
+    real(|a, x| memory(|b, y| f(&Env::of(&a, x), b, y)));
 }
 
 /// Whether a log does the same to both, or what went wrong if it does not.
-fn check<S: Staging>(log: &[Do], exact: bool, run: fn(Run)) -> Result<(), String> {
+fn check<S: Staging>(log: &[Do], exact: bool, run: fn(Run<S::Base>)) -> Result<(), String> {
     let mut result = Ok(());
 
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2030,12 +1988,17 @@ fn shrink(mut log: Vec<Do>, fails: impl Fn(&[Do]) -> bool) -> Vec<Do> {
 /// The same things are done to a plain filesystem and to what is staged on top
 /// of another one, which is applied now and then. What fails is made as short
 /// as it can be, which says more panics than the one that counts.
-fn random<S: Staging>(seed: u64, exact: bool, run: fn(Run)) {
+fn random<S: Staging>(seed: u64, exact: bool, run: fn(Run<S::Base>)) {
     random_with::<S>(seed, names::<S>(), exact, run);
 }
 
 /// Like [`random`], with paths made of `names`.
-fn random_with<S: Staging>(seed: u64, names: &'static [&'static str], exact: bool, run: fn(Run)) {
+fn random_with<S: Staging>(
+    seed: u64,
+    names: &'static [&'static str],
+    exact: bool,
+    run: fn(Run<S::Base>),
+) {
     let log = generate(seed, names);
 
     let Err(error) = check::<S>(&log, exact, run) else {
@@ -2074,19 +2037,19 @@ fn random_meanwhile_unix_ignoring_case() {
     meanwhile_with::<unix::Staged>(CASED, |f| {
         let fs = unix::Memory::new();
         fs.case_sensitive(false);
-        in_memory(paths::Unix(fs.into()).into(), f);
+        in_memory(unix::Filesystem::from(fs), f);
     });
 }
 
 /// Something that is run with a new filesystem.
-type Base = fn(&mut dyn FnMut(Filesystem, &Path));
+type Fresh<B> = fn(&mut dyn FnMut(B, &Path));
 
-fn meanwhile<S: Staging>(base: Base) {
+fn meanwhile<S: Staging>(base: Fresh<S::Base>) {
     meanwhile_with::<S>(names::<S>(), base);
 }
 
 /// Like [`meanwhile`], with paths made of `names`.
-fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
+fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Fresh<S::Base>) {
     let (mut applied, mut failed) = (0, 0);
     let seeds = seeds(300);
     let count = seeds.end.saturating_sub(seeds.start);
@@ -2098,9 +2061,9 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Base) {
             let mut random = Random::new(seed, names);
             let staged = S::stage(fs.clone());
 
-            let base = env::<S>(fs, root);
+            let base = Env::of(&fs, root);
 
-            let env = env::<S>(staged.fs(), root);
+            let env = Env::of(&staged.view(), root);
 
             for _ in 0..15 {
                 _ = step(&base, random.next(18), &random.path(), &random.path());
@@ -2224,16 +2187,16 @@ fn random_unix_by_case() {
 /// What is staged like on a platform, with paths given as described in
 /// [`paths`].
 macro_rules! staging {
-    ($ty:ty, $windows:expr, $adapter:ident, $hook:ident, $units:ident, $path:ident) => {
+    ($ty:ty, $base:ty, $units:ident, $path:ident) => {
         impl Staging for $ty {
-            const WINDOWS: bool = $windows;
+            type Base = $base;
 
-            fn stage(base: Filesystem) -> Self {
-                <$ty>::new(base.$hook().unwrap())
+            fn stage(base: $base) -> Self {
+                <$ty>::new(base)
             }
 
-            fn fs(&self) -> Filesystem {
-                paths::$adapter(self.clone().into()).into()
+            fn view(&self) -> $base {
+                self.clone().into()
             }
 
             fn changes(&self) -> io::Result<Vec<Change>> {
@@ -2255,15 +2218,8 @@ macro_rules! staging {
     };
 }
 
-staging!(unix::Staged, false, Unix, unix, unix, from_unix);
-staging!(
-    windows::Staged,
-    true,
-    Windows,
-    windows,
-    windows,
-    from_windows
-);
+staging!(unix::Staged, unix::Filesystem, unix, from_unix);
+staging!(windows::Staged, windows::Filesystem, windows, from_windows);
 
 #[test]
 fn random_real() {

@@ -8,8 +8,7 @@ use std::path::Path;
 use alloc::vec::Vec;
 
 use crate::Filesystem;
-use crate::filesystem::Dispatch;
-use crate::native::{self, NativeStaged, units};
+use crate::native::{self, NativeFilesystem, NativeStaged, units};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -62,7 +61,7 @@ impl StagedFs {
         let base = base.into();
 
         Self {
-            inner: NativeStaged::new(base.to_native()),
+            inner: NativeStaged::new(NativeFilesystem::from(base.clone())),
             base,
         }
     }

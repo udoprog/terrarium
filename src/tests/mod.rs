@@ -11,8 +11,6 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::filesystem::Dispatch;
-
 use super::{Clock, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
 
 mod capabilities;
@@ -31,37 +29,83 @@ mod windows_real;
 #[cfg(unix)]
 use crate::unix::MetadataExt;
 
+/// What the tests are run on: a filesystem that is given paths, or one that
+/// behaves like on one platform, which is given paths through [`paths`].
+trait Subject: Clone {
+    /// Whether it behaves like on Windows rather than on Unix.
+    const WINDOWS: bool;
+
+    /// The same filesystem, given paths.
+    fn paths(&self) -> Filesystem;
+
+    /// The same filesystem, if it behaves like on Unix, for what only that
+    /// has.
+    fn unix(&self) -> Option<unix::Filesystem>;
+}
+
+impl Subject for Filesystem {
+    const WINDOWS: bool = cfg!(windows);
+
+    fn paths(&self) -> Filesystem {
+        self.clone()
+    }
+
+    fn unix(&self) -> Option<unix::Filesystem> {
+        #[cfg(unix)]
+        return Some(self.clone().into());
+        #[cfg(not(unix))]
+        return None;
+    }
+}
+
+impl Subject for unix::Filesystem {
+    const WINDOWS: bool = false;
+
+    fn paths(&self) -> Filesystem {
+        paths::Unix(self.clone()).into()
+    }
+
+    fn unix(&self) -> Option<unix::Filesystem> {
+        Some(self.clone())
+    }
+}
+
+impl Subject for windows::Filesystem {
+    const WINDOWS: bool = true;
+
+    fn paths(&self) -> Filesystem {
+        paths::Windows(self.clone()).into()
+    }
+
+    fn unix(&self) -> Option<unix::Filesystem> {
+        None
+    }
+}
+
 struct Env<'a> {
     fs: Filesystem,
     root: &'a Path,
     /// Whether the filesystem behaves like on Windows rather than on Unix.
     windows: bool,
+    /// The same filesystem, if it behaves like on Unix.
+    unix: Option<unix::Filesystem>,
 }
 
 impl<'a> Env<'a> {
-    /// One that behaves like on this platform.
-    fn new(fs: Filesystem, root: &'a Path) -> Self {
+    /// The one for `subject`.
+    fn of<S: Subject>(subject: &S, root: &'a Path) -> Self {
         Self {
-            fs,
+            fs: subject.paths(),
             root,
-            windows: cfg!(windows),
+            windows: S::WINDOWS,
+            unix: subject.unix(),
         }
     }
 
-    /// The Unix abstraction, including when it is being tested on Windows.
-    fn unix(&self) -> Option<crate::unix::Filesystem> {
-        if self.windows {
-            return None;
-        }
-
-        if let Some(fs) = self.fs.unix() {
-            return Some(fs);
-        }
-
-        #[cfg(unix)]
-        return Some(self.fs.to_native());
-        #[cfg(not(unix))]
-        panic!("a Unix test filesystem must expose its Unix abstraction");
+    /// The filesystem that behaves like on Unix, including when it is being
+    /// tested on Windows.
+    fn unix(&self) -> Option<&unix::Filesystem> {
+        self.unix.as_ref()
     }
 
     fn executables(&self) -> bool {
@@ -181,10 +225,10 @@ macro_rules! tests {
         tests!(@ staged_memory_tests, memory, staged::staged::<crate::StagedFs>, $($name),*);
         tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::StagedFs>, $($name),*);
-        tests!(@ unix_tests, unix_memory, as_unix, $($name),*);
+        tests!(@ unix_tests, unix_memory, plain, $($name),*);
         tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::Staged>, $($name),*);
         tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::Staged>, $($name),*);
-        tests!(@ windows_tests, windows_memory, as_windows, $($name),*);
+        tests!(@ windows_tests, windows_memory, plain, $($name),*);
         tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::Staged>, $($name),*);
         tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::Staged>, $($name),*);
     };
@@ -223,18 +267,19 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
 }
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
-fn unix_memory(f: impl FnOnce(Filesystem, &Path)) {
-    in_memory(paths::Unix(unix::Memory::new().into()).into(), f);
+fn unix_memory(f: impl FnOnce(unix::Filesystem, &Path)) {
+    in_memory(unix::Memory::new().into(), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
-fn windows_memory(f: impl FnOnce(Filesystem, &Path)) {
-    in_memory(paths::Windows(windows::Memory::new().into()).into(), f);
+fn windows_memory(f: impl FnOnce(windows::Filesystem, &Path)) {
+    in_memory(windows::Memory::new().into(), f);
 }
 
-fn in_memory(fs: Filesystem, f: impl FnOnce(Filesystem, &Path)) {
-    let root = fs.current_dir().unwrap().join("tmp");
-    fs.create_dir_all(&root).unwrap();
+fn in_memory<S: Subject>(fs: S, f: impl FnOnce(S, &Path)) {
+    let paths = fs.paths();
+    let root = paths.current_dir().unwrap().join("tmp");
+    paths.create_dir_all(&root).unwrap();
     f(fs, &root);
 }
 
@@ -281,26 +326,8 @@ fn natives<const N: usize>(lines: [&str; N]) -> [String; N] {
     })
 }
 
-fn plain(fs: Filesystem, root: &Path, test: fn(&Env)) {
-    test(&Env::new(fs, root));
-}
-
-/// Like [`plain`], for one which behaves like on Unix.
-fn as_unix(fs: Filesystem, root: &Path, test: fn(&Env)) {
-    test(&Env {
-        fs,
-        root,
-        windows: false,
-    });
-}
-
-/// Like [`plain`], for one which behaves like on Windows.
-fn as_windows(fs: Filesystem, root: &Path, test: fn(&Env)) {
-    test(&Env {
-        fs,
-        root,
-        windows: true,
-    });
+fn plain<S: Subject>(subject: S, root: &Path, test: fn(&Env)) {
+    test(&Env::of(&subject, root));
 }
 
 tests!(

@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
-use crate::native::{NativeFilesystem, NativeReadDir};
+use crate::native::NativeReadDir;
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
@@ -336,20 +336,6 @@ paths!(
         fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
             self.0.set_mode(&unix_units(path)?, mode)
         }
-
-        #[cfg(unix)]
-        fn to_native(&self) -> NativeFilesystem {
-            self.0.clone()
-        }
-
-        #[cfg(not(unix))]
-        fn to_native(&self) -> NativeFilesystem {
-            unreachable!("this is only staged by what behaves like on Unix")
-        }
-
-        fn unix(&self) -> Option<unix::Filesystem> {
-            Some(self.0.clone())
-        }
     }
 );
 paths!(
@@ -389,20 +375,6 @@ paths!(
         #[cfg(unix)]
         fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
             Err(io::ErrorKind::Unsupported.into())
-        }
-
-        #[cfg(windows)]
-        fn to_native(&self) -> NativeFilesystem {
-            self.0.clone()
-        }
-
-        #[cfg(not(windows))]
-        fn to_native(&self) -> NativeFilesystem {
-            unreachable!("this is only staged by what behaves like on Windows")
-        }
-
-        fn windows(&self) -> Option<windows::Filesystem> {
-            Some(self.0.clone())
         }
     }
 );
