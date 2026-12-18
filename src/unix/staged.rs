@@ -47,6 +47,7 @@ use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::unix;
+use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path;
 use crate::{File, FileId, Kind, Lock};
@@ -177,14 +178,14 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 }
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Units>> {
-    let entries = base.read_dir(&write(dir))?;
+    let entries = base.read_dir(write(dir))?;
     entries
         .map(|entry| entry.map(|entry| entry.into_parts().0))
         .collect()
 }
 
 /// The filesystem below.
-type Paths = Arc<dyn unix::Filesystem>;
+type Paths = unix::Filesystem;
 
 /// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -380,7 +381,7 @@ impl Staging {
     }
 
     fn look(&self, found: Found) -> io::Result<Option<Stat>> {
-        absent(stat(self.base.symlink_metadata(&self.written(found, None))))
+        absent(stat(self.base.symlink_metadata(self.written(found, None))))
     }
 
     /// Rely on something being what it was found to be.
@@ -568,7 +569,7 @@ impl Lower for Staging {
     }
 
     fn target(&self, node: Found) -> io::Result<Box<[u8]>> {
-        Ok(self.base.read_link(&self.written(node, None))?.into())
+        Ok(self.base.read_link(self.written(node, None))?.into())
     }
 
     fn leads_to_dir(&self, _: Found) -> bool {
@@ -576,11 +577,11 @@ impl Lower for Staging {
     }
 
     fn open(&self, node: Found) -> io::Result<File> {
-        self.base.open(&self.written(node, None))
+        self.base.open(self.written(node, None))
     }
 
     fn capabilities(&self, node: Found) -> io::Result<Capabilities> {
-        self.base.capabilities(&self.written(node, None))
+        self.base.capabilities(self.written(node, None))
     }
 
     /// What it is set to relies on what it was, which is checked before it is
@@ -911,7 +912,7 @@ impl<'a> State<'a> {
                 let base = base.filter(|base| !kept.contains(base));
 
                 let before = match base {
-                    Some(base) => absent(stat(self.base.symlink_metadata(&write(&base))))?
+                    Some(base) => absent(stat(self.base.symlink_metadata(write(&base))))?
                         .map(|metadata| (self.stored(base), metadata)),
                     None => None,
                 };
@@ -1049,7 +1050,7 @@ impl State<'_> {
             {
                 None
             }
-            None => absent(stat(self.base.symlink_metadata(&write(base))))?,
+            None => absent(stat(self.base.symlink_metadata(write(base))))?,
         };
 
         let Some(before) = before.filter(|before| {
@@ -1412,7 +1413,7 @@ impl Planner<'_> {
                     .as_ref()
                     .filter(|virt| !self.origins.contains(*virt))
                     .filter(|virt| {
-                        absent(stat(self.base.symlink_metadata(&write(virt))))
+                        absent(stat(self.base.symlink_metadata(write(virt))))
                             .ok()
                             .flatten()
                             .is_some_and(|metadata| metadata.kind() == Kind::Dir)
@@ -1435,7 +1436,7 @@ impl Planner<'_> {
                     // It has the permission bits that it is shown with.
                     let mode = dir.mode.unwrap_or(mode::DIR);
 
-                    if absent(stat(self.base.symlink_metadata(&write(&merge))))
+                    if absent(stat(self.base.symlink_metadata(write(&merge))))
                         .ok()
                         .flatten()
                         .is_some_and(|metadata| metadata.mode != Some(mode))
@@ -1763,7 +1764,7 @@ impl Emit<'_> {
             return None;
         }
 
-        let metadata = absent(stat(self.base.symlink_metadata(&write(&virt))))
+        let metadata = absent(stat(self.base.symlink_metadata(write(&virt))))
             .ok()
             .flatten()?;
         Some((virt, metadata.kind() == Kind::Dir))
@@ -2022,7 +2023,7 @@ impl Emit<'_> {
 
             if !self.taken.contains(&loc)
                 && !self.placed.contains(&loc)
-                && absent(stat(self.base.symlink_metadata(&write(&loc))))
+                && absent(stat(self.base.symlink_metadata(write(&loc))))
                     .ok()
                     .flatten()
                     .is_none()
@@ -2162,7 +2163,7 @@ impl Emit<'_> {
             return;
         }
 
-        let Some(metadata) = absent(stat(self.base.symlink_metadata(&write(loc))))
+        let Some(metadata) = absent(stat(self.base.symlink_metadata(write(loc))))
             .ok()
             .flatten()
         else {
@@ -2273,7 +2274,7 @@ impl<'a> Apply<'a> {
                 && !self.state.lower.rules.case_sensitive
                 && self
                     .base
-                    .file_name(&write(&loc))
+                    .file_name(write(&loc))
                     .is_ok_and(|name| *name != *seen.name)
             {
                 changed.push(loc.clone());
@@ -2288,7 +2289,7 @@ impl<'a> Apply<'a> {
             for name in &seen.vacant {
                 let loc = self.state.lower.join(&loc, name);
 
-                if absent(stat(self.base.symlink_metadata(&write(&loc))))
+                if absent(stat(self.base.symlink_metadata(write(&loc))))
                     .is_ok_and(|found| found.is_some())
                 {
                     changed.push(loc);
@@ -2469,10 +2470,9 @@ impl<'a> Apply<'a> {
 ///
 /// ```
 /// use std::io::Write;
-/// use std::sync::Arc;
 /// use terrarium::unix;
 ///
-/// let base = Arc::new(unix::Memory::new());
+/// let base = unix::Memory::new();
 /// let staged = unix::Staged::new(base.clone());
 /// staged.create(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
@@ -2504,15 +2504,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base);
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
-    pub fn new(base: Arc<dyn unix::Filesystem>) -> Self {
+    pub fn new(base: impl Into<unix::Filesystem>) -> Self {
+        let base = base.into();
+
         Self {
             memory: Upper::on(Staging::new(base.clone()), base.rules()),
             base,
@@ -2536,10 +2537,9 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.create(b"/file")?;
     /// let staged = unix::Staged::new(base).with_temporary_prefix(b".example-")?;
     /// staged.remove_file(b"/file")?;
@@ -2547,7 +2547,8 @@ impl Staged {
     /// assert_eq!(staged.operations()[0].path(), b"/.example-0".to_vec());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn with_temporary_prefix(mut self, prefix: &[u8]) -> io::Result<Self> {
+    pub fn with_temporary_prefix(mut self, prefix: impl AsRef<[u8]>) -> io::Result<Self> {
+        let prefix = prefix.as_ref();
         if prefix.iter().any(|unit| matches!(unit, b'/' | 0)) {
             return error(ErrorKind::InvalidInput);
         }
@@ -2582,17 +2583,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_all(b"/dir")?;
     /// assert!(staged.base().metadata(b"/dir").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn base(&self) -> &Arc<dyn unix::Filesystem> {
+    pub fn base(&self) -> &unix::Filesystem {
         &self.base
     }
 
@@ -2611,14 +2611,20 @@ impl Staged {
     /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create_from(b"/file", 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
     /// let mut data = String::new();
     /// staged.open(b"/file")?.read_to_string(&mut data)?;
     /// assert_eq!(data, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_from(&self, path: &[u8], size: u64, read: Elsewhere) -> io::Result<()> {
+    pub fn create_from(
+        &self,
+        path: impl AsRef<[u8]>,
+        size: u64,
+        read: Elsewhere,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
@@ -2640,11 +2646,10 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::ChangeKind;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, b"/file".to_vec());
@@ -2674,10 +2679,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create_dir_all(b"/dir")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
@@ -2710,10 +2714,9 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
@@ -2738,10 +2741,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
@@ -2761,17 +2763,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.create_dir_all(b"/dir")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.set_current_dir(b"/dir")?;
     /// assert_eq!(base.current_dir(), b"/dir".to_vec());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.base.set_current_dir(path)
     }
 
@@ -2785,17 +2787,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/program", b"binary")?;
     /// base.set_capabilities(b"/program", &["net_raw"])?;
     /// let staged = unix::Staged::new(base);
     /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
+        let path = path.as_ref();
         self.memory.capabilities(&self.absolute(path)?)
     }
 
@@ -2808,18 +2810,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        let path = path.as_ref();
         self.memory
             .metadata(&self.absolute(path)?)
             .map(unix::Metadata::from)
@@ -2835,16 +2837,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        let path = path.as_ref();
         self.memory
             .symlink_metadata(&self.absolute(path)?)
             .map(unix::Metadata::from)
@@ -2862,10 +2864,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.case_sensitive(false);
     /// base.put(b"/README.txt", b"hello")?;
     /// let staged = unix::Staged::new(base);
@@ -2874,7 +2875,8 @@ impl Staged {
     /// assert_eq!(staged.file_name(b"/NEW")?, b"New");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        let path = path.as_ref();
         self.memory.file_name(&self.absolute(path)?)
     }
 
@@ -2888,15 +2890,15 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.symlink(b"target", b"/link")?;
     /// assert_eq!(staged.read_link(b"/link")?, b"target".to_vec());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        let path = path.as_ref();
         self.memory.read_link(&self.absolute(path)?)
     }
 
@@ -2910,16 +2912,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// staged.create_dir_all(b"/dir")?;
     /// staged.symlink(b"dir", b"/link")?;
     /// assert_eq!(staged.canonicalize(b"/link")?, b"/dir".to_vec());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        let path = path.as_ref();
         self.memory.canonicalize(&self.absolute(path)?)
     }
 
@@ -2933,10 +2935,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/dir/below", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.create_dir_all(b"/dir/staged")?;
@@ -2945,7 +2946,8 @@ impl Staged {
     /// assert_eq!(entries, [(b"below".to_vec(), false), (b"staged".to_vec(), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+    pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
+        let path = path.as_ref();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
         Ok(unix::ReadDir::new(
             path,
@@ -2965,17 +2967,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_all(b"/a/b")?;
     /// assert!(staged.metadata(b"/a/b").is_ok());
     /// assert!(base.metadata(b"/a/b").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.create_dir_all(&self.absolute(path)?)
     }
 
@@ -2995,10 +2997,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_with(b"/private", unix::DirBuilder::new().mode(0o700))?;
     /// assert_eq!(staged.metadata(b"/private")?.mode(), 0o700);
@@ -3006,7 +3007,12 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+    pub fn create_dir_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        builder: &unix::DirBuilder,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.create_dir_with(&self.absolute(path)?, builder)
     }
 
@@ -3021,10 +3027,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/secret", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
@@ -3034,7 +3039,8 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o600);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.set_mode(&self.absolute(path)?, mode)
     }
 
@@ -3051,10 +3057,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
     /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
@@ -3065,7 +3070,8 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/file")?.modified(), 1_000_000_000);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, true)
     }
 
@@ -3079,10 +3085,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// base.symlink(b"file", b"/link")?;
     /// let staged = unix::Staged::new(base.clone());
@@ -3093,7 +3098,12 @@ impl Staged {
     /// assert_ne!(base.metadata(b"/link")?.modified(), 1_000_000_000);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    pub fn set_times_nofollow(
+        &self,
+        path: impl AsRef<[u8]>,
+        times: unix::FileTimes,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, false)
     }
 
@@ -3108,10 +3118,9 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Read;
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// let mut data = String::new();
@@ -3119,7 +3128,8 @@ impl Staged {
     /// assert_eq!(data, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open(&self, path: &[u8]) -> io::Result<File> {
+    pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.open(&self.absolute(path)?)
     }
 
@@ -3136,10 +3146,9 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/log", b"one\n")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.open_with(b"/log", unix::OpenOptions::new().append(true))?.write_all(b"two\n")?;
@@ -3147,7 +3156,12 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/log")?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+    pub fn open_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        options: &unix::OpenOptions,
+    ) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.open_with(&self.absolute(path)?, options)
     }
 
@@ -3163,17 +3177,17 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(b"/file")?.len(), 5);
     /// assert!(base.metadata(b"/file").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: &[u8]) -> io::Result<File> {
+    pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.create(&self.absolute(path)?)
     }
 
@@ -3188,17 +3202,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let target = target.as_ref();
+        let path = path.as_ref();
         self.memory.symlink(target, &self.absolute(path)?)
     }
 
@@ -3213,17 +3228,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.hard_link(b"/file", b"/other")?;
     /// assert_eq!(staged.metadata(b"/file")?.id(), staged.metadata(b"/other")?.id());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    pub fn hard_link(&self, original: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let original = original.as_ref();
+        let path = path.as_ref();
         let original = self.absolute(original)?;
         self.memory.hard_link(&original, &self.absolute(path)?)
     }
@@ -3239,17 +3255,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.copy(b"/file", b"/copy")?;
     /// assert_eq!(staged.metadata(b"/copy")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
     }
 
@@ -3263,10 +3280,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/a", b"one")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.rename(b"/a", b"/b")?;
@@ -3274,7 +3290,9 @@ impl Staged {
     /// assert!(base.metadata(b"/a").is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory
             .rename(&self.absolute(from)?, &self.absolute(to)?)
     }
@@ -3289,10 +3307,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/a", b"a")?;
     /// base.put(b"/b", b"bb")?;
     /// let staged = unix::Staged::new(base);
@@ -3300,7 +3317,9 @@ impl Staged {
     /// assert_eq!(staged.metadata(b"/a")?.len(), 2);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
+        let a = a.as_ref();
+        let b = b.as_ref();
         self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
     }
 
@@ -3313,10 +3332,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.remove_file(b"/file")?;
@@ -3324,7 +3342,8 @@ impl Staged {
     /// assert!(base.metadata(b"/file").is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_file(&self.absolute(path)?)
     }
 
@@ -3338,17 +3357,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.create_dir_all(b"/dir")?;
     /// let staged = unix::Staged::new(base);
     /// staged.remove_dir(b"/dir")?;
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_dir(&self.absolute(path)?)
     }
 
@@ -3363,10 +3382,9 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/dir/sub/file", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
     /// staged.remove_dir_all(b"/dir")?;
@@ -3374,7 +3392,8 @@ impl Staged {
     /// assert_eq!(base.metadata(b"/dir/sub/file")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_dir_all(&self.absolute(path)?)
     }
 
@@ -3389,16 +3408,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// let lock = staged.try_lock(b"/lock")?;
     /// assert!(lock.is_some());
     /// assert!(staged.try_lock(b"/lock")?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
+        let path = path.as_ref();
         self.base.try_lock(path)
     }
 
@@ -3413,16 +3432,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// let lock = staged.lock(b"/lock")?;
     /// assert!(staged.try_lock(b"/lock")?.is_none());
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
+        let path = path.as_ref();
         self.base.lock(path)
     }
 }

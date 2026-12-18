@@ -493,12 +493,12 @@ impl<S: Staging> Dispatch for Stepwise<S> {
     }
 
     #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn crate::native::NativeFilesystem> {
+    fn to_native(&self) -> crate::native::NativeFilesystem {
         self.fs().to_native()
     }
 
     #[cfg(test)]
-    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
+    fn unix(&self) -> Option<crate::unix::Filesystem> {
         self.fs().unix()
     }
 }
@@ -808,7 +808,7 @@ fn unix_temporary_names_take_a_prefix() {
     base.create(b"/a").unwrap();
     base.create(b"/.own\xff0").unwrap();
 
-    let staged = unix::Staged::new(Arc::new(base.clone()))
+    let staged = unix::Staged::new(base.clone())
         .with_temporary_prefix(b".own\xff")
         .unwrap();
     staged.remove_file(b"/a").unwrap();
@@ -822,7 +822,7 @@ fn unix_temporary_names_take_a_prefix() {
     assert!(base.metadata(b"/.own\xff1").is_err());
 
     for prefix in [&b"a/"[..], b"../", b"a\0"] {
-        let staged = unix::Staged::new(Arc::new(base.clone()));
+        let staged = unix::Staged::new(base.clone());
         let Err(error) = staged.with_temporary_prefix(prefix) else {
             panic!("{prefix:?} is not part of a name");
         };
@@ -841,32 +841,32 @@ fn windows_temporary_names_take_a_prefix() {
     let numbered = |n: &str| [w(r"C:\"), prefix.to_vec(), w(n)].concat();
 
     let base = windows::Memory::new();
-    base.create(&w(r"C:\a")).unwrap();
-    base.create(&numbered("0")).unwrap();
+    base.create(w(r"C:\a")).unwrap();
+    base.create(numbered("0")).unwrap();
 
-    let staged = windows::Staged::new(Arc::new(base.clone()))
-        .with_temporary_prefix(&prefix)
+    let staged = windows::Staged::new(base.clone())
+        .with_temporary_prefix(prefix)
         .unwrap();
-    staged.remove_file(&w(r"C:\a")).unwrap();
+    staged.remove_file(w(r"C:\a")).unwrap();
     staged
-        .create(&w(r"C:\a"))
+        .create(w(r"C:\a"))
         .unwrap()
         .write_all(b"new")
         .unwrap();
 
     assert_eq!(staged.operations()[0].path(), numbered("1"));
     staged.apply().unwrap();
-    assert_eq!(base.metadata(&w(r"C:\a")).unwrap().len(), 3);
-    assert_eq!(base.metadata(&numbered("0")).unwrap().len(), 0);
-    assert!(base.metadata(&numbered("1")).is_err());
+    assert_eq!(base.metadata(w(r"C:\a")).unwrap().len(), 3);
+    assert_eq!(base.metadata(numbered("0")).unwrap().len(), 0);
+    assert!(base.metadata(numbered("1")).is_err());
 
     for (prefix, kind) in [
         (r"a\", ErrorKind::InvalidFilename),
         ("a/", ErrorKind::InvalidFilename),
         ("a:", ErrorKind::Unsupported),
     ] {
-        let staged = windows::Staged::new(Arc::new(base.clone()));
-        let Err(error) = staged.with_temporary_prefix(&w(prefix)) else {
+        let staged = windows::Staged::new(base.clone());
+        let Err(error) = staged.with_temporary_prefix(w(prefix)) else {
             panic!("{prefix:?} is not part of a name");
         };
         assert_eq!(error.kind(), kind);
@@ -1039,7 +1039,7 @@ fn detects_modified_conflicts() {
 fn stages_modified_times() {
     const T: i64 = 1_000_000_000;
 
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     for path in [b"/dir/a".as_slice(), b"/b", b"/c", b"/same", b"/written"] {
         base.put(path, path).unwrap();
     }
@@ -1175,41 +1175,35 @@ fn stages_windows_modified_times() {
         path.encode_utf16().collect()
     }
 
-    let base = Arc::new(windows::Memory::new());
+    let base = windows::Memory::new();
     for path in [r"C:\dir\a", r"C:\b", r"C:\c"] {
-        base.put(&w(path), path.as_bytes()).unwrap();
+        base.put(w(path), path.as_bytes()).unwrap();
     }
 
     let fs = windows::Staged::new(base.clone());
-    fs.set_times(&w(r"C:\dir\a"), windows::FileTimes::new().set_modified(T))
+    fs.set_times(w(r"C:\dir\a"), windows::FileTimes::new().set_modified(T))
         .unwrap();
-    fs.create(&w(r"C:\dir\new"))
+    fs.create(w(r"C:\dir\new"))
         .unwrap()
         .write_all(b"new")
         .unwrap();
-    fs.set_times(&w(r"C:\dir"), windows::FileTimes::new().set_modified(2 * T))
+    fs.set_times(w(r"C:\dir"), windows::FileTimes::new().set_modified(2 * T))
         .unwrap();
-    fs.rename(&w(r"C:\b"), &w(r"C:\moved")).unwrap();
+    fs.rename(w(r"C:\b"), w(r"C:\moved")).unwrap();
     fs.set_times(
-        &w(r"C:\moved"),
+        w(r"C:\moved"),
         windows::FileTimes::new().set_modified(3 * T),
     )
     .unwrap();
-    fs.copy(&w(r"C:\c"), &w(r"C:\copy")).unwrap();
-    fs.set_times(
-        &w(r"C:\copy"),
-        windows::FileTimes::new().set_modified(4 * T),
-    )
-    .unwrap();
-    fs.create(&w(r"C:\made"))
+    fs.copy(w(r"C:\c"), w(r"C:\copy")).unwrap();
+    fs.set_times(w(r"C:\copy"), windows::FileTimes::new().set_modified(4 * T))
+        .unwrap();
+    fs.create(w(r"C:\made"))
         .unwrap()
         .write_all(b"made")
         .unwrap();
-    fs.set_times(
-        &w(r"C:\made"),
-        windows::FileTimes::new().set_modified(5 * T),
-    )
-    .unwrap();
+    fs.set_times(w(r"C:\made"), windows::FileTimes::new().set_modified(5 * T))
+        .unwrap();
 
     let shown = fs
         .changes()
@@ -1252,7 +1246,7 @@ fn stages_windows_modified_times() {
         (r"C:\made", 5 * T),
     ] {
         assert_eq!(
-            base.metadata(&w(path)).unwrap().modified(),
+            base.metadata(w(path)).unwrap().modified(),
             modified,
             "{path}"
         );
@@ -1279,7 +1273,7 @@ fn applies_private_things_privately() {
         fs.later(0, move |fs| watch(fs, seen));
     }
 
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     let fs = unix::Staged::new(base.clone());
     fs.create(b"/secret").unwrap().write_all(b"hidden").unwrap();
     fs.set_mode(b"/secret", 0o600).unwrap();
@@ -1335,7 +1329,7 @@ fn stages_files_opened_with_a_mode() {
         fs.later(0, move |fs| watch(fs, seen));
     }
 
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     base.put(b"/replaced", b"old").unwrap();
     base.put(b"/kept", b"old").unwrap();
     base.set_mode(b"/kept", 0o640).unwrap();
@@ -1360,7 +1354,10 @@ fn stages_files_opened_with_a_mode() {
     open(b"/kept", 0o600, false);
     open(b"/wide", 0o777, false);
 
-    let mode = |fs: &dyn unix::Filesystem, path: &[u8]| fs.metadata(path).unwrap().mode();
+    fn mode(fs: &impl unix::filesystem::Dispatch, path: &[u8]) -> u32 {
+        fs.metadata(path).unwrap().mode()
+    }
+
     assert_eq!(mode(&fs, b"/replaced"), 0o600);
     assert_eq!(mode(&fs, b"/kept"), 0o640);
     assert_eq!(mode(&fs, b"/wide"), 0o755);
@@ -1388,9 +1385,9 @@ fn stages_files_opened_with_a_mode() {
         assert_eq!(found & !most, 0, "{} is {found:o}", data.escape_ascii());
     }
 
-    assert_eq!(mode(&*base, b"/replaced"), 0o600);
-    assert_eq!(mode(&*base, b"/kept"), 0o640);
-    assert_eq!(mode(&*base, b"/wide"), 0o755);
+    assert_eq!(mode(&base, b"/replaced"), 0o600);
+    assert_eq!(mode(&base, b"/kept"), 0o640);
+    assert_eq!(mode(&base, b"/wide"), 0o755);
     assert_eq!(base.list(b"/").len(), 3);
 
     for path in [b"/replaced".as_slice(), b"/kept", b"/wide"] {
@@ -1402,7 +1399,7 @@ fn stages_files_opened_with_a_mode() {
 /// before relies on them.
 #[test]
 fn stages_modes() {
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     for path in [b"/dir/a".as_slice(), b"/b", b"/c"] {
         base.put(path, path).unwrap();
     }
@@ -1932,7 +1929,7 @@ fn unix_memories_apfs(f: Run) {
 }
 
 fn unix_memories_with(new: fn() -> unix::Memory, f: Run) {
-    let memory = || -> Filesystem { paths::Unix(Arc::new(new())).into() };
+    let memory = || -> Filesystem { paths::Unix(new().into()).into() };
 
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| {
@@ -1964,7 +1961,7 @@ fn windows_memories(f: Run) {
 
 /// Like [`windows_memories`], on NTFS as Win32 sees it.
 fn windows_memories_ntfs(f: Run) {
-    let memory = || -> Filesystem { paths::Windows(Arc::new(windows::Memory::new_ntfs())).into() };
+    let memory = || -> Filesystem { paths::Windows(windows::Memory::new_ntfs().into()).into() };
 
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| {
@@ -2077,7 +2074,7 @@ fn random_meanwhile_unix_ignoring_case() {
     meanwhile_with::<unix::Staged>(CASED, |f| {
         let fs = unix::Memory::new();
         fs.case_sensitive(false);
-        in_memory(paths::Unix(Arc::new(fs)).into(), f);
+        in_memory(paths::Unix(fs.into()).into(), f);
     });
 }
 
@@ -2236,7 +2233,7 @@ macro_rules! staging {
             }
 
             fn fs(&self) -> Filesystem {
-                paths::$adapter(Arc::new(self.clone())).into()
+                paths::$adapter(self.clone().into()).into()
             }
 
             fn changes(&self) -> io::Result<Vec<Change>> {
@@ -2284,7 +2281,7 @@ fn random_both() {
 
 #[test]
 fn capabilities_go_with_the_file() {
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     let path = b"/a";
     base.put(path, b"a").unwrap();
     base.set_capabilities(path, &["cap_net_raw"]).unwrap();
@@ -2429,20 +2426,20 @@ fn what_is_read_is_read_only() {
         assert_eq!(file.set_len(0).map_err(|e| e.kind()), Err(resized));
     };
 
-    let unix = unix::Staged::new(Arc::new(unix::Memory::new()));
+    let unix = unix::Staged::new(unix::Memory::new());
     unix.create(b"/a").unwrap();
     unix.create_from(b"/b", 4, read.clone()).unwrap();
 
-    let windows = windows::Staged::new(Arc::new(windows::Memory::new()));
+    let windows = windows::Staged::new(windows::Memory::new());
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    windows.create(&w(r"C:\a")).unwrap();
-    windows.create_from(&w(r"C:\b"), 4, read).unwrap();
+    windows.create(w(r"C:\a")).unwrap();
+    windows.create_from(w(r"C:\b"), 4, read).unwrap();
 
     for file in [unix.open(b"/a"), unix.open(b"/b")] {
         check(file.unwrap(), expected[0]);
     }
 
-    for file in [windows.open(&w(r"C:\a")), windows.open(&w(r"C:\b"))] {
+    for file in [windows.open(w(r"C:\a")), windows.open(w(r"C:\b"))] {
         check(file.unwrap(), expected[1]);
     }
 
@@ -2460,7 +2457,7 @@ fn what_is_read_is_read_only() {
 /// gone.
 #[test]
 fn open_files_are_known_as_staged() {
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     base.put(b"/below", b"below").unwrap();
     base.put(b"/moded", b"moded").unwrap();
     base.put(b"/linked", b"linked").unwrap();
@@ -2585,20 +2582,20 @@ fn names_below_by_another_case() {
     }
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = Arc::new(windows::Memory::new());
-    base.put(&w(r"C:\d\README.txt"), b"readme").unwrap();
+    let base = windows::Memory::new();
+    base.put(w(r"C:\d\README.txt"), b"readme").unwrap();
     let staged = windows::Staged::new(base);
     staged
-        .rename(&w(r"C:\D\readme.txt"), &w(r"C:\D\ReadMe.txt"))
+        .rename(w(r"C:\D\readme.txt"), w(r"C:\D\ReadMe.txt"))
         .unwrap();
 
     let changes = staged.changes().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, w(r"C:\d\ReadMe.txt"));
     assert_eq!(changes[0].change, ChangeKind::Moved(w(r"C:\d\README.txt")));
-    assert_eq!(staged.file_name(&w(r"C:\D")).unwrap(), w("d"));
+    assert_eq!(staged.file_name(w(r"C:\D")).unwrap(), w("d"));
 
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     base.case_sensitive(false);
     base.put(b"/d/README.txt", b"readme").unwrap();
     let staged = unix::Staged::new(base);
@@ -2622,20 +2619,20 @@ fn windows_names_like_below() {
     use std::io::{ErrorKind, Read, Write};
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = Arc::new(windows::Memory::new_ntfs());
-    base.put(&w(r"C:\dir\file"), b"below").unwrap();
+    let base = windows::Memory::new_ntfs();
+    base.put(w(r"C:\dir\file"), b"below").unwrap();
     let staged = windows::Staged::new(base.clone());
 
-    staged.metadata(&w(r"C:\dir")).unwrap();
+    staged.metadata(w(r"C:\dir")).unwrap();
     _ = base.looked();
     staged
-        .create(&w(r"C:\dir\NUL"))
+        .create(w(r"C:\dir\NUL"))
         .unwrap()
         .write_all(b"x")
         .unwrap();
     let mut data = Vec::new();
     staged
-        .open(&w(r"C:\dir\nul"))
+        .open(w(r"C:\dir\nul"))
         .unwrap()
         .read_to_end(&mut data)
         .unwrap();
@@ -2643,20 +2640,20 @@ fn windows_names_like_below() {
     assert_eq!(base.looked(), 0);
 
     let kind = |result: io::Result<()>| result.unwrap_err().kind();
-    let stat = |path: &str| kind(staged.metadata(&w(path)).map(drop));
+    let stat = |path: &str| kind(staged.metadata(w(path)).map(drop));
     assert_eq!(stat(r"C:\dir\file\"), ErrorKind::NotADirectory);
     assert_eq!(
-        kind(staged.create(&w(r"C:\dir\new\")).map(drop)),
+        kind(staged.create(w(r"C:\dir\new\")).map(drop)),
         ErrorKind::NotADirectory
     );
     assert_eq!(
-        kind(staged.rename(&w(r"C:\dir\file"), &w(r"C:\dir\file\into"))),
+        kind(staged.rename(w(r"C:\dir\file"), w(r"C:\dir\file\into"))),
         ErrorKind::InvalidInput
     );
-    let error = staged.read_link(&w(r"C:\dir\file")).unwrap_err();
+    let error = staged.read_link(w(r"C:\dir\file")).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(4390));
     assert_eq!(
-        kind(staged.create_dir_all(&w(r"C:\made..\sub"))),
+        kind(staged.create_dir_all(w(r"C:\made..\sub"))),
         ErrorKind::NotFound
     );
 
@@ -2672,25 +2669,25 @@ fn windows_case_after_writing() {
     use std::io::{Read, Write};
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = Arc::new(windows::Memory::new_ntfs());
-    base.put(&w(r"C:\notes.txt"), b"x").unwrap();
+    let base = windows::Memory::new_ntfs();
+    base.put(w(r"C:\notes.txt"), b"x").unwrap();
     let staged = windows::Staged::new(base.clone());
 
     let mut options = windows::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     staged
-        .open_with(&w(r"C:\Notes.txt"), &options)
+        .open_with(w(r"C:\Notes.txt"), &options)
         .unwrap()
         .write_all(b"hi")
         .unwrap();
     staged
-        .rename(&w(r"C:\notes.txt"), &w(r"C:\Notes.txt"))
+        .rename(w(r"C:\notes.txt"), w(r"C:\Notes.txt"))
         .unwrap();
 
     staged.apply().unwrap();
-    assert_eq!(base.list(&w(r"C:\")), [w(r"C:\Notes.txt")]);
+    assert_eq!(base.list(w(r"C:\")), [w(r"C:\Notes.txt")]);
     let mut data = Vec::new();
-    base.open(&w(r"C:\Notes.txt"))
+    base.open(w(r"C:\Notes.txt"))
         .unwrap()
         .read_to_end(&mut data)
         .unwrap();
@@ -2701,7 +2698,7 @@ fn windows_case_after_writing() {
 /// `C:\Users\RUNNER~1` is another name of `C:\Users\runneradmin` and what
 /// [`windows::Filesystem::file_name`] gives the long name for.
 struct ShortName {
-    inner: Arc<windows::Memory>,
+    inner: windows::Memory,
     short: Vec<u16>,
     long: Vec<u16>,
 }
@@ -2733,117 +2730,117 @@ impl crate::windows::filesystem::sealed::Sealed for ShortName {
     }
 }
 
-impl windows::Filesystem for ShortName {
+impl windows::filesystem::Dispatch for ShortName {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
-        windows::Filesystem::current_dir(&*self.inner)
+        Ok(self.inner.current_dir())
     }
 
     fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
-        self.inner.set_current_dir(&self.long(path))
+        self.inner.set_current_dir(self.long(path))
     }
 
     fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        self.inner.metadata(&self.long(path))
+        self.inner.metadata(self.long(path))
     }
 
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        self.inner.symlink_metadata(&self.long(path))
+        self.inner.symlink_metadata(self.long(path))
     }
 
     fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.file_name(&self.long(path))
+        self.inner.file_name(self.long(path))
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.read_link(&self.long(path))
+        self.inner.read_link(self.long(path))
     }
 
     fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.canonicalize(&self.long(path))
+        self.inner.canonicalize(self.long(path))
     }
 
     fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
-        self.inner.read_dir(&self.long(path))
+        self.inner.read_dir(self.long(path))
     }
 
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        self.inner.create_dir_all(&self.long(path))
+        self.inner.create_dir_all(self.long(path))
     }
 
     fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
-        windows::Filesystem::create_dir_with(&*self.inner, &self.long(path), builder)
+        self.inner.create_dir_with(self.long(path), builder)
     }
 
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        self.inner.set_times(&self.long(path), times)
+        self.inner.set_times(self.long(path), times)
     }
 
     fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        self.inner.set_times_nofollow(&self.long(path), times)
+        self.inner.set_times_nofollow(self.long(path), times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
-        self.inner.open(&self.long(path))
+        self.inner.open(self.long(path))
     }
 
     fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
-        self.inner.open_with(&self.long(path), options)
+        self.inner.open_with(self.long(path), options)
     }
 
     fn create(&self, path: &[u16]) -> io::Result<File> {
-        self.inner.create(&self.long(path))
+        self.inner.create(self.long(path))
     }
 
     fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        self.inner.symlink(target, &self.long(path))
+        self.inner.symlink(target, self.long(path))
     }
 
     fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
-        self.inner.hard_link(&self.long(original), &self.long(path))
+        self.inner.hard_link(self.long(original), self.long(path))
     }
 
     fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        self.inner.copy(&self.long(from), &self.long(to))
+        self.inner.copy(self.long(from), self.long(to))
     }
 
     fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        self.inner.rename(&self.long(from), &self.long(to))
+        self.inner.rename(self.long(from), self.long(to))
     }
 
     fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
-        windows::Filesystem::exchange(&*self.inner, &self.long(a), &self.long(b))
+        self.inner.exchange(self.long(a), self.long(b))
     }
 
     fn remove_file(&self, path: &[u16]) -> io::Result<()> {
-        self.inner.remove_file(&self.long(path))
+        self.inner.remove_file(self.long(path))
     }
 
     fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
-        self.inner.remove_dir(&self.long(path))
+        self.inner.remove_dir(self.long(path))
     }
 
     fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        self.inner.remove_dir_all(&self.long(path))
+        self.inner.remove_dir_all(self.long(path))
     }
 
     fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
-        self.inner.try_lock(&self.long(path))
+        self.inner.try_lock(self.long(path))
     }
 
     fn lock(&self, path: &[u16]) -> io::Result<Lock> {
-        self.inner.lock(&self.long(path))
+        self.inner.lock(self.long(path))
     }
 
     fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
-        windows::Filesystem::is_symlink_dir(&*self.inner, &self.long(path))
+        self.inner.is_symlink_dir(self.long(path))
     }
 
     fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::Filesystem::symlink_dir(&*self.inner, target, &self.long(path))
+        self.inner.symlink_dir(target, self.long(path))
     }
 
     fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::Filesystem::symlink_file(&*self.inner, target, &self.long(path))
+        self.inner.symlink_file(target, self.long(path))
     }
 }
 
@@ -2854,10 +2851,10 @@ impl windows::Filesystem for ShortName {
 fn windows_short_names_below() {
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 
-    let base = Arc::new(windows::Memory::new_ntfs());
-    base.create_dir_all(&w(r"C:\Users\runneradmin\Temp"))
+    let base = windows::Memory::new_ntfs();
+    base.create_dir_all(w(r"C:\Users\runneradmin\Temp"))
         .unwrap();
-    let short = Arc::new(ShortName {
+    let short = windows::Filesystem::erase(ShortName {
         inner: base.clone(),
         short: w("RUNNER~1"),
         long: w("runneradmin"),
@@ -2865,17 +2862,17 @@ fn windows_short_names_below() {
 
     let staged = windows::Staged::new(short.clone());
     staged
-        .create_dir_all(&w(r"C:\Users\RUNNER~1\Temp\made"))
+        .create_dir_all(w(r"C:\Users\RUNNER~1\Temp\made"))
         .unwrap();
     staged.apply().unwrap();
-    let made = base.metadata(&w(r"C:\Users\runneradmin\Temp\made"));
+    let made = base.metadata(w(r"C:\Users\runneradmin\Temp\made"));
     assert_eq!(made.unwrap().kind(), Kind::Dir);
 
     let staged = windows::Staged::new(short);
     staged
-        .create_dir_all(&w(r"C:\Users\RUNNER~1\Temp\other"))
+        .create_dir_all(w(r"C:\Users\RUNNER~1\Temp\other"))
         .unwrap();
-    base.rename(&w(r"C:\Users\runneradmin"), &w(r"C:\Users\RunnerAdmin"))
+    base.rename(w(r"C:\Users\runneradmin"), w(r"C:\Users\RunnerAdmin"))
         .unwrap();
     let error = staged.apply().unwrap_err();
     assert!(
@@ -2888,7 +2885,7 @@ fn windows_short_names_below() {
 /// not staged is where it is below.
 #[test]
 fn staged_devices() {
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     base.put(b"/below", b"hello").unwrap();
     let fs = unix::Staged::new(base.clone());
     fs.create(b"/file").unwrap().write_all(b"hello").unwrap();
@@ -2924,10 +2921,10 @@ fn windows_file_link_to_a_later_directory() {
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     let kind = |result: io::Result<()>| result.unwrap_err().kind();
 
-    let check = |fs: &dyn windows::Filesystem| {
-        fs.create_dir_all(&w(r"C:\b")).unwrap();
-        fs.symlink(&w("A"), &w(r"C:\B\b")).unwrap();
-        fs.create_dir_all(&w(r"C:\b\A\c")).unwrap();
+    let check = |fs: &windows::Filesystem| {
+        fs.create_dir_all(w(r"C:\b")).unwrap();
+        fs.symlink(w("A"), w(r"C:\B\b")).unwrap();
+        fs.create_dir_all(w(r"C:\b\A\c")).unwrap();
 
         let link = w(r"C:\b\b");
         assert!(!fs.is_symlink_dir(&link).unwrap());
@@ -2946,15 +2943,15 @@ fn windows_file_link_to_a_later_directory() {
         assert_eq!(kind(fs.read_dir(&link).map(drop)), NotADirectory);
     };
 
-    check(&windows::Memory::new_ntfs());
+    check(&windows::Memory::new_ntfs().into());
 
-    let base = Arc::new(windows::Memory::new_ntfs());
+    let base = windows::Memory::new_ntfs();
     let staged = windows::Staged::new(base.clone());
-    check(&staged);
+    check(&staged.clone().into());
     staged.apply().unwrap();
-    assert!(!windows::Filesystem::is_symlink_dir(&*base, &w(r"C:\b\b")).unwrap());
+    assert!(!base.is_symlink_dir(w(r"C:\b\b")).unwrap());
     assert_eq!(
-        kind(base.metadata(&w(r"C:\b\b")).map(drop)),
+        kind(base.metadata(w(r"C:\b\b")).map(drop)),
         PermissionDenied
     );
 
@@ -2968,7 +2965,7 @@ fn windows_file_link_to_a_later_directory() {
         assert_eq!(fs.metadata(&link).unwrap_err().kind(), PermissionDenied);
         assert_eq!(fs.canonicalize(&link).unwrap_err().kind(), PermissionDenied);
         assert_eq!(
-            fs.metadata(&w(r"C:\b\b\c")).unwrap().kind(),
+            fs.metadata(w(r"C:\b\b\c")).unwrap().kind(),
             crate::Kind::Dir
         );
     }
@@ -2981,7 +2978,7 @@ fn stages_link_times() {
     const T: i64 = 1_000_000_000;
     let times = unix::FileTimes::new().set_modified(T);
 
-    let base = Arc::new(unix::Memory::new());
+    let base = unix::Memory::new();
     base.put(b"/file", b"hello").unwrap();
     base.symlink(b"file", b"/old").unwrap();
     let modified = base.metadata(b"/file").unwrap().modified();
@@ -3020,15 +3017,15 @@ fn stages_windows_link_times() {
 
     let times = windows::FileTimes::new().set_modified(T);
 
-    let base = Arc::new(windows::Memory::new());
-    base.put(&w(r"C:\file"), b"hello").unwrap();
-    base.symlink(&w("file"), &w(r"C:\old")).unwrap();
-    let modified = base.metadata(&w(r"C:\file")).unwrap().modified();
+    let base = windows::Memory::new();
+    base.put(w(r"C:\file"), b"hello").unwrap();
+    base.symlink(w("file"), w(r"C:\old")).unwrap();
+    let modified = base.metadata(w(r"C:\file")).unwrap().modified();
 
     let staged = windows::Staged::new(base.clone());
-    staged.symlink(&w("file"), &w(r"C:\new")).unwrap();
-    staged.set_times_nofollow(&w(r"C:\old"), times).unwrap();
-    staged.set_times_nofollow(&w(r"C:\new"), times).unwrap();
+    staged.symlink(w("file"), w(r"C:\new")).unwrap();
+    staged.set_times_nofollow(w(r"C:\old"), times).unwrap();
+    staged.set_times_nofollow(w(r"C:\new"), times).unwrap();
 
     let names = staged
         .operations()
@@ -3040,8 +3037,8 @@ fn stages_windows_link_times() {
     staged.apply().unwrap();
 
     for path in [r"C:\old", r"C:\new"] {
-        assert_eq!(base.symlink_metadata(&w(path)).unwrap().modified(), T);
-        assert_eq!(base.metadata(&w(path)).unwrap().modified(), modified);
+        assert_eq!(base.symlink_metadata(w(path)).unwrap().modified(), T);
+        assert_eq!(base.metadata(w(path)).unwrap().modified(), modified);
     }
 }
 
@@ -3061,7 +3058,7 @@ fn stages_created_times() {
     assert_eq!(error.kind(), Unsupported);
 
     base.set_created(true);
-    let staged = unix::Staged::new(Arc::new(base.clone()));
+    let staged = unix::Staged::new(base.clone());
     let error = staged.set_times(b"/missing", created).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 

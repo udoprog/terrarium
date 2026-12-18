@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use alloc::vec::Vec;
 
 use crate::Kind;
-use crate::unix::{self, Filesystem as _};
+use crate::unix::{self};
 
 /// A directory to work in, and the bytes of its path.
 fn root() -> (tempfile::TempDir, Vec<u8>) {
@@ -36,10 +36,10 @@ fn file_names() {
 
     assert_eq!(fs.file_name(&file).unwrap(), b"ReadMe.txt");
     assert_eq!(fs.file_name(&link).unwrap(), b"Link");
-    let missing = fs.file_name(&join(&root, b"missing")).unwrap_err();
+    let missing = fs.file_name(join(&root, b"missing")).unwrap_err();
     assert_eq!(missing.kind(), NotFound);
     assert_eq!(fs.file_name(b"/").unwrap_err().kind(), InvalidInput);
-    let up = fs.file_name(&join(&root, b"..")).unwrap_err();
+    let up = fs.file_name(join(&root, b"..")).unwrap_err();
     assert_eq!(up.kind(), InvalidInput);
 
     let other = join(&root, b"README.TXT");
@@ -109,18 +109,18 @@ fn create_dir_all() {
     let fs = unix::Real;
 
     for path in [&b"a//b/"[..], b"a/b/c/.", b"d/../e", b"f///"] {
-        fs.create_dir_all(&join(&root, path)).unwrap();
+        fs.create_dir_all(join(&root, path)).unwrap();
     }
 
     for path in [&b"a/b/c"[..], b"d", b"e", b"f"] {
-        assert_eq!(fs.metadata(&join(&root, path)).unwrap().kind(), Kind::Dir);
+        assert_eq!(fs.metadata(join(&root, path)).unwrap().kind(), Kind::Dir);
     }
 
     // A file is not a directory which is already there.
     let file = join(&root, b"file");
     fs.create(&file).unwrap();
     assert!(fs.create_dir_all(&file).is_err());
-    assert!(fs.create_dir_all(&join(&file, b"dir")).is_err());
+    assert!(fs.create_dir_all(join(&file, b"dir")).is_err());
 
     assert!(fs.create_dir_all(b"").is_ok());
     assert!(fs.create_dir_all(b"/").is_ok());
@@ -147,18 +147,16 @@ fn canonicalize_and_current_dir() {
     let fs = unix::Real;
 
     let real = fs.canonicalize(&root).unwrap();
-    fs.create_dir_all(&join(&real, b"a/b")).unwrap();
-    fs.symlink(b"a/b", &join(&real, b"link")).unwrap();
+    fs.create_dir_all(join(&real, b"a/b")).unwrap();
+    fs.symlink(b"a/b", join(&real, b"link")).unwrap();
 
     assert_eq!(
-        fs.canonicalize(&join(&root, b"link/../b/.")).unwrap(),
+        fs.canonicalize(join(&root, b"link/../b/.")).unwrap(),
         join(&real, b"a/b")
     );
 
     assert_eq!(
-        fs.canonicalize(&join(&root, b"missing"))
-            .unwrap_err()
-            .kind(),
+        fs.canonicalize(join(&root, b"missing")).unwrap_err().kind(),
         NotFound
     );
 
@@ -174,9 +172,9 @@ fn read_dir_kinds() {
     let (_dir, root) = root();
     let fs = unix::Real;
 
-    fs.create_dir_all(&join(&root, b"dir")).unwrap();
-    fs.create(&join(&root, b"file")).unwrap();
-    fs.symlink(b"dir", &join(&root, b"link")).unwrap();
+    fs.create_dir_all(join(&root, b"dir")).unwrap();
+    fs.create(join(&root, b"file")).unwrap();
+    fs.symlink(b"dir", join(&root, b"link")).unwrap();
 
     let mut names = fs
         .read_dir(&root)
@@ -196,11 +194,11 @@ fn read_dir_kinds() {
     );
 
     assert_eq!(
-        fs.read_dir(&join(&root, b"file")).unwrap_err().kind(),
+        fs.read_dir(join(&root, b"file")).unwrap_err().kind(),
         NotADirectory
     );
     assert_eq!(
-        fs.read_dir(&join(&root, b"missing")).unwrap_err().kind(),
+        fs.read_dir(join(&root, b"missing")).unwrap_err().kind(),
         NotFound
     );
 }
@@ -211,7 +209,7 @@ fn read_dir_streams_and_ends() {
     let fs = unix::Real;
 
     for n in 0..100_u8 {
-        fs.create(&join(&root, &[b'a', n / 10 + b'0', n % 10 + b'0']))
+        fs.create(join(&root, &[b'a', n / 10 + b'0', n % 10 + b'0']))
             .unwrap();
     }
 
@@ -227,7 +225,7 @@ fn read_dir_streams_and_ends() {
 
     // The stream is closed once it has ended, so nothing made after that is
     // read.
-    fs.create(&join(&root, b"late")).unwrap();
+    fs.create(join(&root, b"late")).unwrap();
     assert!(entries.next().is_none());
 }
 
@@ -238,13 +236,13 @@ fn remove_dir_all_does_not_follow_links() {
 
     let outside = join(&root, b"outside");
     fs.create_dir_all(&outside).unwrap();
-    fs.create(&join(&outside, b"keep")).unwrap();
+    fs.create(join(&outside, b"keep")).unwrap();
 
     let tree = join(&root, b"tree");
-    fs.create_dir_all(&join(&tree, b"a/b/c")).unwrap();
-    fs.create(&join(&tree, b"a/b/file")).unwrap();
-    fs.symlink(&outside, &join(&tree, b"a/link")).unwrap();
-    fs.symlink(b"missing", &join(&tree, b"dangling")).unwrap();
+    fs.create_dir_all(join(&tree, b"a/b/c")).unwrap();
+    fs.create(join(&tree, b"a/b/file")).unwrap();
+    fs.symlink(&outside, join(&tree, b"a/link")).unwrap();
+    fs.symlink(b"missing", join(&tree, b"dangling")).unwrap();
 
     // A link to a directory is removed, and not what is in it.
     let link = join(&root, b"link");
@@ -255,7 +253,7 @@ fn remove_dir_all_does_not_follow_links() {
     fs.remove_dir_all(&tree).unwrap();
     assert_eq!(fs.symlink_metadata(&tree).unwrap_err().kind(), NotFound);
     assert_eq!(
-        fs.metadata(&join(&outside, b"keep")).unwrap().kind(),
+        fs.metadata(join(&outside, b"keep")).unwrap().kind(),
         Kind::File
     );
 
@@ -310,18 +308,16 @@ fn created_modes_are_less_the_umask() {
 #[test]
 #[cfg(all(target_os = "linux", feature = "staged"))]
 fn staged_modes_are_not_widened() {
-    use std::sync::Arc;
-
     use crate::unix;
 
     let (_dir, root) = root();
-    let base = Arc::new(unix::Real);
+    let base = unix::Real;
     let replaced = join(&root, b"replaced");
     let executable = join(&root, b"executable");
     base.create(&replaced).unwrap();
     base.set_mode(&replaced, 0o644).unwrap();
 
-    let staged = unix::Staged::new(base.clone());
+    let staged = unix::Staged::new(base);
     staged.remove_file(&replaced).unwrap();
     staged.create(&replaced).unwrap();
     staged.create(&executable).unwrap();
@@ -364,7 +360,7 @@ fn copy() {
     fs.symlink(b"nowhere", &dangling).unwrap();
     assert_eq!(fs.copy(&from, &dangling).unwrap_err().kind(), AlreadyExists);
     assert_eq!(
-        fs.metadata(&join(&root, b"nowhere")).unwrap_err().kind(),
+        fs.metadata(join(&root, b"nowhere")).unwrap_err().kind(),
         NotFound
     );
 
@@ -426,7 +422,7 @@ fn special_file_types() {
     // SAFETY: The path is ended.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     let _listener = UnixListener::bind(dir.path().join("socket")).unwrap();
-    fs.create(&join(&root, b"file")).unwrap();
+    fs.create(join(&root, b"file")).unwrap();
 
     let mut types = fs
         .read_dir(&root)

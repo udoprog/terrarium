@@ -1015,7 +1015,7 @@ impl crate::unix::filesystem::sealed::Sealed for Real {
     }
 }
 
-impl unix::Filesystem for Real {
+impl crate::unix::filesystem::Dispatch for Real {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
         grow(|buf| {
             // SAFETY: `buf` has room for as much as is given.

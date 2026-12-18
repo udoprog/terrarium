@@ -26,6 +26,7 @@ use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::windows;
+use crate::windows::filesystem::sealed::Sealed as _;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
 use crate::{File, FileId, Kind, Lock};
@@ -172,14 +173,14 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 }
 
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Units>> {
-    let entries = base.read_dir(&write(dir))?;
+    let entries = base.read_dir(write(dir))?;
     entries
         .map(|entry| entry.map(|entry| entry.into_parts().0))
         .collect()
 }
 
 /// The filesystem below.
-type Paths = Arc<dyn windows::Filesystem>;
+type Paths = windows::Filesystem;
 
 /// Whether something below is removed like a directory, which a link to one
 /// also is.
@@ -295,7 +296,7 @@ impl Staging {
 
     fn look(&self, found: Found) -> io::Result<Option<Stat>> {
         absent(stat(
-            self.base.symlink_metadata(&write(&self.base_path(found))),
+            self.base.symlink_metadata(write(&self.base_path(found))),
         ))
     }
 
@@ -500,7 +501,7 @@ impl Lower for Staging {
     }
 
     fn target(&self, node: Found) -> io::Result<Box<[u16]>> {
-        Ok(self.base.read_link(&write(&self.base_path(node)))?.into())
+        Ok(self.base.read_link(write(&self.base_path(node)))?.into())
     }
 
     fn leads_to_dir(&self, node: Found) -> bool {
@@ -509,7 +510,7 @@ impl Lower for Staging {
     }
 
     fn open(&self, node: Found) -> io::Result<File> {
-        self.base.open(&write(&self.base_path(node)))
+        self.base.open(write(&self.base_path(node)))
     }
 
     /// What it is set to relies on what it was, which is checked before it is
@@ -594,7 +595,7 @@ impl<'a> State<'a> {
     /// Where something in the base is, with its last name written the way
     /// that the base has it.
     fn stored(&self, mut loc: Loc) -> Loc {
-        let name = self.base.file_name(&write(&loc));
+        let name = self.base.file_name(write(&loc));
 
         if let (Ok(name), Some(last)) = (name, loc.last_mut())
             && same_name(&name, last)
@@ -877,7 +878,7 @@ impl<'a> State<'a> {
                 let base = base.filter(|base| !kept.contains(base));
 
                 let before = match base {
-                    Some(base) => absent(stat(self.base.symlink_metadata(&write(&base))))?
+                    Some(base) => absent(stat(self.base.symlink_metadata(write(&base))))?
                         .map(|metadata| (self.stored(base), metadata)),
                     None => None,
                 };
@@ -997,7 +998,7 @@ impl State<'_> {
             return Ok(None);
         }
 
-        let Some(before) = absent(stat(self.base.symlink_metadata(&write(base))))? else {
+        let Some(before) = absent(stat(self.base.symlink_metadata(write(base))))? else {
             return Ok(None);
         };
 
@@ -1302,7 +1303,7 @@ impl Planner<'_> {
                     .as_ref()
                     .filter(|virt| !self.origins.contains(*virt))
                     .filter(|virt| {
-                        absent(stat(self.base.symlink_metadata(&write(virt))))
+                        absent(stat(self.base.symlink_metadata(write(virt))))
                             .ok()
                             .flatten()
                             .is_some_and(|metadata| metadata.kind() == Kind::Dir)
@@ -1823,7 +1824,7 @@ impl Emit<'_> {
 
             if !self.taken.contains(&loc)
                 && !self.placed.contains(&loc)
-                && absent(stat(self.base.symlink_metadata(&write(&loc))))
+                && absent(stat(self.base.symlink_metadata(write(&loc))))
                     .ok()
                     .flatten()
                     .is_none()
@@ -1928,7 +1929,7 @@ impl Emit<'_> {
             return;
         }
 
-        let Some(metadata) = absent(stat(self.base.symlink_metadata(&write(loc))))
+        let Some(metadata) = absent(stat(self.base.symlink_metadata(write(loc))))
             .ok()
             .flatten()
         else {
@@ -2036,7 +2037,7 @@ impl<'a> Apply<'a> {
             if seen.parent.is_some()
                 && self
                     .base
-                    .file_name(&write(&loc))
+                    .file_name(write(&loc))
                     .is_ok_and(|name| *name != *seen.called)
             {
                 changed.push(loc.clone());
@@ -2051,7 +2052,7 @@ impl<'a> Apply<'a> {
             for name in &seen.vacant {
                 let loc = join(&loc, name);
 
-                if absent(stat(self.base.symlink_metadata(&write(&loc))))
+                if absent(stat(self.base.symlink_metadata(write(&loc))))
                     .is_ok_and(|found| found.is_some())
                 {
                     changed.push(loc);
@@ -2223,11 +2224,10 @@ impl<'a> Apply<'a> {
 ///
 /// ```
 /// use std::io::Write;
-/// use std::sync::Arc;
 /// use terrarium::windows;
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// let base = Arc::new(windows::Memory::new());
+/// let base = windows::Memory::new();
 /// let staged = windows::Staged::new(base.clone());
 /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
 /// assert!(base.metadata(&w(r"C:\file")).is_err());
@@ -2250,16 +2250,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base);
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
-    pub fn new(base: Arc<dyn windows::Filesystem>) -> Self {
+    pub fn new(base: impl Into<windows::Filesystem>) -> Self {
+        let base = base.into();
+
         let memory = Upper::on(Staging::new(base.clone()));
         let rules = base.rules();
         memory.rules(|own| *own = rules);
@@ -2289,11 +2290,10 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.create(&w(r"C:\file"))?;
     /// let staged = windows::Staged::new(base).with_temporary_prefix(&w(".example-"))?;
     /// staged.remove_file(&w(r"C:\file"))?;
@@ -2301,7 +2301,8 @@ impl Staged {
     /// assert_eq!(staged.operations()[0].path(), w(r"C:\.example-0"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn with_temporary_prefix(mut self, prefix: &[u16]) -> io::Result<Self> {
+    pub fn with_temporary_prefix(mut self, prefix: impl AsRef<[u16]>) -> io::Result<Self> {
+        let prefix = prefix.as_ref();
         path::check_name(prefix)?;
         self.temporary_prefix = prefix.into();
         Ok(self)
@@ -2323,18 +2324,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// assert!(staged.base().metadata(&w(r"C:\dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn base(&self) -> &Arc<dyn windows::Filesystem> {
+    pub fn base(&self) -> &windows::Filesystem {
         &self.base
     }
 
@@ -2354,14 +2354,20 @@ impl Staged {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_from(&w(r"C:\file"), 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
     /// let mut data = String::new();
     /// staged.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
     /// assert_eq!(data, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_from(&self, path: &[u16], size: u64, read: Elsewhere) -> io::Result<()> {
+    pub fn create_from(
+        &self,
+        path: impl AsRef<[u16]>,
+        size: u64,
+        read: Elsewhere,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
@@ -2383,12 +2389,11 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::ChangeKind;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, w(r"C:\file"));
@@ -2418,11 +2423,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
@@ -2455,11 +2459,10 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// staged.apply()?;
@@ -2484,11 +2487,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
@@ -2508,18 +2510,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.create_dir_all(&w(r"C:\dir"))?;
     /// let staged = windows::Staged::new(base.clone());
     /// staged.set_current_dir(&w(r"C:\dir"))?;
     /// assert_eq!(base.current_dir(), w(r"C:\dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+    pub fn set_current_dir(&self, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.base.set_current_dir(path)
     }
 
@@ -2532,19 +2534,19 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::Kind;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\link"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    pub fn metadata(&self, path: impl AsRef<[u16]>) -> io::Result<windows::Metadata> {
+        let path = path.as_ref();
         self.memory
             .metadata(&self.absolute(path)?)
             .map(windows::Metadata::from)
@@ -2560,17 +2562,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::Kind;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    pub fn symlink_metadata(&self, path: impl AsRef<[u16]>) -> io::Result<windows::Metadata> {
+        let path = path.as_ref();
         self.memory
             .symlink_metadata(&self.absolute(path)?)
             .map(windows::Metadata::from)
@@ -2588,11 +2590,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\README.txt"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.create_dir_all(&w(r"C:\New"))?;
@@ -2600,7 +2601,8 @@ impl Staged {
     /// assert_eq!(staged.file_name(&w(r"C:\NEW"))?, w("New"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub fn file_name(&self, path: impl AsRef<[u16]>) -> io::Result<Vec<u16>> {
+        let path = path.as_ref();
         self.memory.file_name(&self.absolute(path)?)
     }
 
@@ -2638,16 +2640,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.symlink(&w(r"target"), &w(r"C:\link"))?;
     /// assert_eq!(staged.read_link(&w(r"C:\link"))?, w(r"target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub fn read_link(&self, path: impl AsRef<[u16]>) -> io::Result<Vec<u16>> {
+        let path = path.as_ref();
         self.memory.read_link(&self.absolute(path)?)
     }
 
@@ -2662,17 +2664,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// staged.symlink(&w(r"dir"), &w(r"C:\link"))?;
     /// assert_eq!(staged.canonicalize(&w(r"C:\link"))?, w(r"\\?\C:\dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub fn canonicalize(&self, path: impl AsRef<[u16]>) -> io::Result<Vec<u16>> {
+        let path = path.as_ref();
         self.memory.canonicalize(&self.absolute(path)?)
     }
 
@@ -2686,11 +2688,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\dir\below"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.create_dir_all(&w(r"C:\dir\staged"))?;
@@ -2699,7 +2700,8 @@ impl Staged {
     /// assert_eq!(entries, [(w(r"below"), false), (w(r"staged"), true)]);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
+    pub fn read_dir(&self, path: impl AsRef<[u16]>) -> io::Result<windows::ReadDir> {
+        let path = path.as_ref();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
         Ok(windows::ReadDir::new(
             path,
@@ -2719,18 +2721,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_all(&w(r"C:\a\b"))?;
     /// assert!(staged.metadata(&w(r"C:\a\b")).is_ok());
     /// assert!(base.metadata(&w(r"C:\a\b")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    pub fn create_dir_all(&self, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.create_dir_all(&self.absolute(path)?)
     }
 
@@ -2748,18 +2750,22 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_with(&w(r"C:\dir"), &windows::DirBuilder::new())?;
     /// assert!(staged.metadata(&w(r"C:\dir")).is_ok());
     /// assert!(base.metadata(&w(r"C:\dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+    pub fn create_dir_with(
+        &self,
+        path: impl AsRef<[u16]>,
+        builder: &windows::DirBuilder,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.create_dir_with(&self.absolute(path)?, builder)
     }
 
@@ -2774,11 +2780,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base.clone());
     /// let times = windows::FileTimes::new().set_created(1_000_000_000);
@@ -2789,7 +2794,8 @@ impl Staged {
     /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    pub fn set_times(&self, path: impl AsRef<[u16]>, times: windows::FileTimes) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, true)
     }
 
@@ -2803,11 +2809,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// base.symlink(&w("file"), &w(r"C:\link"))?;
     /// let staged = windows::Staged::new(base.clone());
@@ -2818,7 +2823,12 @@ impl Staged {
     /// assert_ne!(base.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    pub fn set_times_nofollow(
+        &self,
+        path: impl AsRef<[u16]>,
+        times: windows::FileTimes,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, false)
     }
 
@@ -2833,11 +2843,10 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Read;
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// let mut data = String::new();
@@ -2845,7 +2854,8 @@ impl Staged {
     /// assert_eq!(data, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open(&self, path: &[u16]) -> io::Result<File> {
+    pub fn open(&self, path: impl AsRef<[u16]>) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.open(&self.absolute(path)?)
     }
 
@@ -2862,11 +2872,10 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\log"), b"one\n")?;
     /// let staged = windows::Staged::new(base.clone());
     /// staged.open_with(&w(r"C:\log"), windows::OpenOptions::new().append(true))?.write_all(b"two\n")?;
@@ -2874,7 +2883,12 @@ impl Staged {
     /// assert_eq!(base.metadata(&w(r"C:\log"))?.len(), 4);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
+    pub fn open_with(
+        &self,
+        path: impl AsRef<[u16]>,
+        options: &windows::OpenOptions,
+    ) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.open_with(&self.absolute(path)?, options)
     }
 
@@ -2890,18 +2904,18 @@ impl Staged {
     ///
     /// ```
     /// use std::io::Write;
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(base.metadata(&w(r"C:\file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: &[u16]) -> io::Result<File> {
+    pub fn create(&self, path: impl AsRef<[u16]>) -> io::Result<File> {
+        let path = path.as_ref();
         self.memory.create(&self.absolute(path)?)
     }
 
@@ -2917,18 +2931,19 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\link"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    pub fn symlink(&self, target: impl AsRef<[u16]>, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let target = target.as_ref();
+        let path = path.as_ref();
         self.memory.symlink(target, &self.absolute(path)?)
     }
 
@@ -2943,18 +2958,23 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.id(), staged.metadata(&w(r"C:\other"))?.id());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+    pub fn hard_link(
+        &self,
+        original: impl AsRef<[u16]>,
+        path: impl AsRef<[u16]>,
+    ) -> io::Result<()> {
+        let original = original.as_ref();
+        let path = path.as_ref();
         let original = self.absolute(original)?;
         self.memory.hard_link(&original, &self.absolute(path)?)
     }
@@ -2970,18 +2990,19 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    pub fn copy(&self, from: impl AsRef<[u16]>, to: impl AsRef<[u16]>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
     }
 
@@ -2995,11 +3016,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\a"), b"one")?;
     /// let staged = windows::Staged::new(base.clone());
     /// staged.rename(&w(r"C:\a"), &w(r"C:\b"))?;
@@ -3007,7 +3027,9 @@ impl Staged {
     /// assert!(base.metadata(&w(r"C:\a")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    pub fn rename(&self, from: impl AsRef<[u16]>, to: impl AsRef<[u16]>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory
             .rename(&self.absolute(from)?, &self.absolute(to)?)
     }
@@ -3021,15 +3043,16 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let error = staged.exchange(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
     /// assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     /// ```
-    pub fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
+    pub fn exchange(&self, a: impl AsRef<[u16]>, b: impl AsRef<[u16]>) -> io::Result<()> {
+        let a = a.as_ref();
+        let b = b.as_ref();
         self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
     }
 
@@ -3042,11 +3065,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base.clone());
     /// staged.remove_file(&w(r"C:\file"))?;
@@ -3054,7 +3076,8 @@ impl Staged {
     /// assert!(base.metadata(&w(r"C:\file")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+    pub fn remove_file(&self, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_file(&self.absolute(path)?)
     }
 
@@ -3068,18 +3091,18 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.create_dir_all(&w(r"C:\dir"))?;
     /// let staged = windows::Staged::new(base);
     /// staged.remove_dir(&w(r"C:\dir"))?;
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+    pub fn remove_dir(&self, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_dir(&self.absolute(path)?)
     }
 
@@ -3094,11 +3117,10 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = Arc::new(windows::Memory::new());
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\dir\sub\file"), b"hello")?;
     /// let staged = windows::Staged::new(base.clone());
     /// staged.remove_dir_all(&w(r"C:\dir"))?;
@@ -3106,7 +3128,8 @@ impl Staged {
     /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    pub fn remove_dir_all(&self, path: impl AsRef<[u16]>) -> io::Result<()> {
+        let path = path.as_ref();
         self.memory.remove_dir_all(&self.absolute(path)?)
     }
 
@@ -3121,17 +3144,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let lock = staged.try_lock(&w(r"C:\lock"))?;
     /// assert!(lock.is_some());
     /// assert!(staged.try_lock(&w(r"C:\lock"))?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+    pub fn try_lock(&self, path: impl AsRef<[u16]>) -> io::Result<Option<Lock>> {
+        let path = path.as_ref();
         self.base.try_lock(path)
     }
 
@@ -3146,17 +3169,17 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let lock = staged.lock(&w(r"C:\lock"))?;
     /// assert!(staged.try_lock(&w(r"C:\lock"))?.is_none());
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+    pub fn lock(&self, path: impl AsRef<[u16]>) -> io::Result<Lock> {
+        let path = path.as_ref();
         self.base.lock(path)
     }
 }

@@ -840,7 +840,7 @@ fn lock_file(path: &[u16]) -> io::Result<StdFile> {
 
 impl crate::windows::filesystem::sealed::Sealed for Real {}
 
-impl windows::Filesystem for Real {
+impl crate::windows::filesystem::Dispatch for Real {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
         let mut stack = [0u16; STACK];
         let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);

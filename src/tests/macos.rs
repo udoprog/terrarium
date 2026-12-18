@@ -9,7 +9,6 @@
 use std::io::{self, ErrorKind::*, Read};
 use std::path::PathBuf;
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, string::String};
 
@@ -23,14 +22,14 @@ type Script<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 
 /// What a script is run in, along with a name for it.
 fn subjects() -> Vec<(&'static str, Filesystem)> {
-    let staged = unix::Staged::new(Arc::new(unix::Memory::new_apfs()));
+    let staged = unix::Staged::new(unix::Memory::new_apfs());
 
     Vec::from([
         (
             "memory",
-            Filesystem::from(paths::Unix(Arc::new(unix::Memory::new_apfs()))),
+            Filesystem::from(paths::Unix(unix::Memory::new_apfs().into())),
         ),
-        ("staged", paths::Unix(Arc::new(staged)).into()),
+        ("staged", paths::Unix(staged.into()).into()),
     ])
 }
 
@@ -347,7 +346,7 @@ fn trailing_separators() {
 /// What is staged like this is applied to what is below as it is shown.
 #[test]
 fn applied() {
-    let base = Arc::new(unix::Memory::new_apfs());
+    let base = unix::Memory::new_apfs();
     base.put(b"/d/x", b"").unwrap();
     base.put(b"/e/y", b"").unwrap();
     base.put(b"/f", b"a").unwrap();
@@ -361,7 +360,7 @@ fn applied() {
     staged.remove_dir(b"/k/").unwrap();
     staged.rename(b"/f", b"/g").unwrap();
 
-    let shown = |fs: &dyn unix::Filesystem| -> Vec<String> {
+    let shown = |fs: &unix::Filesystem| -> Vec<String> {
         let mut names = fs
             .read_dir(b"/")
             .unwrap()
@@ -372,9 +371,9 @@ fn applied() {
     };
 
     let expected = ["G", "k", "l", "m"];
-    assert_eq!(shown(&staged), expected);
+    assert_eq!(shown(&staged.clone().into()), expected);
     staged.apply().unwrap();
-    assert_eq!(shown(&*base), expected);
+    assert_eq!(shown(&base.clone().into()), expected);
     assert_eq!(base.list(b"/m"), [b"/m/x".to_vec()]);
     let mut data = Vec::new();
     base.open(b"/G").unwrap().read_to_end(&mut data).unwrap();
@@ -422,7 +421,7 @@ fn settings() {
 }
 
 /// Everything in a directory below, as it is called there, sorted.
-fn listed(fs: &dyn unix::Filesystem, dir: &[u8]) -> Vec<String> {
+fn listed(fs: &impl unix::filesystem::Dispatch, dir: &[u8]) -> Vec<String> {
     let mut names = fs
         .read_dir(dir)
         .unwrap()
@@ -432,14 +431,14 @@ fn listed(fs: &dyn unix::Filesystem, dir: &[u8]) -> Vec<String> {
     names
 }
 
-fn contents(fs: &dyn unix::Filesystem, path: &[u8]) -> Vec<u8> {
+fn contents(fs: &impl unix::filesystem::Dispatch, path: &[u8]) -> Vec<u8> {
     let mut data = Vec::new();
     fs.open(path).unwrap().read_to_end(&mut data).unwrap();
     data
 }
 
 /// Write over what is somewhere, or make it.
-fn write(fs: &dyn unix::Filesystem, path: &[u8], data: &[u8]) {
+fn write(fs: &impl unix::filesystem::Dispatch, path: &[u8], data: &[u8]) {
     use std::io::Write;
 
     let mut options = unix::OpenOptions::new();
@@ -467,7 +466,7 @@ fn applies_as_shown(staged: &unix::Staged, base: &unix::Memory, dirs: &[&[u8]]) 
 /// own name when something is moved over it.
 #[test]
 fn applied_case_after_writing() {
-    let base = Arc::new(unix::Memory::new_apfs());
+    let base = unix::Memory::new_apfs();
     base.put(b"/notes.txt", b"x").unwrap();
     let staged = unix::Staged::new(base.clone());
 
@@ -490,14 +489,14 @@ fn applied_case_after_writing() {
     assert_eq!(operations, expected);
 
     applies_as_shown(&staged, &base, &[b"/"]);
-    assert_eq!(contents(&*base, b"/Notes.txt"), b"hi");
+    assert_eq!(contents(&base, b"/Notes.txt"), b"hi");
 }
 
 /// The same for a directory that is given another case after something in it
 /// is written.
 #[test]
 fn applied_dir_case_after_writing() {
-    let base = Arc::new(unix::Memory::new_apfs());
+    let base = unix::Memory::new_apfs();
     base.put(b"/dir/a", b"x").unwrap();
     let staged = unix::Staged::new(base.clone());
 
@@ -507,14 +506,14 @@ fn applied_dir_case_after_writing() {
 
     assert_eq!(listed(&staged, b"/"), ["Dir"]);
     applies_as_shown(&staged, &base, &[b"/", b"/Dir"]);
-    assert_eq!(contents(&*base, b"/Dir/a"), b"hi");
+    assert_eq!(contents(&base, b"/Dir/a"), b"hi");
 }
 
 /// What is moved over another case of another name, after it is written, is
 /// called as what it replaces is, as when it is not written.
 #[test]
 fn applied_replaced_case_after_writing() {
-    let base = Arc::new(unix::Memory::new_apfs());
+    let base = unix::Memory::new_apfs();
     base.put(b"/f", b"a").unwrap();
     base.put(b"/G", b"b").unwrap();
     let staged = unix::Staged::new(base.clone());
@@ -524,7 +523,7 @@ fn applied_replaced_case_after_writing() {
 
     assert_eq!(listed(&staged, b"/"), ["G"]);
     applies_as_shown(&staged, &base, &[b"/"]);
-    assert_eq!(contents(&*base, b"/G"), b"c");
+    assert_eq!(contents(&base, b"/G"), b"c");
 }
 
 /// What is moved over another case of another name, and then given the case
@@ -532,7 +531,7 @@ fn applied_replaced_case_after_writing() {
 /// or not.
 #[test]
 fn applied_moved_case_after_replacing() {
-    let base = Arc::new(unix::Memory::new_apfs());
+    let base = unix::Memory::new_apfs();
     base.put(b"/f", b"a").unwrap();
     base.put(b"/notes.txt", b"b").unwrap();
     base.symlink(b"x", b"/l").unwrap();
@@ -547,6 +546,6 @@ fn applied_moved_case_after_replacing() {
 
     assert_eq!(listed(&staged, b"/"), ["L", "Notes.txt"]);
     applies_as_shown(&staged, &base, &[b"/"]);
-    assert_eq!(contents(&*base, b"/Notes.txt"), b"a");
+    assert_eq!(contents(&base, b"/Notes.txt"), b"a");
     assert_eq!(base.read_link(b"/L").unwrap(), b"y");
 }

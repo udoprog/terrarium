@@ -308,10 +308,9 @@ impl<P> Operation<P> {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let base = Arc::new(unix::Memory::new());
+    /// let base = unix::Memory::new();
     /// base.put(b"/secret", b"hello")?;
     /// let staged = unix::Staged::new(base);
     /// staged.set_mode(b"/secret", 0o600)?;
@@ -499,10 +498,9 @@ impl Contents<Vec<u8>> {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::{Kind, unix};
     ///
-    /// let staged = unix::Staged::new(Arc::new(unix::Memory::new()));
+    /// let staged = unix::Staged::new(unix::Memory::new());
     /// drop(staged.create(b"/program")?);
     /// staged.set_mode(b"/program", 0o755)?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
@@ -524,11 +522,10 @@ impl Contents<Vec<u16>> {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use terrarium::{Kind, windows};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(Arc::new(windows::Memory::new()));
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind(), Kind::Dir);

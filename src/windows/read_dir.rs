@@ -20,7 +20,7 @@ pub(crate) struct By<F>(pub(crate) F);
 
 impl<F> Lookup<u16, windows::Metadata> for By<F>
 where
-    F: windows::Filesystem,
+    F: windows::filesystem::Dispatch,
 {
     #[inline]
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {

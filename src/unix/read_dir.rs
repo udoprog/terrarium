@@ -20,7 +20,7 @@ pub(crate) struct By<F>(pub(crate) F);
 
 impl<F> Lookup<u8, unix::Metadata> for By<F>
 where
-    F: unix::Filesystem,
+    F: unix::filesystem::Dispatch,
 {
     #[inline]
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {

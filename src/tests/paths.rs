@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::filesystem::Dispatch;
@@ -20,10 +19,10 @@ use crate::native::{NativeFilesystem, NativeReadDir};
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
-pub(super) struct Unix(pub(super) Arc<dyn unix::Filesystem>);
+pub(super) struct Unix(pub(super) unix::Filesystem);
 
 /// A [`windows::Filesystem`] given paths.
-pub(super) struct Windows(pub(super) Arc<dyn windows::Filesystem>);
+pub(super) struct Windows(pub(super) windows::Filesystem);
 
 impl From<Unix> for Filesystem {
     fn from(value: Unix) -> Self {
@@ -339,16 +338,16 @@ paths!(
         }
 
         #[cfg(unix)]
-        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+        fn to_native(&self) -> NativeFilesystem {
             self.0.clone()
         }
 
         #[cfg(not(unix))]
-        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+        fn to_native(&self) -> NativeFilesystem {
             unreachable!("this is only staged by what behaves like on Unix")
         }
 
-        fn unix(&self) -> Option<Arc<dyn unix::Filesystem>> {
+        fn unix(&self) -> Option<unix::Filesystem> {
             Some(self.0.clone())
         }
     }
@@ -393,16 +392,16 @@ paths!(
         }
 
         #[cfg(windows)]
-        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+        fn to_native(&self) -> NativeFilesystem {
             self.0.clone()
         }
 
         #[cfg(not(windows))]
-        fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+        fn to_native(&self) -> NativeFilesystem {
             unreachable!("this is only staged by what behaves like on Windows")
         }
 
-        fn windows(&self) -> Option<Arc<dyn windows::Filesystem>> {
+        fn windows(&self) -> Option<windows::Filesystem> {
             Some(self.0.clone())
         }
     }

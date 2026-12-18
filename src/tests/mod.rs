@@ -49,7 +49,7 @@ impl<'a> Env<'a> {
     }
 
     /// The Unix abstraction, including when it is being tested on Windows.
-    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
+    fn unix(&self) -> Option<crate::unix::Filesystem> {
         if self.windows {
             return None;
         }
@@ -70,7 +70,7 @@ impl<'a> Env<'a> {
 
     fn executable(&self, path: &str) -> bool {
         self.unix().is_some_and(|fs| {
-            fs.metadata(&paths::unix(&self.path(path)).unwrap())
+            fs.metadata(paths::unix(&self.path(path)).unwrap())
                 .unwrap()
                 .executable()
         })
@@ -224,12 +224,12 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
 fn unix_memory(f: impl FnOnce(Filesystem, &Path)) {
-    in_memory(paths::Unix(Arc::new(unix::Memory::new())).into(), f);
+    in_memory(paths::Unix(unix::Memory::new().into()).into(), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
 fn windows_memory(f: impl FnOnce(Filesystem, &Path)) {
-    in_memory(paths::Windows(Arc::new(windows::Memory::new())).into(), f);
+    in_memory(paths::Windows(windows::Memory::new().into()).into(), f);
 }
 
 fn in_memory(fs: Filesystem, f: impl FnOnce(Filesystem, &Path)) {
@@ -597,7 +597,7 @@ fn inode_numbers(env: &Env) {
     };
 
     let look = |path: &str| {
-        let metadata = unix.metadata(&paths::unix(&env.path(path)).unwrap());
+        let metadata = unix.metadata(paths::unix(&env.path(path)).unwrap());
         let metadata = metadata.unwrap();
         (metadata.dev(), metadata.ino())
     };
@@ -729,16 +729,15 @@ fn building_directories(env: &Env) {
     };
 
     let path = |path: &str| paths::unix(&env.path(path)).unwrap();
-    let mode = |name: &str| fs.metadata(&path(name)).unwrap().mode();
+    let mode = |name: &str| fs.metadata(path(name)).unwrap().mode();
 
     // Every directory that is created gets them, less the umask, which leaves
     // those of the owner, and those that are there keep their own.
     let private = unix::DirBuilder::new().mode(0o700).clone();
-    fs.create_dir_with(&path("private"), &private).unwrap();
+    fs.create_dir_with(path("private"), &private).unwrap();
     assert_eq!(mode("private"), 0o700);
     let deeper = private.clone().recursive(true).clone();
-    fs.create_dir_with(&path("a/deeper/still"), &deeper)
-        .unwrap();
+    fs.create_dir_with(path("a/deeper/still"), &deeper).unwrap();
     assert_eq!(mode("a/deeper"), 0o700);
     assert_eq!(mode("a/deeper/still"), 0o700);
     assert_eq!(mode("a"), mode("dir"));
@@ -1749,7 +1748,7 @@ fn modes(env: &Env) {
         return;
     };
     let path = |path: &str| paths::unix(&env.path(path)).unwrap();
-    let look = |name: &str| fs.metadata(&path(name)).unwrap();
+    let look = |name: &str| fs.metadata(path(name)).unwrap();
     let mode = |path: &str| look(path).mode();
     let set = |path: &str, mode: u32| env.set_mode(&env.path(path), mode);
 
@@ -1786,12 +1785,12 @@ fn modes(env: &Env) {
     // umask, which leaves those of its owner. One that is there keeps its own.
     let mut private = unix::OpenOptions::new();
     private.write(true).create(true).mode(0o600);
-    let mut file = fs.open_with(&path("hidden"), &private).unwrap();
+    let mut file = fs.open_with(path("hidden"), &private).unwrap();
     file.write_all(b"hidden").unwrap();
     drop(file);
     assert_eq!(mode("hidden"), 0o600);
     assert_eq!(env.read("hidden").as_deref(), Ok("hidden"));
-    drop(fs.open_with(&path("file"), &private).unwrap());
+    drop(fs.open_with(path("file"), &private).unwrap());
     assert_eq!(mode("file"), 0o750);
 
     env.mkdir("dir").unwrap();
@@ -1812,7 +1811,7 @@ fn modes(env: &Env) {
     // Directories are made with what the filesystem gives them, and each is
     // given others on its own. Those that are there keep what they have.
     let create_dir_all = |path: &str| {
-        let result = fs.create_dir_all(&paths::unix(&env.path(path)).unwrap());
+        let result = fs.create_dir_all(paths::unix(&env.path(path)).unwrap());
         result.map_err(|e| e.kind())
     };
 
@@ -1859,4 +1858,43 @@ fn erased_filesystems_are_shared() {
     assert!(!Filesystem::ptr_eq(&real, &b));
     drop(real);
     drop(other);
+}
+
+/// Like [`erased_filesystems_are_shared`], for those that behave like on one
+/// platform, whichever this is.
+#[test]
+fn erased_platform_filesystems_are_shared() {
+    let memory = unix::Memory::new();
+    memory.put("/file", b"unix").unwrap();
+    let a = unix::Filesystem::from(memory);
+    let b = a.clone();
+    assert!(unix::Filesystem::ptr_eq(&a, &b));
+    drop(a);
+    assert_eq!(b.metadata("/file").unwrap().len(), 4);
+
+    let staged = unix::Filesystem::from(unix::Staged::new(b.clone()));
+    assert!(staged.metadata("/file").is_ok());
+    assert!(!unix::Filesystem::ptr_eq(&staged, &b));
+
+    let memory = windows::Memory::new();
+    let path = r"C:\file".encode_utf16().collect::<Vec<_>>();
+    memory.put(&path, b"windows").unwrap();
+    let a = windows::Filesystem::from(memory);
+    let b = a.clone();
+    drop(a);
+    assert_eq!(b.metadata(&path).unwrap().len(), 7);
+
+    #[cfg(unix)]
+    {
+        let real = unix::Filesystem::from(unix::Real);
+        assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
+        assert!(!unix::Filesystem::ptr_eq(&real, &unix::Real.into()));
+    }
+
+    #[cfg(windows)]
+    {
+        let real = windows::Filesystem::from(windows::Real);
+        assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
+        assert!(!windows::Filesystem::ptr_eq(&real, &windows::Real.into()));
+    }
 }

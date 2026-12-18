@@ -324,12 +324,12 @@ mod windows {
 
     fn read(fs: &windows::Memory, path: &str) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        fs.open(&w(path))?.read_to_end(&mut out)?;
+        fs.open(w(path))?.read_to_end(&mut out)?;
         Ok(out)
     }
 
     fn put(fs: &windows::Memory, path: &str, data: &[u8]) {
-        fs.put(&w(path), data).unwrap();
+        fs.put(w(path), data).unwrap();
     }
 
     fn current(fs: &windows::Memory) -> String {
@@ -341,16 +341,16 @@ mod windows {
     #[test]
     fn names_like_ntfs() {
         let fs = windows::Memory::default();
-        let kind = |path: &str| fs.create(&w(path)).map(drop).unwrap_err().kind();
+        let kind = |path: &str| fs.create(w(path)).map(drop).unwrap_err().kind();
 
         // One dot at the end of a name on the way is left out, and all dots
         // and spaces at the end of the last.
-        fs.create_dir_all(&w(r"C:\dir.")).unwrap();
+        fs.create_dir_all(w(r"C:\dir.")).unwrap();
         put(&fs, r"C:\dir.\file. . ", b"a");
         assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"a");
-        assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\dir\file")]);
+        assert_eq!(fs.list(w(r"C:\")), [w(r"C:\dir\file")]);
         // More than one stays.
-        fs.create_dir_all(&w(r"C:\two..")).unwrap();
+        fs.create_dir_all(w(r"C:\two..")).unwrap();
         put(&fs, r"C:\two..\file", b"b");
         assert_eq!(read(&fs, r"C:\two..\file").unwrap(), b"b");
         assert_eq!(read(&fs, r"C:\two.\file").unwrap_err().kind(), NotFound);
@@ -363,7 +363,7 @@ mod windows {
         // What separates names elsewhere is a name with a slash in it.
         assert_eq!(kind(r"\\?\C:\a/b"), InvalidFilename);
         // Which a link can lead to.
-        fs.symlink(&w("dir/file"), &w(r"C:\slash")).unwrap();
+        fs.symlink(w("dir/file"), w(r"C:\slash")).unwrap();
         assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), InvalidFilename);
 
         // A colon names a stream of a file, which is not kept.
@@ -372,10 +372,10 @@ mod windows {
 
         // A name is at most 255 units long, however long a path is.
         let long = "n".repeat(255);
-        fs.create(&w(&format!(r"C:\{long}"))).unwrap();
+        fs.create(w(&format!(r"C:\{long}"))).unwrap();
         assert_eq!(kind(&format!(r"C:\{long}n")), InvalidFilename);
         let deep = format!(r"C:\dir\{long}\{long}\{long}");
-        fs.create_dir_all(&w(&deep)).unwrap();
+        fs.create_dir_all(w(&deep)).unwrap();
         assert_eq!(kind(&format!(r"C:\{long}n\f")), InvalidFilename);
     }
 
@@ -385,7 +385,7 @@ mod windows {
     fn drives() {
         let fs = windows::Memory::default();
         assert_eq!(current(&fs), r"C:\");
-        let error = fs.set_current_dir(&w(r"D:\")).unwrap_err();
+        let error = fs.set_current_dir(w(r"D:\")).unwrap_err();
         assert_eq!(error.kind(), NotFound);
 
         fs.add_drive(b'd').unwrap();
@@ -394,8 +394,8 @@ mod windows {
 
         // From the root of the drive that the current directory is on.
         assert_eq!(read(&fs, r"\dir\file").unwrap(), b"c");
-        fs.set_current_dir(&w(r"C:\dir")).unwrap();
-        fs.set_current_dir(&w(r"D:\")).unwrap();
+        fs.set_current_dir(w(r"C:\dir")).unwrap();
+        fs.set_current_dir(w(r"D:\")).unwrap();
         assert_eq!(current(&fs), r"D:\");
         assert_eq!(read(&fs, r"\dir\file").unwrap(), b"d");
         assert_eq!(read(&fs, r"dir\file").unwrap(), b"d");
@@ -416,11 +416,11 @@ mod windows {
             assert_eq!(read(&fs, path).unwrap(), b"c", "{path}");
         }
 
-        let error = fs.put(&w(r"\\server\share\file"), b"").unwrap_err();
+        let error = fs.put(w(r"\\server\share\file"), b"").unwrap_err();
         assert_eq!(error.kind(), NotFound);
 
-        fs.add_root(&w(r"\\server\share\")).unwrap();
-        fs.add_root(&w(r"\\?\Volume{1}\")).unwrap();
+        fs.add_root(w(r"\\server\share\")).unwrap();
+        fs.add_root(w(r"\\?\Volume{1}\")).unwrap();
         put(&fs, r"\\server\share\file", b"share");
         put(&fs, r"\\.\Volume{1}\file", b"volume");
 
@@ -436,7 +436,7 @@ mod windows {
         fs.create_dir_all(&dir).unwrap();
         fs.set_current_dir(&dir).unwrap();
         assert_eq!(read(&fs, r"\file").unwrap(), b"share");
-        let canonical = fs.canonicalize(&w("..")).unwrap();
+        let canonical = fs.canonicalize(w("..")).unwrap();
         assert_eq!(text(&canonical), r"\\?\UNC\server\share\");
     }
 
@@ -446,7 +446,7 @@ mod windows {
         let fs = windows::Memory::default();
         put(&fs, r"C:\dir\sub\file", b"in sub");
         put(&fs, r"C:\file", b"at root");
-        fs.symlink(&w(r"dir\sub"), &w(r"C:\link")).unwrap();
+        fs.symlink(w(r"dir\sub"), w(r"C:\link")).unwrap();
 
         // Going up takes away the link, rather than going up from where it
         // leads.
@@ -457,14 +457,14 @@ mod windows {
         assert_eq!(read(&fs, r"\\?\C:\file.").unwrap_err().kind(), NotFound);
 
         // What a relative link leads to is made whole with where it is.
-        fs.symlink(&w(r"..\..\file"), &w(r"C:\dir\sub\up")).unwrap();
+        fs.symlink(w(r"..\..\file"), w(r"C:\dir\sub\up")).unwrap();
         assert_eq!(read(&fs, r"C:\link\up").unwrap(), b"at root");
         // Where only a backslash separates names, so that it is one name
         // with characters in it that no name can have.
-        fs.symlink(&w("dir/sub/file"), &w(r"C:\slash")).unwrap();
+        fs.symlink(w("dir/sub/file"), w(r"C:\slash")).unwrap();
         assert_eq!(read(&fs, r"C:\slash").unwrap_err().kind(), InvalidFilename);
 
-        let canonical = fs.canonicalize(&w(r"c:\LINK\file")).unwrap();
+        let canonical = fs.canonicalize(w(r"c:\LINK\file")).unwrap();
         assert_eq!(text(&canonical), r"\\?\C:\dir\sub\file");
     }
 
@@ -473,18 +473,18 @@ mod windows {
     #[test]
     fn links_are_made_whole() {
         let fs = windows::Memory::default();
-        fs.create_dir_all(&w(r"C:\dir")).unwrap();
-        fs.set_current_dir(&w(r"C:\dir")).unwrap();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
+        fs.set_current_dir(w(r"C:\dir")).unwrap();
 
-        fs.symlink(&w(r"\\?\C:\dir"), &w("verbatim")).unwrap();
-        fs.symlink(&w(r"\x\..\y"), &w("rooted")).unwrap();
-        fs.symlink(&w(r"a\..\b"), &w("relative")).unwrap();
+        fs.symlink(w(r"\\?\C:\dir"), w("verbatim")).unwrap();
+        fs.symlink(w(r"\x\..\y"), w("rooted")).unwrap();
+        fs.symlink(w(r"a\..\b"), w("relative")).unwrap();
 
-        let link = |path: &str| text(&fs.read_link(&w(path)).unwrap());
+        let link = |path: &str| text(&fs.read_link(w(path)).unwrap());
         assert_eq!(link("verbatim"), r"C:\dir");
         assert_eq!(link("rooted"), r"C:\y");
         assert_eq!(link("relative"), r"a\..\b");
-        assert_eq!(fs.symlink_metadata(&w("relative")).unwrap().len(), 0);
+        assert_eq!(fs.symlink_metadata(w("relative")).unwrap().len(), 0);
     }
 
     /// A link is to a file or to a directory by what it leads to when it is
@@ -493,15 +493,15 @@ mod windows {
     fn links_are_to_files_or_directories() {
         let fs = windows::Memory::default();
         put(&fs, r"C:\file", b"");
-        fs.create_dir_all(&w(r"C:\dir")).unwrap();
-        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
-        fs.symlink(&w("file"), &w(r"C:\to_file")).unwrap();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
+        fs.symlink(w("dir"), w(r"C:\to_dir")).unwrap();
+        fs.symlink(w("file"), w(r"C:\to_file")).unwrap();
 
         let error = |result: std::io::Result<()>| result.unwrap_err().kind();
-        assert_eq!(error(fs.remove_file(&w(r"C:\to_dir"))), PermissionDenied);
-        assert_eq!(error(fs.remove_dir(&w(r"C:\to_file"))), NotADirectory);
-        assert_eq!(error(fs.remove_dir_all(&w(r"C:\to_file"))), NotADirectory);
-        assert_eq!(error(fs.remove_file(&w(r"C:\dir"))), PermissionDenied);
+        assert_eq!(error(fs.remove_file(w(r"C:\to_dir"))), PermissionDenied);
+        assert_eq!(error(fs.remove_dir(w(r"C:\to_file"))), NotADirectory);
+        assert_eq!(error(fs.remove_dir_all(w(r"C:\to_file"))), NotADirectory);
+        assert_eq!(error(fs.remove_file(w(r"C:\dir"))), PermissionDenied);
         assert_eq!(
             read(&fs, r"C:\to_dir").unwrap_err().kind(),
             PermissionDenied
@@ -509,16 +509,16 @@ mod windows {
 
         // Nothing replaces a directory, or a link to one.
         assert_eq!(
-            error(fs.rename(&w(r"C:\file"), &w(r"C:\to_dir"))),
+            error(fs.rename(w(r"C:\file"), w(r"C:\to_dir"))),
             PermissionDenied
         );
-        fs.rename(&w(r"C:\file"), &w(r"C:\to_file")).unwrap();
+        fs.rename(w(r"C:\file"), w(r"C:\to_file")).unwrap();
 
-        fs.remove_dir_all(&w(r"C:\to_dir")).unwrap();
-        fs.create_dir_all(&w(r"C:\dir\inside")).unwrap();
-        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
-        fs.remove_dir(&w(r"C:\to_dir")).unwrap();
-        assert!(fs.metadata(&w(r"C:\dir\inside")).is_ok());
+        fs.remove_dir_all(w(r"C:\to_dir")).unwrap();
+        fs.create_dir_all(w(r"C:\dir\inside")).unwrap();
+        fs.symlink(w("dir"), w(r"C:\to_dir")).unwrap();
+        fs.remove_dir(w(r"C:\to_dir")).unwrap();
+        assert!(fs.metadata(w(r"C:\dir\inside")).is_ok());
     }
 
     /// Going through a file is like going through what is not there.
@@ -528,13 +528,13 @@ mod windows {
         put(&fs, r"C:\file", b"");
 
         assert_eq!(read(&fs, r"C:\file\x").unwrap_err().kind(), NotFound);
-        let error = fs.create(&w(r"C:\file\x")).err().unwrap();
+        let error = fs.create(w(r"C:\file\x")).err().unwrap();
         assert_eq!(error.kind(), NotFound);
-        let error = fs.create_dir_all(&w(r"C:\file\x")).unwrap_err();
+        let error = fs.create_dir_all(w(r"C:\file\x")).unwrap_err();
         assert_eq!(error.kind(), AlreadyExists);
-        let error = fs.read_dir(&w(r"C:\file")).unwrap_err();
+        let error = fs.read_dir(w(r"C:\file")).unwrap_err();
         assert_eq!(error.kind(), NotADirectory);
-        let error = fs.exchange(&w(r"C:\file"), &w(r"C:\file")).unwrap_err();
+        let error = fs.exchange(w(r"C:\file"), w(r"C:\file")).unwrap_err();
         assert_eq!(error.kind(), Unsupported);
     }
 
@@ -544,8 +544,8 @@ mod windows {
         put(&fs, r"C:\File", b"a");
         assert_eq!(read(&fs, r"C:\FILE").unwrap(), b"a");
 
-        fs.rename(&w(r"C:\file"), &w(r"C:\FILE")).unwrap();
-        let listed = fs.list(&w(r"C:\"));
+        fs.rename(w(r"C:\file"), w(r"C:\FILE")).unwrap();
+        let listed = fs.list(w(r"C:\"));
         assert_eq!(
             listed.iter().map(|path| text(path)).collect::<Vec<_>>(),
             [r"C:\FILE"]
@@ -561,36 +561,36 @@ mod windows {
     fn reads_fail() {
         let fs = windows::Memory::default();
         put(&fs, r"C:\dir\file", b"hello");
-        fs.symlink(&w(r"C:\dir\file"), &w(r"C:\dir\link")).unwrap();
+        fs.symlink(w(r"C:\dir\file"), w(r"C:\dir\link")).unwrap();
 
         assert!(!fs.fail_reads(0, 2, PermissionDenied));
         assert_eq!(
-            fs.open(&w(r"C:\dir\file")).err().unwrap().kind(),
+            fs.open(w(r"C:\dir\file")).err().unwrap().kind(),
             PermissionDenied
         );
         let writing = OpenOptions::new().write(true).clone();
-        let error = fs.open_with(&w(r"C:\dir\file"), &writing).err().unwrap();
+        let error = fs.open_with(w(r"C:\dir\file"), &writing).err().unwrap();
         assert_eq!(error.kind(), PermissionDenied);
-        fs.metadata(&w(r"C:\dir\file")).unwrap();
+        fs.metadata(w(r"C:\dir\file")).unwrap();
         assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"hello");
         assert!(fs.fail_reads(0, 0, PermissionDenied));
         assert!(!fs.fail_reads(0, 0, PermissionDenied));
 
         // Those that are made before count, but metadata does not.
-        let mut file = fs.open(&w(r"C:\dir\file")).unwrap();
+        let mut file = fs.open(w(r"C:\dir\file")).unwrap();
         _ = fs.fail_reads(2, 1, InvalidData);
-        fs.metadata(&w(r"C:\dir\file")).unwrap();
-        fs.read_dir(&w(r"C:\dir")).unwrap();
-        fs.read_link(&w(r"C:\dir\link")).unwrap();
+        fs.metadata(w(r"C:\dir\file")).unwrap();
+        fs.read_dir(w(r"C:\dir")).unwrap();
+        fs.read_link(w(r"C:\dir\link")).unwrap();
         assert_eq!(file.read(&mut [0; 5]).unwrap_err().kind(), InvalidData);
         let mut data = [0; 5];
         assert_eq!(file.read(&mut data).unwrap(), 5);
         assert_eq!(&data, b"hello");
 
         _ = fs.fail_reads(0, 2, InvalidData);
-        assert_eq!(fs.read_dir(&w(r"C:\dir")).unwrap_err().kind(), InvalidData);
+        assert_eq!(fs.read_dir(w(r"C:\dir")).unwrap_err().kind(), InvalidData);
         assert_eq!(
-            fs.read_link(&w(r"C:\dir\link")).unwrap_err().kind(),
+            fs.read_link(w(r"C:\dir\link")).unwrap_err().kind(),
             InvalidData
         );
         assert!(fs.fail_reads(0, 0, InvalidData));
@@ -598,7 +598,7 @@ mod windows {
         // Reading from a file that is open to write to it as well, which
         // writes to it do not count for, until it is turned off.
         let both = OpenOptions::new().read(true).write(true).clone();
-        let mut file = fs.open_with(&w(r"C:\dir\file"), &both).unwrap();
+        let mut file = fs.open_with(w(r"C:\dir\file"), &both).unwrap();
         _ = fs.fail_reads(0, 3, InvalidData);
         file.write_all(b"J").unwrap();
         assert_eq!(file.read(&mut [0; 4]).unwrap_err().kind(), InvalidData);
@@ -609,7 +609,7 @@ mod windows {
 
         // Changes fail on their own.
         _ = fs.fail_reads(0, 1, InvalidData);
-        fs.create_dir_all(&w(r"C:\other")).unwrap();
+        fs.create_dir_all(w(r"C:\other")).unwrap();
         assert!(!fs.fail(0, 0));
         assert!(!fs.fail_reads(0, 0, InvalidData));
     }
@@ -620,47 +620,44 @@ mod windows {
     fn trailing_separators() {
         let fs = windows::Memory::new_ntfs();
         put(&fs, r"C:\file", b"x");
-        fs.create_dir_all(&w(r"C:\dir")).unwrap();
-        fs.symlink(&w("file"), &w(r"C:\to_file")).unwrap();
-        fs.symlink(&w("dir"), &w(r"C:\to_dir")).unwrap();
-        fs.symlink(&w("missing"), &w(r"C:\dangling")).unwrap();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
+        fs.symlink(w("file"), w(r"C:\to_file")).unwrap();
+        fs.symlink(w("dir"), w(r"C:\to_dir")).unwrap();
+        fs.symlink(w("missing"), w(r"C:\dangling")).unwrap();
 
         for path in [r"C:\file\", r"C:\file/", r"C:\to_file\", r"C:\dangling\"] {
             let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
-            assert_eq!(kind(fs.metadata(&w(path)).map(drop)), NotADirectory);
-            assert_eq!(kind(fs.symlink_metadata(&w(path)).map(drop)), NotADirectory);
-            assert_eq!(kind(fs.open(&w(path)).map(drop)), NotADirectory);
-            assert_eq!(kind(fs.create(&w(path)).map(drop)), NotADirectory);
-            assert_eq!(kind(fs.remove_file(&w(path))), NotADirectory);
-            assert_eq!(kind(fs.rename(&w(path), &w(r"C:\moved"))), NotADirectory);
-            assert_eq!(
-                kind(fs.hard_link(&w(path), &w(r"C:\linked"))),
-                NotADirectory
-            );
+            assert_eq!(kind(fs.metadata(w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.symlink_metadata(w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.open(w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.create(w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.remove_file(w(path))), NotADirectory);
+            assert_eq!(kind(fs.rename(w(path), w(r"C:\moved"))), NotADirectory);
+            assert_eq!(kind(fs.hard_link(w(path), w(r"C:\linked"))), NotADirectory);
         }
 
         // Nothing but a directory can be made where nothing is either, but a
         // hard link can be.
         let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
-        assert_eq!(kind(fs.create(&w(r"C:\new\")).map(drop)), NotADirectory);
-        assert_eq!(kind(fs.symlink(&w("file"), &w(r"C:\new\"))), NotADirectory);
-        assert_eq!(kind(fs.copy(&w(r"C:\file"), &w(r"C:\new\"))), NotADirectory);
-        assert_eq!(kind(fs.copy(&w(r"C:\file\"), &w(r"C:\new"))), NotADirectory);
-        fs.hard_link(&w(r"C:\file"), &w(r"C:\hard\")).unwrap();
-        fs.create_dir_all(&w(r"C:\made\")).unwrap();
+        assert_eq!(kind(fs.create(w(r"C:\new\")).map(drop)), NotADirectory);
+        assert_eq!(kind(fs.symlink(w("file"), w(r"C:\new\"))), NotADirectory);
+        assert_eq!(kind(fs.copy(w(r"C:\file"), w(r"C:\new\"))), NotADirectory);
+        assert_eq!(kind(fs.copy(w(r"C:\file\"), w(r"C:\new"))), NotADirectory);
+        fs.hard_link(w(r"C:\file"), w(r"C:\hard\")).unwrap();
+        fs.create_dir_all(w(r"C:\made\")).unwrap();
 
         // What is a directory is as it was.
-        assert!(fs.metadata(&w(r"C:\dir\")).unwrap().kind() == crate::Kind::Dir);
-        assert!(fs.metadata(&w(r"C:\to_dir\")).unwrap().kind() == crate::Kind::Dir);
-        assert_eq!(kind(fs.create(&w(r"C:\dir\")).map(drop)), PermissionDenied);
+        assert!(fs.metadata(w(r"C:\dir\")).unwrap().kind() == crate::Kind::Dir);
+        assert!(fs.metadata(w(r"C:\to_dir\")).unwrap().kind() == crate::Kind::Dir);
+        assert_eq!(kind(fs.create(w(r"C:\dir\")).map(drop)), PermissionDenied);
 
         // Unless the separator is ignored.
         fs.strict_trailing_separators(false);
-        assert_eq!(fs.metadata(&w(r"C:\file\")).unwrap().len(), 1);
-        fs.create(&w(r"C:\new\")).unwrap();
-        fs.rename(&w(r"C:\new\"), &w(r"C:\renamed")).unwrap();
+        assert_eq!(fs.metadata(w(r"C:\file\")).unwrap().len(), 1);
+        fs.create(w(r"C:\new\")).unwrap();
+        fs.rename(w(r"C:\new\"), w(r"C:\renamed")).unwrap();
         assert_eq!(
-            fs.list(&w(r"C:\")),
+            fs.list(w(r"C:\")),
             [
                 w(r"C:\dangling"),
                 w(r"C:\file"),
@@ -679,44 +676,41 @@ mod windows {
         let fs = windows::Memory::new_ntfs();
         let long = "n".repeat(256);
         put(&fs, r"C:\file", b"x");
-        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
 
-        let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        let error = fs.read_link(w(r"C:\file")).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(4390));
-        let error = fs.read_link(&w(r"C:\dir")).unwrap_err();
+        let error = fs.read_link(w(r"C:\dir")).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(4390));
-        assert_eq!(
-            fs.read_link(&w(r"C:\missing")).unwrap_err().kind(),
-            NotFound
-        );
+        assert_eq!(fs.read_link(w(r"C:\missing")).unwrap_err().kind(), NotFound);
 
         let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
-        let rename = |to: &str| kind(fs.rename(&w(r"C:\file"), &w(to)));
+        let rename = |to: &str| kind(fs.rename(w(r"C:\file"), w(to)));
         assert_eq!(rename(r"C:\file\into"), InvalidInput);
         assert_eq!(rename(r"C:\missing\into"), NotFound);
         assert_eq!(
-            kind(fs.rename(&w(r"C:\missing"), &w(r"C:\file\into"))),
+            kind(fs.rename(w(r"C:\missing"), w(r"C:\file\into"))),
             NotFound
         );
 
         // A link made at a directory written with a separator after it.
-        let symlink = |path: &str| kind(fs.symlink(&w("file"), &w(path)));
+        let symlink = |path: &str| kind(fs.symlink(w("file"), w(path)));
         assert_eq!(symlink(r"C:\dir\"), PermissionDenied);
         assert_eq!(symlink(r"C:\dir"), AlreadyExists);
 
         // A name that is too long is not one when it is the last, and is not
         // found on the way.
-        let stat = |path: &str| kind(fs.metadata(&w(path)).map(drop));
+        let stat = |path: &str| kind(fs.metadata(w(path)).map(drop));
         assert_eq!(stat(&format!(r"C:\{long}")), InvalidFilename);
         assert_eq!(stat(&format!(r"C:\{long}\f")), NotFound);
         assert_eq!(stat(&format!(r"C:\dir\{long}\f")), NotFound);
         assert_eq!(
-            kind(fs.create_dir_all(&w(&format!(r"C:\{long}\f")))),
+            kind(fs.create_dir_all(w(&format!(r"C:\{long}\f")))),
             InvalidFilename
         );
 
         fs.native_errors(false);
-        let error = fs.read_link(&w(r"C:\file")).unwrap_err();
+        let error = fs.read_link(w(r"C:\file")).unwrap_err();
         assert_eq!(error.kind(), InvalidInput);
         assert_eq!(rename(r"C:\file\into"), NotFound);
         assert_eq!(stat(&format!(r"C:\{long}\f")), InvalidFilename);
@@ -729,38 +723,38 @@ mod windows {
     #[test]
     fn trimmed_parents() {
         let fs = windows::Memory::new_ntfs();
-        let kind = |path: &str| fs.create_dir_all(&w(path)).unwrap_err().kind();
+        let kind = |path: &str| fs.create_dir_all(w(path)).unwrap_err().kind();
 
-        fs.create_dir_all(&w(r"C:\d")).unwrap();
+        fs.create_dir_all(w(r"C:\d")).unwrap();
         assert_eq!(kind(r"C:\d..\e"), NotFound);
         assert_eq!(kind(r"C:\made..\e"), NotFound);
         assert_eq!(kind(r"C:\space \e"), NotFound);
         assert_eq!(kind(r"C:\...\e"), NotFound);
-        assert_eq!(fs.list(&w(r"C:\")), Vec::<Vec<u16>>::new());
-        assert!(fs.metadata(&w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
-        assert!(fs.metadata(&w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
+        assert_eq!(fs.list(w(r"C:\")), Vec::<Vec<u16>>::new());
+        assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
+        assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
 
         // One dot on the way is left out anyway.
-        fs.create_dir_all(&w(r"C:\one.\e")).unwrap();
-        assert!(fs.metadata(&w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
+        fs.create_dir_all(w(r"C:\one.\e")).unwrap();
+        assert!(fs.metadata(w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
 
         // What is in the way is still in the way.
         put(&fs, r"C:\file", b"x");
         assert_eq!(kind(r"C:\file..\e"), AlreadyExists);
 
         // Taken as it is after `\\?\`, or when told to.
-        fs.create_dir_all(&w(r"\\?\C:\d..\e")).unwrap();
-        assert!(fs.metadata(&w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
+        fs.create_dir_all(w(r"\\?\C:\d..\e")).unwrap();
+        assert!(fs.metadata(w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
         fs.trimmed_parents(false);
-        fs.create_dir_all(&w(r"C:\two..\e")).unwrap();
-        assert!(fs.metadata(&w(r"C:\two..\e")).unwrap().kind() == crate::Kind::Dir);
+        fs.create_dir_all(w(r"C:\two..\e")).unwrap();
+        assert!(fs.metadata(w(r"C:\two..\e")).unwrap().kind() == crate::Kind::Dir);
     }
 
     /// `NUL` is the null device in any directory, in any case.
     #[test]
     fn nul_device() {
         let fs = windows::Memory::new_ntfs();
-        fs.create_dir_all(&w(r"C:\dir")).unwrap();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
 
         for path in [
             r"C:\NUL",
@@ -771,32 +765,29 @@ mod windows {
             r"\\.\NUL",
             r"\\?\NUL",
         ] {
-            fs.create(&w(path)).unwrap().write_all(b"gone").unwrap();
+            fs.create(w(path)).unwrap().write_all(b"gone").unwrap();
             let options = OpenOptions::new().append(true).clone();
-            fs.open_with(&w(path), &options)
+            fs.open_with(w(path), &options)
                 .unwrap()
                 .write_all(b"gone")
                 .unwrap();
             assert_eq!(read(&fs, path).unwrap(), b"", "{path}");
         }
 
-        assert!(fs.list(&w(r"C:\")).is_empty());
+        assert!(fs.list(w(r"C:\")).is_empty());
 
         // Not after `\\?\`, or before a separator.
-        fs.create(&w(r"\\?\C:\dir\NUL"))
+        fs.create(w(r"\\?\C:\dir\NUL"))
             .unwrap()
             .write_all(b"kept")
             .unwrap();
         assert_eq!(read(&fs, r"\\?\C:\dir\NUL").unwrap(), b"kept");
-        assert_eq!(fs.metadata(&w(r"C:\NUL\")).unwrap_err().kind(), NotFound);
+        assert_eq!(fs.metadata(w(r"C:\NUL\")).unwrap_err().kind(), NotFound);
 
         fs.nul_device(false);
-        fs.create(&w(r"C:\NUL"))
-            .unwrap()
-            .write_all(b"kept")
-            .unwrap();
+        fs.create(w(r"C:\NUL")).unwrap().write_all(b"kept").unwrap();
         assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
-        assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\NUL"), w(r"C:\dir\NUL")]);
+        assert_eq!(fs.list(w(r"C:\")), [w(r"C:\NUL"), w(r"C:\dir\NUL")]);
     }
 }
 

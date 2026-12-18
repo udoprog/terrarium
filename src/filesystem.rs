@@ -15,6 +15,8 @@ use core::ptr::NonNull;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
+#[cfg(any(unix, windows))]
+use crate::erased;
 use crate::metadata::Stat;
 #[cfg(all(any(unix, windows), feature = "staged"))]
 use crate::native::NativeFilesystem;
@@ -23,7 +25,7 @@ use crate::shared::{Platform, guard};
 use crate::time::Times;
 #[cfg(any(unix, windows))]
 use crate::{Metadata, ReadDir};
-#[cfg(any(unix, windows, feature = "memory", feature = "staged"))]
+#[cfg(any(feature = "memory", feature = "staged"))]
 use alloc::sync::Arc;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use std::sync::Mutex;
@@ -1271,19 +1273,19 @@ pub(crate) trait Dispatch: Send + Sync + 'static {
 
     /// The underlying filesystem, with shared ownership for staging.
     #[cfg(feature = "staged")]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem>;
+    fn to_native(&self) -> NativeFilesystem;
 
     /// The filesystem that behaves like on Unix that this is, which is how
     /// tests stage on top of it on any platform.
     #[cfg(test)]
-    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
+    fn unix(&self) -> Option<crate::unix::Filesystem> {
         None
     }
 
     /// The filesystem that behaves like on Windows that this is, see
     /// [`Self::unix`].
     #[cfg(test)]
-    fn windows(&self) -> Option<Arc<dyn crate::windows::Filesystem>> {
+    fn windows(&self) -> Option<crate::windows::Filesystem> {
         None
     }
 }
@@ -1307,8 +1309,8 @@ pub(crate) fn read_to_string(fs: &impl Dispatch, path: &Path) -> io::Result<Stri
 /// What a [`Filesystem`] does with its erased value, for every operation.
 #[cfg(any(unix, windows))]
 struct FilesystemVTable {
-    drop: fn(NonNull<()>),
-    clone: fn(NonNull<()>) -> NonNull<()>,
+    drop: unsafe fn(NonNull<()>),
+    clone: unsafe fn(NonNull<()>) -> NonNull<()>,
     current_dir: fn(NonNull<()>) -> io::Result<PathBuf>,
     set_current_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
     metadata: fn(NonNull<()>, &Path) -> io::Result<Metadata>,
@@ -1338,11 +1340,11 @@ struct FilesystemVTable {
     try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
     #[cfg(feature = "staged")]
-    to_native: fn(NonNull<()>) -> Arc<dyn NativeFilesystem>,
+    to_native: fn(NonNull<()>) -> NativeFilesystem,
     #[cfg(test)]
-    unix_fs: fn(NonNull<()>) -> Option<Arc<dyn crate::unix::Filesystem>>,
+    unix_fs: fn(NonNull<()>) -> Option<crate::unix::Filesystem>,
     #[cfg(test)]
-    windows_fs: fn(NonNull<()>) -> Option<Arc<dyn crate::windows::Filesystem>>,
+    windows_fs: fn(NonNull<()>) -> Option<crate::windows::Filesystem>,
 }
 
 /// A filesystem, with shared ownership of whichever one it is, erased behind
@@ -1389,31 +1391,11 @@ impl Filesystem {
     where
         T: Dispatch,
     {
-        // Ownership moves into the pointer, which the vtable's `drop` gives
-        // back to an `Arc` once nothing refers to it any longer. It comes from
-        // `Arc::into_raw` so that it may reach the reference counts as well.
-        let pointer = Arc::into_raw(Arc::new(value)).cast_mut();
-        // SAFETY: `Arc::into_raw` never returns null.
-        let pointer = unsafe { NonNull::new_unchecked(pointer) }.cast::<()>();
-
         Self {
-            pointer,
+            pointer: erased::into_raw(value),
             vtable: VTable::<T>::VTABLE,
         }
     }
-}
-
-/// The value behind a pointer that [`Filesystem::erase`] made from a `T`.
-///
-/// # Safety
-///
-/// `pointer` must have come from erasing a `T`, and a clone of the
-/// [`Filesystem`] that holds it must still be alive for `'a`.
-#[cfg(any(unix, windows))]
-#[inline]
-unsafe fn value<'a, T>(pointer: NonNull<()>) -> &'a T {
-    // SAFETY: Upheld by the caller.
-    unsafe { pointer.cast::<T>().as_ref() }
 }
 
 /// The vtable of a `T`, of which there is only the one.
@@ -1428,56 +1410,64 @@ where
     // SAFETY: Each entry is only called by a `Filesystem` with a pointer from
     // erasing a `T`, which is alive for as long as the `Filesystem` is.
     const VTABLE: &'static FilesystemVTable = &FilesystemVTable {
-        drop: |pointer| {
-            // SAFETY: This gives back the strong reference of the
-            // `Filesystem` being dropped.
-            drop(unsafe { Arc::from_raw(pointer.cast::<T>().as_ptr().cast_const()) });
+        drop: erased::drop::<T>,
+        clone: erased::clone::<T>,
+        current_dir: |pointer| T::current_dir(unsafe { erased::get::<T>(pointer) }),
+        set_current_dir: |pointer, path| {
+            T::set_current_dir(unsafe { erased::get::<T>(pointer) }, path)
         },
-        clone: |pointer| {
-            // SAFETY: The `Filesystem` being cloned holds a strong reference.
-            unsafe { Arc::increment_strong_count(pointer.cast::<T>().as_ptr().cast_const()) };
-            pointer
+        metadata: |pointer, path| T::metadata(unsafe { erased::get::<T>(pointer) }, path),
+        symlink_metadata: |pointer, path| {
+            T::symlink_metadata(unsafe { erased::get::<T>(pointer) }, path)
         },
-        current_dir: |pointer| unsafe { value::<T>(pointer) }.current_dir(),
-        set_current_dir: |pointer, path| unsafe { value::<T>(pointer) }.set_current_dir(path),
-        metadata: |pointer, path| unsafe { value::<T>(pointer) }.metadata(path),
-        symlink_metadata: |pointer, path| unsafe { value::<T>(pointer) }.symlink_metadata(path),
-        read_link: |pointer, path| unsafe { value::<T>(pointer) }.read_link(path),
-        canonicalize: |pointer, path| unsafe { value::<T>(pointer) }.canonicalize(path),
-        read_dir: |pointer, path| unsafe { value::<T>(pointer) }.read_dir(path),
+        read_link: |pointer, path| T::read_link(unsafe { erased::get::<T>(pointer) }, path),
+        canonicalize: |pointer, path| T::canonicalize(unsafe { erased::get::<T>(pointer) }, path),
+        read_dir: |pointer, path| T::read_dir(unsafe { erased::get::<T>(pointer) }, path),
         #[cfg(unix)]
-        capabilities: |pointer, path| unsafe { value::<T>(pointer) }.capabilities(path),
-        create_dir_all: |pointer, path| unsafe { value::<T>(pointer) }.create_dir_all(path),
+        capabilities: |pointer, path| T::capabilities(unsafe { erased::get::<T>(pointer) }, path),
+        create_dir_all: |pointer, path| {
+            T::create_dir_all(unsafe { erased::get::<T>(pointer) }, path)
+        },
         create_dir_with: |pointer, path, builder| {
-            unsafe { value::<T>(pointer) }.create_dir_with(path, builder)
+            T::create_dir_with(unsafe { erased::get::<T>(pointer) }, path, builder)
         },
         #[cfg(unix)]
-        set_mode: |pointer, path, mode| unsafe { value::<T>(pointer) }.set_mode(path, mode),
-        set_times: |pointer, path, times| unsafe { value::<T>(pointer) }.set_times(path, times),
+        set_mode: |pointer, path, mode| {
+            T::set_mode(unsafe { erased::get::<T>(pointer) }, path, mode)
+        },
+        set_times: |pointer, path, times| {
+            T::set_times(unsafe { erased::get::<T>(pointer) }, path, times)
+        },
         set_times_nofollow: |pointer, path, times| {
-            unsafe { value::<T>(pointer) }.set_times_nofollow(path, times)
+            T::set_times_nofollow(unsafe { erased::get::<T>(pointer) }, path, times)
         },
-        open: |pointer, path| unsafe { value::<T>(pointer) }.open(path),
-        open_with: |pointer, path, options| unsafe { value::<T>(pointer) }.open_with(path, options),
-        create: |pointer, path| unsafe { value::<T>(pointer) }.create(path),
-        symlink: |pointer, target, path| unsafe { value::<T>(pointer) }.symlink(target, path),
+        open: |pointer, path| T::open(unsafe { erased::get::<T>(pointer) }, path),
+        open_with: |pointer, path, options| {
+            T::open_with(unsafe { erased::get::<T>(pointer) }, path, options)
+        },
+        create: |pointer, path| T::create(unsafe { erased::get::<T>(pointer) }, path),
+        symlink: |pointer, target, path| {
+            T::symlink(unsafe { erased::get::<T>(pointer) }, target, path)
+        },
         hard_link: |pointer, original, path| {
-            unsafe { value::<T>(pointer) }.hard_link(original, path)
+            T::hard_link(unsafe { erased::get::<T>(pointer) }, original, path)
         },
-        copy: |pointer, from, to| unsafe { value::<T>(pointer) }.copy(from, to),
-        rename: |pointer, from, to| unsafe { value::<T>(pointer) }.rename(from, to),
-        exchange: |pointer, a, b| unsafe { value::<T>(pointer) }.exchange(a, b),
-        remove_file: |pointer, path| unsafe { value::<T>(pointer) }.remove_file(path),
-        remove_dir: |pointer, path| unsafe { value::<T>(pointer) }.remove_dir(path),
-        remove_dir_all: |pointer, path| unsafe { value::<T>(pointer) }.remove_dir_all(path),
-        try_lock: |pointer, path| unsafe { value::<T>(pointer) }.try_lock(path),
-        lock: |pointer, path| unsafe { value::<T>(pointer) }.lock(path),
+        copy: |pointer, from, to| T::copy(unsafe { erased::get::<T>(pointer) }, from, to),
+        rename: |pointer, from, to| T::rename(unsafe { erased::get::<T>(pointer) }, from, to),
+        exchange: |pointer, a, b| T::exchange(unsafe { erased::get::<T>(pointer) }, a, b),
+        remove_file: |pointer, path| T::remove_file(unsafe { erased::get::<T>(pointer) }, path),
+        remove_dir: |pointer, path| T::remove_dir(unsafe { erased::get::<T>(pointer) }, path),
+        remove_dir_all: |pointer, path| {
+            T::remove_dir_all(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        try_lock: |pointer, path| T::try_lock(unsafe { erased::get::<T>(pointer) }, path),
+        lock: |pointer, path| T::lock(unsafe { erased::get::<T>(pointer) }, path),
         #[cfg(feature = "staged")]
-        to_native: |pointer| unsafe { value::<T>(pointer) }.to_native(),
+        to_native: |pointer| T::to_native(unsafe { erased::get::<T>(pointer) }),
         #[cfg(test)]
-        unix_fs: |pointer| unsafe { value::<T>(pointer) }.unix(),
+        unix_fs: |pointer| T::unix(unsafe { erased::get::<T>(pointer) }),
         #[cfg(test)]
-        windows_fs: |pointer| unsafe { value::<T>(pointer) }.windows(),
+        windows_fs: |pointer| T::windows(unsafe { erased::get::<T>(pointer) }),
     };
 }
 
@@ -1617,19 +1607,19 @@ impl Dispatch for Filesystem {
 
     #[cfg(feature = "staged")]
     #[inline]
-    fn to_native(&self) -> Arc<dyn NativeFilesystem> {
+    fn to_native(&self) -> NativeFilesystem {
         (self.vtable.to_native)(self.pointer)
     }
 
     #[cfg(test)]
     #[inline]
-    fn unix(&self) -> Option<Arc<dyn crate::unix::Filesystem>> {
+    fn unix(&self) -> Option<crate::unix::Filesystem> {
         (self.vtable.unix_fs)(self.pointer)
     }
 
     #[cfg(test)]
     #[inline]
-    fn windows(&self) -> Option<Arc<dyn crate::windows::Filesystem>> {
+    fn windows(&self) -> Option<crate::windows::Filesystem> {
         (self.vtable.windows_fs)(self.pointer)
     }
 }
@@ -1638,7 +1628,8 @@ impl Dispatch for Filesystem {
 impl Clone for Filesystem {
     fn clone(&self) -> Self {
         Self {
-            pointer: (self.vtable.clone)(self.pointer),
+            // SAFETY: This holds a strong reference to what it erased.
+            pointer: unsafe { (self.vtable.clone)(self.pointer) },
             vtable: self.vtable,
         }
     }
@@ -1648,7 +1639,8 @@ impl Clone for Filesystem {
 impl Drop for Filesystem {
     #[inline]
     fn drop(&mut self) {
-        (self.vtable.drop)(self.pointer);
+        // SAFETY: This gives back the strong reference that it holds.
+        unsafe { (self.vtable.drop)(self.pointer) };
     }
 }
 

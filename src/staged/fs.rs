@@ -90,7 +90,7 @@ impl StagedFs {
     /// ```
     pub fn with_temporary_prefix(mut self, prefix: impl AsRef<OsStr>) -> io::Result<Self> {
         let prefix = units(Path::new(prefix.as_ref()));
-        self.inner = self.inner.with_temporary_prefix(&prefix)?;
+        self.inner = self.inner.with_temporary_prefix(&*prefix)?;
         Ok(self)
     }
 
@@ -134,7 +134,7 @@ impl StagedFs {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn create_from(&self, path: &Path, size: u64, read: Elsewhere) -> io::Result<()> {
-        self.inner.create_from(&units(path), size, read)
+        self.inner.create_from(&*units(path), size, read)
     }
 
     /// What applying everything that is staged would change, by path. This is how

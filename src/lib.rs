@@ -164,6 +164,8 @@ mod capabilities;
 mod clock;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod dir_builder;
+#[cfg(all(feature = "std", feature = "alloc"))]
+mod erased;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod file_type;
 #[cfg(all(feature = "std", feature = "alloc"))]

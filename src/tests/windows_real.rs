@@ -6,7 +6,7 @@ use std::path::Path;
 
 use alloc::vec::Vec;
 
-use crate::windows::{self, Filesystem as _};
+use crate::windows;
 
 fn units(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().collect()
@@ -19,7 +19,7 @@ type Entries = Vec<(OsString, OsString)>;
 /// and with std.
 fn both(path: &Path) -> (Entries, Entries) {
     let mut ours = windows::Real
-        .read_dir(&units(path))
+        .read_dir(units(path))
         .unwrap()
         .map(|entry| {
             let entry = entry.unwrap();
@@ -86,7 +86,7 @@ fn read_dir_of_a_drive_is_its_current_directory() {
 
 #[test]
 fn read_dir_of_nothing_is_not_found() {
-    let ours = windows::Real.read_dir(&[]).unwrap_err();
+    let ours = windows::Real.read_dir([]).unwrap_err();
     let std = std::fs::read_dir("").unwrap_err();
     assert_eq!(ours.kind(), std.kind());
     assert_eq!(ours.raw_os_error(), std.raw_os_error());

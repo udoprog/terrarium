@@ -2,9 +2,13 @@
 
 use std::io;
 
+use core::marker::PhantomData;
+use core::ptr::NonNull;
+
 use alloc::vec::Vec;
 
 use crate::Capabilities;
+use crate::erased;
 use crate::unix;
 use crate::{File, Lock};
 
@@ -14,49 +18,58 @@ use crate::{File, Lock};
 /// fine. Unless mentioned, symbolic links are followed everywhere except for
 /// in the last name of a path.
 ///
-/// It is implemented by `unix::Memory` and `unix::Staged` on every platform,
-/// and by `unix::Real` on Unix. It can't be implemented outside of
-/// this crate.
+/// It owns whichever of `unix::Memory`, `unix::Staged` or `unix::Real` it was
+/// made from, which each turn into one with `From`, and clones of it are the
+/// same filesystem. `unix::Real` is only there on Unix.
 ///
 /// # Examples
 ///
 /// ```
-/// use std::sync::Arc;
 /// use terrarium::{Kind, unix};
 ///
-/// # fn units(path: &str) -> Vec<u8> { path.as_bytes().to_vec() }
-/// fn make(fs: &dyn unix::Filesystem) -> std::io::Result<Kind> {
-///     fs.create_dir_all(&units("/dir"))?;
-///     Ok(fs.metadata(&units("/dir"))?.kind())
+/// fn make(fs: &unix::Filesystem) -> std::io::Result<Kind> {
+///     fs.create_dir_all("/dir")?;
+///     Ok(fs.metadata("/dir")?.kind())
 /// }
 ///
-/// let base = Arc::new(unix::Memory::new());
-/// assert_eq!(make(&unix::Staged::new(base.clone()))?, Kind::Dir);
-/// assert!(base.metadata(&units("/dir")).is_err());
-/// assert_eq!(make(&*base)?, Kind::Dir);
+/// let base = unix::Memory::new();
+/// assert_eq!(make(&unix::Staged::new(base.clone()).into())?, Kind::Dir);
+/// assert!(base.metadata("/dir").is_err());
+/// assert_eq!(make(&base.into())?, Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
+pub struct Filesystem {
+    pointer: NonNull<()>,
+    vtable: &'static VTable,
+}
+
+impl Filesystem {
     /// The current directory, which relative paths are from.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn current_dir(&self) -> io::Result<Vec<u8>>;
+    pub fn current_dir(&self) -> io::Result<Vec<u8>> {
+        Dispatch::current_dir(self)
+    }
 
     /// Change the current directory.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()>;
+    pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::set_current_dir(self, path.as_ref())
+    }
 
     /// What is known about what a path leads to, following symbolic links.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+    pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        Dispatch::metadata(self, path.as_ref())
+    }
 
     /// What is known about what is at a path, which is not followed if it is a
     /// symbolic link.
@@ -64,7 +77,9 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+    pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        Dispatch::symlink_metadata(self, path.as_ref())
+    }
 
     /// What the last name of a path is called in the directory that it is
     /// in, which can differ by case from how `path` writes it where case is
@@ -74,21 +89,27 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// Returns an error if the filesystem operation cannot be completed, or if
     /// the path does not end in a name.
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::file_name(self, path.as_ref())
+    }
 
     /// Where a symbolic link leads.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::read_link(self, path.as_ref())
+    }
 
     /// Where a path leads, from the root and without symbolic links.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::canonicalize(self, path.as_ref())
+    }
 
     /// Iterate over the name and kind of everything in a directory.
     ///
@@ -97,14 +118,18 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir>;
+    pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
+        Dispatch::read_dir(self, path.as_ref())
+    }
 
     /// The capabilities that a file gives what runs it.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities>;
+    pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref())
+    }
 
     /// Create a directory along with those that lead to it, unless it is there
     /// already.
@@ -118,7 +143,9 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
+    pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::create_dir_all(self, path.as_ref())
+    }
 
     /// Create a directory as `builder` says, like
     /// [`std::fs::DirBuilder::create`]. Only the directory is created unless
@@ -127,7 +154,13 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()>;
+    pub fn create_dir_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        builder: &unix::DirBuilder,
+    ) -> io::Result<()> {
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
+    }
 
     /// Set the permission bits of what a path leads to, following symbolic
     /// links.
@@ -135,7 +168,9 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
+    pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref(), mode)
+    }
 
     /// Set the times of what a path leads to, following symbolic links,
     /// like [`std::fs::set_times`]. Those that `times` does not have are
@@ -145,7 +180,9 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     ///
     /// Returns an error if the filesystem operation cannot be completed, and
     /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+    pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
+        Dispatch::set_times(self, path.as_ref(), times)
+    }
 
     /// Set the times of what is at a path, which is not followed if it is a
     /// symbolic link, like [`std::fs::set_times_nofollow`].
@@ -153,7 +190,13 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Like [`Self::set_times`].
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+    pub fn set_times_nofollow(
+        &self,
+        path: impl AsRef<[u8]>,
+        times: unix::FileTimes,
+    ) -> io::Result<()> {
+        Dispatch::set_times_nofollow(self, path.as_ref(), times)
+    }
 
     /// Open a file to read it. A directory can be opened too, which can be
     /// synced but not read.
@@ -161,14 +204,22 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn open(&self, path: &[u8]) -> io::Result<File>;
+    pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        Dispatch::open(self, path.as_ref())
+    }
 
     /// Open a file as `options` say, see [`unix::OpenOptions`].
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File>;
+    pub fn open_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        options: &unix::OpenOptions,
+    ) -> io::Result<File> {
+        Dispatch::open_with(self, path.as_ref(), options)
+    }
 
     /// Create a file to write to, which nothing can be at already, with
     /// `0o666` less what the umask takes away.
@@ -176,35 +227,45 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn create(&self, path: &[u8]) -> io::Result<File>;
+    pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        Dispatch::create(self, path.as_ref())
+    }
 
     /// Make a symbolic link at `path` that leads to `target`.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()>;
+    pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::symlink(self, target.as_ref(), path.as_ref())
+    }
 
     /// Give what is at `original` another name, which is `path`.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()>;
+    pub fn hard_link(&self, original: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
+    }
 
     /// Copy a file to where nothing is.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+    pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::copy(self, from.as_ref(), to.as_ref())
+    }
 
     /// Move what is at `from` to `to`.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+    pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::rename(self, from.as_ref(), to.as_ref())
+    }
 
     /// Exchange what is at two paths at once, which only some filesystems can
     /// do.
@@ -212,28 +273,36 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()>;
+    pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::exchange(self, a.as_ref(), b.as_ref())
+    }
 
     /// Remove something that is not a directory.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn remove_file(&self, path: &[u8]) -> io::Result<()>;
+    pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_file(self, path.as_ref())
+    }
 
     /// Remove a directory that is empty.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()>;
+    pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_dir(self, path.as_ref())
+    }
 
     /// Remove a directory along with everything in it.
     ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()>;
+    pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_dir_all(self, path.as_ref())
+    }
 
     /// Lock a file, which is made if it is not there, unless something else
     /// holds it.
@@ -241,7 +310,9 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>>;
+    pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock(self, path.as_ref())
+    }
 
     /// Lock a file, which is made if it is not there, waiting until nothing
     /// else holds it.
@@ -249,7 +320,669 @@ pub trait Filesystem: sealed::Sealed + Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
+    pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
+        Dispatch::lock(self, path.as_ref())
+    }
+
+    /// Whether `this` and `other` are the same filesystem, like
+    /// [`Arc::ptr_eq`](alloc::sync::Arc::ptr_eq). This is only `true` for
+    /// clones of one, not for ones that are merely alike.
+    #[must_use]
+    pub fn ptr_eq(this: &Self, other: &Self) -> bool {
+        this.pointer == other.pointer
+    }
+}
+
+/// What every filesystem that behaves like on Unix does, which
+/// [`Filesystem`] erases behind a pointer and a vtable.
+pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
+    fn current_dir(&self) -> io::Result<Vec<u8>>;
+
+    fn set_current_dir(&self, path: &[u8]) -> io::Result<()>;
+
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+
+    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+
+    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir>;
+
+    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities>;
+
+    fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
+
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()>;
+
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
+
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+
+    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+
+    fn open(&self, path: &[u8]) -> io::Result<File>;
+
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File>;
+
+    fn create(&self, path: &[u8]) -> io::Result<File>;
+
+    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()>;
+
+    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()>;
+
+    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+
+    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+
+    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()>;
+
+    fn remove_file(&self, path: &[u8]) -> io::Result<()>;
+
+    fn remove_dir(&self, path: &[u8]) -> io::Result<()>;
+
+    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()>;
+
+    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>>;
+
     fn lock(&self, path: &[u8]) -> io::Result<Lock>;
+}
+
+/// What a [`Filesystem`] does with what it has erased.
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+struct VTable {
+    drop: unsafe fn(NonNull<()>),
+    clone: unsafe fn(NonNull<()>) -> NonNull<()>,
+    #[cfg(feature = "staged")]
+    rules: fn(NonNull<()>) -> crate::unix::memory::Rules,
+    #[cfg(feature = "staged")]
+    clock: fn(NonNull<()>) -> crate::Clock,
+    current_dir: fn(NonNull<()>) -> io::Result<Vec<u8>>,
+    set_current_dir: fn(NonNull<()>, &[u8]) -> io::Result<()>,
+    metadata: fn(NonNull<()>, &[u8]) -> io::Result<unix::Metadata>,
+    symlink_metadata: fn(NonNull<()>, &[u8]) -> io::Result<unix::Metadata>,
+    file_name: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
+    read_link: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
+    canonicalize: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
+    read_dir: fn(NonNull<()>, &[u8]) -> io::Result<unix::ReadDir>,
+    capabilities: fn(NonNull<()>, &[u8]) -> io::Result<Capabilities>,
+    create_dir_all: fn(NonNull<()>, &[u8]) -> io::Result<()>,
+    create_dir_with: fn(NonNull<()>, &[u8], &unix::DirBuilder) -> io::Result<()>,
+    set_mode: fn(NonNull<()>, &[u8], u32) -> io::Result<()>,
+    set_times: fn(NonNull<()>, &[u8], unix::FileTimes) -> io::Result<()>,
+    set_times_nofollow: fn(NonNull<()>, &[u8], unix::FileTimes) -> io::Result<()>,
+    open: fn(NonNull<()>, &[u8]) -> io::Result<File>,
+    open_with: fn(NonNull<()>, &[u8], &unix::OpenOptions) -> io::Result<File>,
+    create: fn(NonNull<()>, &[u8]) -> io::Result<File>,
+    symlink: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
+    hard_link: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
+    copy: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
+    rename: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
+    exchange: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
+    remove_file: fn(NonNull<()>, &[u8]) -> io::Result<()>,
+    remove_dir: fn(NonNull<()>, &[u8]) -> io::Result<()>,
+    remove_dir_all: fn(NonNull<()>, &[u8]) -> io::Result<()>,
+    try_lock: fn(NonNull<()>, &[u8]) -> io::Result<Option<Lock>>,
+    lock: fn(NonNull<()>, &[u8]) -> io::Result<Lock>,
+}
+
+/// The vtable of a `T`, of which there is only the one.
+#[cfg_attr(
+    not(any(unix, feature = "memory", feature = "staged")),
+    allow(
+        dead_code,
+        reason = "nothing here behaves like on Unix without being in memory"
+    )
+)]
+struct VTableOf<T>(PhantomData<T>);
+
+impl<T> VTableOf<T>
+where
+    T: Dispatch,
+{
+    // SAFETY: Each entry is only called by a `Filesystem` with a pointer that
+    // came from erasing a `T`, which it keeps alive.
+    const VTABLE: &'static VTable = &VTable {
+        drop: erased::drop::<T>,
+        clone: erased::clone::<T>,
+        #[cfg(feature = "staged")]
+        rules: |pointer| sealed::Sealed::rules(unsafe { erased::get::<T>(pointer) }),
+        #[cfg(feature = "staged")]
+        clock: |pointer| sealed::Sealed::clock(unsafe { erased::get::<T>(pointer) }),
+        current_dir: |pointer| T::current_dir(unsafe { erased::get::<T>(pointer) }),
+        set_current_dir: |pointer, path| {
+            T::set_current_dir(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        metadata: |pointer, path| T::metadata(unsafe { erased::get::<T>(pointer) }, path),
+        symlink_metadata: |pointer, path| {
+            T::symlink_metadata(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        file_name: |pointer, path| T::file_name(unsafe { erased::get::<T>(pointer) }, path),
+        read_link: |pointer, path| T::read_link(unsafe { erased::get::<T>(pointer) }, path),
+        canonicalize: |pointer, path| T::canonicalize(unsafe { erased::get::<T>(pointer) }, path),
+        read_dir: |pointer, path| T::read_dir(unsafe { erased::get::<T>(pointer) }, path),
+        capabilities: |pointer, path| T::capabilities(unsafe { erased::get::<T>(pointer) }, path),
+        create_dir_all: |pointer, path| {
+            T::create_dir_all(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        create_dir_with: |pointer, path, builder| {
+            T::create_dir_with(unsafe { erased::get::<T>(pointer) }, path, builder)
+        },
+        set_mode: |pointer, path, mode| {
+            T::set_mode(unsafe { erased::get::<T>(pointer) }, path, mode)
+        },
+        set_times: |pointer, path, times| {
+            T::set_times(unsafe { erased::get::<T>(pointer) }, path, times)
+        },
+        set_times_nofollow: |pointer, path, times| {
+            T::set_times_nofollow(unsafe { erased::get::<T>(pointer) }, path, times)
+        },
+        open: |pointer, path| T::open(unsafe { erased::get::<T>(pointer) }, path),
+        open_with: |pointer, path, options| {
+            T::open_with(unsafe { erased::get::<T>(pointer) }, path, options)
+        },
+        create: |pointer, path| T::create(unsafe { erased::get::<T>(pointer) }, path),
+        symlink: |pointer, target, path| {
+            T::symlink(unsafe { erased::get::<T>(pointer) }, target, path)
+        },
+        hard_link: |pointer, original, path| {
+            T::hard_link(unsafe { erased::get::<T>(pointer) }, original, path)
+        },
+        copy: |pointer, from, to| T::copy(unsafe { erased::get::<T>(pointer) }, from, to),
+        rename: |pointer, from, to| T::rename(unsafe { erased::get::<T>(pointer) }, from, to),
+        exchange: |pointer, a, b| T::exchange(unsafe { erased::get::<T>(pointer) }, a, b),
+        remove_file: |pointer, path| T::remove_file(unsafe { erased::get::<T>(pointer) }, path),
+        remove_dir: |pointer, path| T::remove_dir(unsafe { erased::get::<T>(pointer) }, path),
+        remove_dir_all: |pointer, path| {
+            T::remove_dir_all(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        try_lock: |pointer, path| T::try_lock(unsafe { erased::get::<T>(pointer) }, path),
+        lock: |pointer, path| T::lock(unsafe { erased::get::<T>(pointer) }, path),
+    };
+}
+
+impl Filesystem {
+    /// Erase `value` behind a pointer and the vtable for `T`.
+    #[cfg_attr(
+        not(any(unix, feature = "memory", feature = "staged")),
+        allow(
+            dead_code,
+            reason = "nothing here behaves like on Unix without being in memory"
+        )
+    )]
+    pub(crate) fn erase<T>(value: T) -> Self
+    where
+        T: Dispatch,
+    {
+        Self {
+            pointer: erased::into_raw(value),
+            vtable: VTableOf::<T>::VTABLE,
+        }
+    }
+}
+
+impl Clone for Filesystem {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            // SAFETY: This holds a strong reference to what it erased.
+            pointer: unsafe { (self.vtable.clone)(self.pointer) },
+            vtable: self.vtable,
+        }
+    }
+}
+
+impl Drop for Filesystem {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: This gives back the strong reference that it holds.
+        unsafe { (self.vtable.drop)(self.pointer) };
+    }
+}
+
+// SAFETY: What is erased is `Send` and `Sync`, as `Dispatch` says, and it is
+// only ever reached through a shared reference.
+unsafe impl Send for Filesystem {}
+// SAFETY: See above.
+unsafe impl Sync for Filesystem {}
+
+impl sealed::Sealed for Filesystem {
+    #[cfg(feature = "staged")]
+    #[inline]
+    fn rules(&self) -> crate::unix::memory::Rules {
+        (self.vtable.rules)(self.pointer)
+    }
+
+    #[cfg(feature = "staged")]
+    #[inline]
+    fn clock(&self) -> crate::Clock {
+        (self.vtable.clock)(self.pointer)
+    }
+}
+
+impl Dispatch for Filesystem {
+    #[inline]
+    fn current_dir(&self) -> io::Result<Vec<u8>> {
+        (self.vtable.current_dir)(self.pointer)
+    }
+
+    #[inline]
+    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+        (self.vtable.set_current_dir)(self.pointer, path)
+    }
+
+    #[inline]
+    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        (self.vtable.metadata)(self.pointer, path)
+    }
+
+    #[inline]
+    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        (self.vtable.symlink_metadata)(self.pointer, path)
+    }
+
+    #[inline]
+    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        (self.vtable.file_name)(self.pointer, path)
+    }
+
+    #[inline]
+    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        (self.vtable.read_link)(self.pointer, path)
+    }
+
+    #[inline]
+    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        (self.vtable.canonicalize)(self.pointer, path)
+    }
+
+    #[inline]
+    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+        (self.vtable.read_dir)(self.pointer, path)
+    }
+
+    #[inline]
+    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+        (self.vtable.capabilities)(self.pointer, path)
+    }
+
+    #[inline]
+    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+        (self.vtable.create_dir_all)(self.pointer, path)
+    }
+
+    #[inline]
+    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        (self.vtable.create_dir_with)(self.pointer, path, builder)
+    }
+
+    #[inline]
+    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        (self.vtable.set_mode)(self.pointer, path, mode)
+    }
+
+    #[inline]
+    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        (self.vtable.set_times)(self.pointer, path, times)
+    }
+
+    #[inline]
+    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        (self.vtable.set_times_nofollow)(self.pointer, path, times)
+    }
+
+    #[inline]
+    fn open(&self, path: &[u8]) -> io::Result<File> {
+        (self.vtable.open)(self.pointer, path)
+    }
+
+    #[inline]
+    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+        (self.vtable.open_with)(self.pointer, path, options)
+    }
+
+    #[inline]
+    fn create(&self, path: &[u8]) -> io::Result<File> {
+        (self.vtable.create)(self.pointer, path)
+    }
+
+    #[inline]
+    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+        (self.vtable.symlink)(self.pointer, target, path)
+    }
+
+    #[inline]
+    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+        (self.vtable.hard_link)(self.pointer, original, path)
+    }
+
+    #[inline]
+    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        (self.vtable.copy)(self.pointer, from, to)
+    }
+
+    #[inline]
+    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        (self.vtable.rename)(self.pointer, from, to)
+    }
+
+    #[inline]
+    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+        (self.vtable.exchange)(self.pointer, a, b)
+    }
+
+    #[inline]
+    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+        (self.vtable.remove_file)(self.pointer, path)
+    }
+
+    #[inline]
+    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+        (self.vtable.remove_dir)(self.pointer, path)
+    }
+
+    #[inline]
+    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+        (self.vtable.remove_dir_all)(self.pointer, path)
+    }
+
+    #[inline]
+    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+        (self.vtable.try_lock)(self.pointer, path)
+    }
+
+    #[inline]
+    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+        (self.vtable.lock)(self.pointer, path)
+    }
+}
+
+#[cfg(unix)]
+impl unix::Real {
+    /// See [`Filesystem::current_dir`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn current_dir(&self) -> io::Result<Vec<u8>> {
+        Dispatch::current_dir(self)
+    }
+
+    /// See [`Filesystem::set_current_dir`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::set_current_dir(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::metadata`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        Dispatch::metadata(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::symlink_metadata`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+        Dispatch::symlink_metadata(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::file_name`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::file_name(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::read_link`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::read_link(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::canonicalize`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+        Dispatch::canonicalize(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::read_dir`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
+        Dispatch::read_dir(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::capabilities`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::create_dir_all`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::create_dir_all(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::create_dir_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn create_dir_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        builder: &unix::DirBuilder,
+    ) -> io::Result<()> {
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
+    }
+
+    /// See [`Filesystem::set_mode`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref(), mode)
+    }
+
+    /// See [`Filesystem::set_times`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
+        Dispatch::set_times(self, path.as_ref(), times)
+    }
+
+    /// See [`Filesystem::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn set_times_nofollow(
+        &self,
+        path: impl AsRef<[u8]>,
+        times: unix::FileTimes,
+    ) -> io::Result<()> {
+        Dispatch::set_times_nofollow(self, path.as_ref(), times)
+    }
+
+    /// See [`Filesystem::open`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        Dispatch::open(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::open_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn open_with(
+        &self,
+        path: impl AsRef<[u8]>,
+        options: &unix::OpenOptions,
+    ) -> io::Result<File> {
+        Dispatch::open_with(self, path.as_ref(), options)
+    }
+
+    /// See [`Filesystem::create`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+        Dispatch::create(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::symlink`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::symlink(self, target.as_ref(), path.as_ref())
+    }
+
+    /// See [`Filesystem::hard_link`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn hard_link(&self, original: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
+    }
+
+    /// See [`Filesystem::copy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::copy(self, from.as_ref(), to.as_ref())
+    }
+
+    /// See [`Filesystem::rename`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::rename(self, from.as_ref(), to.as_ref())
+    }
+
+    /// See [`Filesystem::exchange`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::exchange(self, a.as_ref(), b.as_ref())
+    }
+
+    /// See [`Filesystem::remove_file`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_file(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::remove_dir`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_dir(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::remove_dir_all`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+        Dispatch::remove_dir_all(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::try_lock`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::lock`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
+        Dispatch::lock(self, path.as_ref())
+    }
+}
+
+#[cfg(feature = "memory")]
+impl From<unix::Memory> for Filesystem {
+    #[inline]
+    fn from(value: unix::Memory) -> Self {
+        Self::erase(value)
+    }
+}
+
+#[cfg(feature = "staged")]
+impl From<unix::Staged> for Filesystem {
+    #[inline]
+    fn from(value: unix::Staged) -> Self {
+        Self::erase(value)
+    }
+}
+
+#[cfg(unix)]
+impl From<unix::Real> for Filesystem {
+    #[inline]
+    fn from(value: unix::Real) -> Self {
+        Self::erase(value)
+    }
 }
 
 pub(crate) mod sealed {
@@ -270,7 +1003,7 @@ pub(crate) mod sealed {
 }
 
 #[cfg(feature = "memory")]
-impl Filesystem for unix::Memory {
+impl Dispatch for unix::Memory {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
         Ok(unix::Memory::current_dir(self))
     }
@@ -381,7 +1114,7 @@ impl Filesystem for unix::Memory {
 }
 
 #[cfg(feature = "staged")]
-impl Filesystem for unix::Staged {
+impl Dispatch for unix::Staged {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
         unix::Staged::current_dir(self)
     }

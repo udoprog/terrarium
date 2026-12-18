@@ -375,7 +375,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"/nested/file")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn put(&self, path: &[u8], data: &[u8]) -> io::Result<()> {
+        pub fn put(&self, path: impl AsRef<[u8]>, data: &[u8]) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.put(path, data)
         }
 
@@ -398,7 +399,8 @@ mod public {
         /// assert_eq!(fs.capabilities(b"/program")?.argument(), "cap_net_raw");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_capabilities(&self, path: &[u8], names: &[&str]) -> io::Result<()> {
+        pub fn set_capabilities(&self, path: impl AsRef<[u8]>, names: &[&str]) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.set_capabilities(path, names)
         }
 
@@ -416,7 +418,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
-        pub fn list(&self, dir: &[u8]) -> Vec<Vec<u8>> {
+        pub fn list(&self, dir: impl AsRef<[u8]>) -> Vec<Vec<u8>> {
+            let dir = dir.as_ref();
             self.inner.list(dir)
         }
 
@@ -586,7 +589,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"file")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+        pub fn set_current_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.set_current_dir(path)
         }
 
@@ -608,7 +612,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        pub fn metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+            let path = path.as_ref();
             self.inner.metadata(path).map(unix::Metadata::from)
         }
 
@@ -631,7 +636,8 @@ mod public {
         /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+        pub fn symlink_metadata(&self, path: impl AsRef<[u8]>) -> io::Result<unix::Metadata> {
+            let path = path.as_ref();
             self.inner.symlink_metadata(path).map(unix::Metadata::from)
         }
 
@@ -657,7 +663,8 @@ mod public {
         /// assert_eq!(fs.file_name(b"/dir/readme.TXT")?, b"README.txt");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        pub fn file_name(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+            let path = path.as_ref();
             self.inner.file_name(path)
         }
 
@@ -678,7 +685,8 @@ mod public {
         /// assert_eq!(fs.read_link(b"/link")?, b"target".to_vec());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        pub fn read_link(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+            let path = path.as_ref();
             self.inner.read_link(path)
         }
 
@@ -700,7 +708,8 @@ mod public {
         /// assert_eq!(fs.canonicalize(b"/link/file")?, b"/dir/file".to_vec());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+        pub fn canonicalize(&self, path: impl AsRef<[u8]>) -> io::Result<Vec<u8>> {
+            let path = path.as_ref();
             self.inner.canonicalize(path)
         }
 
@@ -724,7 +733,8 @@ mod public {
         /// assert_eq!(entries, [(b"file".to_vec(), false), (b"sub".to_vec(), true)]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+        pub fn read_dir(&self, path: impl AsRef<[u8]>) -> io::Result<unix::ReadDir> {
+            let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
             Ok(unix::ReadDir::new(
                 path,
@@ -749,7 +759,8 @@ mod public {
         /// assert!(fs.capabilities(b"/program")?.is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+        pub fn capabilities(&self, path: impl AsRef<[u8]>) -> io::Result<Capabilities> {
+            let path = path.as_ref();
             self.inner.capabilities(path)
         }
 
@@ -772,7 +783,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+        pub fn create_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.create_dir_all(path)
         }
 
@@ -802,7 +814,12 @@ mod public {
         /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+        pub fn create_dir_with(
+            &self,
+            path: impl AsRef<[u8]>,
+            builder: &unix::DirBuilder,
+        ) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.create_dir_with(path, builder)
         }
 
@@ -824,7 +841,8 @@ mod public {
         /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+        pub fn set_mode(&self, path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.set_mode(path, mode)
         }
 
@@ -854,7 +872,8 @@ mod public {
         /// assert!(fs.set_times(b"/file", created).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        pub fn set_times(&self, path: impl AsRef<[u8]>, times: unix::FileTimes) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.set_times(path, times.0, true)
         }
 
@@ -879,7 +898,12 @@ mod public {
         /// assert_ne!(fs.metadata(b"/link")?.modified(), 1_000_000_000);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+        pub fn set_times_nofollow(
+            &self,
+            path: impl AsRef<[u8]>,
+            times: unix::FileTimes,
+        ) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.set_times(path, times.0, false)
         }
 
@@ -903,7 +927,8 @@ mod public {
         /// assert_eq!(data, "hello");
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open(&self, path: &[u8]) -> io::Result<File> {
+        pub fn open(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+            let path = path.as_ref();
             self.inner.open(path)
         }
 
@@ -926,7 +951,12 @@ mod public {
         /// assert_eq!(fs.metadata(b"/log")?.len(), 8);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+        pub fn open_with(
+            &self,
+            path: impl AsRef<[u8]>,
+            options: &unix::OpenOptions,
+        ) -> io::Result<File> {
+            let path = path.as_ref();
             self.inner.open_with(path, options)
         }
 
@@ -949,7 +979,8 @@ mod public {
         /// assert!(fs.create(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create(&self, path: &[u8]) -> io::Result<File> {
+        pub fn create(&self, path: impl AsRef<[u8]>) -> io::Result<File> {
+            let path = path.as_ref();
             self.inner.create(path)
         }
 
@@ -972,7 +1003,9 @@ mod public {
         /// assert_eq!(fs.metadata(b"/link")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+        pub fn symlink(&self, target: impl AsRef<[u8]>, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let target = target.as_ref();
+            let path = path.as_ref();
             self.inner.symlink(target, path)
         }
 
@@ -995,7 +1028,13 @@ mod public {
         /// assert_eq!(fs.metadata(b"/file")?.id(), fs.metadata(b"/other")?.id());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+        pub fn hard_link(
+            &self,
+            original: impl AsRef<[u8]>,
+            path: impl AsRef<[u8]>,
+        ) -> io::Result<()> {
+            let original = original.as_ref();
+            let path = path.as_ref();
             self.inner.hard_link(original, path)
         }
 
@@ -1018,7 +1057,9 @@ mod public {
         /// assert_eq!(fs.metadata(b"/copy")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        pub fn copy(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+            let from = from.as_ref();
+            let to = to.as_ref();
             self.inner.copy(from, to)
         }
 
@@ -1043,7 +1084,9 @@ mod public {
         /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        pub fn rename(&self, from: impl AsRef<[u8]>, to: impl AsRef<[u8]>) -> io::Result<()> {
+            let from = from.as_ref();
+            let to = to.as_ref();
             self.inner.rename(from, to)
         }
 
@@ -1066,7 +1109,9 @@ mod public {
         /// assert_eq!(fs.metadata(b"/a")?.len(), 2);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+        pub fn exchange(&self, a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> io::Result<()> {
+            let a = a.as_ref();
+            let b = b.as_ref();
             self.inner.exchange(a, b)
         }
 
@@ -1087,7 +1132,8 @@ mod public {
         /// assert!(fs.metadata(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+        pub fn remove_file(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.remove_file(path)
         }
 
@@ -1109,7 +1155,8 @@ mod public {
         /// assert!(fs.metadata(b"/dir").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+        pub fn remove_dir(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.remove_dir(path)
         }
 
@@ -1132,7 +1179,8 @@ mod public {
         /// assert!(fs.list(b"/").is_empty());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+        pub fn remove_dir_all(&self, path: impl AsRef<[u8]>) -> io::Result<()> {
+            let path = path.as_ref();
             self.inner.remove_dir_all(path)
         }
 
@@ -1156,7 +1204,8 @@ mod public {
         /// assert!(fs.try_lock(b"/lock")?.is_some());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+        pub fn try_lock(&self, path: impl AsRef<[u8]>) -> io::Result<Option<Lock>> {
+            let path = path.as_ref();
             self.inner.try_lock(path)
         }
 
@@ -1178,7 +1227,8 @@ mod public {
         /// drop(lock);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+        pub fn lock(&self, path: impl AsRef<[u8]>) -> io::Result<Lock> {
+            let path = path.as_ref();
             self.inner.lock(path)
         }
     }
