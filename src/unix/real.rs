@@ -726,7 +726,9 @@ fn create_dir_all(path: &Path, mode: libc::mode_t) -> io::Result<()> {
 
     match path.last()? {
         (_, Last::Root, _) => return Err(io::Error::other("failed to create whole tree")),
-        (leading, ..) => create_dir_all(leading, mode)?,
+        // Without the separators after it, since macOS creates what a dangling
+        // link leads to when a separator comes after it.
+        (leading, ..) => create_dir_all(leading.trim_end_separators(), mode)?,
     }
 
     match mkdir(path, mode) {
