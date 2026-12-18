@@ -108,13 +108,17 @@ fn create_dir_all() {
     let (_dir, root) = root();
     let fs = unix::Real;
 
-    for path in [&b"a//b/"[..], b"a/b/c/.", b"d/../e", b"f///"] {
+    for path in [&b"a//b/"[..], b"a/b/c/", b"d/../e", b"f///"] {
         fs.create_dir_all(join(&root, path)).unwrap();
     }
 
     for path in [&b"a/b/c"[..], b"d", b"e", b"f"] {
         assert_eq!(fs.metadata(join(&root, path)).unwrap().kind(), Kind::Dir);
     }
+
+    // Like std, which takes what leads to `g/.` to be what leads to `g`.
+    let dot = fs.create_dir_all(join(&root, b"g/."));
+    assert_eq!(dot.unwrap_err().kind(), NotFound);
 
     // A file is not a directory which is already there.
     let file = join(&root, b"file");

@@ -26,6 +26,7 @@ use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::windows;
+use crate::windows::filesystem::Dispatch;
 use crate::windows::filesystem::sealed::Sealed as _;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
@@ -2737,8 +2738,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.create_dir_all(self.absolute(path)?)
+        Dispatch::create_dir_all(self, path.as_ref())
     }
 
     /// Stage a directory as `builder` says, like
@@ -2770,8 +2770,13 @@ impl Staged {
         path: impl AsRef<Path>,
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.create_dir_with(self.absolute(path)?, builder)
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
+    }
+
+    /// Stage a directory by itself, which is what directories are staged
+    /// along with those that lead to them by.
+    pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.memory.create_dir(self.absolute(path)?)
     }
 
     /// Stage the times of what a path leads to, following symbolic links,
@@ -3129,8 +3134,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.remove_dir_all(self.absolute(path)?)
+        Dispatch::remove_dir_all(self, path.as_ref())
     }
 
     /// Lock a file below, which is made if it is not there, unless it is locked

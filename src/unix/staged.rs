@@ -47,6 +47,7 @@ use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::unix;
+use crate::unix::filesystem::Dispatch;
 use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path;
@@ -2977,8 +2978,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.create_dir_all(&self.absolute(path)?)
+        Dispatch::create_dir_all(self, path.as_ref())
     }
 
     /// Stage a directory as `builder` says, like
@@ -3012,8 +3012,13 @@ impl Staged {
         path: impl AsRef<Path>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.create_dir_with(&self.absolute(path)?, builder)
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
+    }
+
+    /// Stage a directory by itself, with `mode` less `0o022`, which is what
+    /// directories are staged along with those that lead to them by.
+    pub(crate) fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.memory.create_dir(&self.absolute(path)?, mode)
     }
 
     /// Stage other permission bits (`0o7777`) for what a path leads to,
@@ -3393,8 +3398,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref();
-        self.memory.remove_dir_all(&self.absolute(path)?)
+        Dispatch::remove_dir_all(self, path.as_ref())
     }
 
     /// Lock a file below, which is made if it is not there, unless it is locked

@@ -545,6 +545,30 @@ impl Path {
             .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
     }
 
+    /// What leads to the last part of the path, like
+    /// [`std::path::Path::parent`] on Windows: without separators that come
+    /// after it or are doubled, or `.` other than at the start unless the path
+    /// starts with `\\?\`. A drive, a share or a device that it starts from is
+    /// kept, and leads nowhere by itself, like the root and the empty path.
+    pub(crate) fn parent(&self) -> Option<&Self> {
+        let path = self.as_wide();
+        let (prefix, verbatim, drive) = std_prefix(path).unwrap_or((0, false, false));
+        let separator = move |unit| unit == BACKSLASH || (!verbatim && unit == SLASH);
+
+        // A separator after the prefix is the root whether or not the path is
+        // verbatim, and every prefix but a drive has one anyway.
+        let root = path.get(prefix).is_some_and(|unit| is_separator(*unit));
+        let rooted = root || (prefix > 0 && !drive);
+        let rest = &path[prefix + usize::from(root)..];
+        let dot = !rooted
+            && matches!(rest, [DOT] | [DOT, ..] if rest.get(1).is_none_or(|unit| separator(*unit)));
+
+        let before = prefix + usize::from(root) + usize::from(dot);
+        let current = (dot && prefix == 0).then_some(0);
+        let len = crate::platform_path::parent(path, before, current, DOT, separator, verbatim)?;
+        Some(Self::new(&path[..len]))
+    }
+
     /// Whether a path starts with `\\?\`, after which it is taken as it is.
     pub(crate) fn is_verbatim(&self) -> bool {
         strip(self.as_wide(), r"\\?\").is_some()
@@ -715,6 +739,66 @@ fn push_names<N: AsRef<[u16]>>(out: &mut Vec<u16>, names: &[N]) {
 
         out.extend_from_slice(name.as_ref());
     }
+}
+
+/// How long the prefix of a path is the way [`std::path::Path`] reads it,
+/// whether it is verbatim, and whether it is only a drive. Only the first
+/// eight units are read with `/` as `\`, and case matters, like in std.
+fn std_prefix(path: &[u16]) -> Option<(usize, bool, bool)> {
+    let unit = |at: usize| {
+        let unit = *path.get(at)?;
+        Some(if at < 8 && unit == SLASH {
+            BACKSLASH
+        } else {
+            unit
+        })
+    };
+
+    let starts = |at: usize, text: &str| {
+        ascii(text)
+            .enumerate()
+            .all(|(n, expected)| unit(at + n) == Some(expected))
+    };
+
+    let next = |path, verbatim: bool| {
+        first(path, |unit| {
+            unit == BACKSLASH || (!verbatim && unit == SLASH)
+        })
+    };
+
+    let is_drive = |path: &[u16]| matches!(path, [letter, colon, ..] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == COLON);
+
+    if !starts(0, r"\\") {
+        return is_drive(path).then_some((2, false, true));
+    }
+
+    if starts(2, r"?\") && !path[..4].contains(&SLASH) {
+        if starts(4, r"UNC\") {
+            let (server, rest) = next(&path[8..], true);
+            let (share, _) = next(rest, true);
+            let share = if share.is_empty() { 0 } else { 1 + share.len() };
+            return Some((8 + server.len() + share, true, false));
+        }
+
+        let rest = &path[4..];
+
+        if is_drive(rest) && rest.get(2).is_none_or(|unit| *unit == BACKSLASH) {
+            return Some((6, true, false));
+        }
+
+        let (name, _) = next(rest, true);
+        return Some((4 + name.len(), true, false));
+    }
+
+    if starts(2, r".\") {
+        let (name, _) = next(&path[4..], false);
+        return Some((4 + name.len(), false, false));
+    }
+
+    let (server, rest) = next(&path[2..], false);
+    let (share, _) = next(rest, false);
+    let unc = !server.is_empty() && !share.is_empty();
+    unc.then_some((2 + server.len() + 1 + share.len(), false, false))
 }
 
 /// What is after something that is written in ASCII, where case does not

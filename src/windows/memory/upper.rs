@@ -168,9 +168,6 @@ pub struct Rules {
     /// Whether errors are those that Windows gives where another would do as
     /// well.
     pub(crate) errors: bool,
-    /// Whether the directories on the way to one that is made are each made
-    /// as the last name of a path of their own.
-    pub(crate) trimmed: bool,
     /// Whether `NUL` is the null device.
     pub(crate) nul: bool,
     /// Whether a link that is the last name of a path is followed only to
@@ -184,7 +181,6 @@ impl Rules {
         Self {
             trailing: true,
             errors: true,
-            trimmed: true,
             nul: true,
             typed: true,
         }
@@ -1344,21 +1340,6 @@ where
         Ok(())
     }
 
-    /// Has to come before something is removed with everything in it.
-    fn touch(&mut self, id: NodeId) -> io::Result<()> {
-        self.renamed(id)?;
-
-        if self.is_dir(id) {
-            self.emptied(id)?;
-
-            for (_, child) in self.children(id)? {
-                self.touch(child)?;
-            }
-        }
-
-        Ok(())
-    }
-
     fn prune(&mut self) {
         let mut live = HashSet::new();
         let mut queue = self.roots.values().copied().collect::<Vec<_>>();
@@ -1517,29 +1498,11 @@ where
         Ok(id)
     }
 
-    /// Where a directory on the way to another one that is made is not there,
-    /// and its name ends with dots or spaces. Windows makes it as the last
-    /// name of a path of its own, without those, and then does not find it on
-    /// the way, like `std::fs::create_dir_all` does.
-    fn made_trimmed(&mut self, parent: NodeId, trimmed: &[u16]) -> io::Result<()> {
-        if !trimmed.is_empty() {
-            match self.lookup(parent, trimmed, true)? {
-                Some(id) if self.is_dir_like(id) => {}
-                Some(..) => return error(ErrorKind::AlreadyExists),
-                None => drop(self.made_dir(parent, trimmed)?),
-            }
-        }
-
-        error(ErrorKind::NotFound)
-    }
-
-    /// Make the directories that a path leads through, but not the last name
-    /// if `parent`, like `create_dir_all` does, which fails if anything else
-    /// is in the way. What is not there is made on the way to where symbolic
-    /// links lead as well, but not where a link leads to nothing. Only when
-    /// the last name is made too are those on the way made like Windows makes
-    /// them, see [`Rules::trimmed`].
-    fn create_dirs(&mut self, path: &Path, parent: bool) -> io::Result<()> {
+    /// Make the directories that lead to the last name of a path, which fails
+    /// if anything else is in the way. What is not there is made on the way to
+    /// where symbolic links lead as well, but not where a link leads to
+    /// nothing.
+    fn create_parents(&mut self, path: &Path) -> io::Result<()> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
         let mut current = root;
 
@@ -1554,11 +1517,11 @@ where
 
             let left = steps.names(2);
 
-            if parent && left == 0 {
+            if left == 0 {
                 return Ok(());
             }
 
-            let last = left == usize::from(parent);
+            let last = left == 1;
 
             match self.lookup(current, name.name(), true)? {
                 Some(id) if self.is_dir(id) => current = id,
@@ -1573,12 +1536,8 @@ where
                         self.walk_on(&mut on, at, steps, true, false, 1, &mut ())
                     });
 
-                    // Which is not followed to a directory if it was made to
-                    // lead to something else, see [`Rules::typed`].
-                    let typed = last && !parent && self.rules.typed && !self.is_dir_like(id);
-
                     match found {
-                        Ok(Walked::At(Some(id))) if self.is_dir(id) && !typed => {
+                        Ok(Walked::At(Some(id))) if self.is_dir(id) => {
                             current = id;
                             root = on;
                         }
@@ -1588,22 +1547,11 @@ where
                     }
                 }
                 Some(..) => return error(ErrorKind::AlreadyExists),
-                None if !parent && left > 0 && self.rules.trimmed && !path.is_verbatim() => {
-                    if let Some(trimmed) = path::trimmed(name.name()) {
-                        return self.made_trimmed(current, trimmed);
-                    }
-
-                    current = self.made_dir(current, name.name())?;
-                }
                 None => current = self.made_dir(current, name.name())?,
             }
         }
 
-        if parent {
-            return error(ErrorKind::InvalidInput);
-        }
-
-        Ok(())
+        error(ErrorKind::InvalidInput)
     }
 }
 
@@ -1700,7 +1648,7 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(path, true)?;
+        state.create_parents(path)?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1930,21 +1878,8 @@ where
         })
     }
 
-    pub(crate) fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        path.read()?;
-        self.change()?;
-        guard(&self.state).create_dirs(path, false)
-    }
-
-    pub(crate) fn create_dir_with(
-        &self,
-        path: &Path,
-        builder: &windows::DirBuilder,
-    ) -> io::Result<()> {
-        if builder.recursive {
-            return self.create_dir_all(path);
-        }
-
+    /// Create a directory by itself.
+    pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
         path.read()?;
         self.change()?;
         guard(&self.state).create_dir(path)
@@ -2284,22 +2219,6 @@ where
 
         state.renamed(id)?;
         state.emptied(id)?;
-        state.unname(dir, name.name())?;
-        state.prune();
-        Ok(())
-    }
-
-    /// Which removes a link to a directory rather than what is in it.
-    pub(crate) fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.change()?;
-        let mut state = guard(&self.state);
-        let (dir, name, id) = state.entry(path)?;
-
-        if !state.is_dir_like(id) {
-            return error(ErrorKind::NotADirectory);
-        }
-
-        state.touch(id)?;
         state.unname(dir, name.name())?;
         state.prune();
         Ok(())

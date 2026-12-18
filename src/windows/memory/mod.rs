@@ -17,6 +17,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::windows;
+    use crate::windows::filesystem::Dispatch;
     use crate::windows::path::{Anchor, Volume};
     use crate::windows::{Path, PathBuf};
     use crate::{Clock, File, Lock};
@@ -51,11 +52,10 @@ mod public {
     /// What else Windows does differently is done the same on every platform to
     /// begin with, and can each be done like Windows does it, which
     /// [`Memory::new_ntfs`] does all of: what [`strict_trailing_separators`],
-    /// [`native_errors`], [`trimmed_parents`] and [`nul_device`] say.
+    /// [`native_errors`] and [`nul_device`] say.
     ///
     /// [`strict_trailing_separators`]: Memory::strict_trailing_separators
     /// [`native_errors`]: Memory::native_errors
-    /// [`trimmed_parents`]: Memory::trimmed_parents
     /// [`nul_device`]: Memory::nul_device
     ///
     /// Clones refer to the same filesystem. Open files read the current
@@ -334,36 +334,6 @@ mod public {
         /// ```
         pub fn native_errors(&self, yes: bool) {
             self.inner.rules(|rules| rules.errors = yes);
-        }
-
-        /// Configure whether [`create_dir_all`] makes each directory on the way as
-        /// the last name of a path of its own, like [`std::fs::create_dir_all`]
-        /// does on Windows. One whose name ends with dots or spaces is then made
-        /// without them, since the last name of a path loses them, and what is in
-        /// it is not found on the way, where it keeps them. Otherwise each is made
-        /// as it is on the way.
-        ///
-        /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
-        ///
-        /// [`create_dir_all`]: Self::create_dir_all
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use terrarium::windows;
-        ///
-        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-        /// let fs = windows::Memory::new_ntfs();
-        /// assert!(fs.create_dir_all(&w(r"C:\dir..\sub")).is_err());
-        /// assert_eq!(fs.metadata(&w(r"C:\dir"))?.kind(), terrarium::Kind::Dir);
-        ///
-        /// fs.trimmed_parents(false);
-        /// fs.create_dir_all(&w(r"C:\dir..\sub"))?;
-        /// assert_eq!(fs.metadata(&w(r"C:\dir..\sub"))?.kind(), terrarium::Kind::Dir);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn trimmed_parents(&self, yes: bool) {
-            self.inner.rules(|rules| rules.trimmed = yes);
         }
 
         /// Configure whether `NUL`, in any directory and in any case, is the null
@@ -813,8 +783,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.create_dir_all(path)
+            Dispatch::create_dir_all(self, path.as_ref())
         }
 
         /// Create a directory as `builder` says, like
@@ -848,8 +817,13 @@ mod public {
             path: impl AsRef<Path>,
             builder: &windows::DirBuilder,
         ) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.create_dir_with(path, builder)
+            Dispatch::create_dir_with(self, path.as_ref(), builder)
+        }
+
+        /// Create a directory by itself, which is what directories are made
+        /// along with those that lead to them by.
+        pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
+            self.inner.create_dir(path)
         }
 
         /// Set the times of what a path leads to, following symbolic links,
@@ -1204,8 +1178,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.remove_dir_all(path)
+            Dispatch::remove_dir_all(self, path.as_ref())
         }
 
         /// Lock a file, which is made if it is not there, unless it is locked already.

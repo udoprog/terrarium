@@ -23,6 +23,7 @@ mod public {
 
     use crate::capabilities::Capabilities;
     use crate::unix;
+    use crate::unix::filesystem::Dispatch;
     use crate::unix::{CaseFolding, TrailingSeparators};
     use crate::unix::{Path, PathBuf};
     use crate::{Clock, File, Lock};
@@ -769,8 +770,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.create_dir_all(path)
+            Dispatch::create_dir_all(self, path.as_ref())
         }
 
         /// Create a directory as `builder` says, like
@@ -804,8 +804,13 @@ mod public {
             path: impl AsRef<Path>,
             builder: &unix::DirBuilder,
         ) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.create_dir_with(path, builder)
+            Dispatch::create_dir_with(self, path.as_ref(), builder)
+        }
+
+        /// Create a directory by itself, with `mode` less the umask, which is
+        /// what directories are made along with those that lead to them by.
+        pub(crate) fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+            self.inner.create_dir(path, mode)
         }
 
         /// Set the permission bits (`0o7777`) of what a path leads to, following
@@ -1167,8 +1172,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref();
-            self.inner.remove_dir_all(path)
+            Dispatch::remove_dir_all(self, path.as_ref())
         }
 
         /// Lock a file, which is made if it is not there, unless it is locked already.

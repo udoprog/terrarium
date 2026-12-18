@@ -730,36 +730,35 @@ mod windows {
     }
 
     /// Directories on the way to one that is made are each made as the last
-    /// name of a path, which loses dots and spaces at the end, and are then
-    /// not found on the way, where they keep them.
+    /// name of a path, like `std::fs::create_dir_all` makes them, which loses
+    /// dots and spaces at the end, and are then not found on the way, where
+    /// they keep them.
     #[test]
     fn trimmed_parents() {
-        let fs = windows::Memory::new_ntfs();
-        let kind = |path: &str| fs.create_dir_all(w(path)).unwrap_err().kind();
+        for fs in [windows::Memory::new(), windows::Memory::new_ntfs()] {
+            let kind = |path: &str| fs.create_dir_all(w(path)).unwrap_err().kind();
 
-        fs.create_dir_all(w(r"C:\d")).unwrap();
-        assert_eq!(kind(r"C:\d..\e"), NotFound);
-        assert_eq!(kind(r"C:\made..\e"), NotFound);
-        assert_eq!(kind(r"C:\space \e"), NotFound);
-        assert_eq!(kind(r"C:\...\e"), NotFound);
-        assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
-        assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
-        assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
+            fs.create_dir_all(w(r"C:\d")).unwrap();
+            assert_eq!(kind(r"C:\d..\e"), NotFound);
+            assert_eq!(kind(r"C:\made..\e"), NotFound);
+            assert_eq!(kind(r"C:\space \e"), NotFound);
+            assert_eq!(kind(r"C:\...\e"), NotFound);
+            assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
+            assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
+            assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
 
-        // One dot on the way is left out anyway.
-        fs.create_dir_all(w(r"C:\one.\e")).unwrap();
-        assert!(fs.metadata(w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
+            // One dot on the way is left out anyway.
+            fs.create_dir_all(w(r"C:\one.\e")).unwrap();
+            assert!(fs.metadata(w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
 
-        // What is in the way is still in the way.
-        put(&fs, r"C:\file", b"x");
-        assert_eq!(kind(r"C:\file..\e"), AlreadyExists);
+            // What is in the way is still in the way.
+            put(&fs, r"C:\file", b"x");
+            assert_eq!(kind(r"C:\file..\e"), AlreadyExists);
 
-        // Taken as it is after `\\?\`, or when told to.
-        fs.create_dir_all(w(r"\\?\C:\d..\e")).unwrap();
-        assert!(fs.metadata(w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
-        fs.trimmed_parents(false);
-        fs.create_dir_all(w(r"C:\two..\e")).unwrap();
-        assert!(fs.metadata(w(r"C:\two..\e")).unwrap().kind() == crate::Kind::Dir);
+            // Taken as it is after `\\?\`.
+            fs.create_dir_all(w(r"\\?\C:\d..\e")).unwrap();
+            assert!(fs.metadata(w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
+        }
     }
 
     /// `NUL` is the null device in any directory, in any case.

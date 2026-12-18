@@ -2738,16 +2738,9 @@ impl windows::filesystem::Dispatch for ShortName {
         self.inner.read_dir(self.long(path))
     }
 
-    fn create_dir_all(&self, path: &windows::Path) -> io::Result<()> {
-        self.inner.create_dir_all(self.long(path))
-    }
-
-    fn create_dir_with(
-        &self,
-        path: &windows::Path,
-        builder: &windows::DirBuilder,
-    ) -> io::Result<()> {
-        self.inner.create_dir_with(self.long(path), builder)
+    fn create_dir(&self, path: &windows::Path) -> io::Result<()> {
+        let builder = windows::DirBuilder::new();
+        self.inner.create_dir_with(self.long(path), &builder)
     }
 
     fn set_times(&self, path: &windows::Path, times: windows::FileTimes) -> io::Result<()> {

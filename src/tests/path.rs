@@ -350,3 +350,105 @@ fn windows_agrees_with_windows() {
         );
     }
 }
+
+/// What leads to the last part of a path on Unix, as [`std::path::Path::parent`]
+/// finds it there, which is what directories are made along with.
+const UNIX_PARENTS: &[(&str, Option<&str>)] = &[
+    ("", None),
+    ("/", None),
+    ("//", None),
+    ("a", Some("")),
+    ("a/", Some("")),
+    ("a//", Some("")),
+    ("a/b", Some("a")),
+    ("a//b", Some("a")),
+    ("a/b/", Some("a")),
+    ("/a", Some("/")),
+    ("//a", Some("/")),
+    (".", Some("")),
+    ("./", Some("")),
+    ("./a", Some(".")),
+    ("./.", Some("")),
+    ("..", Some("")),
+    ("../a", Some("..")),
+    ("a/..", Some("a")),
+    ("a/.", Some("")),
+    ("a/./b", Some("a")),
+    ("a/./", Some("")),
+    ("/a/b/.", Some("/a")),
+    (".a", Some("")),
+    ("a/b/../c", Some("a/b/..")),
+    ("/.", None),
+    ("/..", Some("/")),
+    ("/./a", Some("/")),
+];
+
+/// What leads to the last part of a path on Windows, as
+/// [`std::path::Path::parent`] finds it there.
+const WINDOWS_PARENTS: &[(&str, Option<&str>)] = &[
+    ("", None),
+    ("C:", None),
+    (r"C:\", None),
+    ("C:a", Some("C:")),
+    (r"C:\a", Some(r"C:\")),
+    (r"C:\a\b", Some(r"C:\a")),
+    ("C:/a/b/", Some("C:/a")),
+    (r"C:\a\..", Some(r"C:\a")),
+    ("C:.", None),
+    (r"C:.\a", Some("C:.")),
+    (r"a\b", Some("a")),
+    ("a/b", Some("a")),
+    (r"\a", Some(r"\")),
+    (".", Some("")),
+    (r".\a", Some(".")),
+    (r"h\.", Some("")),
+    (r"\\server\share", None),
+    (r"\\server\share\a", Some(r"\\server\share\")),
+    (r"\\server\share\a\b", Some(r"\\server\share\a")),
+    (r"\\server", Some(r"\")),
+    (r"\\?\C:", None),
+    (r"\\?\C:\a", Some(r"\\?\C:\")),
+    (r"\\?\C:\a\.", Some(r"\\?\C:\a")),
+    (r"\\?\C:\a/b", Some(r"\\?\C:\")),
+    (r"\\?\UNC\server\share\a", Some(r"\\?\UNC\server\share\")),
+    (r"\\?\pipe\a", Some(r"\\?\pipe\")),
+    (r"\\.\COM1\a", Some(r"\\.\COM1\")),
+    ("//./COM1/a", Some("//./COM1/")),
+];
+
+#[test]
+fn unix_parents() {
+    for (path, expected) in UNIX_PARENTS {
+        let parent = unix::Path::new(path.as_bytes()).parent();
+        let parent = parent.map(|parent| String::from_utf8_lossy(parent.as_bytes()));
+        assert_eq!(parent.as_deref(), *expected, "{path:?}");
+    }
+}
+
+#[test]
+fn windows_parents() {
+    for (path, expected) in WINDOWS_PARENTS {
+        let path_units = units(path);
+        let parent = windows::Path::new(&path_units).parent();
+        let parent = parent.map(|parent| text(parent.as_wide()));
+        assert_eq!(parent.as_deref(), *expected, "{path:?}");
+    }
+}
+
+/// What std says on the platform that this is built for, which is what the
+/// parents above are written down from.
+#[test]
+fn parents_agree_with_std() {
+    use std::path::Path;
+
+    let parents = if cfg!(windows) {
+        WINDOWS_PARENTS
+    } else {
+        UNIX_PARENTS
+    };
+
+    for (path, expected) in parents {
+        let parent = Path::new(path).parent().and_then(Path::to_str);
+        assert_eq!(parent, *expected, "{path:?}");
+    }
+}

@@ -1066,21 +1066,6 @@ where
         Ok(())
     }
 
-    /// Has to come before something is removed with everything in it.
-    fn touch(&mut self, id: NodeId) -> io::Result<()> {
-        self.renamed(id)?;
-
-        if self.is_dir(id) {
-            self.emptied(id)?;
-
-            for (_, child) in self.children(id)? {
-                self.touch(child)?;
-            }
-        }
-
-        Ok(())
-    }
-
     fn prune(&mut self) {
         let mut live = HashSet::new();
         let mut queue = Vec::from([self.root]);
@@ -1244,10 +1229,10 @@ where
         self.name(parent, name.into(), id)
     }
 
-    /// Make the directories that a path leads through, with `mode` if they are
-    /// given one. Those that are not there are made, on the way to where
-    /// symbolic links lead as well, but not where a link leads to nothing.
-    fn create_dirs(&mut self, path: &Path, mode: Option<u32>) -> io::Result<()> {
+    /// Make the directories that a path leads through. Those that are not
+    /// there are made, on the way to where symbolic links lead as well, but
+    /// not where a link leads to nothing.
+    fn create_dirs(&mut self, path: &Path) -> io::Result<()> {
         let root = self.root()?;
         let mut current = root;
         let mut steps = Walking::new(path, &self.current);
@@ -1300,7 +1285,7 @@ where
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let id = self.insert(made_dir(current, mode, self.now()));
+                    let id = self.insert(made_dir(current, None, self.now()));
                     self.name(current, name.into(), id)?;
                     current = id;
                 }
@@ -1403,7 +1388,7 @@ impl Upper {
         self.change()?;
 
         let mut state = guard(&self.state);
-        state.create_dirs(leading, None)?;
+        state.create_dirs(leading)?;
 
         if let Some(id) = state.walk(path, true, &mut ())? {
             match state.find(id)? {
@@ -1622,29 +1607,14 @@ where
         }
     }
 
-    pub(crate) fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        path.check()?;
-        self.change()?;
-        guard(&self.state).create_dirs(path, None)
-    }
-
-    pub(crate) fn create_dir_with(
-        &self,
-        path: &Path,
-        builder: &unix::DirBuilder,
-    ) -> io::Result<()> {
+    /// Create a directory by itself, with `mode` less the umask.
+    pub(crate) fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
         path.check()?;
         self.change()?;
 
         // What the umask leaves of the default is what is given anyway.
-        let mode = (builder.mode != 0o777).then(|| mode::dir(builder.mode));
-        let mut state = guard(&self.state);
-
-        if builder.recursive {
-            state.create_dirs(path, mode)
-        } else {
-            state.create_dir(path, mode)
-        }
+        let mode = (mode != 0o777).then(|| mode::dir(mode));
+        guard(&self.state).create_dir(path, mode)
     }
 
     pub(crate) fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
@@ -2091,26 +2061,6 @@ where
 
         state.renamed(id)?;
         state.emptied(id)?;
-        state.unname(dir, name)?;
-        state.prune();
-        Ok(())
-    }
-
-    pub(crate) fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.change()?;
-        let mut state = guard(&self.state);
-        let (dir, name, _) = state.parent(path, ErrorKind::InvalidInput)?;
-
-        let Some(id) = state.lookup(dir, name, true)? else {
-            return error(ErrorKind::NotFound);
-        };
-
-        // A symbolic link is removed rather than what it leads to.
-        if state.find(id)?.kind() == Kind::File {
-            return error(ErrorKind::NotADirectory);
-        }
-
-        state.touch(id)?;
         state.unname(dir, name)?;
         state.prune();
         Ok(())

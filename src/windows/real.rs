@@ -510,46 +510,6 @@ fn create_dir(path: &Path) -> io::Result<()> {
     })
 }
 
-/// The directory that something is in, if it is in one.
-fn parent(path: &Path) -> Option<&Path> {
-    let path = path.as_wide();
-    let end = path.iter().rposition(|&unit| !is_separator(unit))?;
-    let path = path.get(..=end)?;
-    let at = path.iter().rposition(|&unit| is_separator(unit))?;
-    let parent = path.get(..at)?;
-
-    // Which is the root of a drive when it ends with what names the drive.
-    if parent.last() == Some(&u16::from(b':')) {
-        return path.get(..=at).map(Path::new);
-    }
-
-    Some(Path::new(parent))
-}
-
-fn create_dir_all(path: &Path) -> io::Result<()> {
-    if path.as_wide().is_empty() {
-        return Ok(());
-    }
-
-    match create_dir(path) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) if is_dir(path) => return Ok(()),
-        Err(e) => return Err(e),
-    }
-
-    match parent(path) {
-        Some(parent) if parent.as_wide().len() < path.as_wide().len() => create_dir_all(parent)?,
-        _ => return Err(io::Error::other("failed to create whole tree")),
-    }
-
-    match create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(_) if is_dir(path) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 fn remove_file(path: &Path) -> io::Result<()> {
     with_path(path, |ended| {
         // SAFETY: The path is ended.
@@ -973,16 +933,8 @@ impl crate::windows::filesystem::Dispatch for Real {
         ))
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        create_dir_all(path)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
-        if builder.recursive {
-            create_dir_all(path)
-        } else {
-            create_dir(path)
-        }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        create_dir(path)
     }
 
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {

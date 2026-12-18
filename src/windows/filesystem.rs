@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use crate::erased;
 use crate::windows;
 use crate::windows::{Path, PathBuf};
-use crate::{File, Lock};
+use crate::{File, Kind, Lock};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
 /// which do not have to be valid UTF-16.
@@ -770,9 +770,25 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir>;
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+    /// Create a directory by itself.
+    fn create_dir(&self, path: &Path) -> io::Result<()>;
 
-    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()>;
+    /// Create a directory along with those that lead to it, like
+    /// [`std::fs::create_dir_all`], which every filesystem does the same way
+    /// with [`Self::create_dir`].
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        create_dirs(self, path)
+    }
+
+    /// Create a directory as `builder` says, which is along with those that
+    /// lead to it if it is recursive.
+    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
+        if builder.recursive {
+            create_dirs(self, path)
+        } else {
+            self.create_dir(path)
+        }
+    }
 
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()>;
 
@@ -798,7 +814,12 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
 
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+    /// Remove a directory along with everything in it, like
+    /// [`std::fs::remove_dir_all`], with what removes one thing at a time.
+    /// What is real does it on its own instead.
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        remove_all(self, path)
+    }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
@@ -809,6 +830,88 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     fn symlink_dir(&self, target: &Path, path: &Path) -> io::Result<()>;
 
     fn symlink_file(&self, target: &Path, path: &Path) -> io::Result<()>;
+}
+
+/// Create a directory along with those that lead to it, the way
+/// [`std::fs::create_dir_all`] does: it is created if what it is in is there,
+/// and otherwise what it is in is created first, with what leads to it found
+/// like [`std::path::Path::parent`] finds it on Windows. Something that is
+/// there already is fine if it is a directory.
+fn create_dirs<F>(fs: &F, path: &Path) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    if path.as_wide().is_empty() {
+        return Ok(());
+    }
+
+    let is_dir = || {
+        fs.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    };
+
+    match fs.create_dir(path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) if is_dir() => return Ok(()),
+        Err(e) => return Err(e),
+    }
+
+    match path.parent() {
+        Some(parent) => create_dirs(fs, parent)?,
+        None => return Err(io::Error::other("failed to create whole tree")),
+    }
+
+    match fs.create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(_) if is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove a directory along with everything in it, the way
+/// [`std::fs::remove_dir_all`] does on Windows: a symbolic link to a directory
+/// is removed rather than what it leads to, anything else that is not a
+/// directory is not removed, and what is in a directory is removed before it
+/// is. What is gone already by the time it is removed is fine, below the path
+/// that is given.
+fn remove_all<F>(fs: &F, path: &Path) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    match fs.symlink_metadata(path)?.kind() {
+        Kind::Dir => remove_contents(fs, path),
+        Kind::Symlink if fs.is_symlink_dir(path)? => fs.remove_dir(path),
+        _ => Err(io::ErrorKind::NotADirectory.into()),
+    }
+}
+
+/// Remove what is in a directory, and then the directory.
+fn remove_contents<F>(fs: &F, path: &Path) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    for entry in fs.read_dir(path)? {
+        let entry = entry?;
+        let child = entry.path();
+
+        let result = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => remove_contents(fs, &child),
+            Ok(file_type) if file_type.is_symlink_dir() => fs.remove_dir(&child),
+            Ok(..) => fs.remove_file(&child),
+            Err(e) => Err(e),
+        };
+
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+    }
+
+    match fs.remove_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// What a [`Filesystem`] does with what it has erased.
@@ -835,8 +938,7 @@ struct VTable {
     read_link: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
     canonicalize: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
     read_dir: fn(NonNull<()>, &Path) -> io::Result<windows::ReadDir>,
-    create_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
-    create_dir_with: fn(NonNull<()>, &Path, &windows::DirBuilder) -> io::Result<()>,
+    create_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
     set_times: fn(NonNull<()>, &Path, windows::FileTimes) -> io::Result<()>,
     set_times_nofollow: fn(NonNull<()>, &Path, windows::FileTimes) -> io::Result<()>,
     open: fn(NonNull<()>, &Path) -> io::Result<File>,
@@ -894,12 +996,7 @@ where
         read_link: |pointer, path| T::read_link(unsafe { erased::get::<T>(pointer) }, path),
         canonicalize: |pointer, path| T::canonicalize(unsafe { erased::get::<T>(pointer) }, path),
         read_dir: |pointer, path| T::read_dir(unsafe { erased::get::<T>(pointer) }, path),
-        create_dir_all: |pointer, path| {
-            T::create_dir_all(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        create_dir_with: |pointer, path, builder| {
-            T::create_dir_with(unsafe { erased::get::<T>(pointer) }, path, builder)
-        },
+        create_dir: |pointer, path| T::create_dir(unsafe { erased::get::<T>(pointer) }, path),
         set_times: |pointer, path, times| {
             T::set_times(unsafe { erased::get::<T>(pointer) }, path, times)
         },
@@ -1040,13 +1137,8 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.create_dir_all)(self.pointer, path)
-    }
-
-    #[inline]
-    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
-        (self.vtable.create_dir_with)(self.pointer, path, builder)
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        (self.vtable.create_dir)(self.pointer, path)
     }
 
     #[inline]
@@ -2048,12 +2140,8 @@ impl Dispatch for windows::Memory {
         windows::Memory::read_dir(self, path)
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        windows::Memory::create_dir_all(self, path)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
-        windows::Memory::create_dir_with(self, path, builder)
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        windows::Memory::create_dir(self, path)
     }
 
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
@@ -2102,10 +2190,6 @@ impl Dispatch for windows::Memory {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         windows::Memory::remove_dir(self, path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        windows::Memory::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
@@ -2174,12 +2258,8 @@ impl Dispatch for windows::Staged {
         windows::Staged::read_dir(self, path)
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        windows::Staged::create_dir_all(self, path)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
-        windows::Staged::create_dir_with(self, path, builder)
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        windows::Staged::create_dir(self, path)
     }
 
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
@@ -2228,10 +2308,6 @@ impl Dispatch for windows::Staged {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         windows::Staged::remove_dir(self, path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        windows::Staged::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {

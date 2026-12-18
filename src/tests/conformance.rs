@@ -977,6 +977,7 @@ fn making_directories() {
                 "mkdir ..",
                 "mkdir d/./e",
                 "mkdir f/g/..",
+                "mkdir h/.",
                 "mkdir i/missing/../j",
                 "ls .",
                 "ls d",
@@ -1076,6 +1077,20 @@ fn removing_everything() {
         (
             "with separators after them",
             &["mkdir d/e", "mkdir f", "rmall d/", "rmall f//", "ls ."],
+        ),
+        (
+            "a link to a directory with a separator after it",
+            &["mkdir d/e", "symlink d l", "rmall l/", "ls .", "ls d"],
+        ),
+        (
+            "with dots",
+            &[
+                "mkdir d/e/f",
+                "rmall d/e/.",
+                "ls d/e",
+                "rmall d/e/..",
+                "ls .",
+            ],
         ),
     ];
 

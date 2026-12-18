@@ -13,7 +13,7 @@ use crate::Capabilities;
 use crate::erased;
 use crate::unix;
 use crate::unix::{Path, PathBuf};
-use crate::{File, Lock};
+use crate::{File, Kind, Lock};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -729,9 +729,25 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+    /// Create a directory by itself, with `mode` less the umask.
+    fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()>;
 
-    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()>;
+    /// Create a directory along with those that lead to it, like
+    /// [`std::fs::create_dir_all`], which every filesystem does the same way
+    /// with [`Self::create_dir`].
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        create_dirs(self, path, 0o777)
+    }
+
+    /// Create a directory as `builder` says, which is along with those that
+    /// lead to it if it is recursive.
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
+        if builder.recursive {
+            create_dirs(self, path, builder.mode)
+        } else {
+            self.create_dir(path, builder.mode)
+        }
+    }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
 
@@ -759,11 +775,105 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
 
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+    /// Remove a directory along with everything in it, like
+    /// [`std::fs::remove_dir_all`], with what removes one thing at a time.
+    /// What is real does it from what it has open instead, so that a link
+    /// which is put where a directory was is not followed.
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        remove_all(self, path)
+    }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
     fn lock(&self, path: &Path) -> io::Result<Lock>;
+}
+
+/// Create a directory along with those that lead to it with `mode`, the way
+/// [`std::fs::create_dir_all`] does: it is created if what it is in is there,
+/// and otherwise what it is in is created first, with what leads to it found
+/// like [`std::path::Path::parent`] finds it. Something that is there already
+/// is fine if it is a directory.
+fn create_dirs<F>(fs: &F, path: &Path, mode: u32) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    if path.is_empty() {
+        return Ok(());
+    }
+
+    let is_dir = || {
+        fs.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    };
+
+    match fs.create_dir(path, mode) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) if is_dir() => return Ok(()),
+        Err(e) => return Err(e),
+    }
+
+    match path.parent() {
+        Some(parent) => create_dirs(fs, parent, mode)?,
+        None => return Err(io::Error::other("failed to create whole tree")),
+    }
+
+    match fs.create_dir(path, mode) {
+        Ok(()) => Ok(()),
+        Err(_) if is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove a directory along with everything in it, the way
+/// [`std::fs::remove_dir_all`] does on Unix: a symbolic link is removed rather
+/// than what it leads to, and what is in a directory is removed before it is.
+/// What is gone already by the time it is removed is fine, below the path
+/// that is given.
+fn remove_all<F>(fs: &F, path: &Path) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    if fs.symlink_metadata(path)?.kind() == Kind::Symlink {
+        return fs.remove_file(path);
+    }
+
+    remove_contents(fs, path, true)
+}
+
+/// Remove what is in a directory, and then the directory, unless it is not
+/// one, which is an error if it is `top` and removed like a file otherwise.
+fn remove_contents<F>(fs: &F, path: &Path, top: bool) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    let entries = match fs.read_dir(path) {
+        Err(e) if !top && e.kind() == io::ErrorKind::NotADirectory => {
+            return fs.remove_file(path);
+        }
+        result => result?,
+    };
+
+    for entry in entries {
+        let entry = entry?;
+        let child = entry.path();
+
+        let result = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => remove_contents(fs, &child, false),
+            Ok(..) => fs.remove_file(&child),
+            Err(e) => Err(e),
+        };
+
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+    }
+
+    match fs.remove_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// What a [`Filesystem`] does with what it has erased.
@@ -791,8 +901,7 @@ struct VTable {
     canonicalize: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
     read_dir: fn(NonNull<()>, &Path) -> io::Result<unix::ReadDir>,
     capabilities: fn(NonNull<()>, &Path) -> io::Result<Capabilities>,
-    create_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
-    create_dir_with: fn(NonNull<()>, &Path, &unix::DirBuilder) -> io::Result<()>,
+    create_dir: fn(NonNull<()>, &Path, u32) -> io::Result<()>,
     set_mode: fn(NonNull<()>, &Path, u32) -> io::Result<()>,
     set_times: fn(NonNull<()>, &Path, unix::FileTimes) -> io::Result<()>,
     set_times_nofollow: fn(NonNull<()>, &Path, unix::FileTimes) -> io::Result<()>,
@@ -849,11 +958,8 @@ where
         canonicalize: |pointer, path| T::canonicalize(unsafe { erased::get::<T>(pointer) }, path),
         read_dir: |pointer, path| T::read_dir(unsafe { erased::get::<T>(pointer) }, path),
         capabilities: |pointer, path| T::capabilities(unsafe { erased::get::<T>(pointer) }, path),
-        create_dir_all: |pointer, path| {
-            T::create_dir_all(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        create_dir_with: |pointer, path, builder| {
-            T::create_dir_with(unsafe { erased::get::<T>(pointer) }, path, builder)
+        create_dir: |pointer, path, mode| {
+            T::create_dir(unsafe { erased::get::<T>(pointer) }, path, mode)
         },
         set_mode: |pointer, path, mode| {
             T::set_mode(unsafe { erased::get::<T>(pointer) }, path, mode)
@@ -994,13 +1100,8 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.create_dir_all)(self.pointer, path)
-    }
-
-    #[inline]
-    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
-        (self.vtable.create_dir_with)(self.pointer, path, builder)
+    fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        (self.vtable.create_dir)(self.pointer, path, mode)
     }
 
     #[inline]
@@ -1817,12 +1918,8 @@ impl Dispatch for unix::Memory {
         unix::Memory::capabilities(self, path)
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        unix::Memory::create_dir_all(self, path)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
-        unix::Memory::create_dir_with(self, path, builder)
+    fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        unix::Memory::create_dir(self, path, mode)
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
@@ -1877,10 +1974,6 @@ impl Dispatch for unix::Memory {
         unix::Memory::remove_dir(self, path)
     }
 
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        unix::Memory::remove_dir_all(self, path)
-    }
-
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         unix::Memory::try_lock(self, path)
     }
@@ -1928,12 +2021,8 @@ impl Dispatch for unix::Staged {
         unix::Staged::capabilities(self, path)
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        unix::Staged::create_dir_all(self, path)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
-        unix::Staged::create_dir_with(self, path, builder)
+    fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        unix::Staged::create_dir(self, path, mode)
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
@@ -1986,10 +2075,6 @@ impl Dispatch for unix::Staged {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         unix::Staged::remove_dir(self, path)
-    }
-
-    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        unix::Staged::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {

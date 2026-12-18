@@ -188,6 +188,31 @@ impl Path {
         })
     }
 
+    /// What leads to the last part of the path, like
+    /// [`std::path::Path::parent`]: without separators that come after it or
+    /// are doubled, or `.` other than at the start. The root and the empty
+    /// path lead nowhere, and `.` leads to the empty path.
+    pub(crate) fn parent(&self) -> Option<&Self> {
+        let bytes = self.as_bytes();
+
+        let (before, current) = match bytes {
+            [SEPARATOR, ..] => (1, None),
+            [b'.'] | [b'.', SEPARATOR, ..] => (1, Some(0)),
+            _ => (0, None),
+        };
+
+        let len = crate::platform_path::parent(
+            bytes,
+            before,
+            current,
+            b'.',
+            |unit| unit == SEPARATOR,
+            false,
+        )?;
+
+        Some(Self::new(&bytes[..len]))
+    }
+
     /// What leads to the last name of the path, and that name. What leads
     /// there is empty if it is the current directory.
     ///

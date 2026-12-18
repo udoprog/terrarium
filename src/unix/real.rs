@@ -708,36 +708,6 @@ fn mkdir(path: &Path, mode: libc::mode_t) -> io::Result<()> {
     })
 }
 
-fn is_dir(path: &Path) -> bool {
-    stat_path(path, true).is_ok_and(|stat| kind(stat.st_mode) == Kind::Dir)
-}
-
-fn create_dir_all(path: &Path, mode: libc::mode_t) -> io::Result<()> {
-    if path.as_bytes().is_empty() {
-        return Ok(());
-    }
-
-    match mkdir(path, mode) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) if is_dir(path) => return Ok(()),
-        Err(e) => return Err(e),
-    }
-
-    match path.last()? {
-        (_, Last::Root, _) => return Err(io::Error::other("failed to create whole tree")),
-        // Without the separators after it, since macOS creates what a dangling
-        // link leads to when a separator comes after it.
-        (leading, ..) => create_dir_all(leading.trim_end_separators(), mode)?,
-    }
-
-    match mkdir(path, mode) {
-        Ok(()) => Ok(()),
-        Err(_) if is_dir(path) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// Remove everything in a directory, by what it is called in the one it is
 /// in, so that links which are put in its way are not followed.
 fn remove_contents(fd: OwnedFd) -> io::Result<()> {
@@ -1086,18 +1056,8 @@ impl crate::unix::filesystem::Dispatch for Real {
         capabilities(path)
     }
 
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        create_dir_all(path, 0o777)
-    }
-
-    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
-        let mode = permissions(builder.mode)?;
-
-        if builder.recursive {
-            create_dir_all(path, mode)
-        } else {
-            mkdir(path, mode)
-        }
+    fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        mkdir(path, permissions(mode)?)
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
@@ -1241,7 +1201,13 @@ impl crate::unix::filesystem::Dispatch for Real {
 
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         remove_contents(open_path(path, flags, 0)?)?;
-        self.remove_dir(path)
+
+        // Like std, which is done if what the path leads to went with what was
+        // in it, like `d/e/..` does with `e`.
+        match self.remove_dir(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
