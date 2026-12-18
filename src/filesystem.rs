@@ -9,13 +9,14 @@ use alloc::vec::Vec;
 #[cfg(any(unix, windows))]
 use std::string::String;
 
+#[cfg(any(unix, windows))]
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 #[cfg(unix)]
 use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
-#[cfg(feature = "staged")]
+#[cfg(all(any(unix, windows), feature = "staged"))]
 use crate::native::NativeFilesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use crate::shared::{Platform, guard};
@@ -1212,6 +1213,7 @@ pub enum Kind {
 /// object, so that it can be used directly without wrapping it in an `Arc`.
 ///
 /// This cannot be implemented outside of this crate.
+#[cfg(any(unix, windows))]
 pub(crate) trait Dispatch: Send + Sync + 'static {
     fn current_dir(&self) -> io::Result<PathBuf>;
 
@@ -1287,6 +1289,7 @@ pub(crate) trait Dispatch: Send + Sync + 'static {
 }
 
 /// Read an entire file of whichever [`Dispatch`] says.
+#[cfg(any(unix, windows))]
 pub(crate) fn read(fs: &impl Dispatch, path: &Path) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     fs.open(path)?.read_to_end(&mut out)?;
@@ -1294,6 +1297,7 @@ pub(crate) fn read(fs: &impl Dispatch, path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Read an entire file of whichever [`Dispatch`] says, as text.
+#[cfg(any(unix, windows))]
 pub(crate) fn read_to_string(fs: &impl Dispatch, path: &Path) -> io::Result<String> {
     let mut out = String::new();
     fs.open(path)?.read_to_string(&mut out)?;
@@ -1301,6 +1305,7 @@ pub(crate) fn read_to_string(fs: &impl Dispatch, path: &Path) -> io::Result<Stri
 }
 
 /// What a [`Filesystem`] does with its erased value, for every operation.
+#[cfg(any(unix, windows))]
 struct FilesystemVTable {
     drop: fn(NonNull<()>),
     clone: fn(NonNull<()>) -> NonNull<()>,
@@ -1476,6 +1481,7 @@ where
     };
 }
 
+#[cfg(any(unix, windows))]
 impl Dispatch for Filesystem {
     #[inline]
     fn current_dir(&self) -> io::Result<PathBuf> {
@@ -1628,6 +1634,7 @@ impl Dispatch for Filesystem {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Clone for Filesystem {
     fn clone(&self) -> Self {
         Self {
@@ -1637,6 +1644,7 @@ impl Clone for Filesystem {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Drop for Filesystem {
     #[inline]
     fn drop(&mut self) {
@@ -1647,9 +1655,12 @@ impl Drop for Filesystem {
 // The erased value is required to be `Send` and `Sync` by every constructor,
 // through `Dispatch`, and the vtable only ever reaches it through a shared
 // reference until the last clone is dropped.
+#[cfg(any(unix, windows))]
 unsafe impl Send for Filesystem {}
+#[cfg(any(unix, windows))]
 unsafe impl Sync for Filesystem {}
 
+#[cfg(any(unix, windows))]
 impl Filesystem {
     /// Get the process-style current directory used to resolve relative paths.
     ///
@@ -2420,6 +2431,7 @@ impl Filesystem {
 /// Give `$ty`, which [`Dispatch`] is implemented for, the same ergonomic API
 /// that [`Filesystem`] has, so that it can be used directly, without erasing
 /// it first.
+#[cfg(any(unix, windows))]
 macro_rules! impl_dispatch_api {
     ($ty:ty) => {
         impl $ty {
@@ -2753,4 +2765,5 @@ macro_rules! impl_dispatch_api {
     };
 }
 
+#[cfg(any(unix, windows))]
 pub(crate) use impl_dispatch_api;
