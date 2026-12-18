@@ -238,6 +238,56 @@ macro_rules! platform_path {
             }
         }
 
+        impl FromIterator<$unit> for $buf {
+            /// Collect what a path is made of into one, like a [`Vec`] is
+            /// collected.
+            ///
+            /// [`Vec`]: alloc::vec::Vec
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let units = ", $units, ";")]
+            #[doc = concat!("let path = units.clone().into_iter().collect::<", stringify!($platform), "::PathBuf>();")]
+            #[doc = concat!("assert_eq!(path, ", stringify!($platform), "::Path::new(&units));")]
+            #[doc = "```"]
+            #[inline]
+            fn from_iter<I>(iter: I) -> Self
+            where
+                I: IntoIterator<Item = $unit>,
+            {
+                Self {
+                    inner: iter.into_iter().collect(),
+                }
+            }
+        }
+
+        impl<'a> FromIterator<&'a $unit> for $buf {
+            /// Collect what a path is made of into one, from references to
+            /// it.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let units = ", $units, ";")]
+            #[doc = concat!("let path = units.iter().collect::<", stringify!($platform), "::PathBuf>();")]
+            #[doc = concat!("assert_eq!(path, ", stringify!($platform), "::Path::new(&units));")]
+            #[doc = "```"]
+            #[inline]
+            fn from_iter<I>(iter: I) -> Self
+            where
+                I: IntoIterator<Item = &'a $unit>,
+            {
+                Self {
+                    inner: iter.into_iter().copied().collect(),
+                }
+            }
+        }
+
         impl From<&$path> for alloc::sync::Arc<$path> {
             /// Copy the path into a shared one, like
             /// [`Arc<Path>`](std::path::Path) can be.
