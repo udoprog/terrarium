@@ -12,8 +12,8 @@
 //! trailing dot tends to be found by whoever runs it there first.
 //!
 //! terrarium puts every filesystem behind one trait, [`Filesystem`]. Code is
-//! written once against it and handed the filesystem that fits: [`RealFs`] in
-//! production, [`MemoryFs`] in tests, and [`StagedFs`] on top of either to
+//! written once against it and handed the filesystem that fits: [`Real`] in
+//! production, [`Memory`] in tests, and [`Staged`] on top of either to
 //! collect changes, inspect them, and only then apply them.
 //!
 //! **[Try it in the browser]**: the site runs a Unix and a Windows shell over
@@ -22,20 +22,20 @@
 //!
 //! [Try it in the browser]: https://udoprog.github.io/terrarium/
 //!
-//! * **Every platform, on any machine.** [`windows::MemoryFs`] behaves like
-//!   Windows and [`unix::MemoryFs`] like Linux, or like macOS with
-//!   [`unix::MemoryFs::new_apfs`], wherever the tests run: drives with current
+//! * **Every platform, on any machine.** [`windows::Memory`] behaves like
+//!   Windows and [`unix::Memory`] like Linux, or like macOS with
+//!   [`unix::Memory::new_apfs`], wherever the tests run: drives with current
 //!   directories of their own, names of another case, what NTFS allows in a
 //!   name, symbolic links and permission bits.
 //! * **Accurate, not just convenient.** The same tests run against the
 //!   filesystems in memory and the real one of each platform, down to the
 //!   errors they fail with.
 //! * **Failures on demand.** A filesystem in memory can be told to fail, with
-//!   [`MemoryFs::fail`] and [`MemoryFs::fail_reads`], to test what happens when
+//!   [`Memory::fail`] and [`Memory::fail_reads`], to test what happens when
 //!   something does.
-//! * **Safe changes.** [`StagedFs`] holds on to every change instead of making
-//!   it, shows what it would do with [`StagedFs::changes`], and does nothing on
-//!   [`StagedFs::apply`] if the filesystem below was changed in the meantime.
+//! * **Safe changes.** [`Staged`] holds on to every change instead of making
+//!   it, shows what it would do with [`Staged::changes`], and does nothing on
+//!   [`Staged::apply`] if the filesystem below was changed in the meantime.
 //! * **Nothing lost.** Paths are bytes on Unix and UTF-16 on Windows, need not
 //!   be valid, and are never converted lossily.
 //!
@@ -44,13 +44,13 @@
 //! ## Examples
 //!
 //! Here something is staged on top of a filesystem in memory, and the same
-//! `install` would work just as well with `RealFs` turned into a `Filesystem`.
+//! `install` would work just as well with `Real` turned into a `Filesystem`.
 //!
 //! ```
 //! use std::io::{self, Write};
 //! use std::path::Path;
 //!
-//! use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+//! use terrarium::{ChangeKind, Filesystem, Memory, Staged};
 //!
 //! /// Write a configuration, unless there already is one.
 //! fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
@@ -65,8 +65,8 @@
 //!     file.flush()
 //! }
 //!
-//! let base = MemoryFs::new();
-//! let staged = StagedFs::new(base.clone());
+//! let base = Memory::new();
+//! let staged = Staged::new(base.clone());
 //! install(&staged.clone().into(), Path::new("/app"))?;
 //!
 //! // Nothing has been done to the filesystem below yet, but what would be done
@@ -88,8 +88,8 @@
 //! ## Paths on each platform
 //!
 //! A path is bytes on Unix and UTF-16 on Windows, where it does not have to be
-//! valid either. [`Path`] is only used by [`RealFs`], [`MemoryFs`] and
-//! [`StagedFs`], which turn it into what it is made of on the platform that this
+//! valid either. [`Path`] is only used by [`Real`], [`Memory`] and
+//! [`Staged`], which turn it into what it is made of on the platform that this
 //! is built for, and back, without anything being lost.
 //!
 //! Below them is everything for one platform, in a module of its own:
@@ -98,17 +98,17 @@
 //! platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 //! `OpenOptions` that go with it:
 //!
-//! * [`unix::MemoryFs`] and [`windows::MemoryFs`] are in memory, and
-//!   [`unix::StagedFs`] and [`windows::StagedFs`] stage changes. These are there on
+//! * [`unix::Memory`] and [`windows::Memory`] are in memory, and
+//!   [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
 //!   every platform, so how something behaves on Windows can be tested on
 //!   Linux, and the other way around.
-//! * `unix::RealFs` and `windows::RealFs` are the real ones, and are only there on
+//! * `unix::Real` and `windows::Real` are the real ones, and are only there on
 //!   their own platform. They call the C library and the Windows API directly,
 //!   so that a path does not have to be allocated to be used.
 //!
 //! On a target that is neither Unix nor Windows, such as
 //! `wasm32-unknown-unknown`, there is only what is in [`unix`] and
-//! [`windows`], without a `RealFs`, since there is no [`Path`] there that units
+//! [`windows`], without a `Real`, since there is no [`Path`] there that units
 //! can be turned into and back.
 //!
 //! The filesystems in memory get the time from a [`Clock`], which goes by the
@@ -122,12 +122,12 @@
 //!
 //! All of these are enabled by default.
 //!
-//! * `std` and `alloc`, which are required. [`RealFs`] and the traits are
+//! * `std` and `alloc`, which are required. [`Real`] and the traits are
 //!   always there.
-//! * `memory`, which enables [`MemoryFs`], [`unix::MemoryFs`] and
-//!   [`windows::MemoryFs`].
-//! * `staged`, which enables [`StagedFs`], [`unix::StagedFs`] and
-//!   [`windows::StagedFs`].
+//! * `memory`, which enables [`Memory`], [`unix::Memory`] and
+//!   [`windows::Memory`].
+//! * `staged`, which enables [`Staged`], [`unix::Staged`] and
+//!   [`windows::Staged`].
 //!
 //! [`Path`]: std::path::Path
 
@@ -214,13 +214,13 @@ pub use self::capabilities::Capabilities;
 pub use self::clock::Clock;
 #[cfg(all(feature = "memory", any(unix, windows)))]
 #[doc(inline)]
-pub use self::memory::MemoryFs;
+pub use self::memory::Memory;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
-pub use self::real::RealFs;
+pub use self::real::Real;
 #[cfg(all(feature = "staged", any(unix, windows)))]
 #[doc(inline)]
-pub use self::staged::StagedFs;
+pub use self::staged::Staged;
 #[cfg(feature = "staged")]
 #[doc(inline)]
 pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};

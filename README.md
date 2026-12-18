@@ -15,8 +15,8 @@ run on behaves: what Windows does with `C:file`, a name of another case or a
 trailing dot tends to be found by whoever runs it there first.
 
 terrarium puts every filesystem behind one trait, [`Filesystem`]. Code is
-written once against it and handed the filesystem that fits: [`RealFs`] in
-production, [`MemoryFs`] in tests, and [`StagedFs`] on top of either to
+written once against it and handed the filesystem that fits: [`Real`] in
+production, [`Memory`] in tests, and [`Staged`] on top of either to
 collect changes, inspect them, and only then apply them.
 
 **[Try it in the browser]**: the site runs a Unix and a Windows shell over
@@ -25,20 +25,20 @@ them.
 
 [Try it in the browser]: https://udoprog.github.io/terrarium/
 
-* **Every platform, on any machine.** [`windows::MemoryFs`] behaves like
-  Windows and [`unix::MemoryFs`] like Linux, or like macOS with
-  [`unix::MemoryFs::new_apfs`], wherever the tests run: drives with current
+* **Every platform, on any machine.** [`windows::Memory`] behaves like
+  Windows and [`unix::Memory`] like Linux, or like macOS with
+  [`unix::Memory::new_apfs`], wherever the tests run: drives with current
   directories of their own, names of another case, what NTFS allows in a
   name, symbolic links and permission bits.
 * **Accurate, not just convenient.** The same tests run against the
   filesystems in memory and the real one of each platform, down to the
   errors they fail with.
 * **Failures on demand.** A filesystem in memory can be told to fail, with
-  [`MemoryFs::fail`] and [`MemoryFs::fail_reads`], to test what happens when
+  [`Memory::fail`] and [`Memory::fail_reads`], to test what happens when
   something does.
-* **Safe changes.** [`StagedFs`] holds on to every change instead of making
-  it, shows what it would do with [`StagedFs::changes`], and does nothing on
-  [`StagedFs::apply`] if the filesystem below was changed in the meantime.
+* **Safe changes.** [`Staged`] holds on to every change instead of making
+  it, shows what it would do with [`Staged::changes`], and does nothing on
+  [`Staged::apply`] if the filesystem below was changed in the meantime.
 * **Nothing lost.** Paths are bytes on Unix and UTF-16 on Windows, need not
   be valid, and are never converted lossily.
 
@@ -47,13 +47,13 @@ them.
 ## Examples
 
 Here something is staged on top of a filesystem in memory, and the same
-`install` would work just as well with `RealFs` turned into a `Filesystem`.
+`install` would work just as well with `Real` turned into a `Filesystem`.
 
 ```rust
 use std::io::{self, Write};
 use std::path::Path;
 
-use terrarium::{ChangeKind, Filesystem, MemoryFs, StagedFs};
+use terrarium::{ChangeKind, Filesystem, Memory, Staged};
 
 /// Write a configuration, unless there already is one.
 fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
@@ -68,8 +68,8 @@ fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
     file.flush()
 }
 
-let base = MemoryFs::new();
-let staged = StagedFs::new(base.clone());
+let base = Memory::new();
+let staged = Staged::new(base.clone());
 install(&staged.clone().into(), Path::new("/app"))?;
 
 // Nothing has been done to the filesystem below yet, but what would be done
@@ -90,8 +90,8 @@ assert_eq!(base.read_to_string("/app/config.toml")?, "verbose = true\n");
 ## Paths on each platform
 
 A path is bytes on Unix and UTF-16 on Windows, where it does not have to be
-valid either. [`Path`] is only used by [`RealFs`], [`MemoryFs`] and
-[`StagedFs`], which turn it into what it is made of on the platform that this
+valid either. [`Path`] is only used by [`Real`], [`Memory`] and
+[`Staged`], which turn it into what it is made of on the platform that this
 is built for, and back, without anything being lost.
 
 Below them is everything for one platform, in a module of its own:
@@ -100,17 +100,17 @@ Below them is everything for one platform, in a module of its own:
 platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 `OpenOptions` that go with it:
 
-* [`unix::MemoryFs`] and [`windows::MemoryFs`] are in memory, and
-  [`unix::StagedFs`] and [`windows::StagedFs`] stage changes. These are there on
+* [`unix::Memory`] and [`windows::Memory`] are in memory, and
+  [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
   every platform, so how something behaves on Windows can be tested on
   Linux, and the other way around.
-* `unix::RealFs` and `windows::RealFs` are the real ones, and are only there on
+* `unix::Real` and `windows::Real` are the real ones, and are only there on
   their own platform. They call the C library and the Windows API directly,
   so that a path does not have to be allocated to be used.
 
 On a target that is neither Unix nor Windows, such as
 `wasm32-unknown-unknown`, there is only what is in [`unix`] and
-[`windows`], without a `RealFs`, since there is no [`Path`] there that units
+[`windows`], without a `Real`, since there is no [`Path`] there that units
 can be turned into and back.
 
 The filesystems in memory get the time from a [`Clock`], which goes by the
@@ -124,27 +124,27 @@ moves when a test moves it. Where there is no clock to read, as on
 
 All of these are enabled by default.
 
-* `std` and `alloc`, which are required. [`RealFs`] and the traits are
+* `std` and `alloc`, which are required. [`Real`] and the traits are
   always there.
-* `memory`, which enables [`MemoryFs`], [`unix::MemoryFs`] and
-  [`windows::MemoryFs`].
-* `staged`, which enables [`StagedFs`], [`unix::StagedFs`] and
-  [`windows::StagedFs`].
+* `memory`, which enables [`Memory`], [`unix::Memory`] and
+  [`windows::Memory`].
+* `staged`, which enables [`Staged`], [`unix::Staged`] and
+  [`windows::Staged`].
 
 [`Clock`]: https://docs.rs/terrarium/latest/terrarium/struct.Clock.html
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
-[`MemoryFs::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail_reads
-[`MemoryFs::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html#method.fail
-[`MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html
+[`Memory::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail_reads
+[`Memory::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail
+[`Memory`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html
 [`Path`]: https://doc.rust-lang.org/std/path/struct.Path.html
-[`RealFs`]: https://docs.rs/terrarium/latest/terrarium/struct.RealFs.html
-[`StagedFs::apply`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.apply
-[`StagedFs::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.changes
-[`StagedFs`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html
-[`unix::MemoryFs::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html#method.new_apfs
-[`unix::MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html
-[`unix::StagedFs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.StagedFs.html
+[`Real`]: https://docs.rs/terrarium/latest/terrarium/struct.Real.html
+[`Staged::apply`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html#method.apply
+[`Staged::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html#method.changes
+[`Staged`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html
+[`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
+[`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
+[`unix::Staged`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html
 [`unix`]: https://docs.rs/terrarium/latest/terrarium/unix/index.html
-[`windows::MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.MemoryFs.html
-[`windows::StagedFs`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.StagedFs.html
+[`windows::Memory`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html
+[`windows::Staged`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html
 [`windows`]: https://docs.rs/terrarium/latest/terrarium/windows/index.html

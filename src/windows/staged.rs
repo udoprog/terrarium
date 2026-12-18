@@ -2213,7 +2213,7 @@ impl<'a> Apply<'a> {
 /// changes are staged in memory until they are applied, the way that is done
 /// on Windows. Paths are 16-bit units which do not have to be valid UTF-16,
 /// which are given as they are to the filesystem below, a
-/// [`windows::Filesystem`]. [`StagedFs`] is this one on Windows, with paths.
+/// [`windows::Filesystem`]. [`Staged`] is this one on Windows, with paths.
 ///
 /// Clones refer to the same changes. Locks are not staged, they are those of
 /// the filesystem below and have to be in a directory that it has.
@@ -2223,7 +2223,7 @@ impl<'a> Apply<'a> {
 /// that of the system.
 ///
 /// [`Clock`]: crate::Clock
-/// [`StagedFs`]: crate::StagedFs
+/// [`Staged`]: crate::Staged
 ///
 /// # Examples
 ///
@@ -2232,8 +2232,8 @@ impl<'a> Apply<'a> {
 /// use terrarium::windows;
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// let base = windows::MemoryFs::new();
-/// let staged = windows::StagedFs::new(base.clone());
+/// let base = windows::Memory::new();
+/// let staged = windows::Staged::new(base.clone());
 /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
 /// assert!(base.metadata(&w(r"C:\file")).is_err());
 /// staged.apply()?;
@@ -2241,16 +2241,16 @@ impl<'a> Apply<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
-pub struct StagedFs {
+pub struct Staged {
     memory: Upper<Staging>,
     base: Paths,
     temporary_prefix: Arc<[u16]>,
 }
 
-impl StagedFs {
+impl Staged {
     /// Construct one with nothing staged, on top of `base`, which has to behave
     /// like on Windows. What `base` does the way Windows does it, like what
-    /// [`windows::MemoryFs::new_ntfs`] turns on, what is staged does as well.
+    /// [`windows::Memory::new_ntfs`] turns on, what is staged does as well.
     ///
     /// # Examples
     ///
@@ -2258,8 +2258,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base);
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base);
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
@@ -2298,9 +2298,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.create(&w(r"C:\file"))?;
-    /// let staged = windows::StagedFs::new(base).with_temporary_prefix(&w(".example-"))?;
+    /// let staged = windows::Staged::new(base).with_temporary_prefix(&w(".example-"))?;
     /// staged.remove_file(&w(r"C:\file"))?;
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.operations()[0].path(), windows::WindowsPath::new(&w(r"C:\.example-0")));
@@ -2333,8 +2333,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// assert!(staged.base().metadata(&w(r"C:\dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
@@ -2360,7 +2360,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_from(&w(r"C:\file"), 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
     /// let mut data = String::new();
     /// staged.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
@@ -2399,7 +2399,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, windows::WindowsPath::new(&w(r"C:\file")));
@@ -2436,7 +2436,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
@@ -2472,8 +2472,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(&w(r"C:\file"))?.len(), 5);
@@ -2500,8 +2500,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2523,9 +2523,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.create_dir_all(&w(r"C:\dir"))?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.set_current_dir(&w(r"C:\dir"))?;
     /// assert_eq!(base.current_dir(), windows::WindowsPath::new(&w(r"C:\dir")));
     /// # Ok::<(), std::io::Error>(())
@@ -2548,9 +2548,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\link"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
@@ -2576,7 +2576,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
@@ -2603,9 +2603,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\README.txt"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.create_dir_all(&w(r"C:\New"))?;
     /// assert_eq!(staged.file_name(&w(r"C:\readme.txt"))?, w("README.txt"));
     /// assert_eq!(staged.file_name(&w(r"C:\NEW"))?, w("New"));
@@ -2653,7 +2653,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.symlink(&w(r"target"), &w(r"C:\link"))?;
     /// assert_eq!(staged.read_link(&w(r"C:\link"))?, windows::WindowsPath::new(&w(r"target")));
     /// # Ok::<(), std::io::Error>(())
@@ -2679,7 +2679,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// staged.symlink(&w(r"dir"), &w(r"C:\link"))?;
     /// assert_eq!(staged.canonicalize(&w(r"C:\link"))?, windows::WindowsPath::new(&w(r"\\?\C:\dir")));
@@ -2705,9 +2705,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\dir\below"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.create_dir_all(&w(r"C:\dir\staged"))?;
     /// let entries = staged.read_dir(&w(r"C:\dir"))?;
     /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
@@ -2738,8 +2738,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_all(&w(r"C:\a\b"))?;
     /// assert!(staged.metadata(&w(r"C:\a\b")).is_ok());
     /// assert!(base.metadata(&w(r"C:\a\b")).is_err());
@@ -2767,8 +2767,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.create_dir_with(&w(r"C:\dir"), &windows::DirBuilder::new())?;
     /// assert!(staged.metadata(&w(r"C:\dir")).is_ok());
     /// assert!(base.metadata(&w(r"C:\dir")).is_err());
@@ -2797,9 +2797,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// let times = windows::FileTimes::new().set_created(1_000_000_000);
     /// staged.set_times(&w(r"C:\file"), times)?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
@@ -2830,10 +2830,10 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// base.symlink(&w("file"), &w(r"C:\link"))?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
     /// staged.set_times_nofollow(&w(r"C:\link"), times)?;
     /// staged.apply()?;
@@ -2864,9 +2864,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// let mut data = String::new();
     /// staged.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
     /// assert_eq!(data, "hello");
@@ -2893,9 +2893,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\log"), b"one\n")?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.open_with(&w(r"C:\log"), windows::OpenOptions::new().append(true))?.write_all(b"two\n")?;
     /// assert_eq!(staged.metadata(&w(r"C:\log"))?.len(), 8);
     /// assert_eq!(base.metadata(&w(r"C:\log"))?.len(), 4);
@@ -2925,8 +2925,8 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let base = windows::Memory::new();
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(base.metadata(&w(r"C:\file")).is_err());
@@ -2952,9 +2952,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\link"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -2983,9 +2983,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.id(), staged.metadata(&w(r"C:\other"))?.id());
     /// # Ok::<(), std::io::Error>(())
@@ -3015,9 +3015,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
     /// assert_eq!(staged.metadata(&w(r"C:\copy"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -3045,9 +3045,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\a"), b"one")?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.rename(&w(r"C:\a"), &w(r"C:\b"))?;
     /// assert!(staged.metadata(&w(r"C:\a")).is_err());
     /// assert!(base.metadata(&w(r"C:\a")).is_ok());
@@ -3076,7 +3076,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let error = staged.exchange(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
     /// assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     /// ```
@@ -3102,9 +3102,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.remove_file(&w(r"C:\file"))?;
     /// assert!(staged.metadata(&w(r"C:\file")).is_err());
     /// assert!(base.metadata(&w(r"C:\file")).is_ok());
@@ -3128,9 +3128,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.create_dir_all(&w(r"C:\dir"))?;
-    /// let staged = windows::StagedFs::new(base);
+    /// let staged = windows::Staged::new(base);
     /// staged.remove_dir(&w(r"C:\dir"))?;
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
@@ -3154,9 +3154,9 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::MemoryFs::new();
+    /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\dir\sub\file"), b"hello")?;
-    /// let staged = windows::StagedFs::new(base.clone());
+    /// let staged = windows::Staged::new(base.clone());
     /// staged.remove_dir_all(&w(r"C:\dir"))?;
     /// assert!(staged.metadata(&w(r"C:\dir")).is_err());
     /// assert_eq!(base.metadata(&w(r"C:\dir\sub\file"))?.len(), 5);
@@ -3181,7 +3181,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let lock = staged.try_lock(&w(r"C:\lock"))?;
     /// assert!(lock.is_some());
     /// assert!(staged.try_lock(&w(r"C:\lock"))?.is_none());
@@ -3206,7 +3206,7 @@ impl StagedFs {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
+    /// let staged = windows::Staged::new(windows::Memory::new());
     /// let lock = staged.lock(&w(r"C:\lock"))?;
     /// assert!(staged.try_lock(&w(r"C:\lock"))?.is_none());
     /// drop(lock);

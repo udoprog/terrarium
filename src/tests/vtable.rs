@@ -15,9 +15,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::native::{NativeFilesystem, NativeMemoryFs};
+use crate::native::{NativeFilesystem, NativeMemory};
 use crate::{
-    DirBuilder, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, StagedFs, unix, windows,
+    DirBuilder, FileTimes, Filesystem, Kind, Memory, OpenOptions, Real, Staged, unix, windows,
 };
 
 use super::paths;
@@ -32,9 +32,9 @@ fn w(path: &str) -> Vec<u16> {
 /// rather than by a bridge.
 fn erased() -> Filesystem {
     #[cfg(unix)]
-    return paths::Unix(unix::MemoryFs::new().into()).into();
+    return paths::Unix(unix::Memory::new().into()).into();
     #[cfg(windows)]
-    return paths::Windows(windows::MemoryFs::new().into()).into();
+    return paths::Windows(windows::Memory::new().into()).into();
 }
 
 /// Go through every entry of the vtable of `fs` once.
@@ -249,28 +249,28 @@ fn every_windows_entry(fs: &windows::Filesystem) {
 /// through it as well.
 #[test]
 fn dispatches_every_entry() {
-    let fs: Filesystem = MemoryFs::new().into();
+    let fs: Filesystem = Memory::new().into();
     every_entry(&fs);
-    every_entry(&StagedFs::new(fs.clone()).into());
-    every_entry(&StagedFs::new(StagedFs::new(fs)).into());
+    every_entry(&Staged::new(fs.clone()).into());
+    every_entry(&Staged::new(Staged::new(fs)).into());
     every_entry(&erased());
 
-    let fs: unix::Filesystem = unix::MemoryFs::new().into();
+    let fs: unix::Filesystem = unix::Memory::new().into();
     every_unix_entry(&fs);
-    every_unix_entry(&unix::StagedFs::new(fs.clone()).into());
-    every_unix_entry(&unix::StagedFs::new(unix::StagedFs::new(fs)).into());
+    every_unix_entry(&unix::Staged::new(fs.clone()).into());
+    every_unix_entry(&unix::Staged::new(unix::Staged::new(fs)).into());
 
-    let fs: windows::Filesystem = windows::MemoryFs::new().into();
+    let fs: windows::Filesystem = windows::Memory::new().into();
     every_windows_entry(&fs);
-    every_windows_entry(&windows::StagedFs::new(fs.clone()).into());
-    every_windows_entry(&windows::StagedFs::new(windows::StagedFs::new(fs)).into());
+    every_windows_entry(&windows::Staged::new(fs.clone()).into());
+    every_windows_entry(&windows::Staged::new(windows::Staged::new(fs)).into());
 }
 
 /// What is erased is shared by its clones, and kept alive by any of them,
 /// whether it has a size or not.
 #[test]
 fn clones_are_shared() {
-    let memory = MemoryFs::new();
+    let memory = Memory::new();
     memory.put("/file", b"hello").unwrap();
     let a = Filesystem::from(memory);
     let b = a.clone();
@@ -278,10 +278,10 @@ fn clones_are_shared() {
     drop(a);
     assert_eq!(b.read("/file").unwrap(), b"hello");
 
-    let real = Filesystem::from(RealFs);
+    let real = Filesystem::from(Real);
     let other = real.clone();
     assert!(Filesystem::ptr_eq(&real, &other));
-    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(RealFs)));
+    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(Real)));
     assert!(!Filesystem::ptr_eq(&real, &b));
     drop(real);
     drop(other);
@@ -296,7 +296,7 @@ fn clones_are_shared() {
 /// Like [`clones_are_shared`], for those that behave like on one platform.
 #[test]
 fn platform_clones_are_shared() {
-    let memory = unix::MemoryFs::new();
+    let memory = unix::Memory::new();
     memory.put("/file", b"unix").unwrap();
     let a = unix::Filesystem::from(memory);
     let b = a.clone();
@@ -304,11 +304,11 @@ fn platform_clones_are_shared() {
     drop(a);
     assert_eq!(b.metadata("/file").unwrap().len(), 4);
 
-    let staged = unix::Filesystem::from(unix::StagedFs::new(b.clone()));
+    let staged = unix::Filesystem::from(unix::Staged::new(b.clone()));
     drop(b);
     assert!(staged.metadata("/file").is_ok());
 
-    let memory = windows::MemoryFs::new();
+    let memory = windows::Memory::new();
     memory.put(w(r"C:\file"), b"windows").unwrap();
     let a = windows::Filesystem::from(memory);
     let b = a.clone();
@@ -316,22 +316,22 @@ fn platform_clones_are_shared() {
     drop(a);
     assert_eq!(b.metadata(w(r"C:\file")).unwrap().len(), 7);
 
-    let staged = windows::Filesystem::from(windows::StagedFs::new(b.clone()));
+    let staged = windows::Filesystem::from(windows::Staged::new(b.clone()));
     drop(b);
     assert!(staged.metadata(w(r"C:\file")).is_ok());
 
     #[cfg(unix)]
     {
-        let real = unix::Filesystem::from(unix::RealFs);
+        let real = unix::Filesystem::from(unix::Real);
         assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!unix::Filesystem::ptr_eq(&real, &unix::RealFs.into()));
+        assert!(!unix::Filesystem::ptr_eq(&real, &unix::Real.into()));
     }
 
     #[cfg(windows)]
     {
-        let real = windows::Filesystem::from(windows::RealFs);
+        let real = windows::Filesystem::from(windows::Real);
         assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!windows::Filesystem::ptr_eq(&real, &windows::RealFs.into()));
+        assert!(!windows::Filesystem::ptr_eq(&real, &windows::Real.into()));
     }
 }
 
@@ -341,7 +341,7 @@ fn platform_clones_are_shared() {
 fn bridges_keep_the_same_filesystem() {
     let units = |path: &str| crate::native::units(Path::new(path)).to_vec();
 
-    let native = NativeFilesystem::from(NativeMemoryFs::new());
+    let native = NativeFilesystem::from(NativeMemory::new());
     let paths = Filesystem::from(native.clone());
     paths.create_dir_all("/dir").unwrap();
     let back = NativeFilesystem::from(paths.clone());
@@ -353,7 +353,7 @@ fn bridges_keep_the_same_filesystem() {
 
     // Back and forth, with every one of them kept until the end.
     let mut kept = Vec::new();
-    let mut fs = Filesystem::from(MemoryFs::new());
+    let mut fs = Filesystem::from(Memory::new());
 
     for _ in 0..3 {
         let native = NativeFilesystem::from(fs.clone());
@@ -370,12 +370,12 @@ fn bridges_keep_the_same_filesystem() {
     kept.reverse();
     drop(kept);
 
-    for fs in [Filesystem::from(MemoryFs::new()), Filesystem::from(RealFs)] {
+    for fs in [Filesystem::from(Memory::new()), Filesystem::from(Real)] {
         let back = Filesystem::from(NativeFilesystem::from(fs.clone()));
         assert!(Filesystem::ptr_eq(&fs, &back));
     }
 
-    let staged = Filesystem::from(StagedFs::new(MemoryFs::new()));
+    let staged = Filesystem::from(Staged::new(Memory::new()));
     let native = NativeFilesystem::from(staged.clone());
     drop(staged);
     native.create_dir_all(units("/staged")).unwrap();
@@ -384,9 +384,9 @@ fn bridges_keep_the_same_filesystem() {
 /// Clones are used and dropped on other threads at the same time.
 #[test]
 fn shared_across_threads() {
-    let fs = Filesystem::from(MemoryFs::new());
-    let unix = unix::Filesystem::from(unix::MemoryFs::new());
-    let windows = windows::Filesystem::from(windows::MemoryFs::new());
+    let fs = Filesystem::from(Memory::new());
+    let unix = unix::Filesystem::from(unix::Memory::new());
+    let windows = windows::Filesystem::from(windows::Memory::new());
 
     let threads = (0..2)
         .map(|n| {
@@ -417,7 +417,7 @@ fn shared_across_threads() {
 /// filesystem it was read from.
 #[test]
 fn reading_directories() {
-    let fs = Filesystem::from(MemoryFs::new());
+    let fs = Filesystem::from(Memory::new());
     let root = fs.current_dir().unwrap();
 
     for name in ["a", "b", "c"] {
@@ -432,14 +432,14 @@ fn reading_directories() {
     drop(fs);
     assert_eq!(entries.count(), 3);
 
-    let fs = unix::Filesystem::from(unix::StagedFs::new(unix::MemoryFs::new()));
+    let fs = unix::Filesystem::from(unix::Staged::new(unix::Memory::new()));
     fs.create(b"/a").unwrap();
     let mut entries = fs.read_dir(b"/").unwrap();
     entries.next().unwrap().unwrap();
     drop(fs);
     drop(entries);
 
-    let fs = windows::Filesystem::from(windows::StagedFs::new(windows::MemoryFs::new()));
+    let fs = windows::Filesystem::from(windows::Staged::new(windows::Memory::new()));
     fs.create(w(r"C:\a")).unwrap();
     let mut entries = fs.read_dir(w(r"C:\")).unwrap();
     entries.next().unwrap().unwrap();

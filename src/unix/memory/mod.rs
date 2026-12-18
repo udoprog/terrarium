@@ -1,5 +1,5 @@
 //! The filesystem in memory that behaves like one on Unix, see
-//! [`MemoryFs`].
+//! [`Memory`].
 
 mod rules;
 mod upper;
@@ -13,7 +13,7 @@ pub(crate) use self::upper::Upper;
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
 
 #[cfg(feature = "memory")]
-pub use self::public::MemoryFs;
+pub use self::public::Memory;
 
 #[cfg(feature = "memory")]
 mod public {
@@ -34,11 +34,11 @@ mod public {
     /// links are followed when going up through them.
     ///
     /// To begin with it behaves like Linux does, which can be changed where
-    /// platforms differ, like with [`MemoryFs::case_sensitive`].
-    /// [`MemoryFs::new_apfs`] behaves like APFS on macOS instead.
+    /// platforms differ, like with [`Memory::case_sensitive`].
+    /// [`Memory::new_apfs`] behaves like APFS on macOS instead.
     ///
     /// Clones refer to the same filesystem. Open files read the current
-    /// contents of the shared underlying file. [`MemoryFs`] is this one on
+    /// contents of the shared underlying file. [`Memory`] is this one on
     /// Unix, with paths.
     ///
     /// Times come from its [`Clock`], which to begin with goes by the time of
@@ -47,9 +47,9 @@ mod public {
     /// changing anything about it, such as its permission bits or names, moves
     /// when it was changed. A directory's times both move whenever something in it
     /// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
-    /// with [`MemoryFs::set_clock`] to have time move only when a test moves it.
+    /// with [`Memory::set_clock`] to have time move only when a test moves it.
     ///
-    /// [`MemoryFs`]: crate::MemoryFs
+    /// [`Memory`]: crate::Memory
     ///
     /// # Examples
     ///
@@ -57,7 +57,7 @@ mod public {
     /// use std::io::Read;
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/dir/file", b"hello")?;
     /// fs.symlink(b"dir", b"/link")?;
     ///
@@ -67,11 +67,11 @@ mod public {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[derive(Clone, Default)]
-    pub struct MemoryFs {
+    pub struct Memory {
         inner: Upper,
     }
 
-    impl crate::unix::filesystem::sealed::Sealed for MemoryFs {
+    impl crate::unix::filesystem::sealed::Sealed for Memory {
         #[cfg(feature = "staged")]
         fn rules(&self) -> super::Rules {
             self.inner.rules()
@@ -83,7 +83,7 @@ mod public {
         }
     }
 
-    impl MemoryFs {
+    impl Memory {
         /// Construct a filesystem with nothing in it but its root.
         ///
         /// # Examples
@@ -91,7 +91,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// assert!(fs.list(b"/").is_empty());
         /// ```
         #[must_use]
@@ -109,7 +109,7 @@ mod public {
         /// use std::time::Duration;
         /// use terrarium::Clock;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.set_clock(Clock::frozen());
         /// fs.clock().advance(Duration::from_secs(1))?;
         /// fs.put(b"/file", b"hello")?;
@@ -132,7 +132,7 @@ mod public {
         /// use terrarium::Clock;
         ///
         /// let clock = Clock::frozen();
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.set_clock(clock.clone());
         /// fs.put(b"/file", b"hello")?;
         /// assert_eq!(fs.metadata(b"/file")?.modified(), 0);
@@ -152,7 +152,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.case_sensitive(false);
         /// fs.put(b"/File", b"hello")?;
         /// assert_eq!(fs.metadata(b"/file")?.len(), 5);
@@ -166,11 +166,11 @@ mod public {
         /// behaves like APFS on macOS, where that differs from Linux:
         /// names that differ only by case are the same name by
         /// [`CaseFolding::Full`], what is renamed over something keeps its
-        /// name ([`MemoryFs::keep_replaced_case`]), directories are not removed
-        /// as files ([`MemoryFs::deny_unlinking_dirs`]), `.` and `..` are not
-        /// renamed ([`MemoryFs::reject_renaming_dots`]), paths that end with
+        /// name ([`Memory::keep_replaced_case`]), directories are not removed
+        /// as files ([`Memory::deny_unlinking_dirs`]), `.` and `..` are not
+        /// renamed ([`Memory::reject_renaming_dots`]), paths that end with
         /// separators are treated like [`TrailingSeparators::MacOs`], and when
-        /// something was created can be set ([`MemoryFs::set_created`]). Each
+        /// something was created can be set ([`Memory::set_created`]). Each
         /// can be changed after.
         ///
         /// # Examples
@@ -179,7 +179,7 @@ mod public {
         /// use std::io::ErrorKind;
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new_apfs();
+        /// let fs = unix::Memory::new_apfs();
         /// fs.put("/ß".as_bytes(), b"hello")?;
         /// assert_eq!(fs.metadata(b"/SS")?.len(), 5);
         /// fs.create_dir_all(b"/dir")?;
@@ -195,7 +195,7 @@ mod public {
         }
 
         /// Configure how names are compared where names that differ only by
-        /// case are the same name, see [`MemoryFs::case_sensitive`].
+        /// case are the same name, see [`Memory::case_sensitive`].
         ///
         /// To begin with it is [`CaseFolding::Lowercase`].
         ///
@@ -204,7 +204,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.case_sensitive(false);
         /// fs.put("/ß".as_bytes(), b"hello")?;
         /// assert!(fs.metadata(b"/SS").is_err());
@@ -229,7 +229,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.case_sensitive(false);
         /// fs.keep_replaced_case(true);
         /// fs.put(b"/from", b"a")?;
@@ -258,7 +258,7 @@ mod public {
         /// use std::io::ErrorKind;
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// let e = fs.remove_file(b"/dir").unwrap_err();
         /// assert_eq!(e.kind(), ErrorKind::IsADirectory);
@@ -288,7 +288,7 @@ mod public {
         /// use std::io::ErrorKind;
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// let e = fs.rename(b"/dir/.", b"/other").unwrap_err();
         /// assert_eq!(e.kind(), ErrorKind::ResourceBusy);
@@ -313,7 +313,7 @@ mod public {
         /// use std::io::ErrorKind;
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.symlink(b"dir", b"/link")?;
         /// let e = fs.remove_dir(b"/link/").unwrap_err();
@@ -331,7 +331,7 @@ mod public {
         }
 
         /// Configure whether when something was created can be set with
-        /// [`MemoryFs::set_times`], which it can on macOS but not on Linux.
+        /// [`Memory::set_times`], which it can on macOS but not on Linux.
         ///
         /// To begin with it can't, like on Linux, where that is
         /// [`ErrorKind::Unsupported`].
@@ -344,7 +344,7 @@ mod public {
         /// use std::io::ErrorKind;
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// let times = unix::FileTimes::new().set_created(0);
         /// let e = fs.set_times(b"/file", times).unwrap_err();
@@ -371,7 +371,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/nested/file", b"hello")?;
         /// assert_eq!(fs.metadata(b"/nested/file")?.len(), 5);
         /// # Ok::<(), std::io::Error>(())
@@ -394,7 +394,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/program", b"binary")?;
         /// fs.set_capabilities(b"/program", &["net_raw"])?;
         /// assert_eq!(fs.capabilities(b"/program")?.argument(), "cap_net_raw");
@@ -416,7 +416,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/a", b"one")?;
         /// fs.put(b"/b/c", b"two")?;
         /// assert_eq!(fs.list(b"/"), [b"/a".to_vec(), b"/b/c".to_vec()]);
@@ -436,7 +436,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.basic(true);
         /// assert!(fs.hard_link(b"/file", b"/link").is_err());
@@ -456,7 +456,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// let _ = fs.fail(0, 1);
         /// assert!(fs.create_dir_all(b"/dir").is_err());
         /// fs.create_dir_all(b"/dir")?;
@@ -469,10 +469,10 @@ mod public {
         }
 
         /// Make `times` reads from the filesystem fail with an error of `kind`, once
-        /// `after` more of them have been made. Opening a file with [`MemoryFs::open`] or
-        /// [`MemoryFs::open_with`] is a read, also when it is opened to write to it, and so is each
-        /// call to [`Read::read`] on a file opened that way, [`MemoryFs::read_dir`] and
-        /// [`MemoryFs::read_link`]. Looking at metadata is not, so something that can't be read can
+        /// `after` more of them have been made. Opening a file with [`Memory::open`] or
+        /// [`Memory::open_with`] is a read, also when it is opened to write to it, and so is each
+        /// call to [`Read::read`] on a file opened that way, [`Memory::read_dir`] and
+        /// [`Memory::read_link`]. Looking at metadata is not, so something that can't be read can
         /// still be seen to be there. This replaces what was previously set, so zero
         /// `times` makes everything work again. Returns whether any have failed since
         /// then.
@@ -485,7 +485,7 @@ mod public {
         /// use std::io::{ErrorKind, Read};
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// let _ = fs.fail_reads(1, 1, ErrorKind::InvalidData);
         /// let mut file = fs.open(b"/file")?;
@@ -508,7 +508,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.later(0, |fs| fs.put(b"/meanwhile", b"hello").unwrap());
         /// fs.create_dir_all(b"/dir")?;
         /// assert_eq!(fs.metadata(b"/meanwhile")?.len(), 5);
@@ -529,7 +529,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.open(b"/file")?;
         /// assert_eq!(fs.opened(), [unix::UnixPath::new("/file")]);
@@ -553,7 +553,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.metadata(b"/file")?;
         /// assert_eq!(fs.looked(), 1);
@@ -572,7 +572,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// assert_eq!(fs.current_dir(), unix::UnixPath::new("/"));
         /// ```
         #[must_use]
@@ -592,7 +592,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.set_current_dir(b"/dir")?;
         /// assert_eq!(fs.metadata(b"file")?.len(), 5);
@@ -615,7 +615,7 @@ mod public {
         /// use terrarium::unix;
         /// use terrarium::Kind;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
         /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
@@ -639,7 +639,7 @@ mod public {
         /// use terrarium::unix;
         /// use terrarium::Kind;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
         /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
@@ -652,7 +652,7 @@ mod public {
 
         /// What the last name of a path is called in the directory that it is
         /// in, which can differ by case from how `path` writes it if case is
-        /// ignored, see [`MemoryFs::case_sensitive`]. It is not followed if it
+        /// ignored, see [`Memory::case_sensitive`]. It is not followed if it
         /// is a symbolic link.
         ///
         /// # Errors
@@ -666,7 +666,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.case_sensitive(false);
         /// fs.put(b"/Dir/README.txt", b"hello")?;
         /// assert_eq!(fs.file_name(b"/dir/readme.TXT")?, b"README.txt");
@@ -689,7 +689,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.symlink(b"target", b"/link")?;
         /// assert_eq!(fs.read_link(b"/link")?, unix::UnixPath::new("target"));
         /// # Ok::<(), std::io::Error>(())
@@ -711,7 +711,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.symlink(b"dir", b"/link")?;
         /// assert_eq!(fs.canonicalize(b"/link/file")?, unix::UnixPath::new("/dir/file"));
@@ -734,7 +734,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/file", b"hello")?;
         /// fs.create_dir_all(b"/dir/sub")?;
         /// let entries = fs.read_dir(b"/dir")?;
@@ -763,7 +763,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/program", b"binary")?;
         /// assert!(fs.capabilities(b"/program")?.is_empty());
         /// # Ok::<(), std::io::Error>(())
@@ -787,7 +787,7 @@ mod public {
         /// use terrarium::unix;
         /// use terrarium::Kind;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/a/b")?;
         /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
         /// # Ok::<(), std::io::Error>(())
@@ -816,7 +816,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// let mut builder = unix::DirBuilder::new();
         /// assert!(fs.create_dir_with(b"/a/b", builder.mode(0o700)).is_err());
         /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
@@ -844,7 +844,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.set_mode(b"/dir", 0o700)?;
         /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
@@ -871,7 +871,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
         /// fs.set_times(b"/file", times)?;
@@ -902,7 +902,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
         /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
@@ -933,7 +933,7 @@ mod public {
         /// use terrarium::unix;
         /// use std::io::Read;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// let mut data = String::new();
         /// fs.open(b"/file")?.read_to_string(&mut data)?;
@@ -958,7 +958,7 @@ mod public {
         /// use terrarium::unix;
         /// use std::io::Write;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/log", b"one\n")?;
         /// fs.open_with(b"/log", unix::OpenOptions::new().append(true))?.write_all(b"two\n")?;
         /// assert_eq!(fs.metadata(b"/log")?.len(), 8);
@@ -986,7 +986,7 @@ mod public {
         /// use terrarium::unix;
         /// use std::io::Write;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create(b"/file")?.write_all(b"hello")?;
         /// assert_eq!(fs.metadata(b"/file")?.len(), 5);
         /// assert!(fs.create(b"/file").is_err());
@@ -1010,7 +1010,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
         /// assert_eq!(fs.metadata(b"/link")?.len(), 5);
@@ -1039,7 +1039,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.hard_link(b"/file", b"/other")?;
         /// assert_eq!(fs.metadata(b"/file")?.id(), fs.metadata(b"/other")?.id());
@@ -1067,7 +1067,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.copy(b"/file", b"/copy")?;
         /// assert_ne!(fs.metadata(b"/file")?.id(), fs.metadata(b"/copy")?.id());
@@ -1093,7 +1093,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/a", b"one")?;
         /// fs.put(b"/b", b"two")?;
         /// fs.rename(b"/a", b"/b")?;
@@ -1123,7 +1123,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/a", b"a")?;
         /// fs.put(b"/b", b"bb")?;
         /// fs.exchange(b"/a", b"/b")?;
@@ -1147,7 +1147,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.remove_file(b"/file")?;
         /// assert!(fs.metadata(b"/file").is_err());
@@ -1170,7 +1170,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
         /// fs.remove_dir(b"/dir")?;
         /// assert!(fs.metadata(b"/dir").is_err());
@@ -1194,7 +1194,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// fs.put(b"/dir/sub/file", b"hello")?;
         /// fs.remove_dir_all(b"/dir")?;
         /// assert!(fs.list(b"/").is_empty());
@@ -1217,7 +1217,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// let lock = fs.try_lock(b"/lock")?;
         /// assert!(lock.is_some());
         /// assert!(fs.try_lock(b"/lock")?.is_none());
@@ -1242,7 +1242,7 @@ mod public {
         /// ```
         /// use terrarium::unix;
         ///
-        /// let fs = unix::MemoryFs::new();
+        /// let fs = unix::Memory::new();
         /// let lock = fs.lock(b"/lock")?;
         /// assert!(fs.try_lock(b"/lock")?.is_none());
         /// drop(lock);

@@ -41,9 +41,9 @@ use crate::{FileType, Metadata};
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/dir/file", b"hello")?;
 /// let mut entries = fs.read_dir(Path::new("/dir"))?;
 /// assert_eq!(entries.next().unwrap()?.path(), Path::new("/dir/file"));
@@ -87,9 +87,9 @@ impl FusedIterator for ReadDir {}
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let entry = fs.read_dir(Path::new("/"))?.next().unwrap()?;
 /// assert_eq!(entry.path(), Path::new("/file"));
@@ -110,9 +110,9 @@ impl DirEntry {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/dir/file", b"hello")?;
     /// let entry = fs.read_dir(Path::new("/dir"))?.next().unwrap()?;
     /// assert_eq!(entry.path(), Path::new("/dir/file"));
@@ -129,9 +129,9 @@ impl DirEntry {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/dir/file", b"hello")?;
     /// let entry = fs.read_dir(Path::new("/dir"))?.next().unwrap()?;
     /// assert_eq!(entry.file_name(), "file");
@@ -156,9 +156,9 @@ impl DirEntry {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, MemoryFs};
+    /// use terrarium::{Filesystem, Kind, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let entry = fs.read_dir(Path::new("/"))?.next().unwrap()?;
     /// let metadata = entry.metadata()?;
@@ -181,9 +181,9 @@ impl DirEntry {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/dir/sub"))?;
     /// let entry = fs.read_dir(Path::new("/dir"))?.next().unwrap()?;
     /// assert!(entry.file_type()?.is_dir());

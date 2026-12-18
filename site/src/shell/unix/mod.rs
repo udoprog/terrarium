@@ -1,5 +1,5 @@
-//! A shell like bash on Linux, or like zsh on macOS, over a [`unix::StagedFs`]
-//! on top of a [`unix::MemoryFs`].
+//! A shell like bash on Linux, or like zsh on macOS, over a [`unix::Staged`]
+//! on top of a [`unix::Memory`].
 
 mod base;
 mod commands;
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use terrarium::unix;
-use terrarium::{ChangeKind as StagedFs, Contents, Kind};
+use terrarium::{ChangeKind as Staged, Contents, Kind};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind, Word};
@@ -25,9 +25,9 @@ pub(crate) const COMMANDS: &[&str] = &[
 /// Which Unix a shell is like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum System {
-    /// Linux, with bash, over [`unix::MemoryFs::new`].
+    /// Linux, with bash, over [`unix::Memory::new`].
     Linux,
-    /// macOS, with zsh, over [`unix::MemoryFs::new_apfs`].
+    /// macOS, with zsh, over [`unix::Memory::new_apfs`].
     Macos,
 }
 
@@ -51,8 +51,8 @@ impl System {
 
 pub(crate) struct World {
     system: System,
-    base: unix::MemoryFs,
-    fs: unix::StagedFs,
+    base: unix::Memory,
+    fs: unix::Staged,
     cwd: Vec<u8>,
     env: BTreeMap<String, String>,
     history: Vec<String>,
@@ -64,7 +64,7 @@ impl World {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
         let base = base::build(system).unwrap_or_default();
-        let fs = unix::StagedFs::new(base.clone());
+        let fs = unix::Staged::new(base.clone());
         let home = show(system.home());
 
         let env: &[(&str, &str)] = match system {
@@ -542,7 +542,7 @@ impl World {
             // What was moved is compared with where it came from, unless
             // it replaced something.
             if before.is_none()
-                && let StagedFs::Moved(from) = &change.change
+                && let Staged::Moved(from) = &change.change
             {
                 before = Some(self.original(from.as_bytes())?);
             }
@@ -550,10 +550,10 @@ impl World {
             let after = change.after.as_ref().map(side).transpose()?;
 
             let kind = match change.change {
-                StagedFs::Created => ChangeKind::Added,
-                StagedFs::Removed => ChangeKind::Removed,
-                StagedFs::Moved(from) => ChangeKind::Moved { from: show(&from) },
-                StagedFs::Changed => match (&before, &after) {
+                Staged::Created => ChangeKind::Added,
+                Staged::Removed => ChangeKind::Removed,
+                Staged::Moved(from) => ChangeKind::Moved { from: show(&from) },
+                Staged::Changed => match (&before, &after) {
                     (Some(before), Some(after)) => changes::changed(before, after),
                     _ => ChangeKind::Modified,
                 },
@@ -626,7 +626,7 @@ impl World {
     }
 
     fn reset(&mut self, io: &mut Io) -> u8 {
-        self.fs = unix::StagedFs::new(self.base.clone());
+        self.fs = unix::Staged::new(self.base.clone());
         self.leave_missing(io);
         0
     }

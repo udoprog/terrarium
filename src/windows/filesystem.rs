@@ -21,9 +21,9 @@ use crate::{File, Lock};
 /// fine. Unless mentioned, symbolic links are followed everywhere except for
 /// in the last name of a path.
 ///
-/// It owns whichever of `windows::MemoryFs`, `windows::StagedFs` or
-/// `windows::RealFs` it was made from, which each turn into one with `From`, and
-/// clones of it are the same filesystem. `windows::RealFs` is only there on
+/// It owns whichever of `windows::Memory`, `windows::Staged` or
+/// `windows::Real` it was made from, which each turn into one with `From`, and
+/// clones of it are the same filesystem. `windows::Real` is only there on
 /// Windows.
 ///
 /// # Examples
@@ -37,8 +37,8 @@ use crate::{File, Lock};
 ///     Ok(fs.metadata(units(r"C:\dir"))?.kind())
 /// }
 ///
-/// let base = windows::MemoryFs::new();
-/// assert_eq!(make(&windows::StagedFs::new(base.clone()).into())?, Kind::Dir);
+/// let base = windows::Memory::new();
+/// assert_eq!(make(&windows::Staged::new(base.clone()).into())?, Kind::Dir);
 /// assert!(base.metadata(units(r"C:\dir")).is_err());
 /// assert_eq!(make(&base.into())?, Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
@@ -762,7 +762,7 @@ impl Dispatch for Filesystem {
 }
 
 #[cfg(windows)]
-impl windows::RealFs {
+impl windows::Real {
     /// See [`Filesystem::current_dir`].
     ///
     /// # Errors
@@ -1061,7 +1061,7 @@ impl windows::RealFs {
 }
 
 #[cfg(feature = "memory")]
-impl windows::MemoryFs {
+impl windows::Memory {
     /// See [`Filesystem::is_symlink_dir`].
     ///
     /// # Errors
@@ -1099,7 +1099,7 @@ impl windows::MemoryFs {
 }
 
 #[cfg(feature = "staged")]
-impl windows::StagedFs {
+impl windows::Staged {
     /// See [`Filesystem::is_symlink_dir`].
     ///
     /// # Errors
@@ -1137,25 +1137,25 @@ impl windows::StagedFs {
 }
 
 #[cfg(feature = "memory")]
-impl From<windows::MemoryFs> for Filesystem {
+impl From<windows::Memory> for Filesystem {
     #[inline]
-    fn from(value: windows::MemoryFs) -> Self {
+    fn from(value: windows::Memory) -> Self {
         Self::erase(value)
     }
 }
 
 #[cfg(feature = "staged")]
-impl From<windows::StagedFs> for Filesystem {
+impl From<windows::Staged> for Filesystem {
     #[inline]
-    fn from(value: windows::StagedFs) -> Self {
+    fn from(value: windows::Staged) -> Self {
         Self::erase(value)
     }
 }
 
 #[cfg(windows)]
-impl From<windows::RealFs> for Filesystem {
+impl From<windows::Real> for Filesystem {
     #[inline]
-    fn from(value: windows::RealFs) -> Self {
+    fn from(value: windows::Real) -> Self {
         Self::erase(value)
     }
 }
@@ -1180,7 +1180,7 @@ pub(crate) mod sealed {
 }
 
 #[cfg(feature = "memory")]
-impl sealed::Sealed for windows::MemoryFs {
+impl sealed::Sealed for windows::Memory {
     #[cfg(feature = "staged")]
     fn rules(&self) -> crate::windows::memory::Rules {
         self.current_rules()
@@ -1188,127 +1188,127 @@ impl sealed::Sealed for windows::MemoryFs {
 
     #[cfg(feature = "staged")]
     fn clock(&self) -> crate::Clock {
-        windows::MemoryFs::clock(self)
+        windows::Memory::clock(self)
     }
 }
 
 #[cfg(feature = "memory")]
-impl Dispatch for windows::MemoryFs {
+impl Dispatch for windows::Memory {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
-        Ok(windows::MemoryFs::current_dir(self).into())
+        Ok(windows::Memory::current_dir(self).into())
     }
 
     fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::set_current_dir(self, path)
+        windows::Memory::set_current_dir(self, path)
     }
 
     fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        windows::MemoryFs::metadata(self, path)
+        windows::Memory::metadata(self, path)
     }
 
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        windows::MemoryFs::symlink_metadata(self, path)
+        windows::Memory::symlink_metadata(self, path)
     }
 
     fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::MemoryFs::file_name(self, path)
+        windows::Memory::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::MemoryFs::read_link(self, path).map(Into::into)
+        windows::Memory::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::MemoryFs::canonicalize(self, path).map(Into::into)
+        windows::Memory::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
-        windows::MemoryFs::read_dir(self, path)
+        windows::Memory::read_dir(self, path)
     }
 
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::create_dir_all(self, path)
+        windows::Memory::create_dir_all(self, path)
     }
 
     fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
-        windows::MemoryFs::create_dir_with(self, path, builder)
+        windows::Memory::create_dir_with(self, path, builder)
     }
 
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        windows::MemoryFs::set_times(self, path, times)
+        windows::Memory::set_times(self, path, times)
     }
 
     fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        windows::MemoryFs::set_times_nofollow(self, path, times)
+        windows::Memory::set_times_nofollow(self, path, times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
-        windows::MemoryFs::open(self, path)
+        windows::Memory::open(self, path)
     }
 
     fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
-        windows::MemoryFs::open_with(self, path, options)
+        windows::Memory::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u16]) -> io::Result<File> {
-        windows::MemoryFs::create(self, path)
+        windows::Memory::create(self, path)
     }
 
     fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::symlink(self, target, path)
+        windows::Memory::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::hard_link(self, original, path)
+        windows::Memory::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::copy(self, from, to)
+        windows::Memory::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::rename(self, from, to)
+        windows::Memory::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::exchange(self, a, b)
+        windows::Memory::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::remove_file(self, path)
+        windows::Memory::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::remove_dir(self, path)
+        windows::Memory::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::remove_dir_all(self, path)
+        windows::Memory::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
-        windows::MemoryFs::try_lock(self, path)
+        windows::Memory::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u16]) -> io::Result<Lock> {
-        windows::MemoryFs::lock(self, path)
+        windows::Memory::lock(self, path)
     }
 
     fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
-        windows::MemoryFs::is_dir_link(self, path)
+        windows::Memory::is_dir_link(self, path)
     }
 
     fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::symlink_as(self, target, path, true)
+        windows::Memory::symlink_as(self, target, path, true)
     }
 
     fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::MemoryFs::symlink_as(self, target, path, false)
+        windows::Memory::symlink_as(self, target, path, false)
     }
 }
 
 #[cfg(feature = "staged")]
-impl sealed::Sealed for windows::StagedFs {
+impl sealed::Sealed for windows::Staged {
     fn rules(&self) -> crate::windows::memory::Rules {
         self.current_rules()
     }
@@ -1319,117 +1319,117 @@ impl sealed::Sealed for windows::StagedFs {
 }
 
 #[cfg(feature = "staged")]
-impl Dispatch for windows::StagedFs {
+impl Dispatch for windows::Staged {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
-        windows::StagedFs::current_dir(self).map(Into::into)
+        windows::Staged::current_dir(self).map(Into::into)
     }
 
     fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::set_current_dir(self, path)
+        windows::Staged::set_current_dir(self, path)
     }
 
     fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        windows::StagedFs::metadata(self, path)
+        windows::Staged::metadata(self, path)
     }
 
     fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
-        windows::StagedFs::symlink_metadata(self, path)
+        windows::Staged::symlink_metadata(self, path)
     }
 
     fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::StagedFs::file_name(self, path)
+        windows::Staged::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::StagedFs::read_link(self, path).map(Into::into)
+        windows::Staged::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        windows::StagedFs::canonicalize(self, path).map(Into::into)
+        windows::Staged::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
-        windows::StagedFs::read_dir(self, path)
+        windows::Staged::read_dir(self, path)
     }
 
     fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::create_dir_all(self, path)
+        windows::Staged::create_dir_all(self, path)
     }
 
     fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
-        windows::StagedFs::create_dir_with(self, path, builder)
+        windows::Staged::create_dir_with(self, path, builder)
     }
 
     fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        windows::StagedFs::set_times(self, path, times)
+        windows::Staged::set_times(self, path, times)
     }
 
     fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
-        windows::StagedFs::set_times_nofollow(self, path, times)
+        windows::Staged::set_times_nofollow(self, path, times)
     }
 
     fn open(&self, path: &[u16]) -> io::Result<File> {
-        windows::StagedFs::open(self, path)
+        windows::Staged::open(self, path)
     }
 
     fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
-        windows::StagedFs::open_with(self, path, options)
+        windows::Staged::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u16]) -> io::Result<File> {
-        windows::StagedFs::create(self, path)
+        windows::Staged::create(self, path)
     }
 
     fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::symlink(self, target, path)
+        windows::Staged::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::hard_link(self, original, path)
+        windows::Staged::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        windows::StagedFs::copy(self, from, to)
+        windows::Staged::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
-        windows::StagedFs::rename(self, from, to)
+        windows::Staged::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
-        windows::StagedFs::exchange(self, a, b)
+        windows::Staged::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::remove_file(self, path)
+        windows::Staged::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::remove_dir(self, path)
+        windows::Staged::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::remove_dir_all(self, path)
+        windows::Staged::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
-        windows::StagedFs::try_lock(self, path)
+        windows::Staged::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u16]) -> io::Result<Lock> {
-        windows::StagedFs::lock(self, path)
+        windows::Staged::lock(self, path)
     }
 
     fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
-        windows::StagedFs::is_dir_link(self, path)
+        windows::Staged::is_dir_link(self, path)
     }
 
     fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::symlink_as(self, target, path, true)
+        windows::Staged::symlink_as(self, target, path, true)
     }
 
     fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
-        windows::StagedFs::symlink_as(self, target, path, false)
+        windows::Staged::symlink_as(self, target, path, false)
     }
 }
 

@@ -16,26 +16,26 @@ use crate::time;
 ///
 /// Every change gets a time that is later than the one before it, by a
 /// nanosecond if need be, unless the clock is [frozen](Self::frozen) or
-/// [set](Self::set) back. That way a [`StagedFs`] can tell that something
+/// [set](Self::set) back. That way a [`Staged`] can tell that something
 /// below it has changed.
 ///
 /// Clones are the same clock, so a test can keep one to move the time of a
 /// filesystem along, and one clock can be shared by several filesystems. A
-/// [`StagedFs`] goes by the clock of what it is staged over.
+/// [`Staged`] goes by the clock of what it is staged over.
 ///
 /// [`Metadata::modified`]: crate::Metadata::modified
 /// [`Metadata::created`]: crate::Metadata::created
-/// [`StagedFs`]: crate::StagedFs
+/// [`Staged`]: crate::Staged
 ///
 /// # Examples
 ///
 /// ```
 /// use std::path::Path;
 /// use std::time::{Duration, UNIX_EPOCH};
-/// use terrarium::{Clock, Filesystem, MemoryFs};
+/// use terrarium::{Clock, Filesystem, Memory};
 ///
 /// let clock = Clock::frozen();
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.set_clock(clock.clone());
 ///
 /// fs.put("/file", b"hello")?;
@@ -80,9 +80,9 @@ impl Clock {
     ///
     /// ```
     /// use std::time::UNIX_EPOCH;
-    /// use terrarium::{Clock, MemoryFs};
+    /// use terrarium::{Clock, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.set_clock(Clock::system());
     /// fs.put("/file", b"hello")?;
     /// assert!(fs.clock().time() > UNIX_EPOCH);
@@ -103,10 +103,10 @@ impl Clock {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    /// use terrarium::{Clock, Filesystem, Memory};
     ///
     /// let clock = Clock::manual();
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.set_clock(clock.clone());
     /// clock.set(UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
     ///
@@ -128,20 +128,20 @@ impl Clock {
     /// [set](Self::set) or [advanced](Self::advance), so every change in
     /// between gets the same time.
     ///
-    /// Then a [`StagedFs`] can't tell that something below it was changed
+    /// Then a [`Staged`] can't tell that something below it was changed
     /// again if its size stays the same, as with a real filesystem whose clock
     /// is too coarse to tell the changes apart.
     ///
-    /// [`StagedFs`]: crate::StagedFs
+    /// [`Staged`]: crate::Staged
     ///
     /// # Examples
     ///
     /// ```
     /// use std::path::Path;
     /// use std::time::UNIX_EPOCH;
-    /// use terrarium::{Clock, Filesystem, MemoryFs};
+    /// use terrarium::{Clock, Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put("/a", b"a")?;
     /// fs.put("/b", b"b")?;

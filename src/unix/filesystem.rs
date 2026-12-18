@@ -21,9 +21,9 @@ use crate::{File, Lock};
 /// fine. Unless mentioned, symbolic links are followed everywhere except for
 /// in the last name of a path.
 ///
-/// It owns whichever of `unix::MemoryFs`, `unix::StagedFs` or `unix::RealFs` it was
+/// It owns whichever of `unix::Memory`, `unix::Staged` or `unix::Real` it was
 /// made from, which each turn into one with `From`, and clones of it are the
-/// same filesystem. `unix::RealFs` is only there on Unix.
+/// same filesystem. `unix::Real` is only there on Unix.
 ///
 /// # Examples
 ///
@@ -35,8 +35,8 @@ use crate::{File, Lock};
 ///     Ok(fs.metadata("/dir")?.kind())
 /// }
 ///
-/// let base = unix::MemoryFs::new();
-/// assert_eq!(make(&unix::StagedFs::new(base.clone()).into())?, Kind::Dir);
+/// let base = unix::Memory::new();
+/// assert_eq!(make(&unix::Staged::new(base.clone()).into())?, Kind::Dir);
 /// assert!(base.metadata("/dir").is_err());
 /// assert_eq!(make(&base.into())?, Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
@@ -721,7 +721,7 @@ impl Dispatch for Filesystem {
 }
 
 #[cfg(unix)]
-impl unix::RealFs {
+impl unix::Real {
     /// See [`Filesystem::current_dir`].
     ///
     /// # Errors
@@ -987,25 +987,25 @@ impl unix::RealFs {
 }
 
 #[cfg(feature = "memory")]
-impl From<unix::MemoryFs> for Filesystem {
+impl From<unix::Memory> for Filesystem {
     #[inline]
-    fn from(value: unix::MemoryFs) -> Self {
+    fn from(value: unix::Memory) -> Self {
         Self::erase(value)
     }
 }
 
 #[cfg(feature = "staged")]
-impl From<unix::StagedFs> for Filesystem {
+impl From<unix::Staged> for Filesystem {
     #[inline]
-    fn from(value: unix::StagedFs) -> Self {
+    fn from(value: unix::Staged) -> Self {
         Self::erase(value)
     }
 }
 
 #[cfg(unix)]
-impl From<unix::RealFs> for Filesystem {
+impl From<unix::Real> for Filesystem {
     #[inline]
-    fn from(value: unix::RealFs) -> Self {
+    fn from(value: unix::Real) -> Self {
         Self::erase(value)
     }
 }
@@ -1028,224 +1028,224 @@ pub(crate) mod sealed {
 }
 
 #[cfg(feature = "memory")]
-impl Dispatch for unix::MemoryFs {
+impl Dispatch for unix::Memory {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(unix::MemoryFs::current_dir(self).into())
+        Ok(unix::Memory::current_dir(self).into())
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::set_current_dir(self, path)
+        unix::Memory::set_current_dir(self, path)
     }
 
     fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        unix::MemoryFs::metadata(self, path)
+        unix::Memory::metadata(self, path)
     }
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        unix::MemoryFs::symlink_metadata(self, path)
+        unix::Memory::symlink_metadata(self, path)
     }
 
     fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::MemoryFs::file_name(self, path)
+        unix::Memory::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::MemoryFs::read_link(self, path).map(Into::into)
+        unix::Memory::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::MemoryFs::canonicalize(self, path).map(Into::into)
+        unix::Memory::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
-        unix::MemoryFs::read_dir(self, path)
+        unix::Memory::read_dir(self, path)
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        unix::MemoryFs::capabilities(self, path)
+        unix::Memory::capabilities(self, path)
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::create_dir_all(self, path)
+        unix::Memory::create_dir_all(self, path)
     }
 
     fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
-        unix::MemoryFs::create_dir_with(self, path, builder)
+        unix::Memory::create_dir_with(self, path, builder)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        unix::MemoryFs::set_mode(self, path, mode)
+        unix::Memory::set_mode(self, path, mode)
     }
 
     fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        unix::MemoryFs::set_times(self, path, times)
+        unix::Memory::set_times(self, path, times)
     }
 
     fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        unix::MemoryFs::set_times_nofollow(self, path, times)
+        unix::Memory::set_times_nofollow(self, path, times)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        unix::MemoryFs::open(self, path)
+        unix::Memory::open(self, path)
     }
 
     fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
-        unix::MemoryFs::open_with(self, path, options)
+        unix::Memory::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        unix::MemoryFs::create(self, path)
+        unix::Memory::create(self, path)
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::symlink(self, target, path)
+        unix::Memory::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::hard_link(self, original, path)
+        unix::Memory::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::copy(self, from, to)
+        unix::Memory::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::rename(self, from, to)
+        unix::Memory::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::exchange(self, a, b)
+        unix::Memory::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::remove_file(self, path)
+        unix::Memory::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::remove_dir(self, path)
+        unix::Memory::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        unix::MemoryFs::remove_dir_all(self, path)
+        unix::Memory::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        unix::MemoryFs::try_lock(self, path)
+        unix::Memory::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        unix::MemoryFs::lock(self, path)
+        unix::Memory::lock(self, path)
     }
 }
 
 #[cfg(feature = "staged")]
-impl Dispatch for unix::StagedFs {
+impl Dispatch for unix::Staged {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
-        unix::StagedFs::current_dir(self).map(Into::into)
+        unix::Staged::current_dir(self).map(Into::into)
     }
 
     fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::set_current_dir(self, path)
+        unix::Staged::set_current_dir(self, path)
     }
 
     fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        unix::StagedFs::metadata(self, path)
+        unix::Staged::metadata(self, path)
     }
 
     fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
-        unix::StagedFs::symlink_metadata(self, path)
+        unix::Staged::symlink_metadata(self, path)
     }
 
     fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::StagedFs::file_name(self, path)
+        unix::Staged::file_name(self, path)
     }
 
     fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::StagedFs::read_link(self, path).map(Into::into)
+        unix::Staged::read_link(self, path).map(Into::into)
     }
 
     fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::StagedFs::canonicalize(self, path).map(Into::into)
+        unix::Staged::canonicalize(self, path).map(Into::into)
     }
 
     fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
-        unix::StagedFs::read_dir(self, path)
+        unix::Staged::read_dir(self, path)
     }
 
     fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
-        unix::StagedFs::capabilities(self, path)
+        unix::Staged::capabilities(self, path)
     }
 
     fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::create_dir_all(self, path)
+        unix::Staged::create_dir_all(self, path)
     }
 
     fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
-        unix::StagedFs::create_dir_with(self, path, builder)
+        unix::Staged::create_dir_with(self, path, builder)
     }
 
     fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
-        unix::StagedFs::set_mode(self, path, mode)
+        unix::Staged::set_mode(self, path, mode)
     }
 
     fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        unix::StagedFs::set_times(self, path, times)
+        unix::Staged::set_times(self, path, times)
     }
 
     fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
-        unix::StagedFs::set_times_nofollow(self, path, times)
+        unix::Staged::set_times_nofollow(self, path, times)
     }
 
     fn open(&self, path: &[u8]) -> io::Result<File> {
-        unix::StagedFs::open(self, path)
+        unix::Staged::open(self, path)
     }
 
     fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
-        unix::StagedFs::open_with(self, path, options)
+        unix::Staged::open_with(self, path, options)
     }
 
     fn create(&self, path: &[u8]) -> io::Result<File> {
-        unix::StagedFs::create(self, path)
+        unix::Staged::create(self, path)
     }
 
     fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::symlink(self, target, path)
+        unix::Staged::symlink(self, target, path)
     }
 
     fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::hard_link(self, original, path)
+        unix::Staged::hard_link(self, original, path)
     }
 
     fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        unix::StagedFs::copy(self, from, to)
+        unix::Staged::copy(self, from, to)
     }
 
     fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
-        unix::StagedFs::rename(self, from, to)
+        unix::Staged::rename(self, from, to)
     }
 
     fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
-        unix::StagedFs::exchange(self, a, b)
+        unix::Staged::exchange(self, a, b)
     }
 
     fn remove_file(&self, path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::remove_file(self, path)
+        unix::Staged::remove_file(self, path)
     }
 
     fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::remove_dir(self, path)
+        unix::Staged::remove_dir(self, path)
     }
 
     fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
-        unix::StagedFs::remove_dir_all(self, path)
+        unix::Staged::remove_dir_all(self, path)
     }
 
     fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
-        unix::StagedFs::try_lock(self, path)
+        unix::Staged::try_lock(self, path)
     }
 
     fn lock(&self, path: &[u8]) -> io::Result<Lock> {
-        unix::StagedFs::lock(self, path)
+        unix::Staged::lock(self, path)
     }
 }
 

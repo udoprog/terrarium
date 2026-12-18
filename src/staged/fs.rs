@@ -1,4 +1,4 @@
-//! [`StagedFs`], which stages changes the way that is done on this platform,
+//! [`Staged`], which stages changes the way that is done on this platform,
 //! with paths.
 
 use std::ffi::OsStr;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::Filesystem;
-use crate::native::{self, NativeFilesystem, NativeStagedFs, units};
+use crate::native::{self, NativeFilesystem, NativeStaged, units};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -30,10 +30,10 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use terrarium::{MemoryFs, StagedFs};
+/// use terrarium::{Memory, Staged};
 ///
-/// let base = MemoryFs::new();
-/// let staged = StagedFs::new(base.clone());
+/// let base = Memory::new();
+/// let staged = Staged::new(base.clone());
 /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
 /// assert!(base.read(Path::new("/file")).is_err());
 /// staged.apply()?;
@@ -41,27 +41,27 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
-pub struct StagedFs {
-    inner: NativeStagedFs,
+pub struct Staged {
+    inner: NativeStaged,
     base: Filesystem,
 }
 
-impl StagedFs {
+impl Staged {
     /// Construct a filesystem with nothing staged.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let staged = StagedFs::new(MemoryFs::new());
+    /// let staged = Staged::new(Memory::new());
     /// assert!(staged.operations().is_empty());
     /// ```
     pub fn new(base: impl Into<Filesystem>) -> Self {
         let base = base.into();
 
         Self {
-            inner: NativeStagedFs::new(NativeFilesystem::from(base.clone())),
+            inner: NativeStaged::new(NativeFilesystem::from(base.clone())),
             base,
         }
     }
@@ -81,9 +81,9 @@ impl StagedFs {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let staged = StagedFs::new(MemoryFs::new());
+    /// let staged = Staged::new(Memory::new());
     /// let staged = staged.with_temporary_prefix(".example-")?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -98,10 +98,10 @@ impl StagedFs {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Filesystem, MemoryFs, StagedFs};
+    /// use terrarium::{Filesystem, Memory, Staged};
     ///
-    /// let base: Filesystem = MemoryFs::new().into();
-    /// let staged = StagedFs::new(base.clone());
+    /// let base: Filesystem = Memory::new().into();
+    /// let staged = Staged::new(base.clone());
     /// let expected = base.clone();
     /// assert!(Filesystem::ptr_eq(staged.base(), &expected));
     /// ```
@@ -122,10 +122,10 @@ impl StagedFs {
     /// ```
     /// use std::path::Path;
     /// use std::sync::Arc;
-    /// use terrarium::{Elsewhere, MemoryFs, StagedFs};
+    /// use terrarium::{Elsewhere, Memory, Staged};
     ///
-    /// let base = MemoryFs::new();
-    /// let staged = StagedFs::new(base.clone());
+    /// let base = Memory::new();
+    /// let staged = Staged::new(base.clone());
     /// let read: Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
     /// staged.create_from(Path::new("/file"), 5, read)?;
     /// staged.apply()?;
@@ -151,9 +151,9 @@ impl StagedFs {
     /// # #[cfg(unix)] {
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let staged = StagedFs::new(MemoryFs::new());
+    /// let staged = Staged::new(Memory::new());
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
@@ -167,9 +167,9 @@ impl StagedFs {
     /// # #[cfg(windows)] {
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let staged = StagedFs::new(MemoryFs::new());
+    /// let staged = Staged::new(Memory::new());
     /// staged.create(Path::new(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new(r"C:\file"));
@@ -190,9 +190,9 @@ impl StagedFs {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let staged = StagedFs::new(MemoryFs::new());
+    /// let staged = Staged::new(Memory::new());
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations.len(), 1);
@@ -224,10 +224,10 @@ impl StagedFs {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::{MemoryFs, StagedFs};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let base = MemoryFs::new();
-    /// let staged = StagedFs::new(base.clone());
+    /// let base = Memory::new();
+    /// let staged = Staged::new(base.clone());
     /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.read(Path::new("/file"))?, b"hello");
@@ -243,12 +243,12 @@ impl StagedFs {
     }
 }
 
-crate::native::impl_dispatch!(StagedFs, |self| &self.inner);
-crate::filesystem::impl_dispatch_api!(StagedFs);
+crate::native::impl_dispatch!(Staged, |self| &self.inner);
+crate::filesystem::impl_dispatch_api!(Staged);
 
-impl From<StagedFs> for Filesystem {
+impl From<Staged> for Filesystem {
     #[inline]
-    fn from(value: StagedFs) -> Self {
+    fn from(value: Staged) -> Self {
         crate::native::NativeFilesystem::from(value.inner).into()
     }
 }

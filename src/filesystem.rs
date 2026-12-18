@@ -41,9 +41,9 @@ use std::sync::Mutex;
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::MemoryFs;
+/// use terrarium::Memory;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// fs.put("/other", b"hello")?;
 /// let first = fs.metadata(Path::new("/file"))?.id();
@@ -239,9 +239,9 @@ impl Io for std::fs::File {
 /// ```
 /// use std::io::{Read, Write};
 /// use std::path::Path;
-/// use terrarium::MemoryFs;
+/// use terrarium::Memory;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// let mut file = fs.create(Path::new("/file"))?;
 /// file.write_all(b"hello")?;
 /// drop(file);
@@ -257,9 +257,9 @@ impl Io for std::fs::File {
 /// use std::io::Read;
 /// use std::path::Path;
 /// use std::sync::Arc;
-/// use terrarium::MemoryFs;
+/// use terrarium::Memory;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/log", b"onetwo")?;
 /// let file = Arc::new(fs.open(Path::new("/log"))?);
 ///
@@ -403,9 +403,9 @@ impl File {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let file = fs.open(Path::new("/file"))?;
     /// let mut buf = [0; 3];
@@ -438,9 +438,9 @@ impl File {
     /// ```
     /// use std::io::{Seek, Write};
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.seek(std::io::SeekFrom::Start(1))?;
@@ -469,9 +469,9 @@ impl File {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.sync_all()?;
@@ -496,9 +496,9 @@ impl File {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.sync_data()?;
@@ -523,9 +523,9 @@ impl File {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.set_len(2)?;
@@ -553,9 +553,9 @@ impl File {
     /// use std::io::Write;
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, MemoryFs};
+    /// use terrarium::{FileTimes, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -581,9 +581,9 @@ impl File {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let file = fs.create(Path::new("/file"))?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// file.set_modified(time)?;
@@ -961,9 +961,9 @@ unsafe impl Sync for File {}
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use terrarium::{MemoryFs, OpenOptions};
+/// use terrarium::{Memory, OpenOptions};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// let path = Path::new("/log");
 ///
 /// for line in ["one\n", "two\n"] {
@@ -1038,9 +1038,9 @@ impl OpenOptions {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{DirBuilder, MemoryFs};
+/// use terrarium::{DirBuilder, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// assert!(fs.create_dir_with(Path::new("/a/b"), &DirBuilder::new()).is_err());
 /// fs.create_dir_with(Path::new("/a/b"), DirBuilder::new().recursive(true))?;
 /// assert!(fs.metadata(Path::new("/a/b")).is_ok());
@@ -1079,9 +1079,9 @@ impl DirBuilder {
 /// ```
 /// use std::path::Path;
 /// use std::time::{Duration, UNIX_EPOCH};
-/// use terrarium::{FileTimes, MemoryFs};
+/// use terrarium::{FileTimes, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
 /// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
@@ -1146,9 +1146,9 @@ impl FileTimes {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::MemoryFs;
+/// use terrarium::Memory;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// let lock = fs.lock(Path::new("/lock"))?;
 /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
 /// drop(lock);
@@ -1340,7 +1340,7 @@ pub(crate) struct FilesystemVTable {
 /// # #[cfg(unix)] {
 /// use terrarium::{Filesystem, unix};
 ///
-/// let fs = Filesystem::from(unix::Filesystem::from(unix::MemoryFs::new_apfs()));
+/// let fs = Filesystem::from(unix::Filesystem::from(unix::Memory::new_apfs()));
 /// fs.create_dir_all("/Dir")?;
 /// let fs = unix::Filesystem::from(fs);
 /// assert!(fs.metadata("/dir").is_ok());
@@ -1359,9 +1359,9 @@ pub(crate) struct FilesystemVTable {
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// let path = Path::new("/hello.txt");
 /// fs.create_dir_all(Path::new("/"))?;
 /// fs.create(path)?.write_all(b"hello")?;
@@ -1739,9 +1739,9 @@ impl Filesystem {
     /// Get the process-style current directory used to resolve relative paths.
     ///
     /// ```
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// assert!(fs.current_dir()?.is_absolute());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -1765,9 +1765,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/work"))?;
     /// fs.set_current_dir(Path::new("/work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new("/work"));
@@ -1780,9 +1780,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(windows)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new(r"C:\work"))?;
     /// fs.set_current_dir(Path::new(r"C:\work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new(r"C:\work"));
@@ -1803,9 +1803,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, MemoryFs};
+    /// use terrarium::{Kind, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
@@ -1824,9 +1824,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, MemoryFs};
+    /// use terrarium::{Kind, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
     /// assert_eq!(fs.metadata(Path::new("/link"))?.kind(), Kind::File);
@@ -1847,9 +1847,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.symlink(Path::new("target"), Path::new("/link"))?;
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
@@ -1871,9 +1871,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
@@ -1886,9 +1886,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(windows)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new(r"C:\dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
     /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
@@ -1911,9 +1911,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let mut entries = fs.read_dir(Path::new("/"))?;
     /// assert_eq!(entries.next().unwrap()?.path(), Path::new("/file"));
@@ -1936,9 +1936,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Capabilities, MemoryFs};
+    /// use terrarium::{Capabilities, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/program", b"binary")?;
     /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
     /// # Ok::<(), std::io::Error>(())
@@ -1964,9 +1964,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/one/two"))?;
     /// assert!(fs.metadata(Path::new("/one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
@@ -1990,9 +1990,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{DirBuilder, MemoryFs};
+    /// use terrarium::{DirBuilder, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_with(Path::new("/one"), &DirBuilder::new())?;
     /// assert!(fs.create_dir_with(Path::new("/one"), &DirBuilder::new()).is_err());
     /// assert!(fs.metadata(Path::new("/one")).is_ok());
@@ -2013,10 +2013,10 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/secret", b"hello")?;
     /// fs.set_mode(Path::new("/secret"), 0o600)?;
     /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
@@ -2044,9 +2044,9 @@ impl Filesystem {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, MemoryFs};
+    /// use terrarium::{FileTimes, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
@@ -2069,9 +2069,9 @@ impl Filesystem {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, MemoryFs};
+    /// use terrarium::{FileTimes, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.symlink(Path::new("file"), Path::new("/link"))?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -2103,9 +2103,9 @@ impl Filesystem {
     /// ```
     /// use std::io::Read;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let mut text = String::new();
     /// fs.open(Path::new("/file"))?.read_to_string(&mut text)?;
@@ -2118,9 +2118,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/dir/new", b"hello")?;
     /// fs.rename(Path::new("/dir/new"), Path::new("/dir/file"))?;
     /// fs.open(Path::new("/dir"))?.sync_all()?;
@@ -2147,9 +2147,9 @@ impl Filesystem {
     /// ```
     /// use std::io::{Read, Seek, SeekFrom, Write};
     /// use std::path::Path;
-    /// use terrarium::{MemoryFs, OpenOptions};
+    /// use terrarium::{Memory, OpenOptions};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello world")?;
     ///
     /// let mut file = fs.open_with(Path::new("/file"), OpenOptions::new().read(true).write(true))?;
@@ -2179,9 +2179,9 @@ impl Filesystem {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let mut file = fs.create(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
@@ -2202,9 +2202,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.symlink(Path::new("target"), Path::new("/link"))?;
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
@@ -2223,9 +2223,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/original", b"hello")?;
     /// fs.hard_link(Path::new("/original"), Path::new("/other"))?;
     /// assert_eq!(fs.read(Path::new("/other"))?, b"hello");
@@ -2246,9 +2246,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/from", b"hello")?;
     /// fs.copy(Path::new("/from"), Path::new("/to"))?;
     /// assert_eq!(fs.read(Path::new("/to"))?, b"hello");
@@ -2268,9 +2268,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/from", b"hello")?;
     /// fs.rename(Path::new("/from"), Path::new("/to"))?;
     /// assert_eq!(fs.read(Path::new("/to"))?, b"hello");
@@ -2297,9 +2297,9 @@ impl Filesystem {
     /// ```
     /// # #[cfg(unix)] {
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/a", b"a")?;
     /// fs.put("/b", b"b")?;
     /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
@@ -2314,9 +2314,9 @@ impl Filesystem {
     /// # #[cfg(windows)] {
     /// use std::io::ErrorKind;
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put(r"C:\a", b"a")?;
     /// fs.put(r"C:\b", b"b")?;
     /// let error = fs.exchange(Path::new(r"C:\a"), Path::new(r"C:\b")).unwrap_err();
@@ -2338,9 +2338,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.remove_file(Path::new("/file"))?;
     /// assert!(fs.metadata(Path::new("/file")).is_err());
@@ -2360,9 +2360,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/empty"))?;
     /// fs.remove_dir(Path::new("/empty"))?;
     /// assert!(fs.metadata(Path::new("/empty")).is_err());
@@ -2382,9 +2382,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/dir/file", b"hello")?;
     /// fs.remove_dir_all(Path::new("/dir"))?;
     /// assert!(fs.metadata(Path::new("/dir")).is_err());
@@ -2405,9 +2405,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let lock = fs.try_lock(Path::new("/lock"))?.unwrap();
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
     /// drop(lock);
@@ -2428,9 +2428,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let lock = fs.lock(Path::new("/lock"))?;
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
     /// drop(lock);
@@ -2450,9 +2450,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -2471,9 +2471,9 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert_eq!(fs.read_to_string(Path::new("/file"))?, "hello");
     /// # Ok::<(), std::io::Error>(())
@@ -2497,12 +2497,12 @@ impl Filesystem {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let base: Filesystem = MemoryFs::new().into();
+    /// let base: Filesystem = Memory::new().into();
     /// let other = base.clone();
     /// assert!(Filesystem::ptr_eq(&base, &other));
-    /// assert!(!Filesystem::ptr_eq(&base, &MemoryFs::new().into()));
+    /// assert!(!Filesystem::ptr_eq(&base, &Memory::new().into()));
     /// ```
     #[must_use]
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {

@@ -17,7 +17,7 @@ use crate::time::Times;
 /// use terrarium::windows;
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// let fs = windows::MemoryFs::new();
+/// let fs = windows::Memory::new();
 /// fs.put(&w(r"C:\file"), b"hello")?;
 /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
 /// fs.set_times(&w(r"C:\file"), times)?;
@@ -74,7 +74,7 @@ impl FileTimes {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// fs.set_times(&w(r"C:\file"), windows::FileTimes::new().set_created(0))?;
     /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));

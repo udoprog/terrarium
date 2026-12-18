@@ -3,10 +3,10 @@
 //!
 //! [`Filesystem`] is what each of them implements:
 //!
-//! * [`MemoryFs`] only exists in memory, and [`StagedFs`] holds on to changes to
+//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
 //!   another one until they are applied. Both of them are there on every
 //!   platform, so how something behaves on Unix can be tested anywhere.
-//! * `RealFs` is the filesystem of the operating system, which is only there
+//! * `Real` is the filesystem of the operating system, which is only there
 //!   when this is built for Unix. It calls the C library directly, so that a
 //!   path does not have to be allocated to be used.
 //!
@@ -27,7 +27,7 @@
 //! ```
 //! use terrarium::unix;
 //!
-//! let fs = unix::MemoryFs::new();
+//! let fs = unix::Memory::new();
 //! fs.put(b"/dir/file", b"hello")?;
 //! assert_eq!(fs.metadata(b"/dir/file")?.len(), 5);
 //! # Ok::<(), std::io::Error>(())
@@ -62,14 +62,14 @@ pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
-pub use self::memory::{CaseFolding, MemoryFs, TrailingSeparators};
+pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(unix)]
-pub use self::real::RealFs;
+pub use self::real::Real;
 #[cfg(feature = "staged")]
-pub use self::staged::StagedFs;
+pub use self::staged::Staged;
 pub use self::unix_path::{UnixPath, UnixPathBuf};
 
 #[cfg(target_vendor = "apple")]
@@ -84,10 +84,10 @@ use std::time::SystemTime;
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 /// use terrarium::unix::MetadataExt;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
 /// # Ok::<(), std::io::Error>(())
@@ -104,10 +104,10 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
     /// # Ok::<(), std::io::Error>(())
@@ -122,10 +122,10 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// drop(fs.create(Path::new("/program"))?);
     /// fs.set_mode(Path::new("/program"), 0o755)?;
     /// assert!(fs.metadata(Path::new("/program"))?.executable());
@@ -144,10 +144,10 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.put("/other", b"hello")?;
     /// let dev = fs.metadata(Path::new("/file"))?.dev();
@@ -167,10 +167,10 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.put("/other", b"hello")?;
     /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
@@ -195,11 +195,11 @@ pub trait MetadataExt: ext::Sealed {
     /// ```
     /// use std::path::Path;
     /// use terrarium::unix::MetadataExt;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
-    /// let ctime = |fs: &MemoryFs| -> std::io::Result<_> {
+    /// let ctime = |fs: &Memory| -> std::io::Result<_> {
     ///     let metadata = fs.metadata(Path::new("/file"))?;
     ///     Ok((metadata.ctime(), metadata.ctime_nsec()))
     /// };
@@ -221,9 +221,9 @@ pub trait MetadataExt: ext::Sealed {
     /// ```
     /// use std::path::Path;
     /// use terrarium::unix::MetadataExt;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert!((0..1_000_000_000).contains(&fs.metadata(Path::new("/file"))?.ctime_nsec()));
     /// # Ok::<(), std::io::Error>(())
@@ -273,10 +273,10 @@ impl MetadataExt for crate::Metadata {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 /// use terrarium::unix::FileTypeExt;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
 /// assert!(!file_type.is_block_device());
@@ -339,10 +339,10 @@ impl FileTypeExt for crate::FileType {
 /// ```
 /// use std::io::Write;
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs, OpenOptions};
+/// use terrarium::{Filesystem, Memory, OpenOptions};
 /// use terrarium::unix::{MetadataExt, OpenOptionsExt};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// let mut options = OpenOptions::new();
 /// options.write(true).create_new(true).mode(0o600);
 /// fs.open_with(Path::new("/secret"), &options)?.write_all(b"hidden")?;
@@ -376,10 +376,10 @@ impl OpenOptionsExt for crate::OpenOptions {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{DirBuilder, Filesystem, MemoryFs};
+/// use terrarium::{DirBuilder, Filesystem, Memory};
 /// use terrarium::unix::{DirBuilderExt, MetadataExt};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.create_dir_with(Path::new("/private"), DirBuilder::new().mode(0o700))?;
 /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
 /// # Ok::<(), std::io::Error>(())
@@ -411,11 +411,11 @@ impl DirBuilderExt for crate::DirBuilder {
 /// ```
 /// use std::path::Path;
 /// use std::time::{Duration, UNIX_EPOCH};
-/// use terrarium::{FileTimes, Filesystem, MemoryFs};
+/// use terrarium::{FileTimes, Filesystem, Memory};
 /// use terrarium::unix::FileTimesExt;
 ///
 /// // Which is like APFS on macOS.
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
 /// fs.set_times(Path::new("/file"), FileTimes::new().set_created(time))?;
@@ -426,7 +426,7 @@ impl DirBuilderExt for crate::DirBuilder {
 pub trait FileTimesExt: ext::Sealed {
     /// Set when it was created, like
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]. Only APFS-like
-    /// filesystems can, see [`MemoryFs::set_created`].
+    /// filesystems can, see [`Memory::set_created`].
     ///
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html#tymethod.set_created
     #[must_use = "it has to be given to `set_times` to do anything"]

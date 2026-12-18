@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Clock, FileTimes, Filesystem, Kind, MemoryFs, OpenOptions, RealFs, unix, windows};
+use super::{Clock, FileTimes, Filesystem, Kind, Memory, OpenOptions, Real, unix, windows};
 
 mod capabilities;
 mod conformance;
@@ -223,16 +223,16 @@ macro_rules! tests {
     ($($name:ident),* $(,)?) => {
         tests!(@ real_tests, real, plain, $($name),*);
         tests!(@ memory_tests, memory, plain, $($name),*);
-        tests!(@ staged_real_tests, real, staged::staged::<crate::StagedFs>, $($name),*);
-        tests!(@ staged_memory_tests, memory, staged::staged::<crate::StagedFs>, $($name),*);
-        tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::StagedFs>, $($name),*);
-        tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::StagedFs>, $($name),*);
+        tests!(@ staged_real_tests, real, staged::staged::<crate::Staged>, $($name),*);
+        tests!(@ staged_memory_tests, memory, staged::staged::<crate::Staged>, $($name),*);
+        tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::Staged>, $($name),*);
+        tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::Staged>, $($name),*);
         tests!(@ unix_tests, unix_memory, plain, $($name),*);
-        tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::StagedFs>, $($name),*);
-        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::StagedFs>, $($name),*);
+        tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::Staged>, $($name),*);
+        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::Staged>, $($name),*);
         tests!(@ windows_tests, windows_memory, plain, $($name),*);
-        tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::StagedFs>, $($name),*);
-        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::StagedFs>, $($name),*);
+        tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::Staged>, $($name),*);
+        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::Staged>, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -259,7 +259,7 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
         root = root.canonicalize().unwrap();
     }
 
-    let fs: Filesystem = RealFs.into();
+    let fs: Filesystem = Real.into();
     f(fs.clone(), &root);
     drop(fs);
 
@@ -270,12 +270,12 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
 fn unix_memory(f: impl FnOnce(unix::Filesystem, &Path)) {
-    in_memory(unix::MemoryFs::new().into(), f);
+    in_memory(unix::Memory::new().into(), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
 fn windows_memory(f: impl FnOnce(windows::Filesystem, &Path)) {
-    in_memory(windows::MemoryFs::new().into(), f);
+    in_memory(windows::Memory::new().into(), f);
 }
 
 fn in_memory<S: Subject>(fs: S, f: impl FnOnce(S, &Path)) {
@@ -286,7 +286,7 @@ fn in_memory<S: Subject>(fs: S, f: impl FnOnce(S, &Path)) {
 }
 
 fn memory(f: impl FnOnce(Filesystem, &Path)) {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
 
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
@@ -303,14 +303,14 @@ fn link_target(target: &str) -> PathBuf {
 }
 
 /// Where a path written from the root the Unix way, like `/a/b`, is in a
-/// [`MemoryFs`], which is on drive C where paths have prefixes. Anything else is
+/// [`Memory`], which is on drive C where paths have prefixes. Anything else is
 /// left as it is.
 fn native(path: &str) -> PathBuf {
     let Some(rest) = path.strip_prefix('/') else {
         return PathBuf::from(path);
     };
 
-    let mut out = MemoryFs::new().current_dir().unwrap();
+    let mut out = Memory::new().current_dir().unwrap();
     out.extend(rest.split('/').filter(|part| !part.is_empty()));
     out
 }

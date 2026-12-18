@@ -14,7 +14,7 @@ use crate::{FileId, Kind};
 /// ```
 /// use terrarium::{Kind, unix};
 ///
-/// let fs = unix::MemoryFs::new();
+/// let fs = unix::Memory::new();
 /// fs.put(b"/file", b"hello")?;
 /// let metadata = fs.metadata(b"/file")?;
 /// assert_eq!(metadata.kind(), Kind::File);
@@ -40,7 +40,7 @@ impl Metadata {
     /// ```
     /// use terrarium::{Kind, unix};
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.create_dir_all(b"/dir")?;
     /// assert_eq!(fs.metadata(b"/dir")?.kind(), Kind::Dir);
     /// # Ok::<(), std::io::Error>(())
@@ -58,7 +58,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// assert_eq!(fs.metadata(b"/file")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -83,7 +83,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// assert_eq!(fs.metadata(b"/file")?.mode(), 0o644);
     /// # Ok::<(), std::io::Error>(())
@@ -101,7 +101,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// assert!(!fs.metadata(b"/file")?.executable());
     /// # Ok::<(), std::io::Error>(())
@@ -122,7 +122,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// let before = fs.metadata(b"/file")?.changed();
     /// fs.put(b"/file", b"there")?;
@@ -143,7 +143,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// let before = fs.metadata(b"/file")?.modified();
     /// fs.rename(b"/file", b"/other")?;
@@ -164,7 +164,7 @@ impl Metadata {
     /// ```
     /// use terrarium::{Clock, unix};
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put(b"/file", b"hello")?;
     /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
@@ -184,7 +184,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// fs.hard_link(b"/file", b"/link")?;
     /// assert_eq!(fs.metadata(b"/file")?.id(), fs.metadata(b"/link")?.id());
@@ -208,7 +208,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// fs.put(b"/other", b"hello")?;
     /// assert_eq!(fs.metadata(b"/file")?.dev(), fs.metadata(b"/other")?.dev());
@@ -235,7 +235,7 @@ impl Metadata {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
     /// fs.put(b"/other", b"hello")?;
     /// fs.hard_link(b"/file", b"/link")?;

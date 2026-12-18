@@ -1,4 +1,4 @@
-//! [`MemoryFs`], which is the filesystem in memory for this platform with
+//! [`Memory`], which is the filesystem in memory for this platform with
 //! paths.
 
 use std::io;
@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::Clock;
-use crate::native::{self, NativeMemoryFs, units};
+use crate::native::{self, NativeMemory, units};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
 /// each with a current directory, and paths are made whole before anything
 /// looks at them. To begin with it is set up like the filesystem that the
-/// platform usually has, see [`MemoryFs::new_platform`].
+/// platform usually has, see [`Memory::new_platform`].
 ///
 /// Clones refer to the same filesystem. Open files read the current contents
 /// of the shared underlying file.
@@ -24,40 +24,40 @@ use crate::native::{self, NativeMemoryFs, units};
 /// changing anything about it, such as its permission bits or names, moves
 /// when it was changed. A directory's times both move whenever something in it
 /// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
-/// with [`MemoryFs::set_clock`] to have time move only when a test moves it.
+/// with [`Memory::set_clock`] to have time move only when a test moves it.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::MemoryFs;
+/// use terrarium::Memory;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone)]
-pub struct MemoryFs {
-    inner: NativeMemoryFs,
+pub struct Memory {
+    inner: NativeMemory,
 }
 
-impl Default for MemoryFs {
+impl Default for Memory {
     fn default() -> Self {
         Self::new_platform()
     }
 }
 
-impl MemoryFs {
+impl Memory {
     /// Construct a filesystem with nothing in it, which is
-    /// [`MemoryFs::new_platform`].
+    /// [`Memory::new_platform`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// assert!(fs.list("/").is_empty());
     /// ```
     #[must_use]
@@ -67,28 +67,28 @@ impl MemoryFs {
 
     /// Construct a filesystem with nothing in it, which behaves like the
     /// filesystem that the platform this is built for usually has: on Windows
-    /// that is NTFS, see [`windows::MemoryFs::new_ntfs`], and on macOS it is
-    /// APFS, see [`unix::MemoryFs::new_apfs`].
+    /// that is NTFS, see [`windows::Memory::new_ntfs`], and on macOS it is
+    /// APFS, see [`unix::Memory::new_apfs`].
     ///
-    /// [`windows::MemoryFs::new_ntfs`]: crate::windows::MemoryFs::new_ntfs
-    /// [`unix::MemoryFs::new_apfs`]: crate::unix::MemoryFs::new_apfs
+    /// [`windows::Memory::new_ntfs`]: crate::windows::Memory::new_ntfs
+    /// [`unix::Memory::new_apfs`]: crate::unix::Memory::new_apfs
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new_platform();
+    /// let fs = Memory::new_platform();
     /// assert!(fs.list("/").is_empty());
     /// ```
     #[must_use]
     pub fn new_platform() -> Self {
         #[cfg(windows)]
-        let inner = NativeMemoryFs::new_ntfs();
+        let inner = NativeMemory::new_ntfs();
         #[cfg(target_vendor = "apple")]
-        let inner = NativeMemoryFs::new_apfs();
+        let inner = NativeMemory::new_apfs();
         #[cfg(not(any(windows, target_vendor = "apple")))]
-        let inner = NativeMemoryFs::new();
+        let inner = NativeMemory::new();
 
         Self { inner }
     }
@@ -101,9 +101,9 @@ impl MemoryFs {
     /// ```
     /// use std::path::Path;
     /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{Clock, MemoryFs};
+    /// use terrarium::{Clock, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.clock().advance(Duration::from_secs(1))?;
     /// fs.put("/file", b"hello")?;
@@ -125,10 +125,10 @@ impl MemoryFs {
     /// ```
     /// use std::path::Path;
     /// use std::time::Duration;
-    /// use terrarium::{Clock, MemoryFs};
+    /// use terrarium::{Clock, Memory};
     ///
     /// let clock = Clock::manual();
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.set_clock(clock.clone());
     ///
     /// fs.put("/file", b"hello")?;
@@ -154,9 +154,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// assert!(fs.set_current_dir(Path::new(r"D:\")).is_err());
     /// fs.add_drive(b'd')?;
     /// fs.put(r"D:\file", b"on d")?;
@@ -185,9 +185,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let share = Path::new(r"\\server\share\");
     /// fs.add_root(share)?;
     /// fs.put(share.join("file"), b"shared")?;
@@ -210,9 +210,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.case_sensitive(false);
     /// fs.put("/File", b"hello")?;
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
@@ -233,9 +233,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/nested/file", b"hello")?;
     /// assert_eq!(fs.read(Path::new("/nested/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -255,9 +255,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/program", b"binary")?;
     /// fs.set_capabilities("/program", &["net_raw"])?;
     /// assert_eq!(
@@ -278,9 +278,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/a", b"one")?;
     /// fs.put("/b", b"two")?;
     /// let root = fs.current_dir()?;
@@ -299,9 +299,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.basic(true);
     /// assert!(fs.hard_link(Path::new("/file"), Path::new("/link")).is_err());
@@ -320,9 +320,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.fail(0, 1);
     /// assert!(fs.create_dir_all(Path::new("/dir")).is_err());
     /// fs.create_dir_all(Path::new("/dir"))?;
@@ -354,9 +354,9 @@ impl MemoryFs {
     /// ```
     /// use std::io::{ErrorKind, Read};
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/save", b"hello")?;
     ///
     /// // Opening fails, but the file can still be seen to be there.
@@ -387,9 +387,9 @@ impl MemoryFs {
     /// ```
     /// use std::sync::Arc;
     /// use std::sync::atomic::{AtomicBool, Ordering};
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// let called = Arc::new(AtomicBool::new(false));
     /// let observed = called.clone();
     /// fs.later(0, move |_| {
@@ -413,9 +413,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.read(Path::new("/file"))?;
     /// assert_eq!(fs.opened(), [fs.current_dir()?.join("file")]);
@@ -435,9 +435,9 @@ impl MemoryFs {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::MemoryFs;
+    /// use terrarium::Memory;
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let _ = fs.metadata(Path::new("/file"))?;
     /// assert!(fs.looked() >= 1);
@@ -450,12 +450,12 @@ impl MemoryFs {
     }
 }
 
-crate::native::impl_dispatch!(MemoryFs, |self| &self.inner);
-crate::filesystem::impl_dispatch_api!(MemoryFs);
+crate::native::impl_dispatch!(Memory, |self| &self.inner);
+crate::filesystem::impl_dispatch_api!(Memory);
 
-impl From<MemoryFs> for crate::Filesystem {
+impl From<Memory> for crate::Filesystem {
     #[inline]
-    fn from(value: MemoryFs) -> Self {
+    fn from(value: Memory) -> Self {
         crate::native::NativeFilesystem::from(value.inner).into()
     }
 }

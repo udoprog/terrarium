@@ -75,9 +75,9 @@ impl Stat {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, Kind, MemoryFs};
+/// use terrarium::{Filesystem, Kind, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let metadata = fs.metadata(Path::new("/file"))?;
 /// assert_eq!(metadata.kind(), Kind::File);
@@ -96,9 +96,9 @@ impl Metadata {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, MemoryFs};
+    /// use terrarium::{Filesystem, Kind, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// assert_eq!(fs.metadata(Path::new("/dir"))?.kind(), Kind::Dir);
     /// # Ok::<(), std::io::Error>(())
@@ -115,9 +115,9 @@ impl Metadata {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -148,9 +148,9 @@ impl Metadata {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let before = fs.metadata(Path::new("/file"))?.modified()?;
     /// fs.rename(Path::new("/file"), Path::new("/other"))?;
@@ -174,9 +174,9 @@ impl Metadata {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let created = fs.metadata(Path::new("/file"))?.created()?;
     /// fs.put("/file", b"there")?;
@@ -202,9 +202,9 @@ impl Metadata {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.id(), fs.metadata(Path::new("/link"))?.id());

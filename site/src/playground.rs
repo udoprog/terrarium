@@ -21,17 +21,16 @@ const NARROW: u16 = 48;
 /// The widest a window is, in CSS pixels, for the narrow terminal.
 const NARROW_BELOW: f64 = 640.0;
 
-const UNIX_DOCS: &str = "https://docs.rs/terrarium/latest/terrarium/unix/struct.StagedFs.html";
-const WINDOWS_DOCS: &str =
-    "https://docs.rs/terrarium/latest/terrarium/windows/struct.StagedFs.html";
+const UNIX_DOCS: &str = "https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html";
+const WINDOWS_DOCS: &str = "https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html";
 const CHANGES_DOCS: &str =
-    "https://docs.rs/terrarium/latest/terrarium/unix/struct.StagedFs.html#method.changes";
+    "https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html#method.changes";
 const LINUX_DOCS: &str =
-    "https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html#method.new";
+    "https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new";
 const MACOS_DOCS: &str =
-    "https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html#method.new_apfs";
+    "https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs";
 const NTFS_DOCS: &str =
-    "https://docs.rs/terrarium/latest/terrarium/windows/struct.MemoryFs.html#method.new_ntfs";
+    "https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html#method.new_ntfs";
 
 const LINUX_TRY: &[&str] = &[
     "ls -la",
@@ -370,20 +369,20 @@ pub fn Playground() -> Html {
         <Stack gap={Gap::Wide}>
             <p class={class::QUIET}>
                 { "Every command here is a call on a " }
-                <a href={UNIX_DOCS}><code>{ "unix::StagedFs" }</code></a>
+                <a href={UNIX_DOCS}><code>{ "unix::Staged" }</code></a>
                 { " or a " }
-                <a href={WINDOWS_DOCS}><code>{ "windows::StagedFs" }</code></a>
+                <a href={WINDOWS_DOCS}><code>{ "windows::Staged" }</code></a>
                 { " over a filesystem in memory, and the diff is what its " }
                 <a href={CHANGES_DOCS}><code>{ "changes()" }</code></a>
                 { " says. Nothing happens to the filesystem below until it is applied." }
             </p>
             <p class={class::QUIET}>
                 { "Linux is over " }
-                <a href={LINUX_DOCS}><code>{ "unix::MemoryFs::new()" }</code></a>
+                <a href={LINUX_DOCS}><code>{ "unix::Memory::new()" }</code></a>
                 { ", macOS over " }
-                <a href={MACOS_DOCS}><code>{ "unix::MemoryFs::new_apfs()" }</code></a>
+                <a href={MACOS_DOCS}><code>{ "unix::Memory::new_apfs()" }</code></a>
                 { ", which ignores case like APFS, and Windows over " }
-                <a href={NTFS_DOCS}><code>{ "windows::MemoryFs::new_ntfs()" }</code></a>
+                <a href={NTFS_DOCS}><code>{ "windows::Memory::new_ntfs()" }</code></a>
                 { ", which does what NTFS does." }
             </p>
             <Cluster>

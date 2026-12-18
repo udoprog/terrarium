@@ -21,9 +21,9 @@ use crate::native::NativeFileType;
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
 /// assert!(file_type.is_file());
@@ -41,9 +41,9 @@ impl FileType {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
     /// assert!(file_type.is_dir());
@@ -60,9 +60,9 @@ impl FileType {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
     /// assert!(file_type.is_file());
@@ -79,9 +79,9 @@ impl FileType {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, MemoryFs};
+    /// use terrarium::{Filesystem, Memory};
     ///
-    /// let fs = MemoryFs::new();
+    /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
     /// let link = fs

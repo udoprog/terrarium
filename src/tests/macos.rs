@@ -1,5 +1,5 @@
 //! What macOS does where it differs from Linux, written down step by step, so
-//! that [`unix::MemoryFs::new_apfs`], and what is staged on top of it, are checked
+//! that [`unix::Memory::new_apfs`], and what is staged on top of it, are checked
 //! to behave like it on every platform. On macOS the conformance tests also
 //! check it against what is real.
 //!
@@ -22,12 +22,12 @@ type Script<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 
 /// What a script is run in, along with a name for it.
 fn subjects() -> Vec<(&'static str, Filesystem)> {
-    let staged = unix::StagedFs::new(unix::MemoryFs::new_apfs());
+    let staged = unix::Staged::new(unix::Memory::new_apfs());
 
     Vec::from([
         (
             "memory",
-            Filesystem::from(paths::Unix(unix::MemoryFs::new_apfs().into())),
+            Filesystem::from(paths::Unix(unix::Memory::new_apfs().into())),
         ),
         ("staged", paths::Unix(staged.into()).into()),
     ])
@@ -346,7 +346,7 @@ fn trailing_separators() {
 /// What is staged like this is applied to what is below as it is shown.
 #[test]
 fn applied() {
-    let base = unix::MemoryFs::new_apfs();
+    let base = unix::Memory::new_apfs();
     base.put(b"/d/x", b"").unwrap();
     base.put(b"/e/y", b"").unwrap();
     base.put(b"/f", b"a").unwrap();
@@ -354,7 +354,7 @@ fn applied() {
     base.symlink(b"d", b"/l").unwrap();
     base.symlink(b"e", b"/k").unwrap();
 
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
     staged.rename(b"/l/", b"/m").unwrap();
     staged.remove_file(b"/e/y").unwrap();
     staged.remove_dir(b"/k/").unwrap();
@@ -384,7 +384,7 @@ fn applied() {
 /// Linux does.
 #[test]
 fn settings() {
-    let fs = unix::MemoryFs::new_apfs();
+    let fs = unix::Memory::new_apfs();
     fs.create_dir_all(b"/d").unwrap();
     fs.put("/ß".as_bytes(), b"").unwrap();
     fs.put(b"/f", b"").unwrap();
@@ -451,7 +451,7 @@ fn write(fs: &impl unix::filesystem::Dispatch, path: &[u8], data: &[u8]) {
 
 /// Applies what is staged and checks that `dirs` are then listed below as
 /// they were staged.
-fn applies_as_shown(staged: &unix::StagedFs, base: &unix::MemoryFs, dirs: &[&[u8]]) {
+fn applies_as_shown(staged: &unix::Staged, base: &unix::Memory, dirs: &[&[u8]]) {
     let shown = dirs
         .iter()
         .map(|dir| listed(staged, dir))
@@ -466,9 +466,9 @@ fn applies_as_shown(staged: &unix::StagedFs, base: &unix::MemoryFs, dirs: &[&[u8
 /// own name when something is moved over it.
 #[test]
 fn applied_case_after_writing() {
-    let base = unix::MemoryFs::new_apfs();
+    let base = unix::Memory::new_apfs();
     base.put(b"/notes.txt", b"x").unwrap();
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
 
     write(&staged, b"/Notes.txt", b"hi");
     staged.rename(b"/notes.txt", b"/Notes.txt").unwrap();
@@ -496,9 +496,9 @@ fn applied_case_after_writing() {
 /// is written.
 #[test]
 fn applied_dir_case_after_writing() {
-    let base = unix::MemoryFs::new_apfs();
+    let base = unix::Memory::new_apfs();
     base.put(b"/dir/a", b"x").unwrap();
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
 
     write(&staged, b"/DIR/a", b"hi");
     write(&staged, b"/DIR/b", b"b");
@@ -513,10 +513,10 @@ fn applied_dir_case_after_writing() {
 /// called as what it replaces is, as when it is not written.
 #[test]
 fn applied_replaced_case_after_writing() {
-    let base = unix::MemoryFs::new_apfs();
+    let base = unix::Memory::new_apfs();
     base.put(b"/f", b"a").unwrap();
     base.put(b"/G", b"b").unwrap();
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
 
     write(&staged, b"/f", b"c");
     staged.rename(b"/f", b"/g").unwrap();
@@ -531,11 +531,11 @@ fn applied_replaced_case_after_writing() {
 /// or not.
 #[test]
 fn applied_moved_case_after_replacing() {
-    let base = unix::MemoryFs::new_apfs();
+    let base = unix::Memory::new_apfs();
     base.put(b"/f", b"a").unwrap();
     base.put(b"/notes.txt", b"b").unwrap();
     base.symlink(b"x", b"/l").unwrap();
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
 
     staged.rename(b"/f", b"/Notes.txt").unwrap();
     staged.symlink(b"y", b"/k").unwrap();

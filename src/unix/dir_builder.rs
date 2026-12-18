@@ -20,7 +20,7 @@ impl DirBuilder {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.create_dir_with(b"/private/deeper", unix::DirBuilder::new().recursive(true).mode(0o700))?;
     /// assert_eq!(fs.metadata(b"/private")?.mode(), 0o700);
     /// assert_eq!(fs.metadata(b"/private/deeper")?.mode(), 0o700);

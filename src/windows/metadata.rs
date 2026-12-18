@@ -16,7 +16,7 @@ use crate::{FileId, Kind};
 /// use terrarium::{Kind, windows};
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// let fs = windows::MemoryFs::new();
+/// let fs = windows::Memory::new();
 /// fs.put(&w(r"C:\file"), b"hello")?;
 /// let metadata = fs.metadata(&w(r"C:\file"))?;
 /// assert_eq!(metadata.kind(), Kind::File);
@@ -42,7 +42,7 @@ impl Metadata {
     /// use terrarium::{Kind, windows};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.create_dir_all(&w(r"C:\dir"))?;
     /// assert_eq!(fs.metadata(&w(r"C:\dir"))?.kind(), Kind::Dir);
     /// # Ok::<(), std::io::Error>(())
@@ -61,7 +61,7 @@ impl Metadata {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -87,7 +87,7 @@ impl Metadata {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// let before = fs.metadata(&w(r"C:\file"))?.changed();
     /// fs.put(&w(r"C:\file"), b"there")?;
@@ -109,7 +109,7 @@ impl Metadata {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// let before = fs.metadata(&w(r"C:\file"))?.modified();
     /// fs.rename(&w(r"C:\file"), &w(r"C:\other"))?;
@@ -130,7 +130,7 @@ impl Metadata {
     /// use terrarium::{Clock, windows};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));
@@ -151,7 +151,7 @@ impl Metadata {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// fs.hard_link(&w(r"C:\file"), &w(r"C:\link"))?;
     /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\link"))?.id());

@@ -1,4 +1,4 @@
-//! [`RealFs`], which is given paths as the 16-bit units that they are on
+//! [`Real`], which is given paths as the 16-bit units that they are on
 //! Windows, which are given to the functions of Windows that take them.
 //!
 //! A path is copied to the stack to end it the way Windows wants, unless it is
@@ -44,10 +44,10 @@ use crate::windows;
 use crate::{File, FileId, Kind, Lock};
 
 /// The filesystem of the operating system on Windows, which is given paths as
-/// 16-bit units, which do not have to be valid UTF-16. [`RealFs`] is this one
+/// 16-bit units, which do not have to be valid UTF-16. [`Real`] is this one
 /// on Windows, with paths.
 ///
-/// [`RealFs`]: crate::RealFs
+/// [`Real`]: crate::Real
 ///
 /// # Examples
 ///
@@ -60,13 +60,13 @@ use crate::{File, FileId, Kind, Lock};
 /// let mut path = dir.path().as_os_str().encode_wide().collect::<Vec<_>>();
 /// path.extend(r"\dir".encode_utf16());
 ///
-/// let fs = windows::RealFs;
+/// let fs = windows::Real;
 /// fs.create_dir_all(&path)?;
 /// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct RealFs;
+pub struct Real;
 
 /// The difference between when Windows counts from, which is 1601, and the
 /// Unix epoch, in the 100 nanoseconds that it counts in.
@@ -838,9 +838,9 @@ fn lock_file(path: &[u16]) -> io::Result<StdFile> {
     Ok(StdFile::from(handle))
 }
 
-impl crate::windows::filesystem::sealed::Sealed for RealFs {}
+impl crate::windows::filesystem::sealed::Sealed for Real {}
 
-impl crate::windows::filesystem::Dispatch for RealFs {
+impl crate::windows::filesystem::Dispatch for Real {
     fn current_dir(&self) -> io::Result<Vec<u16>> {
         let mut stack = [0u16; STACK];
         let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);

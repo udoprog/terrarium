@@ -3,10 +3,10 @@
 //!
 //! [`Filesystem`] is what each of them implements:
 //!
-//! * [`MemoryFs`] only exists in memory, and [`StagedFs`] holds on to changes to
+//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
 //!   another one until they are applied. Both of them are there on every
 //!   platform, so how something behaves on Windows can be tested anywhere.
-//! * `RealFs` is the filesystem of the operating system, which is only there
+//! * `Real` is the filesystem of the operating system, which is only there
 //!   when this is built for Windows. It calls the Windows API directly, so
 //!   that a path does not have to be allocated to be used.
 //!
@@ -24,7 +24,7 @@
 //!
 //! let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 //!
-//! let fs = windows::MemoryFs::new();
+//! let fs = windows::Memory::new();
 //! fs.put(&w(r"C:\Dir\File"), b"hello")?;
 //! assert_eq!(fs.metadata(&w(r"c:\dir\file"))?.len(), 5);
 //! # Ok::<(), std::io::Error>(())
@@ -59,14 +59,14 @@ pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
-pub use self::memory::MemoryFs;
+pub use self::memory::Memory;
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(windows)]
-pub use self::real::RealFs;
+pub use self::real::Real;
 #[cfg(feature = "staged")]
-pub use self::staged::StagedFs;
+pub use self::staged::Staged;
 pub use self::windows_path::{WindowsPath, WindowsPathBuf};
 
 #[cfg(windows)]
@@ -81,10 +81,10 @@ use std::time::SystemTime;
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, MemoryFs};
+/// use terrarium::{Filesystem, Memory};
 /// use terrarium::windows::FileTypeExt;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.create_dir_all(Path::new(r"C:\dir"))?;
 /// fs.symlink(Path::new(r"C:\dir"), Path::new(r"C:\link"))?;
 /// let link = fs
@@ -130,10 +130,10 @@ impl FileTypeExt for crate::FileType {
 /// ```
 /// use std::path::Path;
 /// use std::time::{Duration, UNIX_EPOCH};
-/// use terrarium::{FileTimes, Filesystem, MemoryFs};
+/// use terrarium::{FileTimes, Filesystem, Memory};
 /// use terrarium::windows::FileTimesExt;
 ///
-/// let fs = MemoryFs::new();
+/// let fs = Memory::new();
 /// fs.put(r"C:\file", b"hello")?;
 /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
 /// fs.set_times(Path::new(r"C:\file"), FileTimes::new().set_created(time))?;

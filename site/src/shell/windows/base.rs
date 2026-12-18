@@ -60,10 +60,10 @@ terrarium = \"0.6\"
 
 const MAIN_RS: &str = r#"use std::path::Path;
 
-use terrarium::{Filesystem, MemoryFs};
+use terrarium::{Filesystem, Memory};
 
 fn main() -> std::io::Result<()> {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.create_dir_all(Path::new(r"C:\garden\beds"))?;
     fs.put(r"C:\garden\beds\tomatoes", b"six plants")?;
     println!("{}", fs.metadata(Path::new(r"C:\garden\beds\tomatoes"))?.len());
@@ -110,8 +110,8 @@ fn w(path: &str) -> Vec<u16> {
 }
 
 /// Build the base.
-pub(crate) fn build() -> io::Result<windows::MemoryFs> {
-    let fs = windows::MemoryFs::new_ntfs();
+pub(crate) fn build() -> io::Result<windows::Memory> {
+    let fs = windows::Memory::new_ntfs();
 
     let files: &[(&str, &[u8])] = &[
         (r"C:\Users\guest\README.txt", WELCOME.as_bytes()),

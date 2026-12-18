@@ -38,25 +38,25 @@ struct Kind {
 
 const KINDS: &[Kind] = &[
     Kind {
-        name: "RealFs",
+        name: "Real",
         title: "The real thing",
         about: "The filesystem of the operating system. It calls the C library and the Windows API \
                 directly, so a path doesn't have to be allocated to be used.",
-        docs: "https://docs.rs/terrarium/latest/terrarium/struct.RealFs.html",
-        code: r#"use terrarium::RealFs;
+        docs: "https://docs.rs/terrarium/latest/terrarium/struct.Real.html",
+        code: r#"use terrarium::Real;
 
-install(&RealFs, Path::new("/etc/app"))?;"#,
+install(&Real, Path::new("/etc/app"))?;"#,
     },
     Kind {
-        name: "MemoryFs",
+        name: "Memory",
         title: "A disk in memory, for tests",
         about: "It behaves like the real one on the platform it is built for, which is checked by \
                 running the same tests against both. Tell it to fail, and see what your code does \
                 when the disk is full.",
-        docs: "https://docs.rs/terrarium/latest/terrarium/struct.MemoryFs.html",
-        code: r#"use terrarium::MemoryFs;
+        docs: "https://docs.rs/terrarium/latest/terrarium/struct.Memory.html",
+        code: r#"use terrarium::Memory;
 
-let fs = MemoryFs::new();
+let fs = Memory::new();
 install(&fs, Path::new("/app"))?;
 
 let config = fs.metadata(Path::new("/app/config.toml"))?;
@@ -67,15 +67,15 @@ let _ = fs.fail(0, 1);
 assert!(install(&fs, Path::new("/next")).is_err());"#,
     },
     Kind {
-        name: "StagedFs",
+        name: "Staged",
         title: "Look before it happens",
         about: "It goes on top of any other filesystem and holds on to every change instead of \
                 making it. See what would change, then apply it. If something else changed the \
                 filesystem below in the meantime, nothing is done at all.",
-        docs: "https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html",
-        code: r#"use terrarium::{RealFs, StagedFs};
+        docs: "https://docs.rs/terrarium/latest/terrarium/struct.Staged.html",
+        code: r#"use terrarium::{Real, Staged};
 
-let staged = StagedFs::new(RealFs);
+let staged = Staged::new(Real);
 install(&staged.clone().into(), Path::new("/etc/app"))?;
 
 for change in staged.changes()? {
@@ -93,7 +93,7 @@ const WINDOWS: &str = r#"use terrarium::windows;
 let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 
 // This is Windows, wherever it runs.
-let fs = windows::MemoryFs::new();
+let fs = windows::Memory::new();
 fs.put(&w(r"C:\Projects\Notes.txt"), b"hello")?;
 fs.set_current_dir(&w(r"C:\projects"))?;
 

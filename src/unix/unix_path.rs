@@ -18,7 +18,7 @@ crate::platform_path::platform_path! {
     /// ```
     /// use terrarium::unix::{self, UnixPath};
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// fs.create_dir_all(UnixPath::new("/dir"))?;
     /// fs.create_dir_all(b"/other")?;
     /// assert_eq!(fs.canonicalize("/dir")?, UnixPath::new(b"/dir"));
@@ -35,7 +35,7 @@ crate::platform_path::platform_path! {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new();
+    /// let fs = unix::Memory::new();
     /// assert_eq!(fs.current_dir().into_vec(), b"/");
     /// ```
     UnixPathBuf,

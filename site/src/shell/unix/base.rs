@@ -62,10 +62,10 @@ terrarium = \"0.6\"
 const MAIN_RS: &str = "\
 use std::path::Path;
 
-use terrarium::{Filesystem, MemoryFs};
+use terrarium::{Filesystem, Memory};
 
 fn main() -> std::io::Result<()> {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.create_dir_all(Path::new(\"/garden/beds\"))?;
     fs.put(\"/garden/beds/tomatoes\", b\"six plants\")?;
     println!(\"{}\", fs.metadata(Path::new(\"/garden/beds/tomatoes\"))?.len());
@@ -111,15 +111,15 @@ Jan  1 00:00:04 terrarium login[42]: session opened for user guest
 const PROGRAM: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0";
 
 /// Build the base of `system`.
-pub(crate) fn build(system: System) -> io::Result<unix::MemoryFs> {
+pub(crate) fn build(system: System) -> io::Result<unix::Memory> {
     match system {
         System::Linux => linux(),
         System::Macos => macos(),
     }
 }
 
-fn linux() -> io::Result<unix::MemoryFs> {
-    let fs = unix::MemoryFs::new();
+fn linux() -> io::Result<unix::Memory> {
+    let fs = unix::Memory::new();
 
     let files: &[(&[u8], &[u8])] = &[
         (b"/etc/hostname", b"terrarium\n"),
@@ -243,8 +243,8 @@ Jan  1 00:00:03 terrarium loginwindow[42]: Login window started
 /// text.
 const MACH_O: &[u8] = b"\xcf\xfa\xed\xfe\x0c\0\0\x01\0\0\0\0\x02\0\0\0";
 
-fn macos() -> io::Result<unix::MemoryFs> {
-    let fs = unix::MemoryFs::new_apfs();
+fn macos() -> io::Result<unix::Memory> {
+    let fs = unix::Memory::new_apfs();
 
     let files: &[(&[u8], &[u8])] = &[
         (b"/Users/guest/README", MACOS_WELCOME.as_bytes()),

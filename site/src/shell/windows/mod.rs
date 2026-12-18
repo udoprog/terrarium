@@ -1,5 +1,5 @@
-//! A shell like `cmd.exe` over a [`windows::StagedFs`] on top of a
-//! [`windows::MemoryFs`].
+//! A shell like `cmd.exe` over a [`windows::Staged`] on top of a
+//! [`windows::Memory`].
 
 mod base;
 mod commands;
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 
 use terrarium::windows;
-use terrarium::{ChangeKind as StagedFs, Contents, Kind};
+use terrarium::{ChangeKind as Staged, Contents, Kind};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind};
@@ -27,8 +27,8 @@ const SLASH: u16 = b'/' as u16;
 const COLON: u16 = b':' as u16;
 
 pub(crate) struct World {
-    base: windows::MemoryFs,
-    fs: windows::StagedFs,
+    base: windows::Memory,
+    fs: windows::Staged,
     cwd: Vec<u16>,
     /// By their names in upper case, as `cmd.exe` looks them up, with the
     /// name as it was written.
@@ -42,7 +42,7 @@ impl World {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
         let base = base::build().unwrap_or_default();
-        let fs = windows::StagedFs::new(base.clone());
+        let fs = windows::Staged::new(base.clone());
 
         let mut world = Self {
             base,
@@ -497,7 +497,7 @@ impl World {
             // What was moved is compared with where it came from, unless
             // it replaced something.
             if before.is_none()
-                && let StagedFs::Moved(from) = &change.change
+                && let Staged::Moved(from) = &change.change
             {
                 before = Some(self.original(from.as_wide())?);
             }
@@ -505,10 +505,10 @@ impl World {
             let after = change.after.as_ref().map(side).transpose()?;
 
             let kind = match change.change {
-                StagedFs::Created => ChangeKind::Added,
-                StagedFs::Removed => ChangeKind::Removed,
-                StagedFs::Moved(from) => ChangeKind::Moved { from: show(&from) },
-                StagedFs::Changed => match (&before, &after) {
+                Staged::Created => ChangeKind::Added,
+                Staged::Removed => ChangeKind::Removed,
+                Staged::Moved(from) => ChangeKind::Moved { from: show(&from) },
+                Staged::Changed => match (&before, &after) {
                     (Some(before), Some(after)) => changes::changed(before, after),
                     _ => ChangeKind::Modified,
                 },
@@ -581,7 +581,7 @@ impl World {
     }
 
     fn reset(&mut self, io: &mut Io) -> u32 {
-        self.fs = windows::StagedFs::new(self.base.clone());
+        self.fs = windows::Staged::new(self.base.clone());
         self.leave_missing(io);
         0
     }

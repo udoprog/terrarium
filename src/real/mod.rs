@@ -1,12 +1,12 @@
-//! The filesystem of the operating system: `unix::RealFs` and `windows::RealFs`,
-//! which are given paths made of what they are made of there, and [`RealFs`],
+//! The filesystem of the operating system: `unix::Real` and `windows::Real`,
+//! which are given paths made of what they are made of there, and [`Real`],
 //! which is the one for this platform with paths.
 
 use crate::metadata::Stat;
-use crate::native::NativeRealFs;
+use crate::native::NativeReal;
 
 /// What is known about a file of the operating system, the way that the
-/// filesystems go by, which is what [`NativeRealFs`] says about its path.
+/// filesystems go by, which is what [`NativeReal`] says about its path.
 pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
     #[cfg(unix)]
     return crate::unix::real::file_metadata(file).map(Stat::from);
@@ -24,31 +24,31 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 
 /// The filesystem of the operating system, with paths.
 ///
-/// This is `unix::RealFs` on Unix and `windows::RealFs` on Windows, given what paths
+/// This is `unix::Real` on Unix and `windows::Real` on Windows, given what paths
 /// are made of there, which is never lost along the way.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::io::Write;
-/// use terrarium::RealFs;
+/// use terrarium::Real;
 ///
 /// let dir = tempfile::tempdir()?;
 /// let path = dir.path().join("file");
-/// let fs = RealFs;
+/// let fs = Real;
 /// fs.create(&path)?.write_all(b"hello")?;
 /// assert_eq!(fs.read(&path)?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct RealFs;
+pub struct Real;
 
-crate::native::impl_dispatch!(RealFs, |self| &NativeRealFs);
-crate::filesystem::impl_dispatch_api!(RealFs);
+crate::native::impl_dispatch!(Real, |self| &NativeReal);
+crate::filesystem::impl_dispatch_api!(Real);
 
-impl From<RealFs> for crate::Filesystem {
+impl From<Real> for crate::Filesystem {
     #[inline]
-    fn from(RealFs: RealFs) -> Self {
-        crate::native::NativeFilesystem::from(NativeRealFs).into()
+    fn from(Real: Real) -> Self {
+        crate::native::NativeFilesystem::from(NativeReal).into()
     }
 }

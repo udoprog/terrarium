@@ -17,7 +17,7 @@ use crate::capabilities::Capabilities;
 use crate::unix::UnixPathBuf;
 use crate::{
     ApplyError, Change, ChangeKind, Clock, Contents, File, FileTimes, Lock, Metadata, OpenOptions,
-    Operation, ReadDir, Reason, StagedFs,
+    Operation, ReadDir, Reason, Staged,
 };
 
 use super::*;
@@ -39,11 +39,11 @@ pub(super) trait Staging: Clone + Send + Sync + 'static {
     }
     fn changes(&self) -> io::Result<Vec<Change>>;
     fn operations(&self) -> Vec<Operation>;
-    #[allow(clippy::result_large_err, reason = "the same as StagedFs::apply")]
+    #[allow(clippy::result_large_err, reason = "the same as Staged::apply")]
     fn apply(&self) -> Result<(), ApplyError>;
 }
 
-impl Staging for StagedFs {
+impl Staging for Staged {
     type Base = Filesystem;
 
     fn stage(base: Filesystem) -> Self {
@@ -55,15 +55,15 @@ impl Staging for StagedFs {
     }
 
     fn changes(&self) -> io::Result<Vec<Change>> {
-        StagedFs::changes(self)
+        Staged::changes(self)
     }
 
     fn operations(&self) -> Vec<Operation> {
-        StagedFs::operations(self)
+        Staged::operations(self)
     }
 
     fn apply(&self) -> Result<(), ApplyError> {
-        StagedFs::apply(self)
+        Staged::apply(self)
     }
 }
 
@@ -504,20 +504,20 @@ fn secs(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
 }
 
-/// A path in a [`MemoryFs`], see [`native`].
+/// A path in a [`Memory`], see [`native`].
 fn p(path: &str) -> &'static Path {
     Box::leak(native(path).into_boxed_path())
 }
 
 /// A base with the given files in it, which contain their own paths.
-fn with(files: &[&str]) -> (MemoryFs, StagedFs) {
-    let base = MemoryFs::new();
+fn with(files: &[&str]) -> (Memory, Staged) {
+    let base = Memory::new();
 
     for path in files {
         base.put(path, path.as_bytes()).unwrap();
     }
 
-    let staged = StagedFs::new(base.clone());
+    let staged = Staged::new(base.clone());
     (base, staged)
 }
 
@@ -712,7 +712,7 @@ fn reads_from_elsewhere() {
 /// it over the other one was for, even though that is not what is done.
 #[test]
 fn replaces_at_once() {
-    fn stage(fs: &StagedFs) -> File {
+    fn stage(fs: &Staged) -> File {
         let mut a = fs.create(p("/dir/tmp")).unwrap();
         a.write_all(b"one").unwrap();
         a.write_all(b"two").unwrap();
@@ -800,11 +800,11 @@ fn temporary_names_take_a_prefix() {
 
 #[test]
 fn unix_temporary_names_take_a_prefix() {
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.create(b"/a").unwrap();
     base.create(b"/.own\xff0").unwrap();
 
-    let staged = unix::StagedFs::new(base.clone())
+    let staged = unix::Staged::new(base.clone())
         .with_temporary_prefix(b".own\xff")
         .unwrap();
     staged.remove_file(b"/a").unwrap();
@@ -818,7 +818,7 @@ fn unix_temporary_names_take_a_prefix() {
     assert!(base.metadata(b"/.own\xff1").is_err());
 
     for prefix in [&b"a/"[..], b"../", b"a\0"] {
-        let staged = unix::StagedFs::new(base.clone());
+        let staged = unix::Staged::new(base.clone());
         let Err(error) = staged.with_temporary_prefix(prefix) else {
             panic!("{prefix:?} is not part of a name");
         };
@@ -836,11 +836,11 @@ fn windows_temporary_names_take_a_prefix() {
     let prefix = [0x2e, 0xd800];
     let numbered = |n: &str| [w(r"C:\"), prefix.to_vec(), w(n)].concat();
 
-    let base = windows::MemoryFs::new();
+    let base = windows::Memory::new();
     base.create(w(r"C:\a")).unwrap();
     base.create(numbered("0")).unwrap();
 
-    let staged = windows::StagedFs::new(base.clone())
+    let staged = windows::Staged::new(base.clone())
         .with_temporary_prefix(prefix)
         .unwrap();
     staged.remove_file(w(r"C:\a")).unwrap();
@@ -861,7 +861,7 @@ fn windows_temporary_names_take_a_prefix() {
         ("a/", ErrorKind::InvalidFilename),
         ("a:", ErrorKind::Unsupported),
     ] {
-        let staged = windows::StagedFs::new(base.clone());
+        let staged = windows::Staged::new(base.clone());
         let Err(error) = staged.with_temporary_prefix(w(prefix)) else {
             panic!("{prefix:?} is not part of a name");
         };
@@ -892,7 +892,7 @@ fn writes_to_what_is_below() {
 
 /// Stage something, let something else happen, and then try to apply it.
 #[track_caller]
-fn conflict(stage: fn(&StagedFs), meanwhile: fn(&MemoryFs), changed: &str) {
+fn conflict(stage: fn(&Staged), meanwhile: fn(&Memory), changed: &str) {
     let files = ["/dir/a", "/dir/sub/b", "/other"];
     let (base, fs) = with(&files);
     write(&fs, "/first", "");
@@ -931,7 +931,7 @@ fn conflict(stage: fn(&StagedFs), meanwhile: fn(&MemoryFs), changed: &str) {
 
 #[test]
 fn detects_conflicts() {
-    let write_a = |fs: &MemoryFs| fs.put("/dir/a", b"saved").unwrap();
+    let write_a = |fs: &Memory| fs.put("/dir/a", b"saved").unwrap();
 
     conflict(|fs| fs.remove_file(p("/dir/a")).unwrap(), write_a, "/dir/a");
     conflict(
@@ -1035,13 +1035,13 @@ fn detects_modified_conflicts() {
 fn stages_modified_times() {
     const T: i64 = 1_000_000_000;
 
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     for path in [b"/dir/a".as_slice(), b"/b", b"/c", b"/same", b"/written"] {
         base.put(path, path).unwrap();
     }
     let same = base.metadata(b"/same").unwrap().modified();
 
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.set_times(b"/dir/a", unix::FileTimes::new().set_modified(T))
         .unwrap();
     fs.set_mode(b"/dir/a", 0o600).unwrap();
@@ -1175,12 +1175,12 @@ fn stages_windows_modified_times() {
         path.encode_utf16().collect()
     }
 
-    let base = windows::MemoryFs::new();
+    let base = windows::Memory::new();
     for path in [r"C:\dir\a", r"C:\b", r"C:\c"] {
         base.put(w(path), path.as_bytes()).unwrap();
     }
 
-    let fs = windows::StagedFs::new(base.clone());
+    let fs = windows::Staged::new(base.clone());
     fs.set_times(w(r"C:\dir\a"), windows::FileTimes::new().set_modified(T))
         .unwrap();
     fs.create(w(r"C:\dir\new"))
@@ -1264,7 +1264,7 @@ fn applies_private_things_privately() {
     /// of the directory, and whether anything is in the directory.
     type Seen = Arc<Mutex<Vec<(Option<u32>, Option<u32>, bool)>>>;
 
-    fn watch(fs: &unix::MemoryFs, seen: Seen) {
+    fn watch(fs: &unix::Memory, seen: Seen) {
         let mode = |path: &[u8]| fs.metadata(path).ok().map(|metadata| metadata.mode());
         let filled = fs.metadata(b"/private/file").is_ok();
         seen.lock()
@@ -1273,8 +1273,8 @@ fn applies_private_things_privately() {
         fs.later(0, move |fs| watch(fs, seen));
     }
 
-    let base = unix::MemoryFs::new();
-    let fs = unix::StagedFs::new(base.clone());
+    let base = unix::Memory::new();
+    let fs = unix::Staged::new(base.clone());
     fs.create(b"/secret").unwrap().write_all(b"hidden").unwrap();
     fs.set_mode(b"/secret", 0o600).unwrap();
     fs.create_dir_all(b"/private").unwrap();
@@ -1312,13 +1312,13 @@ fn stages_files_opened_with_a_mode() {
     /// What is in each file below and its permission bits, after each change.
     type Seen = Arc<Mutex<Vec<(Vec<u8>, u32)>>>;
 
-    fn read(fs: &unix::MemoryFs, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn read(fs: &unix::Memory, path: &[u8]) -> io::Result<Vec<u8>> {
         let mut data = Vec::new();
         fs.open(path)?.read_to_end(&mut data)?;
         Ok(data)
     }
 
-    fn watch(fs: &unix::MemoryFs, seen: Seen) {
+    fn watch(fs: &unix::Memory, seen: Seen) {
         for path in fs.list(b"/") {
             if let Ok(data) = read(fs, &path) {
                 let mode = fs.metadata(&path).unwrap().mode();
@@ -1329,12 +1329,12 @@ fn stages_files_opened_with_a_mode() {
         fs.later(0, move |fs| watch(fs, seen));
     }
 
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.put(b"/replaced", b"old").unwrap();
     base.put(b"/kept", b"old").unwrap();
     base.set_mode(b"/kept", 0o640).unwrap();
 
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     let open = |path: &[u8], mode: u32, new: bool| {
         let mut options = unix::OpenOptions::new();
         options
@@ -1399,11 +1399,11 @@ fn stages_files_opened_with_a_mode() {
 /// before relies on them.
 #[test]
 fn stages_modes() {
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     for path in [b"/dir/a".as_slice(), b"/b", b"/c"] {
         base.put(path, path).unwrap();
     }
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.set_mode(b"/dir/a", 0o600).unwrap();
     fs.set_mode(b"/dir", 0o500).unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
@@ -1559,7 +1559,7 @@ fn looks_up_directories_once() {
     const FILES: usize = 100;
 
     let count = |dir: &str, layers: usize| {
-        let base = MemoryFs::new();
+        let base = Memory::new();
 
         for n in 0..FILES {
             base.put(format!("{dir}/from/{n}"), b"").unwrap();
@@ -1568,7 +1568,7 @@ fn looks_up_directories_once() {
         let mut fs: Filesystem = base.clone().into();
 
         for _ in 0..layers {
-            fs = StagedFs::new(fs).into();
+            fs = Staged::new(fs).into();
         }
 
         let [from, to] = ["from", "to"].map(|name| p(dir).join(name));
@@ -1598,7 +1598,7 @@ fn looks_up_directories_once() {
 fn directories_keep_their_time_from_below_until_changed() {
     let (base, fs) = with(&["/d/a"]);
     let below = base.metadata(p("/d")).unwrap();
-    let modified = |fs: &StagedFs| fs.metadata(p("/d")).unwrap().modified().unwrap();
+    let modified = |fs: &Staged| fs.metadata(p("/d")).unwrap().modified().unwrap();
 
     fs.read_dir(p("/d")).unwrap();
     assert_eq!(modified(&fs), below.modified().unwrap());
@@ -1612,7 +1612,7 @@ fn directories_keep_their_time_from_below_until_changed() {
 fn identifies_names_in_base() {
     let (base, _) = with(&["/a", "/other"]);
     base.hard_link(p("/a"), p("/b")).unwrap();
-    let fs = StagedFs::new(base.clone());
+    let fs = Staged::new(base.clone());
 
     let before = fs.metadata(p("/a")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1648,8 +1648,8 @@ fn dropping_does_nothing() {
 
 #[test]
 fn relative_paths() {
-    let base: Filesystem = RealFs.into();
-    let fs: Filesystem = StagedFs::new(base.clone()).into();
+    let base: Filesystem = Real.into();
+    let fs: Filesystem = Staged::new(base.clone()).into();
     let path = p("Cargo.toml");
     assert_eq!(fs.read(path).unwrap(), base.read(path).unwrap());
     let real = base.canonicalize(path).unwrap();
@@ -1907,7 +1907,7 @@ fn unix_memories(f: Run<unix::Filesystem>) {
 fn unix_memories_ignoring_case(f: Run<unix::Filesystem>) {
     unix_memories_with(
         || {
-            let fs = unix::MemoryFs::new();
+            let fs = unix::Memory::new();
             fs.case_sensitive(false);
             fs
         },
@@ -1917,10 +1917,10 @@ fn unix_memories_ignoring_case(f: Run<unix::Filesystem>) {
 
 /// Like [`unix_memories`], on APFS as macOS has it.
 fn unix_memories_apfs(f: Run<unix::Filesystem>) {
-    unix_memories_with(unix::MemoryFs::new_apfs, f);
+    unix_memories_with(unix::Memory::new_apfs, f);
 }
 
-fn unix_memories_with(new: fn() -> unix::MemoryFs, f: Run<unix::Filesystem>) {
+fn unix_memories_with(new: fn() -> unix::Memory, f: Run<unix::Filesystem>) {
     let memory = || unix::Filesystem::from(new());
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| f(&Env::of(&a, x), b, y))
@@ -1934,7 +1934,7 @@ fn windows_memories(f: Run<windows::Filesystem>) {
 
 /// Like [`windows_memories`], on NTFS as Win32 sees it.
 fn windows_memories_ntfs(f: Run<windows::Filesystem>) {
-    let memory = || windows::Filesystem::from(windows::MemoryFs::new_ntfs());
+    let memory = || windows::Filesystem::from(windows::Memory::new_ntfs());
     in_memory(memory(), |a, x| {
         in_memory(memory(), |b, y| f(&Env::of(&a, x), b, y))
     });
@@ -2022,17 +2022,17 @@ fn random_with<S: Staging>(
 /// was shown, or it does nothing and tells that the base was changed.
 #[test]
 fn random_meanwhile() {
-    meanwhile::<StagedFs>(|f| memory(f));
+    meanwhile::<Staged>(|f| memory(f));
 }
 
 #[test]
 fn random_meanwhile_unix() {
-    meanwhile::<unix::StagedFs>(|f| unix_memory(f));
+    meanwhile::<unix::Staged>(|f| unix_memory(f));
 }
 
 #[test]
 fn random_meanwhile_windows() {
-    meanwhile::<windows::StagedFs>(|f| windows_memory(f));
+    meanwhile::<windows::Staged>(|f| windows_memory(f));
 }
 
 /// Like [`random_meanwhile_unix`] over a base that ignores case, with names
@@ -2040,8 +2040,8 @@ fn random_meanwhile_windows() {
 /// change to it.
 #[test]
 fn random_meanwhile_unix_ignoring_case() {
-    meanwhile_with::<unix::StagedFs>(CASED, |f| {
-        let fs = unix::MemoryFs::new();
+    meanwhile_with::<unix::Staged>(CASED, |f| {
+        let fs = unix::Memory::new();
         fs.case_sensitive(false);
         in_memory(unix::Filesystem::from(fs), f);
     });
@@ -2125,21 +2125,21 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Fresh<S::Bas
 #[test]
 fn random_memory() {
     for seed in seeds(100) {
-        random::<StagedFs>(seed, true, memories);
+        random::<Staged>(seed, true, memories);
     }
 }
 
 #[test]
 fn random_unix() {
     for seed in seeds(100) {
-        random::<unix::StagedFs>(seed, true, unix_memories);
+        random::<unix::Staged>(seed, true, unix_memories);
     }
 }
 
 #[test]
 fn random_windows() {
     for seed in seeds(100) {
-        random::<windows::StagedFs>(seed, true, windows_memories);
+        random::<windows::Staged>(seed, true, windows_memories);
     }
 }
 
@@ -2148,7 +2148,7 @@ fn random_windows() {
 #[test]
 fn random_windows_ntfs() {
     for seed in seeds(30) {
-        random::<windows::StagedFs>(seed, true, windows_memories_ntfs);
+        random::<windows::Staged>(seed, true, windows_memories_ntfs);
     }
 }
 
@@ -2158,7 +2158,7 @@ fn random_windows_ntfs() {
 #[test]
 fn random_windows_by_case() {
     for seed in [5, 7, 12, 20, 25, 39] {
-        random::<windows::StagedFs>(seed, true, windows_memories);
+        random::<windows::Staged>(seed, true, windows_memories);
     }
 }
 
@@ -2167,7 +2167,7 @@ fn random_windows_by_case() {
 #[test]
 fn random_unix_ignoring_case() {
     for seed in seeds(100) {
-        random_with::<unix::StagedFs>(seed, CASED, true, unix_memories_ignoring_case);
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_ignoring_case);
     }
 }
 
@@ -2176,7 +2176,7 @@ fn random_unix_ignoring_case() {
 #[test]
 fn random_unix_apfs() {
     for seed in seeds(30) {
-        random_with::<unix::StagedFs>(seed, CASED, true, unix_memories_apfs);
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_apfs);
     }
 }
 
@@ -2186,7 +2186,7 @@ fn random_unix_apfs() {
 #[test]
 fn random_unix_by_case() {
     for seed in [5, 7, 12, 21, 25, 36, 39, 56, 61, 75, 78, 81, 95, 98, 99] {
-        random_with::<unix::StagedFs>(seed, CASED, true, unix_memories_ignoring_case);
+        random_with::<unix::Staged>(seed, CASED, true, unix_memories_ignoring_case);
     }
 }
 
@@ -2224,37 +2224,32 @@ macro_rules! staging {
     };
 }
 
-staging!(unix::StagedFs, unix::Filesystem, unix, from_unix);
-staging!(
-    windows::StagedFs,
-    windows::Filesystem,
-    windows,
-    from_windows
-);
+staging!(unix::Staged, unix::Filesystem, unix, from_unix);
+staging!(windows::Staged, windows::Filesystem, windows, from_windows);
 
 #[test]
 fn random_real() {
     for seed in seeds(30) {
-        random::<StagedFs>(seed, false, reals);
+        random::<Staged>(seed, false, reals);
     }
 }
 
 #[test]
 fn random_both() {
     for seed in seeds(30) {
-        random::<StagedFs>(seed, false, both);
+        random::<Staged>(seed, false, both);
     }
 }
 
 #[test]
 fn capabilities_go_with_the_file() {
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     let path = b"/a";
     base.put(path, b"a").unwrap();
     base.set_capabilities(path, &["cap_net_raw"]).unwrap();
     let raw = Capabilities::named("cap_net_raw").unwrap();
 
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     let (linked, copied) = (b"/b", b"/c");
     fs.hard_link(path, linked).unwrap();
     fs.copy(path, copied).unwrap();
@@ -2270,7 +2265,7 @@ fn capabilities_go_with_the_file() {
 /// only the one, since moving a file over another name of it does nothing.
 #[test]
 fn replaces_another_name_of_the_same_file() {
-    type Stage = fn(&StagedFs);
+    type Stage = fn(&Staged);
 
     let stages: &[Stage] = &[
         |fs| {
@@ -2292,7 +2287,7 @@ fn replaces_another_name_of_the_same_file() {
     for stage in stages {
         let (base, _) = with(&["/a"]);
         base.hard_link(p("/a"), p("/b")).unwrap();
-        let fs = StagedFs::new(base.clone());
+        let fs = Staged::new(base.clone());
         stage(&fs);
         applies(&fs, &base, p("/"));
     }
@@ -2356,7 +2351,7 @@ fn keeps_what_is_in_a_directory_that_is_moved_meanwhile() {
 /// it is replaced at once, so it is there whenever applying it stops.
 #[test]
 fn replaces_what_is_copied_at_once() {
-    let stage = |fs: &StagedFs| {
+    let stage = |fs: &Staged| {
         fs.copy(p("/a"), p("/b")).unwrap();
         fs.remove_file(p("/a")).unwrap();
         write(fs, "/a", "new");
@@ -2393,11 +2388,11 @@ fn what_is_read_is_read_only() {
         assert_eq!(file.set_len(0).map_err(|e| e.kind()), Err(resized));
     };
 
-    let unix = unix::StagedFs::new(unix::MemoryFs::new());
+    let unix = unix::Staged::new(unix::Memory::new());
     unix.create(b"/a").unwrap();
     unix.create_from(b"/b", 4, read.clone()).unwrap();
 
-    let windows = windows::StagedFs::new(windows::MemoryFs::new());
+    let windows = windows::Staged::new(windows::Memory::new());
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     windows.create(w(r"C:\a")).unwrap();
     windows.create_from(w(r"C:\b"), 4, read).unwrap();
@@ -2424,12 +2419,12 @@ fn what_is_read_is_read_only() {
 /// gone.
 #[test]
 fn open_files_are_known_as_staged() {
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.put(b"/below", b"below").unwrap();
     base.put(b"/moded", b"moded").unwrap();
     base.put(b"/linked", b"linked").unwrap();
 
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.set_mode(b"/moded", 0o600).unwrap();
     fs.hard_link(b"/linked", b"/link").unwrap();
     let read: crate::Elsewhere = Arc::new(|| Ok(b"data".to_vec()));
@@ -2486,11 +2481,11 @@ fn names_that_differ_only_by_case() {
 
         log.extend(case);
 
-        if let Err(error) = check::<windows::StagedFs>(&log, true, windows_memories) {
+        if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
             panic!("{log:?}\n{error}");
         }
 
-        if let Err(error) = check::<unix::StagedFs>(&log, true, unix_memories_ignoring_case) {
+        if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
             panic!("{log:?}\n{error}");
         }
     }
@@ -2526,11 +2521,11 @@ fn names_below_by_another_case() {
 
         log.extend(case);
 
-        if let Err(error) = check::<windows::StagedFs>(&log, true, windows_memories) {
+        if let Err(error) = check::<windows::Staged>(&log, true, windows_memories) {
             panic!("{log:?}\n{error}");
         }
 
-        if let Err(error) = check::<unix::StagedFs>(&log, true, unix_memories_ignoring_case) {
+        if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
             panic!("{log:?}\n{error}");
         }
     }
@@ -2544,14 +2539,14 @@ fn names_below_by_another_case() {
         step(mkdir, "b/b/c", ""),
     ];
 
-    if let Err(error) = check::<unix::StagedFs>(&log, true, unix_memories_ignoring_case) {
+    if let Err(error) = check::<unix::Staged>(&log, true, unix_memories_ignoring_case) {
         panic!("{log:?}\n{error}");
     }
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = windows::MemoryFs::new();
+    let base = windows::Memory::new();
     base.put(w(r"C:\d\README.txt"), b"readme").unwrap();
-    let staged = windows::StagedFs::new(base);
+    let staged = windows::Staged::new(base);
     staged
         .rename(w(r"C:\D\readme.txt"), w(r"C:\D\ReadMe.txt"))
         .unwrap();
@@ -2565,10 +2560,10 @@ fn names_below_by_another_case() {
     );
     assert_eq!(staged.file_name(w(r"C:\D")).unwrap(), w("d"));
 
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.case_sensitive(false);
     base.put(b"/d/README.txt", b"readme").unwrap();
-    let staged = unix::StagedFs::new(base);
+    let staged = unix::Staged::new(base);
     staged.rename(b"/D/readme.txt", b"/D/ReadMe.txt").unwrap();
 
     let changes = staged.changes().unwrap();
@@ -2589,9 +2584,9 @@ fn windows_names_like_below() {
     use std::io::{ErrorKind, Read, Write};
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = windows::MemoryFs::new_ntfs();
+    let base = windows::Memory::new_ntfs();
     base.put(w(r"C:\dir\file"), b"below").unwrap();
-    let staged = windows::StagedFs::new(base.clone());
+    let staged = windows::Staged::new(base.clone());
 
     staged.metadata(w(r"C:\dir")).unwrap();
     _ = base.looked();
@@ -2639,9 +2634,9 @@ fn windows_case_after_writing() {
     use std::io::{Read, Write};
 
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    let base = windows::MemoryFs::new_ntfs();
+    let base = windows::Memory::new_ntfs();
     base.put(w(r"C:\notes.txt"), b"x").unwrap();
-    let staged = windows::StagedFs::new(base.clone());
+    let staged = windows::Staged::new(base.clone());
 
     let mut options = windows::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -2668,7 +2663,7 @@ fn windows_case_after_writing() {
 /// `C:\Users\RUNNER~1` is another name of `C:\Users\runneradmin` and what
 /// [`windows::Filesystem::file_name`] gives the long name for.
 struct ShortName {
-    inner: windows::MemoryFs,
+    inner: windows::Memory,
     short: Vec<u16>,
     long: Vec<u16>,
 }
@@ -2821,7 +2816,7 @@ impl windows::filesystem::Dispatch for ShortName {
 fn windows_short_names_below() {
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 
-    let base = windows::MemoryFs::new_ntfs();
+    let base = windows::Memory::new_ntfs();
     base.create_dir_all(w(r"C:\Users\runneradmin\Temp"))
         .unwrap();
     let short = windows::Filesystem::erase(ShortName {
@@ -2830,7 +2825,7 @@ fn windows_short_names_below() {
         long: w("runneradmin"),
     });
 
-    let staged = windows::StagedFs::new(short.clone());
+    let staged = windows::Staged::new(short.clone());
     staged
         .create_dir_all(w(r"C:\Users\RUNNER~1\Temp\made"))
         .unwrap();
@@ -2838,7 +2833,7 @@ fn windows_short_names_below() {
     let made = base.metadata(w(r"C:\Users\runneradmin\Temp\made"));
     assert_eq!(made.unwrap().kind(), Kind::Dir);
 
-    let staged = windows::StagedFs::new(short);
+    let staged = windows::Staged::new(short);
     staged
         .create_dir_all(w(r"C:\Users\RUNNER~1\Temp\other"))
         .unwrap();
@@ -2855,9 +2850,9 @@ fn windows_short_names_below() {
 /// not staged is where it is below.
 #[test]
 fn staged_devices() {
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.put(b"/below", b"hello").unwrap();
-    let fs = unix::StagedFs::new(base.clone());
+    let fs = unix::Staged::new(base.clone());
     fs.create(b"/file").unwrap().write_all(b"hello").unwrap();
     fs.hard_link(b"/file", b"/link").unwrap();
 
@@ -2916,10 +2911,10 @@ fn windows_file_link_to_a_later_directory() {
         assert_eq!(kind(fs.read_dir(&link).map(drop)), NotADirectory);
     };
 
-    check(&windows::MemoryFs::new_ntfs().into());
+    check(&windows::Memory::new_ntfs().into());
 
-    let base = windows::MemoryFs::new_ntfs();
-    let staged = windows::StagedFs::new(base.clone());
+    let base = windows::Memory::new_ntfs();
+    let staged = windows::Staged::new(base.clone());
     check(&staged.clone().into());
     staged.apply().unwrap();
     assert!(!base.is_symlink_dir(w(r"C:\b\b")).unwrap());
@@ -2929,10 +2924,10 @@ fn windows_file_link_to_a_later_directory() {
     );
 
     // What is staged on top of such a link sees it as it is below.
-    let staged = windows::StagedFs::new(base.clone());
+    let staged = windows::Staged::new(base.clone());
     check_below(&staged);
 
-    fn check_below(fs: &windows::StagedFs) {
+    fn check_below(fs: &windows::Staged) {
         let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
         let link = w(r"C:\b\b");
         assert_eq!(fs.metadata(&link).unwrap_err().kind(), PermissionDenied);
@@ -2951,12 +2946,12 @@ fn stages_link_times() {
     const T: i64 = 1_000_000_000;
     let times = unix::FileTimes::new().set_modified(T);
 
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.put(b"/file", b"hello").unwrap();
     base.symlink(b"file", b"/old").unwrap();
     let modified = base.metadata(b"/file").unwrap().modified();
 
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
     staged.symlink(b"file", b"/new").unwrap();
     staged.set_times_nofollow(b"/old", times).unwrap();
     staged.set_times_nofollow(b"/new", times).unwrap();
@@ -2990,12 +2985,12 @@ fn stages_windows_link_times() {
 
     let times = windows::FileTimes::new().set_modified(T);
 
-    let base = windows::MemoryFs::new();
+    let base = windows::Memory::new();
     base.put(w(r"C:\file"), b"hello").unwrap();
     base.symlink(w("file"), w(r"C:\old")).unwrap();
     let modified = base.metadata(w(r"C:\file")).unwrap().modified();
 
-    let staged = windows::StagedFs::new(base.clone());
+    let staged = windows::Staged::new(base.clone());
     staged.symlink(w("file"), w(r"C:\new")).unwrap();
     staged.set_times_nofollow(w(r"C:\old"), times).unwrap();
     staged.set_times_nofollow(w(r"C:\new"), times).unwrap();
@@ -3022,7 +3017,7 @@ fn stages_windows_link_times() {
 fn stages_created_times() {
     const T: i64 = 1_000_000_000;
 
-    let base = unix::MemoryFs::new();
+    let base = unix::Memory::new();
     base.put(b"/file", b"hello").unwrap();
     base.create_dir_all(b"/dir").unwrap();
 
@@ -3031,7 +3026,7 @@ fn stages_created_times() {
     assert_eq!(error.kind(), Unsupported);
 
     base.set_created(true);
-    let staged = unix::StagedFs::new(base.clone());
+    let staged = unix::Staged::new(base.clone());
     let error = staged.set_times(b"/missing", created).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 

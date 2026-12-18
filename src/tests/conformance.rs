@@ -23,7 +23,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{FileTimes, Filesystem, MemoryFs, OpenOptions, RealFs, StagedFs};
+use crate::{FileTimes, Filesystem, Memory, OpenOptions, Real, Staged};
 
 /// How the real filesystem behaves where it can be set up to behave
 /// differently, which is what is in memory is set up to do as well.
@@ -157,8 +157,8 @@ fn real_root() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn memory(profile: Profile) -> (MemoryFs, PathBuf) {
-    let fs = MemoryFs::new_platform();
+fn memory(profile: Profile) -> (Memory, PathBuf) {
+    let fs = Memory::new_platform();
     fs.case_sensitive(profile.case_sensitive);
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
@@ -168,11 +168,11 @@ fn memory(profile: Profile) -> (MemoryFs, PathBuf) {
 /// Everything that a script is compared on, with the real filesystem first.
 fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
-    let profile = Profile::of(&RealFs.into(), &root);
+    let profile = Profile::of(&Real.into(), &root);
 
     let mut out = Vec::from([Subject {
         name: "real",
-        fs: RealFs.into(),
+        fs: Real.into(),
         root,
         _keep: Some(dir),
     }]);
@@ -188,7 +188,7 @@ fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
     out.push(Subject {
         name: "staged on real",
-        fs: StagedFs::new(RealFs).into(),
+        fs: Staged::new(Real).into(),
         root,
         _keep: Some(dir),
     });
@@ -196,7 +196,7 @@ fn subjects() -> Vec<Subject> {
     let (base, root) = memory(profile);
     out.push(Subject {
         name: "staged on memory",
-        fs: StagedFs::new(base).into(),
+        fs: Staged::new(base).into(),
         root,
         _keep: None,
     });
@@ -240,9 +240,9 @@ fn check(scripts: &[(&str, &[&str])]) {
 #[test]
 fn set_up_like_what_is_real() {
     let (_dir, root) = real_root();
-    let real = Profile::of(&RealFs.into(), &root);
+    let real = Profile::of(&Real.into(), &root);
 
-    let fs = MemoryFs::new_platform();
+    let fs = Memory::new_platform();
     let root = fs.current_dir().unwrap().join("tmp");
     fs.create_dir_all(&root).unwrap();
     let memory = Profile::of(&fs.into(), &root);

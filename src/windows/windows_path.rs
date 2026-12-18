@@ -19,7 +19,7 @@ crate::platform_path::platform_path! {
     ///
     /// let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
     ///
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// fs.create_dir_all(WindowsPath::new(&w(r"C:\dir")))?;
     /// fs.create_dir_all(w(r"C:\other"))?;
     /// assert_eq!(fs.canonicalize(w(r"C:\DIR"))?, WindowsPath::new(&w(r"\\?\C:\dir")));
@@ -36,7 +36,7 @@ crate::platform_path::platform_path! {
     /// ```
     /// use terrarium::windows;
     ///
-    /// let fs = windows::MemoryFs::new();
+    /// let fs = windows::Memory::new();
     /// assert_eq!(String::from_utf16(&fs.current_dir().into_vec()).unwrap(), r"C:\");
     /// ```
     WindowsPathBuf,

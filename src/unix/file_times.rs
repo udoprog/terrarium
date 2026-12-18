@@ -16,7 +16,7 @@ use crate::time::Times;
 /// ```
 /// use terrarium::unix;
 ///
-/// let fs = unix::MemoryFs::new();
+/// let fs = unix::Memory::new();
 /// fs.put(b"/file", b"hello")?;
 /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
 /// fs.set_times(b"/file", times)?;
@@ -64,11 +64,11 @@ impl FileTimes {
     }
 
     /// Set when it was created, which is what [`Metadata::created`] gives.
-    /// That can only be done on macOS, and by [`MemoryFs::new_apfs`] which
+    /// That can only be done on macOS, and by [`Memory::new_apfs`] which
     /// behaves like it. Elsewhere it is [`io::ErrorKind::Unsupported`].
     ///
     /// [`Metadata::created`]: crate::unix::Metadata::created
-    /// [`MemoryFs::new_apfs`]: crate::unix::MemoryFs::new_apfs
+    /// [`Memory::new_apfs`]: crate::unix::Memory::new_apfs
     /// [`io::ErrorKind::Unsupported`]: std::io::ErrorKind::Unsupported
     ///
     /// # Examples
@@ -76,7 +76,7 @@ impl FileTimes {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::MemoryFs::new_apfs();
+    /// let fs = unix::Memory::new_apfs();
     /// fs.put(b"/file", b"hello")?;
     /// fs.set_times(b"/file", unix::FileTimes::new().set_created(0))?;
     /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));

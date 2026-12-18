@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn waits_for_lock() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let path = Path::new("/lock");
     let lock = fs.lock(path).unwrap();
 
@@ -16,7 +16,7 @@ fn waits_for_lock() {
 
 #[test]
 fn basic() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.put("/a", b"a").unwrap();
     fs.basic(true);
 
@@ -31,7 +31,7 @@ fn basic() {
 
 #[test]
 fn fails() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.put("/a", b"a").unwrap();
     _ = fs.fail(1, 1);
     fs.rename(Path::new("/a"), Path::new("/b")).unwrap();
@@ -45,7 +45,7 @@ fn fails() {
 
 #[test]
 fn resizing_fails() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let mut file = fs.create(Path::new("/a")).unwrap();
     file.write_all(b"a").unwrap();
 
@@ -64,7 +64,7 @@ fn resizing_fails() {
 
 #[test]
 fn resizing_drops_capabilities() {
-    let fs = crate::unix::MemoryFs::new();
+    let fs = crate::unix::Memory::new();
     let path = b"/a";
     let file = fs.create(path).unwrap();
     fs.set_capabilities(path, &["cap_net_raw"]).unwrap();
@@ -74,7 +74,7 @@ fn resizing_drops_capabilities() {
 
 #[test]
 fn clock_moves_forward() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.put("/a", b"a").unwrap();
     fs.put("/b", b"b").unwrap();
 
@@ -85,7 +85,7 @@ fn clock_moves_forward() {
 
 #[test]
 fn directory_times_move_with_entries() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified().unwrap();
     fs.create_dir_all(Path::new("/a")).unwrap();
     fs.create_dir_all(Path::new("/b")).unwrap();
@@ -116,7 +116,7 @@ fn directory_times_move_with_entries() {
 
 #[test]
 fn case_sensitivity_is_configurable() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.case_sensitive(false);
     fs.put("/File", b"hello").unwrap();
 
@@ -135,7 +135,7 @@ fn case_sensitivity_is_configurable() {
 
 #[test]
 fn current_dir_resolves_relative_paths() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.create_dir_all(Path::new("/work")).unwrap();
     fs.set_current_dir(Path::new("/work")).unwrap();
     fs.put("file", b"hello").unwrap();
@@ -158,7 +158,7 @@ mod unix {
     use crate::unix;
     use crate::unix::OpenOptions;
 
-    fn read(fs: &unix::MemoryFs, path: &[u8]) -> std::io::Result<Vec<u8>> {
+    fn read(fs: &unix::Memory, path: &[u8]) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
         fs.open(path)?.read_to_end(&mut out)?;
         Ok(out)
@@ -166,7 +166,7 @@ mod unix {
 
     #[test]
     fn names_are_bytes() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.put(b"/\\xff\\n", b"odd").unwrap();
         fs.put(br"/a\b", b"backslash").unwrap();
 
@@ -178,7 +178,7 @@ mod unix {
 
     #[test]
     fn goes_up_from_where_links_lead() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.put(b"/dir/sub/file", b"in dir").unwrap();
         fs.put(b"/file", b"at root").unwrap();
         fs.symlink(b"dir/sub", b"/link").unwrap();
@@ -195,7 +195,7 @@ mod unix {
 
     #[test]
     fn is_case_sensitive_to_begin_with() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.put(b"/File", b"a").unwrap();
         assert_eq!(read(&fs, b"/file").unwrap_err().kind(), NotFound);
 
@@ -208,7 +208,7 @@ mod unix {
 
     #[test]
     fn removes_like_unix() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.create_dir_all(b"/dir").unwrap();
         fs.symlink(b"dir", b"/link").unwrap();
 
@@ -224,7 +224,7 @@ mod unix {
     /// fail, and syncing it is not a change.
     #[test]
     fn directories_fail() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.create_dir_all(b"/dir").unwrap();
 
         _ = fs.fail_reads(0, 1, PermissionDenied);
@@ -243,7 +243,7 @@ mod unix {
     /// already open as well, while metadata can still be looked at.
     #[test]
     fn reads_fail() {
-        let fs = unix::MemoryFs::default();
+        let fs = unix::Memory::default();
         fs.put(b"/dir/file", b"hello").unwrap();
         fs.symlink(b"file", b"/dir/link").unwrap();
 
@@ -322,17 +322,17 @@ mod windows {
         String::from_utf16_lossy(units)
     }
 
-    fn read(fs: &windows::MemoryFs, path: &str) -> std::io::Result<Vec<u8>> {
+    fn read(fs: &windows::Memory, path: &str) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
         fs.open(w(path))?.read_to_end(&mut out)?;
         Ok(out)
     }
 
-    fn put(fs: &windows::MemoryFs, path: &str, data: &[u8]) {
+    fn put(fs: &windows::Memory, path: &str, data: &[u8]) {
         fs.put(w(path), data).unwrap();
     }
 
-    fn current(fs: &windows::MemoryFs) -> String {
+    fn current(fs: &windows::Memory) -> String {
         text(fs.current_dir().as_wide())
     }
 
@@ -340,7 +340,7 @@ mod windows {
     /// does, while paths that start with `\\?\` are taken as they are.
     #[test]
     fn names_like_ntfs() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         let kind = |path: &str| fs.create(w(path)).map(drop).unwrap_err().kind();
 
         // One dot at the end of a name on the way is left out, and all dots
@@ -383,7 +383,7 @@ mod windows {
     /// directory, which is where a path with only a drive is from.
     #[test]
     fn drives() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         assert_eq!(current(&fs), r"C:\");
         let error = fs.set_current_dir(w(r"D:\")).unwrap_err();
         assert_eq!(error.kind(), NotFound);
@@ -409,7 +409,7 @@ mod windows {
     /// Volumes that are written in more than one way are the same.
     #[test]
     fn volumes() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\file", b"c");
 
         for path in [r"c:\file", r"\\?\C:\file", r"\\.\c:\file", "//?/C:/file"] {
@@ -443,7 +443,7 @@ mod windows {
     /// Paths are made whole before anything looks at them.
     #[test]
     fn paths_are_made_whole() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\dir\sub\file", b"in sub");
         put(&fs, r"C:\file", b"at root");
         fs.symlink(w(r"dir\sub"), w(r"C:\link")).unwrap();
@@ -472,7 +472,7 @@ mod windows {
     /// is what they read as.
     #[test]
     fn links_are_made_whole() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         fs.create_dir_all(w(r"C:\dir")).unwrap();
         fs.set_current_dir(w(r"C:\dir")).unwrap();
 
@@ -491,7 +491,7 @@ mod windows {
     /// made, and is removed like what it is to.
     #[test]
     fn links_are_to_files_or_directories() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\file", b"");
         fs.create_dir_all(w(r"C:\dir")).unwrap();
         fs.symlink(w("dir"), w(r"C:\to_dir")).unwrap();
@@ -524,7 +524,7 @@ mod windows {
     /// Going through a file is like going through what is not there.
     #[test]
     fn files_are_not_on_the_way() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\file", b"");
 
         assert_eq!(read(&fs, r"C:\file\x").unwrap_err().kind(), NotFound);
@@ -540,7 +540,7 @@ mod windows {
 
     #[test]
     fn is_not_case_sensitive_to_begin_with() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\File", b"a");
         assert_eq!(read(&fs, r"C:\FILE").unwrap(), b"a");
 
@@ -559,7 +559,7 @@ mod windows {
     /// already open as well, while metadata can still be looked at.
     #[test]
     fn reads_fail() {
-        let fs = windows::MemoryFs::default();
+        let fs = windows::Memory::default();
         put(&fs, r"C:\dir\file", b"hello");
         fs.symlink(w(r"C:\dir\file"), w(r"C:\dir\link")).unwrap();
 
@@ -618,7 +618,7 @@ mod windows {
     /// link to one, and nothing else can be made at one.
     #[test]
     fn trailing_separators() {
-        let fs = windows::MemoryFs::new_ntfs();
+        let fs = windows::Memory::new_ntfs();
         put(&fs, r"C:\file", b"x");
         fs.create_dir_all(w(r"C:\dir")).unwrap();
         fs.symlink(w("file"), w(r"C:\to_file")).unwrap();
@@ -673,7 +673,7 @@ mod windows {
     /// Where Windows gives another error than the one that says most.
     #[test]
     fn native_errors() {
-        let fs = windows::MemoryFs::new_ntfs();
+        let fs = windows::Memory::new_ntfs();
         let long = "n".repeat(256);
         put(&fs, r"C:\file", b"x");
         fs.create_dir_all(w(r"C:\dir")).unwrap();
@@ -722,7 +722,7 @@ mod windows {
     /// not found on the way, where they keep them.
     #[test]
     fn trimmed_parents() {
-        let fs = windows::MemoryFs::new_ntfs();
+        let fs = windows::Memory::new_ntfs();
         let kind = |path: &str| fs.create_dir_all(w(path)).unwrap_err().kind();
 
         fs.create_dir_all(w(r"C:\d")).unwrap();
@@ -753,7 +753,7 @@ mod windows {
     /// `NUL` is the null device in any directory, in any case.
     #[test]
     fn nul_device() {
-        let fs = windows::MemoryFs::new_ntfs();
+        let fs = windows::Memory::new_ntfs();
         fs.create_dir_all(w(r"C:\dir")).unwrap();
 
         for path in [
@@ -797,7 +797,7 @@ mod windows {
 fn modified_times_out_of_range() {
     use std::time::{Duration, UNIX_EPOCH};
 
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.put("/file", b"hello").unwrap();
     let before = fs.metadata(Path::new("/file")).unwrap().modified().unwrap();
 
@@ -829,7 +829,7 @@ fn modified_times_out_of_range() {
 fn clocks_reach_open_files() {
     use std::time::{Duration, UNIX_EPOCH};
 
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let path = Path::new("/file");
     let mut file = fs.create(path).unwrap();
 
@@ -853,7 +853,7 @@ fn manual_clocks_tick() {
     use std::time::{Duration, UNIX_EPOCH};
 
     let clock = Clock::manual();
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.set_clock(clock.clone());
     let modified = |path: &str| fs.metadata(Path::new(path)).unwrap().modified().unwrap();
 
@@ -881,7 +881,7 @@ fn clocks_are_shared() {
     use std::time::{Duration, UNIX_EPOCH};
 
     let clock = Clock::frozen();
-    let (a, b) = (MemoryFs::new(), MemoryFs::new());
+    let (a, b) = (Memory::new(), Memory::new());
     a.set_clock(clock.clone());
     b.set_clock(clock.clone());
     clock.advance(Duration::from_secs(1)).unwrap();
@@ -899,7 +899,7 @@ fn clocks_are_shared() {
     );
     assert_eq!(b.clock().time(), time);
 
-    let system = MemoryFs::new().clock();
+    let system = Memory::new().clock();
     let error = system.advance(Duration::from_secs(1)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unsupported);
     let error = system.set(UNIX_EPOCH).unwrap_err();
@@ -913,7 +913,7 @@ fn created_times() {
     use std::time::{Duration, UNIX_EPOCH};
 
     let clock = Clock::frozen();
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.set_clock(clock.clone());
     fn created(fs: &impl crate::filesystem::Dispatch, path: &str) -> std::time::SystemTime {
         fs.symlink_metadata(Path::new(path))
@@ -947,7 +947,7 @@ fn created_times() {
         later
     );
 
-    let staged = crate::StagedFs::new(fs.clone());
+    let staged = crate::Staged::new(fs.clone());
     clock.advance(Duration::from_secs(1)).unwrap();
     let options = OpenOptions::new().write(true).truncate(true).clone();
     let mut file = staged.open_with(Path::new("/dir/moved"), &options).unwrap();
