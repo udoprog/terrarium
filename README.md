@@ -132,7 +132,7 @@ All of these are enabled by default.
   [`windows::Staged`].
 
 [`Clock`]: https://docs.rs/terrarium/latest/terrarium/struct.Clock.html
-[`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
+[`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/struct.Filesystem.html
 [`Memory::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail_reads
 [`Memory::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail
 [`Memory`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html
