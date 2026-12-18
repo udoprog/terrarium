@@ -14,10 +14,11 @@ are slow, can't easily make things fail, and only show how the platform they
 run on behaves: what Windows does with `C:file`, a name of another case or a
 trailing dot tends to be found by whoever runs it there first.
 
-terrarium puts every filesystem behind one trait, [`Filesystem`]. Code is
-written once against it and handed the filesystem that fits: [`Real`] in
-production, [`Memory`] in tests, and [`Staged`] on top of either to
-collect changes, inspect them, and only then apply them.
+terrarium puts every filesystem behind one type, [`Filesystem`], which each
+of them turns into. Code is written once against it and handed the
+filesystem that fits: [`Real`] in production, [`Memory`] in tests, and
+[`Staged`] on top of either to collect changes, inspect them, and only then
+apply them.
 
 **[Try it in the browser]**: the site runs a Unix and a Windows shell over
 staged filesystems in memory, with the changes they would make shown beside
@@ -95,10 +96,10 @@ valid either. [`Path`] is only used by [`Real`], [`Memory`] and
 is built for, and back, without anything being lost.
 
 Below them is everything for one platform, in a module of its own:
-[`unix`], where paths are `&[u8]`, and [`windows`], where they are
-`&[u16]`. Each has a `Filesystem` which is what the filesystems for that
-platform are, along with the `Metadata`, `FileType`, `ReadDir` and
-`OpenOptions` that go with it:
+[`unix`], where a [`unix::Path`] is bytes, and [`windows`], where a
+[`windows::Path`] is 16-bit units. Each has a `Filesystem` which the
+filesystems for that platform turn into, along with the `Metadata`,
+`FileType`, `ReadDir` and `OpenOptions` that go with it:
 
 * [`unix::Memory`] and [`windows::Memory`] are in memory, and
   [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
@@ -107,6 +108,9 @@ platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 * `unix::Real` and `windows::Real` are the real ones, and are only there on
   their own platform. They call the C library and the Windows API directly,
   so that a path does not have to be allocated to be used.
+
+[`Filesystem`] turns into the `Filesystem` of the module for the platform
+that this is built for, and back, with `From`, as the same filesystem.
 
 On a target that is neither Unix nor Windows, such as
 `wasm32-unknown-unknown`, there is only what is in [`unix`] and
@@ -124,8 +128,8 @@ moves when a test moves it. Where there is no clock to read, as on
 
 All of these are enabled by default.
 
-* `std` and `alloc`, which are required. [`Real`] and the traits are
-  always there.
+* `std` and `alloc`, which are required. [`Real`], [`Filesystem`] and
+  what goes with them are always there.
 * `memory`, which enables [`Memory`], [`unix::Memory`] and
   [`windows::Memory`].
 * `staged`, which enables [`Staged`], [`unix::Staged`] and
@@ -143,8 +147,10 @@ All of these are enabled by default.
 [`Staged`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html
 [`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
 [`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
+[`unix::Path`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Path.html
 [`unix::Staged`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html
 [`unix`]: https://docs.rs/terrarium/latest/terrarium/unix/index.html
 [`windows::Memory`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html
+[`windows::Path`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Path.html
 [`windows::Staged`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html
 [`windows`]: https://docs.rs/terrarium/latest/terrarium/windows/index.html

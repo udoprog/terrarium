@@ -1,7 +1,8 @@
 //! Everything for filesystems that behave like they do on Windows, whose paths
 //! are 16-bit units which do not have to be valid UTF-16.
 //!
-//! [`Filesystem`] is what each of them implements:
+//! Each of them turns into a [`Filesystem`] with `From`, which code that
+//! works with any of them takes, and takes paths as a [`Path`]:
 //!
 //! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
 //!   another one until they are applied. Both of them are there on every
