@@ -1,10 +1,10 @@
 //! What is staged, and what is done when it is applied, with paths written
-//! as `P`. That is [`PathBuf`] for [`StagedFs`], bytes for [`unix::Staged`] and
-//! 16-bit units for [`windows::Staged`].
+//! as `P`. That is [`PathBuf`] for [`StagedFs`], bytes for [`unix::StagedFs`] and
+//! 16-bit units for [`windows::StagedFs`].
 //!
 //! [`StagedFs`]: crate::StagedFs
-//! [`unix::Staged`]: crate::unix::Staged
-//! [`windows::Staged`]: crate::windows::Staged
+//! [`unix::StagedFs`]: crate::unix::StagedFs
+//! [`windows::StagedFs`]: crate::windows::StagedFs
 
 use std::io;
 use std::path::PathBuf;
@@ -310,9 +310,9 @@ impl<P> Operation<P> {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/secret", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.set_mode(b"/secret", 0o600)?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "set_mode");
@@ -491,16 +491,16 @@ impl Contents<PathBuf> {
 }
 
 impl Contents<Vec<u8>> {
-    /// What is known about it, staged by a [`unix::Staged`].
+    /// What is known about it, staged by a [`unix::StagedFs`].
     ///
-    /// [`unix::Staged`]: crate::unix::Staged
+    /// [`unix::StagedFs`]: crate::unix::StagedFs
     ///
     /// # Examples
     ///
     /// ```
     /// use terrarium::{Kind, unix};
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// drop(staged.create(b"/program")?);
     /// staged.set_mode(b"/program", 0o755)?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
@@ -515,9 +515,9 @@ impl Contents<Vec<u8>> {
 }
 
 impl Contents<Vec<u16>> {
-    /// What is known about it, staged by a [`windows::Staged`].
+    /// What is known about it, staged by a [`windows::StagedFs`].
     ///
-    /// [`windows::Staged`]: crate::windows::Staged
+    /// [`windows::StagedFs`]: crate::windows::StagedFs
     ///
     /// # Examples
     ///
@@ -525,7 +525,7 @@ impl Contents<Vec<u16>> {
     /// use terrarium::{Kind, windows};
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let staged = windows::Staged::new(windows::Memory::new());
+    /// let staged = windows::StagedFs::new(windows::MemoryFs::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind(), Kind::Dir);

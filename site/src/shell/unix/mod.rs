@@ -1,15 +1,14 @@
-//! A shell like bash on Linux, or like zsh on macOS, over a [`unix::Staged`]
-//! on top of a [`unix::Memory`].
+//! A shell like bash on Linux, or like zsh on macOS, over a [`unix::StagedFs`]
+//! on top of a [`unix::MemoryFs`].
 
 mod base;
 mod commands;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::Arc;
 
 use terrarium::unix;
-use terrarium::{ChangeKind as Staged, Contents, Kind};
+use terrarium::{ChangeKind as StagedFs, Contents, Kind};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind, Word};
@@ -26,9 +25,9 @@ pub(crate) const COMMANDS: &[&str] = &[
 /// Which Unix a shell is like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum System {
-    /// Linux, with bash, over [`unix::Memory::new`].
+    /// Linux, with bash, over [`unix::MemoryFs::new`].
     Linux,
-    /// macOS, with zsh, over [`unix::Memory::new_apfs`].
+    /// macOS, with zsh, over [`unix::MemoryFs::new_apfs`].
     Macos,
 }
 
@@ -52,8 +51,8 @@ impl System {
 
 pub(crate) struct World {
     system: System,
-    base: Arc<unix::Memory>,
-    fs: unix::Staged,
+    base: unix::MemoryFs,
+    fs: unix::StagedFs,
     cwd: Vec<u8>,
     env: BTreeMap<String, String>,
     history: Vec<String>,
@@ -64,8 +63,8 @@ impl World {
     pub(crate) fn new(system: System) -> Self {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
-        let base = Arc::new(base::build(system).unwrap_or_default());
-        let fs = unix::Staged::new(base.clone());
+        let base = base::build(system).unwrap_or_default();
+        let fs = unix::StagedFs::new(base.clone());
         let home = show(system.home());
 
         let env: &[(&str, &str)] = match system {
@@ -504,7 +503,7 @@ impl World {
 
                 let is_dir = self
                     .fs
-                    .metadata(&entry.path())
+                    .metadata(entry.path())
                     .is_ok_and(|metadata| metadata.kind() == Kind::Dir);
 
                 let mut candidate = format!("{dir}{name}");
@@ -543,7 +542,7 @@ impl World {
             // What was moved is compared with where it came from, unless
             // it replaced something.
             if before.is_none()
-                && let Staged::Moved(from) = &change.change
+                && let StagedFs::Moved(from) = &change.change
             {
                 before = Some(self.original(from)?);
             }
@@ -551,10 +550,10 @@ impl World {
             let after = change.after.as_ref().map(side).transpose()?;
 
             let kind = match change.change {
-                Staged::Created => ChangeKind::Added,
-                Staged::Removed => ChangeKind::Removed,
-                Staged::Moved(from) => ChangeKind::Moved { from: show(&from) },
-                Staged::Changed => match (&before, &after) {
+                StagedFs::Created => ChangeKind::Added,
+                StagedFs::Removed => ChangeKind::Removed,
+                StagedFs::Moved(from) => ChangeKind::Moved { from: show(&from) },
+                StagedFs::Changed => match (&before, &after) {
                     (Some(before), Some(after)) => changes::changed(before, after),
                     _ => ChangeKind::Modified,
                 },
@@ -627,7 +626,7 @@ impl World {
     }
 
     fn reset(&mut self, io: &mut Io) -> u8 {
-        self.fs = unix::Staged::new(self.base.clone());
+        self.fs = unix::StagedFs::new(self.base.clone());
         self.leave_missing(io);
         0
     }

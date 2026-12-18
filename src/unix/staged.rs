@@ -2472,8 +2472,8 @@ impl<'a> Apply<'a> {
 /// use std::io::Write;
 /// use terrarium::unix;
 ///
-/// let base = unix::Memory::new();
-/// let staged = unix::Staged::new(base.clone());
+/// let base = unix::MemoryFs::new();
+/// let staged = unix::StagedFs::new(base.clone());
 /// staged.create(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
 /// staged.apply()?;
@@ -2481,13 +2481,13 @@ impl<'a> Apply<'a> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone)]
-pub struct Staged {
+pub struct StagedFs {
     memory: Upper<Staging>,
     base: Paths,
     temporary_prefix: Arc<[u8]>,
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Staged {
+impl crate::unix::filesystem::sealed::Sealed for StagedFs {
     fn rules(&self) -> Rules {
         self.base.rules()
     }
@@ -2497,7 +2497,7 @@ impl crate::unix::filesystem::sealed::Sealed for Staged {
     }
 }
 
-impl Staged {
+impl StagedFs {
     /// Construct one with nothing staged, on top of `base`, which has to behave
     /// like on Unix.
     ///
@@ -2506,8 +2506,8 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base);
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base);
     /// assert!(staged.operations().is_empty());
     /// ```
     #[must_use]
@@ -2539,9 +2539,9 @@ impl Staged {
     /// use std::io::Write;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.create(b"/file")?;
-    /// let staged = unix::Staged::new(base).with_temporary_prefix(b".example-")?;
+    /// let staged = unix::StagedFs::new(base).with_temporary_prefix(b".example-")?;
     /// staged.remove_file(b"/file")?;
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.operations()[0].path(), b"/.example-0".to_vec());
@@ -2585,8 +2585,8 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.create_dir_all(b"/dir")?;
     /// assert!(staged.base().metadata(b"/dir").is_err());
     /// # Ok::<(), std::io::Error>(())
@@ -2611,7 +2611,7 @@ impl Staged {
     /// use std::sync::Arc;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.create_from(b"/file", 5, Arc::new(|| Ok::<_, std::io::Error>(b"hello".to_vec())))?;
     /// let mut data = String::new();
     /// staged.open(b"/file")?.read_to_string(&mut data)?;
@@ -2649,7 +2649,7 @@ impl Staged {
     /// use terrarium::ChangeKind;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, b"/file".to_vec());
@@ -2681,7 +2681,7 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.create_dir_all(b"/dir")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations[0].name(), "create_dir");
@@ -2716,8 +2716,8 @@ impl Staged {
     /// use std::io::Write;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(b"/file")?.len(), 5);
@@ -2743,8 +2743,8 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// assert_eq!(staged.current_dir()?, base.current_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2765,9 +2765,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.create_dir_all(b"/dir")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.set_current_dir(b"/dir")?;
     /// assert_eq!(base.current_dir(), b"/dir".to_vec());
     /// # Ok::<(), std::io::Error>(())
@@ -2789,10 +2789,10 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/program", b"binary")?;
     /// base.set_capabilities(b"/program", &["net_raw"])?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2813,9 +2813,9 @@ impl Staged {
     /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.kind(), Kind::File);
     /// # Ok::<(), std::io::Error>(())
@@ -2840,7 +2840,7 @@ impl Staged {
     /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
     /// # Ok::<(), std::io::Error>(())
@@ -2866,10 +2866,10 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.case_sensitive(false);
     /// base.put(b"/README.txt", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.create_dir_all(b"/New")?;
     /// assert_eq!(staged.file_name(b"/readme.txt")?, b"README.txt");
     /// assert_eq!(staged.file_name(b"/NEW")?, b"New");
@@ -2892,7 +2892,7 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.symlink(b"target", b"/link")?;
     /// assert_eq!(staged.read_link(b"/link")?, b"target".to_vec());
     /// # Ok::<(), std::io::Error>(())
@@ -2914,7 +2914,7 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// staged.create_dir_all(b"/dir")?;
     /// staged.symlink(b"dir", b"/link")?;
     /// assert_eq!(staged.canonicalize(b"/link")?, b"/dir".to_vec());
@@ -2937,9 +2937,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/dir/below", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.create_dir_all(b"/dir/staged")?;
     /// let entries = staged.read_dir(b"/dir")?;
     /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
@@ -2969,8 +2969,8 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.create_dir_all(b"/a/b")?;
     /// assert!(staged.metadata(b"/a/b").is_ok());
     /// assert!(base.metadata(b"/a/b").is_err());
@@ -2999,8 +2999,8 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.create_dir_with(b"/private", unix::DirBuilder::new().mode(0o700))?;
     /// assert_eq!(staged.metadata(b"/private")?.mode(), 0o700);
     /// staged.apply()?;
@@ -3029,9 +3029,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/secret", b"hello")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.set_mode(b"/secret", 0o600)?;
     /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
     /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o644);
@@ -3059,9 +3059,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
     /// staged.set_times(b"/file", times)?;
     /// assert_eq!(staged.metadata(b"/file")?.modified(), 1_000_000_000);
@@ -3087,10 +3087,10 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
     /// base.symlink(b"file", b"/link")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
     /// staged.set_times_nofollow(b"/link", times)?;
     /// staged.apply()?;
@@ -3120,9 +3120,9 @@ impl Staged {
     /// use std::io::Read;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// let mut data = String::new();
     /// staged.open(b"/file")?.read_to_string(&mut data)?;
     /// assert_eq!(data, "hello");
@@ -3148,9 +3148,9 @@ impl Staged {
     /// use std::io::Write;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/log", b"one\n")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.open_with(b"/log", unix::OpenOptions::new().append(true))?.write_all(b"two\n")?;
     /// assert_eq!(staged.metadata(b"/log")?.len(), 8);
     /// assert_eq!(base.metadata(b"/log")?.len(), 4);
@@ -3179,8 +3179,8 @@ impl Staged {
     /// use std::io::Write;
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
-    /// let staged = unix::Staged::new(base.clone());
+    /// let base = unix::MemoryFs::new();
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.create(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(b"/file")?.len(), 5);
     /// assert!(base.metadata(b"/file").is_err());
@@ -3204,9 +3204,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.symlink(b"file", b"/link")?;
     /// assert_eq!(staged.metadata(b"/link")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -3230,9 +3230,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.hard_link(b"/file", b"/other")?;
     /// assert_eq!(staged.metadata(b"/file")?.id(), staged.metadata(b"/other")?.id());
     /// # Ok::<(), std::io::Error>(())
@@ -3257,9 +3257,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.copy(b"/file", b"/copy")?;
     /// assert_eq!(staged.metadata(b"/copy")?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
@@ -3282,9 +3282,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/a", b"one")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.rename(b"/a", b"/b")?;
     /// assert!(staged.metadata(b"/a").is_err());
     /// assert!(base.metadata(b"/a").is_ok());
@@ -3309,10 +3309,10 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/a", b"a")?;
     /// base.put(b"/b", b"bb")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.exchange(b"/a", b"/b")?;
     /// assert_eq!(staged.metadata(b"/a")?.len(), 2);
     /// # Ok::<(), std::io::Error>(())
@@ -3334,9 +3334,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/file", b"hello")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.remove_file(b"/file")?;
     /// assert!(staged.metadata(b"/file").is_err());
     /// assert!(base.metadata(b"/file").is_ok());
@@ -3359,9 +3359,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.create_dir_all(b"/dir")?;
-    /// let staged = unix::Staged::new(base);
+    /// let staged = unix::StagedFs::new(base);
     /// staged.remove_dir(b"/dir")?;
     /// assert_eq!(staged.operations()[0].name(), "remove_dir");
     /// # Ok::<(), std::io::Error>(())
@@ -3384,9 +3384,9 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let base = unix::Memory::new();
+    /// let base = unix::MemoryFs::new();
     /// base.put(b"/dir/sub/file", b"hello")?;
-    /// let staged = unix::Staged::new(base.clone());
+    /// let staged = unix::StagedFs::new(base.clone());
     /// staged.remove_dir_all(b"/dir")?;
     /// assert!(staged.metadata(b"/dir").is_err());
     /// assert_eq!(base.metadata(b"/dir/sub/file")?.len(), 5);
@@ -3410,7 +3410,7 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// let lock = staged.try_lock(b"/lock")?;
     /// assert!(lock.is_some());
     /// assert!(staged.try_lock(b"/lock")?.is_none());
@@ -3434,7 +3434,7 @@ impl Staged {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let staged = unix::StagedFs::new(unix::MemoryFs::new());
     /// let lock = staged.lock(b"/lock")?;
     /// assert!(staged.try_lock(b"/lock")?.is_none());
     /// drop(lock);

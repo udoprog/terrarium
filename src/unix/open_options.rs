@@ -20,7 +20,7 @@ impl OpenOptions {
     /// use std::io::Write;
     /// use terrarium::unix;
     ///
-    /// let fs = unix::Memory::new();
+    /// let fs = unix::MemoryFs::new();
     /// let mut options = unix::OpenOptions::new();
     /// options.write(true).create_new(true).mode(0o600);
     /// fs.open_with(b"/secret", &options)?.write_all(b"hidden")?;

@@ -1,11 +1,11 @@
 //! How a filesystem that behaves like one on Unix treats what platforms
-//! differ on, which [`Memory`](super::Memory) is told and which is what
-//! [`Staged`](crate::unix::Staged) finds in the filesystem below it.
+//! differ on, which [`MemoryFs`](super::MemoryFs) is told and which is what
+//! [`StagedFs`](crate::unix::StagedFs) finds in the filesystem below it.
 
 /// How names are compared where names that differ only by case are the same
-/// name, see [`Memory::case_folding`].
+/// name, see [`MemoryFs::case_folding`].
 ///
-/// [`Memory::case_folding`]: crate::unix::Memory::case_folding
+/// [`MemoryFs::case_folding`]: crate::unix::MemoryFs::case_folding
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CaseFolding {
@@ -20,9 +20,9 @@ pub enum CaseFolding {
 }
 
 /// How a path that ends with separators is treated, see
-/// [`Memory::trailing_separators`].
+/// [`MemoryFs::trailing_separators`].
 ///
-/// [`Memory::trailing_separators`]: crate::unix::Memory::trailing_separators
+/// [`MemoryFs::trailing_separators`]: crate::unix::MemoryFs::trailing_separators
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TrailingSeparators {

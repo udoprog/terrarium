@@ -399,7 +399,7 @@ impl World {
         for entry in self.fs.read_dir(from)? {
             let entry = entry?;
             let name = entry.file_name();
-            let kind = self.fs.symlink_metadata(&entry.path())?.kind();
+            let kind = self.fs.symlink_metadata(entry.path())?.kind();
             self.copy_one(kind, &entry.path(), &join(to, name))?;
         }
 
@@ -648,7 +648,7 @@ impl World {
         let result = if symbolic {
             self.fs.symlink(target.as_bytes(), &path)
         } else {
-            self.fs.hard_link(&self.path(target), &path)
+            self.fs.hard_link(self.path(target), &path)
         };
 
         match result {
@@ -887,7 +887,7 @@ impl World {
                 continue;
             }
 
-            if let Err(error) = self.fs.rename(&from, &self.path(&to)) {
+            if let Err(error) = self.fs.rename(&from, self.path(&to)) {
                 io.error(&format!(
                     "mv: cannot move '{source}' to '{to}': {}",
                     unix_error(&error)
@@ -998,7 +998,7 @@ impl World {
         let mut status = 0;
 
         for arg in args {
-            if let Err(error) = self.fs.remove_dir(&self.path(arg)) {
+            if let Err(error) = self.fs.remove_dir(self.path(arg)) {
                 io.error(&format!(
                     "rmdir: failed to remove '{arg}': {}",
                     unix_error(&error)

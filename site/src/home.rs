@@ -73,11 +73,10 @@ assert!(install(&fs, Path::new("/next")).is_err());"#,
                 making it. See what would change, then apply it. If something else changed the \
                 filesystem below in the meantime, nothing is done at all.",
         docs: "https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html",
-        code: r#"use std::sync::Arc;
-use terrarium::{RealFs, StagedFs};
+        code: r#"use terrarium::{RealFs, StagedFs};
 
-let staged = StagedFs::new(Arc::new(RealFs));
-install(&staged, Path::new("/etc/app"))?;
+let staged = StagedFs::new(RealFs);
+install(&staged.clone().into(), Path::new("/etc/app"))?;
 
 for change in staged.changes()? {
     println!("{:?} {}", change.change, change.path.display());
@@ -94,7 +93,7 @@ const WINDOWS: &str = r#"use terrarium::windows;
 let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 
 // This is Windows, wherever it runs.
-let fs = windows::Memory::new();
+let fs = windows::MemoryFs::new();
 fs.put(&w(r"C:\Projects\Notes.txt"), b"hello")?;
 fs.set_current_dir(&w(r"C:\projects"))?;
 

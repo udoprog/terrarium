@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::Clock;
-use crate::native::{self, NativeMemory, units};
+use crate::native::{self, NativeMemoryFs, units};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -39,7 +39,7 @@ use crate::native::{self, NativeMemory, units};
 /// ```
 #[derive(Clone)]
 pub struct MemoryFs {
-    inner: NativeMemory,
+    inner: NativeMemoryFs,
 }
 
 impl Default for MemoryFs {
@@ -67,11 +67,11 @@ impl MemoryFs {
 
     /// Construct a filesystem with nothing in it, which behaves like the
     /// filesystem that the platform this is built for usually has: on Windows
-    /// that is NTFS, see [`windows::Memory::new_ntfs`], and on macOS it is
-    /// APFS, see [`unix::Memory::new_apfs`].
+    /// that is NTFS, see [`windows::MemoryFs::new_ntfs`], and on macOS it is
+    /// APFS, see [`unix::MemoryFs::new_apfs`].
     ///
-    /// [`windows::Memory::new_ntfs`]: crate::windows::Memory::new_ntfs
-    /// [`unix::Memory::new_apfs`]: crate::unix::Memory::new_apfs
+    /// [`windows::MemoryFs::new_ntfs`]: crate::windows::MemoryFs::new_ntfs
+    /// [`unix::MemoryFs::new_apfs`]: crate::unix::MemoryFs::new_apfs
     ///
     /// # Examples
     ///
@@ -84,11 +84,11 @@ impl MemoryFs {
     #[must_use]
     pub fn new_platform() -> Self {
         #[cfg(windows)]
-        let inner = NativeMemory::new_ntfs();
+        let inner = NativeMemoryFs::new_ntfs();
         #[cfg(target_vendor = "apple")]
-        let inner = NativeMemory::new_apfs();
+        let inner = NativeMemoryFs::new_apfs();
         #[cfg(not(any(windows, target_vendor = "apple")))]
-        let inner = NativeMemory::new();
+        let inner = NativeMemoryFs::new();
 
         Self { inner }
     }

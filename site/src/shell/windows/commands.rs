@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 use terrarium::Kind;
-use terrarium::windows::{self, Filesystem as _};
+use terrarium::windows;
 
 use super::{World, file_name, join, parent, same_name, show, units};
 use crate::shell::Io;
@@ -390,7 +390,7 @@ impl World {
 
             if whole && parent(&dir).is_some() {
                 for name in ["..", "."] {
-                    if let Ok(metadata) = self.fs.metadata(&join(&dir, &units(name))) {
+                    if let Ok(metadata) = self.fs.metadata(join(&dir, &units(name))) {
                         found.insert(
                             0,
                             Found {
@@ -510,7 +510,7 @@ impl World {
 
         let (result, what) = if flags.contains('h') {
             (
-                self.fs.hard_link(&self.path(target), &path),
+                self.fs.hard_link(self.path(target), &path),
                 "Hardlink created for",
             )
         } else {

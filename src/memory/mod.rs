@@ -1,12 +1,12 @@
-//! What the filesystems in memory share, [`unix::Memory`] and
-//! [`windows::Memory`], and [`MemoryFs`], which is the one for this platform
+//! What the filesystems in memory share, [`unix::MemoryFs`] and
+//! [`windows::MemoryFs`], and [`MemoryFs`], which is the one for this platform
 //! with paths. Both of them are built and tested on every platform.
 //!
 //! Each of them can also be the upper layer of an overlay, on top of another
 //! filesystem, which is how changes are staged, see [`lower`].
 //!
-//! [`unix::Memory`]: crate::unix::Memory
-//! [`windows::Memory`]: crate::windows::Memory
+//! [`unix::MemoryFs`]: crate::unix::MemoryFs
+//! [`windows::MemoryFs`]: crate::windows::MemoryFs
 
 pub(crate) mod common;
 #[cfg_attr(

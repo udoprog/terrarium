@@ -25,9 +25,9 @@ them.
 
 [Try it in the browser]: https://udoprog.github.io/terrarium/
 
-* **Every platform, on any machine.** [`windows::Memory`] behaves like
-  Windows and [`unix::Memory`] like Linux, or like macOS with
-  [`unix::Memory::new_apfs`], wherever the tests run: drives with current
+* **Every platform, on any machine.** [`windows::MemoryFs`] behaves like
+  Windows and [`unix::MemoryFs`] like Linux, or like macOS with
+  [`unix::MemoryFs::new_apfs`], wherever the tests run: drives with current
   directories of their own, names of another case, what NTFS allows in a
   name, symbolic links and permission bits.
 * **Accurate, not just convenient.** The same tests run against the
@@ -100,17 +100,17 @@ Below them is everything for one platform, in a module of its own:
 platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 `OpenOptions` that go with it:
 
-* [`unix::Memory`] and [`windows::Memory`] are in memory, and
-  [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
+* [`unix::MemoryFs`] and [`windows::MemoryFs`] are in memory, and
+  [`unix::StagedFs`] and [`windows::StagedFs`] stage changes. These are there on
   every platform, so how something behaves on Windows can be tested on
   Linux, and the other way around.
-* `unix::Real` and `windows::Real` are the real ones, and are only there on
+* `unix::RealFs` and `windows::RealFs` are the real ones, and are only there on
   their own platform. They call the C library and the Windows API directly,
   so that a path does not have to be allocated to be used.
 
 On a target that is neither Unix nor Windows, such as
 `wasm32-unknown-unknown`, there is only what is in [`unix`] and
-[`windows`], without a `Real`, since there is no [`Path`] there that units
+[`windows`], without a `RealFs`, since there is no [`Path`] there that units
 can be turned into and back.
 
 The filesystems in memory get the time from a [`Clock`], which goes by the
@@ -126,10 +126,10 @@ All of these are enabled by default.
 
 * `std` and `alloc`, which are required. [`RealFs`] and the traits are
   always there.
-* `memory`, which enables [`MemoryFs`], [`unix::Memory`] and
-  [`windows::Memory`].
-* `staged`, which enables [`StagedFs`], [`unix::Staged`] and
-  [`windows::Staged`].
+* `memory`, which enables [`MemoryFs`], [`unix::MemoryFs`] and
+  [`windows::MemoryFs`].
+* `staged`, which enables [`StagedFs`], [`unix::StagedFs`] and
+  [`windows::StagedFs`].
 
 [`Clock`]: https://docs.rs/terrarium/latest/terrarium/struct.Clock.html
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
@@ -141,10 +141,10 @@ All of these are enabled by default.
 [`StagedFs::apply`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.apply
 [`StagedFs::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html#method.changes
 [`StagedFs`]: https://docs.rs/terrarium/latest/terrarium/struct.StagedFs.html
-[`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
-[`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
-[`unix::Staged`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Staged.html
+[`unix::MemoryFs::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html#method.new_apfs
+[`unix::MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.MemoryFs.html
+[`unix::StagedFs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.StagedFs.html
 [`unix`]: https://docs.rs/terrarium/latest/terrarium/unix/index.html
-[`windows::Memory`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Memory.html
-[`windows::Staged`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.Staged.html
+[`windows::MemoryFs`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.MemoryFs.html
+[`windows::StagedFs`]: https://docs.rs/terrarium/latest/terrarium/windows/struct.StagedFs.html
 [`windows`]: https://docs.rs/terrarium/latest/terrarium/windows/index.html

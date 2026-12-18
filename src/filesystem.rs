@@ -1340,7 +1340,7 @@ pub(crate) struct FilesystemVTable {
 /// # #[cfg(unix)] {
 /// use terrarium::{Filesystem, unix};
 ///
-/// let fs = Filesystem::from(unix::Filesystem::from(unix::Memory::new_apfs()));
+/// let fs = Filesystem::from(unix::Filesystem::from(unix::MemoryFs::new_apfs()));
 /// fs.create_dir_all("/Dir")?;
 /// let fs = unix::Filesystem::from(fs);
 /// assert!(fs.metadata("/dir").is_ok());

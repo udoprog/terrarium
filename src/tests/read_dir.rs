@@ -92,47 +92,47 @@ macro_rules! check {
 
 #[test]
 fn unix_memory_reads_as_it_goes() {
-    check!(unix::Memory::new(), unix);
+    check!(unix::MemoryFs::new(), unix);
 }
 
 #[test]
 fn windows_memory_reads_as_it_goes() {
-    check!(windows::Memory::new(), windows);
+    check!(windows::MemoryFs::new(), windows);
 }
 
 #[test]
 fn unix_staged_reads_as_it_goes() {
     // What is below is listed when the directory is opened, and is changed
     // in the staged layer while it is read.
-    let base = unix::Memory::new();
+    let base = unix::MemoryFs::new();
     base.create_dir_all(b"/dir/sub").unwrap();
     base.put(b"/dir/a", b"").unwrap();
     base.put(b"/dir/b", b"").unwrap();
-    check!(unix::Staged::new(base), unix);
+    check!(unix::StagedFs::new(base), unix);
 }
 
 #[test]
 fn windows_staged_reads_as_it_goes() {
-    let base = windows::Memory::new();
+    let base = windows::MemoryFs::new();
     base.create_dir_all(windows("/dir/sub")).unwrap();
     base.put(windows("/dir/a"), b"").unwrap();
     base.put(windows("/dir/b"), b"").unwrap();
-    check!(windows::Staged::new(base), windows);
+    check!(windows::StagedFs::new(base), windows);
 }
 
 #[test]
 fn staged_stacks_read_as_they_go() {
-    let base = unix::Memory::new();
+    let base = unix::MemoryFs::new();
     base.create_dir_all(b"/dir").unwrap();
     base.put(b"/dir/a", b"").unwrap();
-    let middle: unix::Filesystem = unix::Staged::new(base).into();
+    let middle: unix::Filesystem = unix::StagedFs::new(base).into();
     middle.create(b"/dir/b").unwrap();
-    check!(unix::Staged::new(middle), unix);
+    check!(unix::StagedFs::new(middle), unix);
 }
 
 #[test]
 fn dropping_part_way_releases_nothing_shared() {
-    let fs: windows::Filesystem = windows::Memory::new().into();
+    let fs: windows::Filesystem = windows::MemoryFs::new().into();
     fs.create_dir_all(windows("/dir")).unwrap();
     fs.create(windows("/dir/a")).unwrap();
     fs.create(windows("/dir/b")).unwrap();
@@ -183,7 +183,7 @@ fn windows_links_are_to_directories_or_files() {
         assert!(to_file.is_symlink() && to_file.is_symlink_file() && !to_file.is_symlink_dir());
     };
 
-    let base = windows::Memory::new();
+    let base = windows::MemoryFs::new();
     base.create_dir_all(windows("/dir")).unwrap();
     base.put(windows("/file"), b"").unwrap();
     base.symlink(windows("/dir"), windows("/to_dir")).unwrap();
@@ -191,11 +191,11 @@ fn windows_links_are_to_directories_or_files() {
     check(&base.clone().into());
 
     // Where they are below what is staged.
-    let staged = windows::Staged::new(base);
+    let staged = windows::StagedFs::new(base);
     check(&staged.clone().into());
 
     // Where they are made in what is staged.
-    let staged = windows::Staged::new(windows::Memory::new());
+    let staged = windows::StagedFs::new(windows::MemoryFs::new());
     staged.create_dir_all(windows("/dir")).unwrap();
     staged.create(windows("/file")).unwrap();
     staged.symlink(windows("/dir"), windows("/to_dir")).unwrap();
@@ -209,7 +209,7 @@ fn windows_links_are_to_directories_or_files() {
 /// is written after the drive with nothing between them, like std does.
 #[test]
 fn windows_drives_are_their_current_directories() {
-    let base = windows::Memory::new();
+    let base = windows::MemoryFs::new();
     base.create_dir_all(windows("/dir")).unwrap();
     base.put(windows("/dir/inner"), b"").unwrap();
     base.put(windows("/top"), b"").unwrap();
@@ -222,7 +222,7 @@ fn windows_drives_are_their_current_directories() {
             .collect::<Vec<_>>()
     };
 
-    let staged = windows::Staged::new(base.clone());
+    let staged = windows::StagedFs::new(base.clone());
     assert_eq!(read(&base.clone().into()), [windows("inner")]);
     assert_eq!(read(&staged.clone().into()), [windows("inner")]);
 }

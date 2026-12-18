@@ -3,10 +3,10 @@
 //!
 //! [`Filesystem`] is what each of them implements:
 //!
-//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
+//! * [`MemoryFs`] only exists in memory, and [`StagedFs`] holds on to changes to
 //!   another one until they are applied. Both of them are there on every
 //!   platform, so how something behaves on Unix can be tested anywhere.
-//! * `Real` is the filesystem of the operating system, which is only there
+//! * `RealFs` is the filesystem of the operating system, which is only there
 //!   when this is built for Unix. It calls the C library directly, so that a
 //!   path does not have to be allocated to be used.
 //!
@@ -27,7 +27,7 @@
 //! ```
 //! use terrarium::unix;
 //!
-//! let fs = unix::Memory::new();
+//! let fs = unix::MemoryFs::new();
 //! fs.put(b"/dir/file", b"hello")?;
 //! assert_eq!(fs.metadata(b"/dir/file")?.len(), 5);
 //! # Ok::<(), std::io::Error>(())
@@ -61,14 +61,14 @@ pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
-pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
+pub use self::memory::{CaseFolding, MemoryFs, TrailingSeparators};
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(unix)]
-pub use self::real::Real;
+pub use self::real::RealFs;
 #[cfg(feature = "staged")]
-pub use self::staged::Staged;
+pub use self::staged::StagedFs;
 
 #[cfg(target_vendor = "apple")]
 use std::time::SystemTime;
@@ -424,7 +424,7 @@ impl DirBuilderExt for crate::DirBuilder {
 pub trait FileTimesExt: ext::Sealed {
     /// Set when it was created, like
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]. Only APFS-like
-    /// filesystems can, see [`Memory::set_created`].
+    /// filesystems can, see [`MemoryFs::set_created`].
     ///
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html#tymethod.set_created
     #[must_use = "it has to be given to `set_times` to do anything"]

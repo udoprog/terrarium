@@ -1,12 +1,12 @@
 //! Changes to a filesystem which are held in memory until they are applied.
 //!
 //! How that is done depends on the platform as much as the filesystem does, so
-//! there is one for each: [`unix::Staged`] over bytes, and [`windows::Staged`]
+//! there is one for each: [`unix::StagedFs`] over bytes, and [`windows::StagedFs`]
 //! over 16-bit units. Both are built and tested everywhere. [`StagedFs`] is
 //! the one for this platform, with paths.
 //!
-//! [`unix::Staged`]: crate::unix::Staged
-//! [`windows::Staged`]: crate::windows::Staged
+//! [`unix::StagedFs`]: crate::unix::StagedFs
+//! [`windows::StagedFs`]: crate::windows::StagedFs
 
 pub(crate) mod common;
 #[cfg(any(unix, windows))]

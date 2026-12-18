@@ -3,10 +3,10 @@
 //!
 //! [`Filesystem`] is what each of them implements:
 //!
-//! * [`Memory`] only exists in memory, and [`Staged`] holds on to changes to
+//! * [`MemoryFs`] only exists in memory, and [`StagedFs`] holds on to changes to
 //!   another one until they are applied. Both of them are there on every
 //!   platform, so how something behaves on Windows can be tested anywhere.
-//! * `Real` is the filesystem of the operating system, which is only there
+//! * `RealFs` is the filesystem of the operating system, which is only there
 //!   when this is built for Windows. It calls the Windows API directly, so
 //!   that a path does not have to be allocated to be used.
 //!
@@ -24,7 +24,7 @@
 //!
 //! let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
 //!
-//! let fs = windows::Memory::new();
+//! let fs = windows::MemoryFs::new();
 //! fs.put(&w(r"C:\Dir\File"), b"hello")?;
 //! assert_eq!(fs.metadata(&w(r"c:\dir\file"))?.len(), 5);
 //! # Ok::<(), std::io::Error>(())
@@ -58,14 +58,14 @@ pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
-pub use self::memory::Memory;
+pub use self::memory::MemoryFs;
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(windows)]
-pub use self::real::Real;
+pub use self::real::RealFs;
 #[cfg(feature = "staged")]
-pub use self::staged::Staged;
+pub use self::staged::StagedFs;
 
 #[cfg(windows)]
 use std::time::SystemTime;

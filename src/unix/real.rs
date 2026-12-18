@@ -1,4 +1,4 @@
-//! [`Real`], which is given paths as the bytes that they are on Unix.
+//! [`RealFs`], which is given paths as the bytes that they are on Unix.
 //!
 //! These are given to the C library as they are: a path is only copied to the
 //! stack to put the NUL after it that the C library wants, or to the heap when
@@ -47,13 +47,13 @@ use libc::{
 /// let mut path = dir.path().as_os_str().as_bytes().to_vec();
 /// path.extend_from_slice(b"/dir");
 ///
-/// let fs = unix::Real;
+/// let fs = unix::RealFs;
 /// fs.create_dir_all(&path)?;
 /// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Real;
+pub struct RealFs;
 
 /// The longest path which is ended on the stack, with what ends it.
 const STACK: usize = 512;
@@ -1008,14 +1008,14 @@ fn stored_name(_: &[u8], name: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(name)
 }
 
-impl crate::unix::filesystem::sealed::Sealed for Real {
+impl crate::unix::filesystem::sealed::Sealed for RealFs {
     #[cfg(feature = "staged")]
     fn rules(&self) -> crate::unix::memory::Rules {
         rules()
     }
 }
 
-impl crate::unix::filesystem::Dispatch for Real {
+impl crate::unix::filesystem::Dispatch for RealFs {
     fn current_dir(&self) -> io::Result<Vec<u8>> {
         grow(|buf| {
             // SAFETY: `buf` has room for as much as is given.

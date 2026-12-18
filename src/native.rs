@@ -19,7 +19,7 @@ pub(crate) use crate::{
     unix::DirBuilder as NativeDirBuilder, unix::DirEntry as NativeDirEntry,
     unix::FileTimes as NativeFileTimes, unix::FileType as NativeFileType,
     unix::Metadata as NativeMetadata, unix::OpenOptions as NativeOpenOptions,
-    unix::ReadDir as NativeReadDir, unix::Real as NativeReal,
+    unix::ReadDir as NativeReadDir, unix::RealFs as NativeRealFs,
     unix::filesystem::Dispatch as NativeDispatch,
 };
 #[cfg(windows)]
@@ -27,7 +27,7 @@ pub(crate) use crate::{
     windows::DirBuilder as NativeDirBuilder, windows::DirEntry as NativeDirEntry,
     windows::FileTimes as NativeFileTimes, windows::FileType as NativeFileType,
     windows::Metadata as NativeMetadata, windows::OpenOptions as NativeOpenOptions,
-    windows::ReadDir as NativeReadDir, windows::Real as NativeReal,
+    windows::ReadDir as NativeReadDir, windows::RealFs as NativeRealFs,
     windows::filesystem::Dispatch as NativeDispatch,
 };
 
@@ -37,14 +37,14 @@ pub(crate) use crate::unix::Filesystem as NativeFilesystem;
 pub(crate) use crate::windows::Filesystem as NativeFilesystem;
 
 #[cfg(all(unix, feature = "memory"))]
-pub(crate) use crate::unix::Memory as NativeMemory;
+pub(crate) use crate::unix::MemoryFs as NativeMemoryFs;
 #[cfg(all(windows, feature = "memory"))]
-pub(crate) use crate::windows::Memory as NativeMemory;
+pub(crate) use crate::windows::MemoryFs as NativeMemoryFs;
 
 #[cfg(all(unix, feature = "staged"))]
-pub(crate) use crate::unix::Staged as NativeStaged;
+pub(crate) use crate::unix::StagedFs as NativeStagedFs;
 #[cfg(all(windows, feature = "staged"))]
-pub(crate) use crate::windows::Staged as NativeStaged;
+pub(crate) use crate::windows::StagedFs as NativeStagedFs;
 
 /// What paths are made of on this platform.
 #[cfg(unix)]

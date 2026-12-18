@@ -19,7 +19,7 @@ use crate::Kind;
 /// use terrarium::windows;
 ///
 /// let units = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-/// let fs = windows::Memory::new();
+/// let fs = windows::MemoryFs::new();
 /// fs.create_dir_all(&units(r"C:\dir"))?;
 /// fs.symlink(&units(r"C:\dir"), &units(r"C:\link"))?;
 /// let link = fs

@@ -38,7 +38,7 @@ pub(crate) enum RawKind {
 /// ```
 /// use terrarium::unix;
 ///
-/// let fs = unix::Memory::new();
+/// let fs = unix::MemoryFs::new();
 /// fs.put(b"/file", b"hello")?;
 /// let file_type = fs.read_dir(b"/")?.next().unwrap()?.file_type()?;
 /// assert!(file_type.is_file());

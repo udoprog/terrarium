@@ -1,4 +1,4 @@
-//! What only [`windows::Real`] does, which is compared with what std does.
+//! What only [`windows::RealFs`] does, which is compared with what std does.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -15,10 +15,10 @@ fn units(path: &Path) -> Vec<u16> {
 /// The name and path of each entry in a directory.
 type Entries = Vec<(OsString, OsString)>;
 
-/// The names and paths in a directory, by what is read with `windows::Real`
+/// The names and paths in a directory, by what is read with `windows::RealFs`
 /// and with std.
 fn both(path: &Path) -> (Entries, Entries) {
-    let mut ours = windows::Real
+    let mut ours = windows::RealFs
         .read_dir(units(path))
         .unwrap()
         .map(|entry| {
@@ -86,7 +86,7 @@ fn read_dir_of_a_drive_is_its_current_directory() {
 
 #[test]
 fn read_dir_of_nothing_is_not_found() {
-    let ours = windows::Real.read_dir([]).unwrap_err();
+    let ours = windows::RealFs.read_dir([]).unwrap_err();
     let std = std::fs::read_dir("").unwrap_err();
     assert_eq!(ours.kind(), std.kind());
     assert_eq!(ours.raw_os_error(), std.raw_os_error());

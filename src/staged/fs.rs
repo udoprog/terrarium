@@ -8,7 +8,7 @@ use std::path::Path;
 use alloc::vec::Vec;
 
 use crate::Filesystem;
-use crate::native::{self, NativeFilesystem, NativeStaged, units};
+use crate::native::{self, NativeFilesystem, NativeStagedFs, units};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -42,7 +42,7 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 /// ```
 #[derive(Clone)]
 pub struct StagedFs {
-    inner: NativeStaged,
+    inner: NativeStagedFs,
     base: Filesystem,
 }
 
@@ -61,7 +61,7 @@ impl StagedFs {
         let base = base.into();
 
         Self {
-            inner: NativeStaged::new(NativeFilesystem::from(base.clone())),
+            inner: NativeStagedFs::new(NativeFilesystem::from(base.clone())),
             base,
         }
     }

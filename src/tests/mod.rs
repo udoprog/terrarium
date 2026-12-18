@@ -226,11 +226,11 @@ macro_rules! tests {
         tests!(@ stepwise_real_tests, real, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ stepwise_memory_tests, memory, staged::stepwise::<crate::StagedFs>, $($name),*);
         tests!(@ unix_tests, unix_memory, plain, $($name),*);
-        tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::Staged>, $($name),*);
-        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::Staged>, $($name),*);
+        tests!(@ unix_staged_tests, unix_memory, staged::staged::<unix::StagedFs>, $($name),*);
+        tests!(@ unix_stepwise_tests, unix_memory, staged::stepwise::<unix::StagedFs>, $($name),*);
         tests!(@ windows_tests, windows_memory, plain, $($name),*);
-        tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::Staged>, $($name),*);
-        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::Staged>, $($name),*);
+        tests!(@ windows_staged_tests, windows_memory, staged::staged::<windows::StagedFs>, $($name),*);
+        tests!(@ windows_stepwise_tests, windows_memory, staged::stepwise::<windows::StagedFs>, $($name),*);
     };
     (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
         mod $module {
@@ -268,12 +268,12 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
 
 /// The filesystem in memory that behaves like on Unix, on any platform.
 fn unix_memory(f: impl FnOnce(unix::Filesystem, &Path)) {
-    in_memory(unix::Memory::new().into(), f);
+    in_memory(unix::MemoryFs::new().into(), f);
 }
 
 /// The filesystem in memory that behaves like on Windows, on any platform.
 fn windows_memory(f: impl FnOnce(windows::Filesystem, &Path)) {
-    in_memory(windows::Memory::new().into(), f);
+    in_memory(windows::MemoryFs::new().into(), f);
 }
 
 fn in_memory<S: Subject>(fs: S, f: impl FnOnce(S, &Path)) {
@@ -1891,7 +1891,7 @@ fn erased_filesystems_are_shared() {
 /// platform, whichever this is.
 #[test]
 fn erased_platform_filesystems_are_shared() {
-    let memory = unix::Memory::new();
+    let memory = unix::MemoryFs::new();
     memory.put("/file", b"unix").unwrap();
     let a = unix::Filesystem::from(memory);
     let b = a.clone();
@@ -1899,11 +1899,11 @@ fn erased_platform_filesystems_are_shared() {
     drop(a);
     assert_eq!(b.metadata("/file").unwrap().len(), 4);
 
-    let staged = unix::Filesystem::from(unix::Staged::new(b.clone()));
+    let staged = unix::Filesystem::from(unix::StagedFs::new(b.clone()));
     assert!(staged.metadata("/file").is_ok());
     assert!(!unix::Filesystem::ptr_eq(&staged, &b));
 
-    let memory = windows::Memory::new();
+    let memory = windows::MemoryFs::new();
     let path = r"C:\file".encode_utf16().collect::<Vec<_>>();
     memory.put(&path, b"windows").unwrap();
     let a = windows::Filesystem::from(memory);
@@ -1913,16 +1913,16 @@ fn erased_platform_filesystems_are_shared() {
 
     #[cfg(unix)]
     {
-        let real = unix::Filesystem::from(unix::Real);
+        let real = unix::Filesystem::from(unix::RealFs);
         assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!unix::Filesystem::ptr_eq(&real, &unix::Real.into()));
+        assert!(!unix::Filesystem::ptr_eq(&real, &unix::RealFs.into()));
     }
 
     #[cfg(windows)]
     {
-        let real = windows::Filesystem::from(windows::Real);
+        let real = windows::Filesystem::from(windows::RealFs);
         assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!windows::Filesystem::ptr_eq(&real, &windows::Real.into()));
+        assert!(!windows::Filesystem::ptr_eq(&real, &windows::RealFs.into()));
     }
 }
 
@@ -1930,9 +1930,9 @@ fn erased_platform_filesystems_are_shared() {
 /// which is what [`MemoryFs`] is as well.
 #[test]
 fn bridged_filesystems_are_the_same() {
-    use crate::native::{NativeFilesystem, NativeMemory};
+    use crate::native::{NativeFilesystem, NativeMemoryFs};
 
-    let native = NativeFilesystem::from(NativeMemory::new());
+    let native = NativeFilesystem::from(NativeMemoryFs::new());
     let paths = Filesystem::from(native.clone());
     paths.create_dir_all("/dir").unwrap();
     let back = NativeFilesystem::from(paths.clone());

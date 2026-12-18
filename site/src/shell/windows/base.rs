@@ -3,7 +3,7 @@
 
 use std::io;
 
-use terrarium::windows::{self, Filesystem as _};
+use terrarium::windows;
 
 pub(crate) const HOME: &str = r"C:\Users\guest";
 
@@ -110,8 +110,8 @@ fn w(path: &str) -> Vec<u16> {
 }
 
 /// Build the base.
-pub(crate) fn build() -> io::Result<windows::Memory> {
-    let fs = windows::Memory::new_ntfs();
+pub(crate) fn build() -> io::Result<windows::MemoryFs> {
+    let fs = windows::MemoryFs::new_ntfs();
 
     let files: &[(&str, &[u8])] = &[
         (r"C:\Users\guest\README.txt", WELCOME.as_bytes()),
@@ -142,7 +142,7 @@ pub(crate) fn build() -> io::Result<windows::Memory> {
     ];
 
     for (path, data) in files {
-        fs.put(&w(path), data)?;
+        fs.put(w(path), data)?;
     }
 
     for dir in [
@@ -150,14 +150,14 @@ pub(crate) fn build() -> io::Result<windows::Memory> {
         r"C:\Users\guest\AppData\Local\Temp",
         r"C:\ProgramData",
     ] {
-        fs.create_dir_all(&w(dir))?;
+        fs.create_dir_all(w(dir))?;
     }
 
-    fs.symlink_dir(&w(r"C:\Users"), &w(r"C:\Documents and Settings"))?;
+    fs.symlink_dir(w(r"C:\Users"), w(r"C:\Documents and Settings"))?;
     fs.symlink_dir(
-        &w(r"..\Projects\garden"),
-        &w(r"C:\Users\guest\Desktop\garden"),
+        w(r"..\Projects\garden"),
+        w(r"C:\Users\guest\Desktop\garden"),
     )?;
-    fs.set_current_dir(&w(HOME))?;
+    fs.set_current_dir(w(HOME))?;
     Ok(fs)
 }

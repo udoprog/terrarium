@@ -58,5 +58,5 @@ crate::read_dir::read_dir!(
     windows,
     u16,
     join,
-    "use terrarium::windows;\n\nlet units = |path: &str| path.encode_utf16().collect::<Vec<_>>();\nlet fs = windows::Memory::new();\nfs.put(&units(\"C:\\\\dir\\\\file\"), b\"hello\")?;\nlet entry = fs.read_dir(&units(\"C:\\\\dir\"))?.next().unwrap()?;\nassert_eq!(entry.path(), units(\"C:\\\\dir\\\\file\"));\nassert_eq!(entry.file_name(), units(\"file\"));\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
+    "use terrarium::windows;\n\nlet units = |path: &str| path.encode_utf16().collect::<Vec<_>>();\nlet fs = windows::MemoryFs::new();\nfs.put(&units(\"C:\\\\dir\\\\file\"), b\"hello\")?;\nlet entry = fs.read_dir(&units(\"C:\\\\dir\"))?.next().unwrap()?;\nassert_eq!(entry.path(), units(\"C:\\\\dir\\\\file\"));\nassert_eq!(entry.file_name(), units(\"file\"));\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
 );

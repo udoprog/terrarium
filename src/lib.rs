@@ -22,9 +22,9 @@
 //!
 //! [Try it in the browser]: https://udoprog.github.io/terrarium/
 //!
-//! * **Every platform, on any machine.** [`windows::Memory`] behaves like
-//!   Windows and [`unix::Memory`] like Linux, or like macOS with
-//!   [`unix::Memory::new_apfs`], wherever the tests run: drives with current
+//! * **Every platform, on any machine.** [`windows::MemoryFs`] behaves like
+//!   Windows and [`unix::MemoryFs`] like Linux, or like macOS with
+//!   [`unix::MemoryFs::new_apfs`], wherever the tests run: drives with current
 //!   directories of their own, names of another case, what NTFS allows in a
 //!   name, symbolic links and permission bits.
 //! * **Accurate, not just convenient.** The same tests run against the
@@ -98,17 +98,17 @@
 //! platform are, along with the `Metadata`, `FileType`, `ReadDir` and
 //! `OpenOptions` that go with it:
 //!
-//! * [`unix::Memory`] and [`windows::Memory`] are in memory, and
-//!   [`unix::Staged`] and [`windows::Staged`] stage changes. These are there on
+//! * [`unix::MemoryFs`] and [`windows::MemoryFs`] are in memory, and
+//!   [`unix::StagedFs`] and [`windows::StagedFs`] stage changes. These are there on
 //!   every platform, so how something behaves on Windows can be tested on
 //!   Linux, and the other way around.
-//! * `unix::Real` and `windows::Real` are the real ones, and are only there on
+//! * `unix::RealFs` and `windows::RealFs` are the real ones, and are only there on
 //!   their own platform. They call the C library and the Windows API directly,
 //!   so that a path does not have to be allocated to be used.
 //!
 //! On a target that is neither Unix nor Windows, such as
 //! `wasm32-unknown-unknown`, there is only what is in [`unix`] and
-//! [`windows`], without a `Real`, since there is no [`Path`] there that units
+//! [`windows`], without a `RealFs`, since there is no [`Path`] there that units
 //! can be turned into and back.
 //!
 //! The filesystems in memory get the time from a [`Clock`], which goes by the
@@ -124,10 +124,10 @@
 //!
 //! * `std` and `alloc`, which are required. [`RealFs`] and the traits are
 //!   always there.
-//! * `memory`, which enables [`MemoryFs`], [`unix::Memory`] and
-//!   [`windows::Memory`].
-//! * `staged`, which enables [`StagedFs`], [`unix::Staged`] and
-//!   [`windows::Staged`].
+//! * `memory`, which enables [`MemoryFs`], [`unix::MemoryFs`] and
+//!   [`windows::MemoryFs`].
+//! * `staged`, which enables [`StagedFs`], [`unix::StagedFs`] and
+//!   [`windows::StagedFs`].
 //!
 //! [`Path`]: std::path::Path
 
