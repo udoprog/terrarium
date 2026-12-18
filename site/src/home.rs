@@ -18,7 +18,7 @@ use std::path::Path;
 use terrarium::Filesystem;
 
 /// Write a configuration, unless there already is one.
-fn install(fs: &dyn Filesystem, dir: &Path) -> io::Result<()> {
+fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
     fs.create_dir_all(dir)?;
 
     match fs.create(&dir.join("config.toml")) {
@@ -45,7 +45,7 @@ const KINDS: &[Kind] = &[
         docs: "https://docs.rs/terrarium/latest/terrarium/struct.Real.html",
         code: r#"use terrarium::Real;
 
-install(&Real, Path::new("/etc/app"))?;"#,
+install(&Real.into(), Path::new("/etc/app"))?;"#,
     },
     Kind {
         name: "Memory",
@@ -57,14 +57,14 @@ install(&Real, Path::new("/etc/app"))?;"#,
         code: r#"use terrarium::Memory;
 
 let fs = Memory::new();
-install(&fs, Path::new("/app"))?;
+install(&fs.clone().into(), Path::new("/app"))?;
 
-let config = fs.metadata(Path::new("/app/config.toml"))?;
+let config = fs.metadata("/app/config.toml")?;
 assert_eq!(config.len(), 15);
 
 // And when the disk is full?
 let _ = fs.fail(0, 1);
-assert!(install(&fs, Path::new("/next")).is_err());"#,
+assert!(install(&fs.into(), Path::new("/next")).is_err());"#,
     },
     Kind {
         name: "Staged",
@@ -129,9 +129,9 @@ const TROUBLES: &[(&str, &str)] = &[
 
 const STRENGTHS: &[(&str, &str)] = &[
     (
-        "One trait",
-        "Code is written against Filesystem, usually as &dyn Filesystem, and doesn't know which \
-         one it was given.",
+        "One type",
+        "Code is written against Filesystem, which every filesystem turns into, and doesn't know \
+         which one it was given.",
     ),
     (
         "Every platform, on any machine",
@@ -277,16 +277,16 @@ pub fn Home() -> Html {
                 </div>
             </Section>
 
-            <Section title="One trait, three filesystems" id="filesystems">
+            <Section title="One type, three filesystems" id="filesystems">
                 <div class={classes!(class::SPLIT, class::LEAN)}>
                     <Stack>
                         <p class={class::QUIET}>
                             { "Code that works with files takes a " }
-                            <a href="https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html">
+                            <a href="https://docs.rs/terrarium/latest/terrarium/struct.Filesystem.html">
                                 { "Filesystem" }
                             </a>
-                            { ". It has what std::fs has: reading and writing, directories, links, \
-                               metadata, renames and locks." }
+                            { ", which each of them turns into. It has what std::fs has: reading \
+                               and writing, directories, links, metadata, renames and locks." }
                         </p>
                         <p class={class::QUIET}>
                             { "It doesn't know which filesystem it was given, so the same function \
