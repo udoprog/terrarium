@@ -159,20 +159,22 @@ fn windows_links_are_to_directories_or_files() {
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                (entry.file_name().to_vec(), entry.file_type().unwrap())
+                let name = alloc::string::String::from_utf16(entry.file_name()).unwrap();
+                (name, entry.file_type().unwrap())
             })
             .collect::<Vec<_>>();
         types.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let names = types
-            .iter()
-            .map(|(name, _)| alloc::string::String::from_utf16(name).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["dir", "file", "to_dir", "to_file"]);
-
-        let [(_, dir), (_, file), (_, to_dir), (_, to_file)] = &types[..] else {
-            unreachable!();
-        };
+        let [
+            (dir_name, dir),
+            (file_name, file),
+            (to_dir_name, to_dir),
+            (to_file_name, to_file),
+        ] = <[_; 4]>::try_from(types).unwrap();
+        assert_eq!(
+            [dir_name, file_name, to_dir_name, to_file_name],
+            ["dir", "file", "to_dir", "to_file"]
+        );
 
         assert!(dir.is_dir() && !dir.is_symlink_dir());
         assert!(file.is_file() && !file.is_symlink_file());
