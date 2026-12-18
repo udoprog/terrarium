@@ -1,6 +1,6 @@
 //! Options for opening files in a filesystem that behaves like one on Unix.
 
-crate::open_options::options!(unix { mode: u32 = 0o666 });
+crate::open_options::options!(unix { mode: u32 = 0o666 }, "", r#"b"/file""#);
 
 impl OpenOptions {
     /// The permission bits (`0o7777`) that a file which is created gets, less

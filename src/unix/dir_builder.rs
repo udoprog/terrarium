@@ -1,7 +1,7 @@
 //! Options for creating directories in a filesystem that behaves like one on
 //! Unix.
 
-crate::dir_builder::dir_builder!(unix { mode: u32 = 0o777 });
+crate::dir_builder::dir_builder!(unix { mode: u32 = 0o777 }, "", r#"b"/dir""#, r#"b"/a/b""#);
 
 impl DirBuilder {
     /// The permission bits (`0o7777`) that each directory which is created

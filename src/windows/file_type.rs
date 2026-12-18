@@ -63,12 +63,64 @@ impl FileType {
     }
 
     /// Whether it is a directory, which a symbolic link is not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("dir"), &w(r"C:\to-dir"))?;
+    /// fs.symlink(&w("file"), &w(r"C:\to-file"))?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(&w(r"C:\"))? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_dir()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (w("dir"), true),
+    ///     (w("file"), false),
+    ///     (w("to-dir"), false),
+    ///     (w("to-file"), false),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_dir(&self) -> bool {
         matches!(self.kind, Kind::Dir)
     }
 
     /// Whether it is a regular file, which a symbolic link is not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("dir"), &w(r"C:\to-dir"))?;
+    /// fs.symlink(&w("file"), &w(r"C:\to-file"))?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(&w(r"C:\"))? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_file()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (w("dir"), false),
+    ///     (w("file"), true),
+    ///     (w("to-dir"), false),
+    ///     (w("to-file"), false),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_file(&self) -> bool {
         matches!(self.kind, Kind::File)
@@ -76,18 +128,96 @@ impl FileType {
 
     /// Whether it is a symbolic link, which is not followed, whether it is
     /// to a directory or to a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("dir"), &w(r"C:\to-dir"))?;
+    /// fs.symlink(&w("file"), &w(r"C:\to-file"))?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(&w(r"C:\"))? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_symlink()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (w("dir"), false),
+    ///     (w("file"), false),
+    ///     (w("to-dir"), true),
+    ///     (w("to-file"), true),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
         matches!(self.kind, Kind::Symlink)
     }
 
     /// Whether it is a symbolic link that is made to be to a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("dir"), &w(r"C:\to-dir"))?;
+    /// fs.symlink(&w("file"), &w(r"C:\to-file"))?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(&w(r"C:\"))? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_symlink_dir()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (w("dir"), false),
+    ///     (w("file"), false),
+    ///     (w("to-dir"), true),
+    ///     (w("to-file"), false),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_symlink_dir(&self) -> bool {
         self.is_symlink() && self.directory
     }
 
     /// Whether it is a symbolic link that is made to be to a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("dir"), &w(r"C:\to-dir"))?;
+    /// fs.symlink(&w("file"), &w(r"C:\to-file"))?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(&w(r"C:\"))? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_symlink_file()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (w("dir"), false),
+    ///     (w("file"), false),
+    ///     (w("to-dir"), false),
+    ///     (w("to-file"), true),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_symlink_file(&self) -> bool {
         self.is_symlink() && !self.directory

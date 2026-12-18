@@ -981,18 +981,62 @@ pub struct OpenOptions(pub(crate) crate::native::NativeOpenOptions);
 #[cfg(any(unix, windows))]
 impl OpenOptions {
     /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let error = fs.open_with(Path::new("/file"), &OpenOptions::new()).map(drop).unwrap_err();
+    /// assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
         Self(crate::native::NativeOpenOptions::new())
     }
 
     /// Whether the file can be read from.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let mut data = String::new();
+    /// fs.open_with(Path::new("/file"), OpenOptions::new().read(true))?
+    ///     .read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn read(&mut self, read: bool) -> &mut Self {
         self.0.read(read);
         self
     }
 
     /// Whether the file can be written to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.open_with(Path::new("/file"), OpenOptions::new().write(true))?
+    ///     .write_all(b"j")?;
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"jello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn write(&mut self, write: bool) -> &mut Self {
         self.0.write(write);
         self
@@ -1000,18 +1044,58 @@ impl OpenOptions {
 
     /// Whether everything that is written goes at the end of the file, wherever
     /// it is read from. This implies writing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/log", b"one\n")?;
+    /// fs.open_with(Path::new("/log"), OpenOptions::new().append(true))?
+    ///     .write_all(b"two\n")?;
+    /// assert_eq!(fs.read(Path::new("/log"))?, b"one\ntwo\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn append(&mut self, append: bool) -> &mut Self {
         self.0.append(append);
         self
     }
 
     /// Whether the file is emptied if it is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.open_with(Path::new("/file"), OpenOptions::new().write(true).truncate(true))?;
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn truncate(&mut self, truncate: bool) -> &mut Self {
         self.0.truncate(truncate);
         self
     }
 
     /// Whether the file is created if it is not there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// fs.open_with(Path::new("/file"), OpenOptions::new().write(true).create(true))?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.len(), 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn create(&mut self, create: bool) -> &mut Self {
         self.0.create(create);
         self
@@ -1019,6 +1103,20 @@ impl OpenOptions {
 
     /// Whether the file is created, failing if something is there. This
     /// overrides `create` and `truncate`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    ///
+    /// let fs = Memory::new();
+    /// let options = OpenOptions::new().write(true).create_new(true).clone();
+    /// fs.open_with(Path::new("/file"), &options)?;
+    /// let error = fs.open_with(Path::new("/file"), &options).map(drop).unwrap_err();
+    /// assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn create_new(&mut self, create_new: bool) -> &mut Self {
         self.0.create_new(create_new);
         self
@@ -1054,6 +1152,18 @@ pub struct DirBuilder(pub(crate) crate::native::NativeDirBuilder);
 impl DirBuilder {
     /// Options which create one directory, whose parent has to be there, see
     /// [`std::fs::DirBuilder::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{DirBuilder, Memory};
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_with(Path::new("/dir"), &DirBuilder::new())?;
+    /// assert!(fs.create_dir_with(Path::new("/dir"), &DirBuilder::new()).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
         Self(crate::native::NativeDirBuilder::new())
@@ -1062,6 +1172,20 @@ impl DirBuilder {
     /// Whether the directories that lead to it are created too if they are
     /// not there, in which case it is no error if it is there already, like
     /// [`std::fs::DirBuilder::recursive`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{DirBuilder, Memory};
+    ///
+    /// let fs = Memory::new();
+    /// let builder = DirBuilder::new().recursive(true).clone();
+    /// fs.create_dir_with(Path::new("/a/b"), &builder)?;
+    /// fs.create_dir_with(Path::new("/a/b"), &builder)?;
+    /// assert!(fs.metadata(Path::new("/a/b")).is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
         self.0.recursive(recursive);
         self
@@ -1100,6 +1224,21 @@ pub struct FileTimes {
 impl FileTimes {
     /// Set none of the times, so that nothing is changed, like
     /// [`std::fs::FileTimes::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Memory};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let before = fs.metadata(Path::new("/file"))?.modified()?;
+    /// fs.set_times(Path::new("/file"), FileTimes::new())?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, before);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn new() -> Self {
         Self {
             modified: None,
@@ -1110,6 +1249,21 @@ impl FileTimes {
     /// Set when the contents were last modified, like
     /// [`std::fs::FileTimes::set_modified`], which is what
     /// [`Metadata::modified`] gives.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Memory};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// fs.set_times(Path::new("/file"), FileTimes::new().set_modified(time))?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub const fn set_modified(mut self, time: SystemTime) -> Self {
         self.modified = Some(time);
         self

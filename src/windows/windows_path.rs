@@ -41,7 +41,8 @@ crate::platform_path::platform_path! {
     /// ```
     PathBuf,
     u16, as_wide, debug,
-    []
+    [],
+    windows, "\n# fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }", r#"w(r"C:\dir")"#,
 }
 
 /// Like a string, with units that do not pair up escaped.

@@ -6,6 +6,21 @@
 /// name, see [`Memory::case_folding`].
 ///
 /// [`Memory::case_folding`]: crate::unix::Memory::case_folding
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix;
+///
+/// let fs = unix::Memory::new();
+/// fs.case_sensitive(false);
+/// fs.put("/ß".as_bytes(), b"hello")?;
+/// assert!(fs.metadata(b"/SS").is_err());
+///
+/// fs.case_folding(unix::CaseFolding::Full);
+/// assert_eq!(fs.metadata(b"/SS")?.len(), 5);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CaseFolding {
@@ -23,6 +38,24 @@ pub enum CaseFolding {
 /// [`Memory::trailing_separators`].
 ///
 /// [`Memory::trailing_separators`]: crate::unix::Memory::trailing_separators
+///
+/// # Examples
+///
+/// ```
+/// use std::io::ErrorKind;
+/// use terrarium::unix;
+///
+/// let fs = unix::Memory::new();
+/// fs.create_dir_all(b"/dir")?;
+/// fs.symlink(b"dir", b"/link")?;
+/// let error = fs.remove_dir(b"/link/").unwrap_err();
+/// assert_eq!(error.kind(), ErrorKind::NotADirectory);
+///
+/// fs.trailing_separators(unix::TrailingSeparators::MacOs);
+/// fs.remove_dir(b"/link/")?;
+/// assert!(fs.metadata(b"/dir").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TrailingSeparators {

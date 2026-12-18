@@ -98,10 +98,46 @@ use std::time::SystemTime;
 #[cfg(windows)]
 pub trait FileTypeExt: ext::Sealed {
     /// Whether it is a symbolic link that is made to be to a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::windows::FileTypeExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_all(Path::new(r"C:\dir"))?;
+    /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
+    /// let link = fs
+    ///     .read_dir(Path::new(r"C:\"))?
+    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
+    ///     .unwrap()?;
+    /// assert!(link.file_type()?.is_symlink_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_symlink_dir(&self) -> bool;
 
     /// Whether it is a symbolic link that is made to be to a file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::windows::FileTypeExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put(r"C:\file", b"hello")?;
+    /// fs.symlink(Path::new("file"), Path::new(r"C:\link"))?;
+    /// let link = fs
+    ///     .read_dir(Path::new(r"C:\"))?
+    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
+    ///     .unwrap()?;
+    /// assert!(link.file_type()?.is_symlink_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_symlink_file(&self) -> bool;
 }
@@ -147,6 +183,22 @@ pub trait FileTimesExt: ext::Sealed {
     /// steps of 100 nanoseconds.
     ///
     /// [`std::os::windows::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html#tymethod.set_created
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Memory};
+    /// use terrarium::windows::FileTimesExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put(r"C:\file", b"hello")?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// fs.set_times(Path::new(r"C:\file"), FileTimes::new().set_created(time))?;
+    /// assert_eq!(fs.metadata(Path::new(r"C:\file"))?.created()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use = "it has to be given to `set_times` to do anything"]
     fn set_created(self, time: SystemTime) -> Self;
 }

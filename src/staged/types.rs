@@ -232,6 +232,18 @@ impl<P> Operation<P> {
     }
 
     /// The stable, machine-readable operation name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let staged = Staged::new(Memory::new());
+    /// staged.create_dir_all(Path::new("/dir"))?;
+    /// assert_eq!(staged.operations()[0].name(), "create_dir");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match &self.kind {
@@ -251,6 +263,17 @@ impl<P> Operation<P> {
     }
 
     /// The primary destination path affected by this operation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// staged.create_dir_all(b"/dir")?;
+    /// assert_eq!(staged.operations()[0].path(), unix::Path::new("/dir"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn path(&self) -> &P::Target
     where
@@ -273,6 +296,22 @@ impl<P> Operation<P> {
     }
 
     /// The source path for operations involving two paths.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let base = unix::Memory::new();
+    /// base.put(b"/from", b"hello")?;
+    /// let staged = unix::Staged::new(base);
+    /// staged.rename(b"/from", b"/to")?;
+    /// let operation = &staged.operations()[0];
+    /// assert_eq!(operation.name(), "rename");
+    /// assert_eq!(operation.source(), Some(unix::Path::new("/from")));
+    /// assert_eq!(operation.path(), unix::Path::new("/to"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn source(&self) -> Option<&P::Target>
     where
@@ -286,6 +325,20 @@ impl<P> Operation<P> {
     }
 
     /// The symbolic-link target, if this is a symlink operation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// staged.symlink(b"target", b"/link")?;
+    /// let operation = &staged.operations()[0];
+    /// assert_eq!(operation.name(), "symlink");
+    /// assert_eq!(operation.target(), Some(unix::Path::new("target")));
+    /// assert_eq!(operation.source(), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn target(&self) -> Option<&P::Target>
     where

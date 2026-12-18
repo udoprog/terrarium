@@ -40,7 +40,8 @@ crate::platform_path::platform_path! {
     /// ```
     PathBuf,
     u8, as_bytes, debug,
-    [str, String]
+    [str, String],
+    unix, "", r#"b"/dir".to_vec()"#,
 }
 
 /// Like a string, with what is not UTF-8 escaped.

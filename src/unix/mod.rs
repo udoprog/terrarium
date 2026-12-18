@@ -288,18 +288,79 @@ impl MetadataExt for crate::Metadata {
 #[cfg(unix)]
 pub trait FileTypeExt: ext::Sealed {
     /// Whether it is a block device.
+    ///
+    /// # Examples
+    ///
+    /// Nothing in memory is one, only what is real can be.
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::unix::FileTypeExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+    /// assert!(!file_type.is_block_device());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_block_device(&self) -> bool;
 
     /// Whether it is a character device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Real;
+    /// use terrarium::unix::FileTypeExt;
+    ///
+    /// let null = Real
+    ///     .read_dir(Path::new("/dev"))?
+    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "null"))
+    ///     .unwrap()?;
+    /// assert!(null.file_type()?.is_char_device());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_char_device(&self) -> bool;
 
     /// Whether it is a named pipe.
+    ///
+    /// # Examples
+    ///
+    /// Nothing in memory is one, only what is real can be.
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::unix::FileTypeExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let file_type = fs.read_dir(Path::new("/"))?.next().unwrap()?.file_type()?;
+    /// assert!(!file_type.is_fifo());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_fifo(&self) -> bool;
 
     /// Whether it is a socket.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::os::unix::net::UnixListener;
+    /// use terrarium::Real;
+    /// use terrarium::unix::FileTypeExt;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let _listener = UnixListener::bind(dir.path().join("socket"))?;
+    /// let entry = Real.read_dir(dir.path())?.next().unwrap()?;
+    /// assert!(entry.file_type()?.is_socket());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     fn is_socket(&self) -> bool;
 }
@@ -353,6 +414,22 @@ impl FileTypeExt for crate::FileType {
 pub trait OpenOptionsExt: ext::Sealed {
     /// The permission bits (`0o7777`) that a file which is created gets, less
     /// what the umask takes away, see [`OpenOptions::mode`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Write;
+    /// use std::path::Path;
+    /// use terrarium::{Memory, OpenOptions};
+    /// use terrarium::unix::{MetadataExt, OpenOptionsExt};
+    ///
+    /// let fs = Memory::new();
+    /// let mut options = OpenOptions::new();
+    /// options.write(true).create_new(true).mode(0o600);
+    /// fs.open_with(Path::new("/secret"), &options)?.write_all(b"hidden")?;
+    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn mode(&mut self, mode: u32) -> &mut Self;
 }
 
@@ -388,6 +465,19 @@ impl OpenOptionsExt for crate::OpenOptions {
 pub trait DirBuilderExt: ext::Sealed {
     /// The permission bits (`0o7777`) that each directory which is created
     /// gets, less what the umask takes away, see [`DirBuilder::mode`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{DirBuilder, Memory};
+    /// use terrarium::unix::{DirBuilderExt, MetadataExt};
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_with(Path::new("/private"), DirBuilder::new().mode(0o700))?;
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     fn mode(&mut self, mode: u32) -> &mut Self;
 }
 
@@ -429,6 +519,22 @@ pub trait FileTimesExt: ext::Sealed {
     /// filesystems can, see [`Memory::set_created`].
     ///
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html#tymethod.set_created
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use terrarium::{FileTimes, Memory};
+    /// use terrarium::unix::FileTimesExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    /// fs.set_times(Path::new("/file"), FileTimes::new().set_created(time))?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.created()?, time);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use = "it has to be given to `set_times` to do anything"]
     fn set_created(self, time: SystemTime) -> Self;
 }

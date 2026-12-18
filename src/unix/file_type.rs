@@ -78,42 +78,172 @@ impl FileType {
     }
 
     /// Whether it is a directory, which a symbolic link is not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.symlink(b"file", b"/link")?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(b"/")? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_dir()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (b"dir".to_vec(), true),
+    ///     (b"file".to_vec(), false),
+    ///     (b"link".to_vec(), false),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_dir(&self) -> bool {
         matches!(self.0, RawKind::Dir)
     }
 
     /// Whether it is a regular file, which a symbolic link is not.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.symlink(b"file", b"/link")?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(b"/")? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_file()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (b"dir".to_vec(), false),
+    ///     (b"file".to_vec(), true),
+    ///     (b"link".to_vec(), false),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_file(&self) -> bool {
         matches!(self.0, RawKind::File)
     }
 
     /// Whether it is a symbolic link, which is not followed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.symlink(b"file", b"/link")?;
+    /// let mut types = Vec::new();
+    /// for entry in fs.read_dir(b"/")? {
+    ///     let entry = entry?;
+    ///     types.push((entry.file_name().to_vec(), entry.file_type()?.is_symlink()));
+    /// }
+    /// types.sort();
+    /// assert_eq!(types, [
+    ///     (b"dir".to_vec(), false),
+    ///     (b"file".to_vec(), false),
+    ///     (b"link".to_vec(), true),
+    /// ]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
         matches!(self.0, RawKind::Symlink)
     }
 
     /// Whether it is a block device.
+    ///
+    /// # Examples
+    ///
+    /// Nothing in memory is one, only what is real can be.
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// let file_type = fs.read_dir(b"/")?.next().unwrap()?.file_type()?;
+    /// assert!(!file_type.is_block_device());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_block_device(&self) -> bool {
         matches!(self.0, RawKind::BlockDevice)
     }
 
     /// Whether it is a character device.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use terrarium::unix;
+    ///
+    /// let null = unix::Real
+    ///     .read_dir(b"/dev")?
+    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == b"null"))
+    ///     .unwrap()?;
+    /// assert!(null.file_type()?.is_char_device());
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_char_device(&self) -> bool {
         matches!(self.0, RawKind::CharDevice)
     }
 
     /// Whether it is a named pipe.
+    ///
+    /// # Examples
+    ///
+    /// Nothing in memory is one, only what is real can be.
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// let file_type = fs.read_dir(b"/")?.next().unwrap()?.file_type()?;
+    /// assert!(!file_type.is_fifo());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_fifo(&self) -> bool {
         matches!(self.0, RawKind::Fifo)
     }
 
     /// Whether it is a socket.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use std::os::unix::net::UnixListener;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let _listener = UnixListener::bind(dir.path().join("socket"))?;
+    /// let entry = unix::Real
+    ///     .read_dir(unix::PathBuf::from(dir.path().to_owned()))?
+    ///     .next()
+    ///     .unwrap()?;
+    /// assert!(entry.file_type()?.is_socket());
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn is_socket(&self) -> bool {
         matches!(self.0, RawKind::Socket)

@@ -46,5 +46,8 @@ crate::read_dir::read_dir!(
     u8,
     PathBuf,
     join,
-    "use terrarium::unix;\n\nlet fs = unix::Memory::new();\nfs.put(b\"/dir/file\", b\"hello\")?;\nlet entry = fs.read_dir(b\"/dir\")?.next().unwrap()?;\nassert_eq!(entry.path(), unix::Path::new(b\"/dir/file\"));\nassert_eq!(entry.file_name(), b\"file\");\nassert!(entry.file_type()?.is_file());\nassert_eq!(entry.metadata()?.len(), 5);"
+    "",
+    r#"b"/dir""#,
+    r#"b"/dir/file""#,
+    r#"b"file""#
 );

@@ -275,13 +275,26 @@ pub(crate) struct Directory<U, M> {
 /// Define `ReadDir` and `DirEntry` for the platform module `$platform`, whose
 /// paths are made of `$unit` and joined with `$join`.
 macro_rules! read_dir {
-    ($platform:ident, $unit:ty, $buf:ident, $join:ident, $example:literal) => {
+    ($platform:ident, $unit:ty, $buf:ident, $join:ident, $prelude:literal, $dir:literal, $file:literal, $name:literal) => {
         #[doc = concat!("Directory entries returned by [`Filesystem`](crate::", stringify!($platform), "::Filesystem).")]
         ///
         /// Each is a [`DirEntry`], whose name is in the platform's path
         /// units. Entries are yielded in no particular order, are read from the
         /// filesystem as the iterator advances, and can fail individually while
         /// being read. This iterator can be used on every host platform.
+        ///
+        /// # Examples
+        ///
+        #[doc = "```"]
+        #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+        #[doc = $prelude]
+        #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+        #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+        #[doc = concat!("let mut entries = fs.read_dir(", $dir, ")?;")]
+        #[doc = concat!("assert_eq!(entries.next().unwrap()?.file_name(), ", $name, ");")]
+        #[doc = "assert!(entries.next().is_none());"]
+        #[doc = "# Ok::<(), std::io::Error>(())"]
+        #[doc = "```"]
         pub struct ReadDir {
             entries: $crate::read_dir::Entries<$unit, $crate::$platform::FileType>,
             dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$unit, $crate::$platform::Metadata>>,
@@ -341,10 +354,18 @@ macro_rules! read_dir {
         ///
         /// # Examples
         ///
-        /// ```
-        #[doc = $example]
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
+        #[doc = "```"]
+        #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+        #[doc = $prelude]
+        #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+        #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+        #[doc = concat!("let entry = fs.read_dir(", $dir, ")?.next().unwrap()?;")]
+        #[doc = concat!("assert_eq!(entry.path(), ", stringify!($platform), "::Path::new(", $file, "));")]
+        #[doc = concat!("assert_eq!(entry.file_name(), ", $name, ");")]
+        #[doc = "assert!(entry.file_type()?.is_file());"]
+        #[doc = "assert_eq!(entry.metadata()?.len(), 5);"]
+        #[doc = "# Ok::<(), std::io::Error>(())"]
+        #[doc = "```"]
         pub struct DirEntry {
             dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$unit, $crate::$platform::Metadata>>,
             name: ::alloc::boxed::Box<[$unit]>,
@@ -354,12 +375,36 @@ macro_rules! read_dir {
         impl DirEntry {
             /// The path of the entry, which is the path of the directory that
             /// was read with the name of the entry after it.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+            #[doc = concat!("let entry = fs.read_dir(", $dir, ")?.next().unwrap()?;")]
+            #[doc = concat!("assert_eq!(entry.path(), ", stringify!($platform), "::Path::new(", $file, "));")]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             #[must_use]
             pub fn path(&self) -> $crate::$platform::$buf {
                 $crate::$platform::$buf::from($join(&self.dir.path, &self.name))
             }
 
             /// The name of the entry, without the directory it is in.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+            #[doc = concat!("let entry = fs.read_dir(", $dir, ")?.next().unwrap()?;")]
+            #[doc = concat!("assert_eq!(entry.file_name(), ", $name, ");")]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             #[must_use]
             pub fn file_name(&self) -> &[$unit] {
                 &self.name
@@ -372,6 +417,19 @@ macro_rules! read_dir {
             ///
             /// Returns an error if the entry can't be looked up, such as if it
             /// has been removed since it was read.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+            #[doc = concat!("let entry = fs.read_dir(", $dir, ")?.next().unwrap()?;")]
+            #[doc = concat!("fs.remove_file(", $file, ")?;")]
+            #[doc = "assert!(entry.metadata().is_err());"]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             pub fn metadata(&self) -> ::std::io::Result<$crate::$platform::Metadata> {
                 self.dir.lookup.symlink_metadata(&$join(&self.dir.path, &self.name))
             }
@@ -383,6 +441,19 @@ macro_rules! read_dir {
             ///
             /// This is known as the directory is read, so it does not fail, but
             /// it returns a result like [`std::fs::DirEntry::file_type`] does.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.put(", $file, ", b\"hello\")?;")]
+            #[doc = concat!("let entry = fs.read_dir(", $dir, ")?.next().unwrap()?;")]
+            #[doc = concat!("fs.remove_file(", $file, ")?;")]
+            #[doc = "assert!(entry.file_type()?.is_file());"]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             pub fn file_type(&self) -> ::std::io::Result<$crate::$platform::FileType> {
                 Ok(self.file_type)
             }

@@ -11,7 +11,8 @@ macro_rules! platform_path {
         $(#[$path_doc:meta])* $path:ident,
         $(#[$buf_doc:meta])* $buf:ident,
         $unit:ty, $as_units:ident, $debug:path,
-        [$($array:ty),* $(,)?]
+        [$($array:ty),* $(,)?],
+        $platform:ident, $prelude:literal, $units:literal $(,)?
     ) => {
         $(#[$path_doc])*
         #[repr(transparent)]
@@ -24,6 +25,16 @@ macro_rules! platform_path {
             /// Wrap what a path is made of, like [`Path::new`].
             ///
             /// [`Path::new`]: std::path::Path::new
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let units = ", $units, ";")]
+            #[doc = concat!("let path = ", stringify!($platform), "::Path::new(&units);")]
+            #[doc = concat!("assert_eq!(path.", stringify!($as_units), "(), units);")]
+            #[doc = "```"]
             #[inline]
             pub fn new<S>(units: &S) -> &Self
             where
@@ -36,6 +47,18 @@ macro_rules! platform_path {
             }
 
             /// What the path is made of.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.create_dir_all(&", $units, ")?;")]
+            #[doc = concat!("fs.set_current_dir(&", $units, ")?;")]
+            #[doc = concat!("assert_eq!(fs.current_dir().", stringify!($as_units), "(), ", $units, ");")]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             #[inline]
             #[must_use]
             pub const fn $as_units(&self) -> &[$unit] {
@@ -43,6 +66,16 @@ macro_rules! platform_path {
             }
 
             /// An owned copy of the path.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let units = ", $units, ";")]
+            #[doc = concat!("let owned: ", stringify!($platform), "::PathBuf = ", stringify!($platform), "::Path::new(&units).to_path_buf();")]
+            #[doc = "assert_eq!(owned.into_vec(), units);"]
+            #[doc = "```"]
             #[inline]
             #[must_use]
             pub fn to_path_buf(&self) -> $buf {
@@ -117,6 +150,16 @@ macro_rules! platform_path {
 
         impl $buf {
             /// The path, borrowed.
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let units = ", $units, ";")]
+            #[doc = concat!("let owned = ", stringify!($platform), "::PathBuf::from(units.clone());")]
+            #[doc = concat!("assert_eq!(owned.as_path(), ", stringify!($platform), "::Path::new(&units));")]
+            #[doc = "```"]
             #[inline]
             #[must_use]
             pub fn as_path(&self) -> &$path {
@@ -126,6 +169,18 @@ macro_rules! platform_path {
             /// What the path is made of, like [`PathBuf::into_os_string`].
             ///
             /// [`PathBuf::into_os_string`]: std::path::PathBuf::into_os_string
+            ///
+            /// # Examples
+            ///
+            #[doc = "```"]
+            #[doc = concat!("use terrarium::", stringify!($platform), ";")]
+            #[doc = $prelude]
+            #[doc = concat!("let fs = ", stringify!($platform), "::Memory::new();")]
+            #[doc = concat!("fs.create_dir_all(&", $units, ")?;")]
+            #[doc = concat!("fs.set_current_dir(&", $units, ")?;")]
+            #[doc = concat!("assert_eq!(fs.current_dir().into_vec(), ", $units, ");")]
+            #[doc = "# Ok::<(), std::io::Error>(())"]
+            #[doc = "```"]
             #[inline]
             #[must_use]
             pub fn into_vec(self) -> alloc::vec::Vec<$unit> {
