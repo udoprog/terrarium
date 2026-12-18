@@ -235,6 +235,52 @@ fn check(scripts: &[(&str, &[&str])]) {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// What a step does through [`std::fs`], for what the real filesystem does on
+/// its own rather than leaving to the system, and through it for the rest.
+fn std_step(root: &Path, line: &str) -> String {
+    let words = line.split(' ').collect::<Vec<_>>();
+
+    let result = match words[0] {
+        "mkdir" => std::fs::create_dir_all(root.join(words[1])),
+        "rmall" => std::fs::remove_dir_all(root.join(words[1])),
+        _ => return step(&Real.into(), root, line),
+    };
+
+    match result {
+        Ok(()) => String::from("ok "),
+        Err(error) => format!("{:?}", error.kind()),
+    }
+}
+
+/// Run every script on the real filesystem and through [`std::fs`], and fail
+/// with every one where they did not do the same, at the first step where they
+/// did not.
+fn like_std(scripts: &[(&str, &[&str])]) {
+    let mut failures = Vec::new();
+
+    for (name, lines) in scripts {
+        let (_real, real) = real_root();
+        let (_std, std) = real_root();
+        let mut transcript = Vec::new();
+
+        for (n, line) in lines.iter().enumerate() {
+            let expected = std_step(&std, line);
+            let got = step(&Real.into(), &real, line);
+
+            if got != expected {
+                failures.push(format!(
+                    "{name}, step {n} `{line}`: std did `{expected}`, real did `{got}`\n  after: {transcript:?}"
+                ));
+                break;
+            }
+
+            transcript.push(format!("{line} => {expected}"));
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// What is in memory is set up like the real filesystem to begin with, as far
 /// as that can be told.
 #[test]
@@ -907,4 +953,132 @@ fn current_directory_names() {
             "canon d/../..",
         ],
     )]);
+}
+
+/// Directories are made along with those that lead to them like they are
+/// with [`std::fs::create_dir_all`].
+#[test]
+fn making_directories() {
+    const SCRIPTS: &[(&str, &[&str])] = &[
+        ("nested", &["mkdir d/e/f", "ls d", "ls d/e"]),
+        (
+            "again",
+            &["mkdir d", "mkdir d", "mkdir d/e", "mkdir d", "ls d"],
+        ),
+        (
+            "with separators after them",
+            &["mkdir d/", "mkdir e/f/", "mkdir g//h//", "ls .", "ls e"],
+        ),
+        ("with doubled separators", &["mkdir d//e", "ls d"]),
+        (
+            "with dots",
+            &[
+                "mkdir .",
+                "mkdir ..",
+                "mkdir d/./e",
+                "mkdir f/g/..",
+                "mkdir i/missing/../j",
+                "ls .",
+                "ls d",
+                "ls f",
+                "ls i",
+            ],
+        ),
+        (
+            "where a file is",
+            &["write f", "mkdir f", "mkdir f/", "mkdir f/g", "ls ."],
+        ),
+        (
+            "through a link to a directory",
+            &[
+                "mkdir d",
+                "symlink d l",
+                "mkdir l",
+                "mkdir l/",
+                "mkdir l/e/f",
+                "ls .",
+                "ls d/e",
+            ],
+        ),
+        (
+            "through a link to a file",
+            &["write f", "symlink f l", "mkdir l", "mkdir l/", "mkdir l/e"],
+        ),
+        (
+            "through a dangling link",
+            &["symlink missing l", "mkdir l", "mkdir l/e", "ls ."],
+        ),
+        (
+            "through a dangling link with a separator after it",
+            &["symlink missing l", "mkdir l/", "ls ."],
+        ),
+        (
+            "through links that lead to each other",
+            &["symlink a b", "symlink b a", "mkdir a", "mkdir a/e", "ls ."],
+        ),
+    ];
+
+    like_std(SCRIPTS);
+    check(SCRIPTS);
+}
+
+/// The empty path, and the root, which every script is below, are made like
+/// they are with [`std::fs::create_dir_all`].
+#[test]
+fn making_no_directories() {
+    let fs = Filesystem::from(Real);
+    let kind = |result: io::Result<()>| result.map_err(|e| e.kind());
+
+    for path in ["", "/"] {
+        assert_eq!(
+            kind(fs.create_dir_all(path)),
+            kind(std::fs::create_dir_all(path)),
+            "{path:?}"
+        );
+    }
+}
+
+/// Directories are removed along with what is in them like they are with
+/// [`std::fs::remove_dir_all`].
+#[test]
+fn removing_everything() {
+    const SCRIPTS: &[(&str, &[&str])] = &[
+        (
+            "nested",
+            &["mkdir d/e/f", "write d/e/g", "write d/h", "rmall d", "ls ."],
+        ),
+        ("empty", &["mkdir d", "rmall d", "ls ."]),
+        ("a file", &["write f", "rmall f", "ls ."]),
+        ("what is not there", &["rmall missing", "rmall missing/f"]),
+        (
+            "with links in them",
+            &[
+                "mkdir d",
+                "mkdir e/f",
+                "write g",
+                "symlink ../e d/dir",
+                "symlink ../g d/file",
+                "symlink missing d/dangling",
+                "rmall d",
+                "ls .",
+                "ls e",
+            ],
+        ),
+        (
+            "a link to a directory",
+            &["mkdir d/e", "symlink d l", "rmall l", "ls .", "ls d"],
+        ),
+        (
+            "a link to a file",
+            &["write f", "symlink f l", "rmall l", "ls ."],
+        ),
+        ("a dangling link", &["symlink missing l", "rmall l", "ls ."]),
+        (
+            "with separators after them",
+            &["mkdir d/e", "mkdir f", "rmall d/", "rmall f//", "ls ."],
+        ),
+    ];
+
+    like_std(SCRIPTS);
+    check(SCRIPTS);
 }
