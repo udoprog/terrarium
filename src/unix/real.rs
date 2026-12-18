@@ -332,7 +332,9 @@ mod statx {
             return None;
         }
 
-        let mut out = MaybeUninit::<libc::statx>::uninit();
+        // Zeroed as std does, since what it writes beyond what was asked for
+        // is up to whatever answers.
+        let mut out = MaybeUninit::<libc::statx>::zeroed();
 
         if let Err(error) = cvt(call(dir, path, flags, out.as_mut_ptr())) {
             if STATE.load(Ordering::Relaxed) == PRESENT {
@@ -353,7 +355,8 @@ mod statx {
         }
 
         STATE.store(PRESENT, Ordering::Relaxed);
-        // SAFETY: It succeeded, so it was written to.
+        // SAFETY: Every field is an integer, which zero is, and it succeeded,
+        // so what was asked for was written.
         let out = unsafe { out.assume_init() };
         Some(Ok(from(&out)))
     }
