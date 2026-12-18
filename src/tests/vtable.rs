@@ -340,7 +340,7 @@ fn platform_clones_are_shared() {
 /// whichever of them is dropped first.
 #[test]
 fn bridges_keep_the_same_filesystem() {
-    let units = |path: &str| crate::native::units(Path::new(path)).to_vec();
+    let units = |path: &str| crate::native::path(Path::new(path)).to_path_buf();
 
     let native = NativeFilesystem::from(NativeMemory::new());
     let paths = Filesystem::from(native.clone());

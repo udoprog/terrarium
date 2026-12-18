@@ -173,7 +173,10 @@ mod unix {
         assert_eq!(read(&fs, b"/\\xff\\n").unwrap(), b"odd");
         assert_eq!(read(&fs, br"/a\b").unwrap(), b"backslash");
         assert_eq!(read(&fs, b"/a").unwrap_err().kind(), NotFound);
-        assert_eq!(fs.list(b"/"), [b"/\\xff\\n".to_vec(), br"/a\b".to_vec()]);
+        assert_eq!(
+            fs.list(b"/"),
+            [unix::Path::new(b"/\\xff\\n"), unix::Path::new(br"/a\b")]
+        );
     }
 
     #[test]
@@ -203,7 +206,7 @@ mod unix {
         assert_eq!(read(&fs, b"/file").unwrap(), b"a");
         // Renaming to another case changes what it is called.
         fs.rename(b"/file", b"/FILE").unwrap();
-        assert_eq!(fs.list(b"/"), [b"/FILE".to_vec()]);
+        assert_eq!(fs.list(b"/"), [unix::Path::new(b"/FILE")]);
     }
 
     #[test]
@@ -348,7 +351,10 @@ mod windows {
         fs.create_dir_all(w(r"C:\dir.")).unwrap();
         put(&fs, r"C:\dir.\file. . ", b"a");
         assert_eq!(read(&fs, r"C:\dir\file").unwrap(), b"a");
-        assert_eq!(fs.list(w(r"C:\")), [w(r"C:\dir\file")]);
+        assert_eq!(
+            fs.list(w(r"C:\")),
+            [windows::PathBuf::from(w(r"C:\dir\file"))]
+        );
         // More than one stays.
         fs.create_dir_all(w(r"C:\two..")).unwrap();
         put(&fs, r"C:\two..\file", b"b");
@@ -547,7 +553,10 @@ mod windows {
         fs.rename(w(r"C:\file"), w(r"C:\FILE")).unwrap();
         let listed = fs.list(w(r"C:\"));
         assert_eq!(
-            listed.iter().map(|path| text(path)).collect::<Vec<_>>(),
+            listed
+                .iter()
+                .map(|path| text(path.as_wide()))
+                .collect::<Vec<_>>(),
             [r"C:\FILE"]
         );
 
@@ -666,6 +675,7 @@ mod windows {
             ]
             .into_iter()
             .chain([w(r"C:\to_dir"), w(r"C:\to_file")])
+            .map(windows::PathBuf::from)
             .collect::<Vec<_>>()
         );
     }
@@ -730,7 +740,7 @@ mod windows {
         assert_eq!(kind(r"C:\made..\e"), NotFound);
         assert_eq!(kind(r"C:\space \e"), NotFound);
         assert_eq!(kind(r"C:\...\e"), NotFound);
-        assert_eq!(fs.list(w(r"C:\")), Vec::<Vec<u16>>::new());
+        assert!(fs.list(w(r"C:\")).is_empty());
         assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
         assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
 
@@ -787,7 +797,13 @@ mod windows {
         fs.nul_device(false);
         fs.create(w(r"C:\NUL")).unwrap().write_all(b"kept").unwrap();
         assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
-        assert_eq!(fs.list(w(r"C:\")), [w(r"C:\NUL"), w(r"C:\dir\NUL")]);
+        assert_eq!(
+            fs.list(w(r"C:\")),
+            [
+                windows::PathBuf::from(w(r"C:\NUL")),
+                windows::PathBuf::from(w(r"C:\dir\NUL"))
+            ]
+        );
     }
 }
 

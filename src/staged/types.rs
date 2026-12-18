@@ -152,6 +152,13 @@ impl<P: 'static> Below<P> {
 
     /// The same, given paths written as `Q`, which are written as `P` with
     /// `back`. That can fail, since not every path can be written every way.
+    #[cfg_attr(
+        not(any(unix, windows)),
+        expect(
+            dead_code,
+            reason = "only the paths of this platform are written as those of std"
+        )
+    )]
     pub(crate) fn map<Q: 'static>(
         self: Arc<Self>,
         f: fn(P) -> Q,
@@ -169,6 +176,13 @@ impl<P: 'static> Below<P> {
 
 /// The same changes, with paths written as `Q`, which are written as `P` with
 /// `back` to read what is below.
+#[cfg_attr(
+    not(any(unix, windows)),
+    expect(
+        dead_code,
+        reason = "only the paths of this platform are written as those of std"
+    )
+)]
 pub(crate) fn map_changes<P: 'static, Q: 'static>(
     changes: Vec<Change<P>>,
     f: fn(P) -> Q,
@@ -665,6 +679,13 @@ impl<P> Contents<P> {
     }
 
     /// The same, with paths written another way.
+    #[cfg_attr(
+        not(any(unix, windows)),
+        expect(
+            dead_code,
+            reason = "only the paths of this platform are written as those of std"
+        )
+    )]
     fn map<Q>(self, f: fn(P) -> Q, below: Arc<Below<Q>>) -> Contents<Q> {
         Contents {
             metadata: self.metadata,
@@ -693,6 +714,13 @@ impl<P> Change<P> {
     /// The same, with paths written another way.
     /// Contents are dropped if there is nothing to read them with, which there
     /// always is when there are any.
+    #[cfg_attr(
+        not(any(unix, windows)),
+        expect(
+            dead_code,
+            reason = "only the paths of this platform are written as those of std"
+        )
+    )]
     fn map<Q>(self, f: fn(P) -> Q, below: Option<&Arc<Below<Q>>>) -> Change<Q> {
         Change {
             path: f(self.path),

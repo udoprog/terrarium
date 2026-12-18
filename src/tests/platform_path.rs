@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use alloc::borrow::{Cow, ToOwned};
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::unix;
@@ -87,6 +88,27 @@ fn owned_and_borrowed() {
     assert!(unix::Path::new("/a") < unix::Path::new("/b"));
     assert_eq!(unix::PathBuf::default().into_vec(), b"");
     assert_eq!(unix::Path::new("").as_bytes(), b"");
+}
+
+/// A shared path is the path it was made from, and keeps what it is made of
+/// for as long as any clone of it is around.
+#[test]
+fn shared() {
+    let shared = Arc::<unix::Path>::from(unix::Path::new(b"/dir/\xff"));
+    let clone = shared.clone();
+    drop(shared);
+    assert_eq!(clone.as_bytes(), b"/dir/\xff");
+    assert_eq!(clone.to_path_buf(), unix::Path::new(b"/dir/\xff"));
+
+    let shared = Arc::<unix::Path>::from(unix::PathBuf::default());
+    assert_eq!(shared.as_bytes(), b"");
+
+    let units = [u16::from(b'C'), u16::from(b':'), 0xd800];
+    let shared = Arc::<windows::Path>::from(windows::PathBuf::from(units.to_vec()));
+    let weak = Arc::downgrade(&shared);
+    assert_eq!(shared.as_wide(), units);
+    drop(shared);
+    assert!(weak.upgrade().is_none());
 }
 
 /// They are shown like strings, with what does not make one escaped, rather

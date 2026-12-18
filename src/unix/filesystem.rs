@@ -63,7 +63,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
-        Dispatch::current_dir(self).map(PathBuf::from)
+        Dispatch::current_dir(self)
     }
 
     /// Change the current directory.
@@ -85,7 +85,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::set_current_dir(self, path.as_ref().as_bytes())
+        Dispatch::set_current_dir(self, path.as_ref())
     }
 
     /// What is known about what a path leads to, following symbolic links.
@@ -108,7 +108,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        Dispatch::metadata(self, path.as_ref().as_bytes())
+        Dispatch::metadata(self, path.as_ref())
     }
 
     /// What is known about what is at a path, which is not followed if it is a
@@ -132,7 +132,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
+        Dispatch::symlink_metadata(self, path.as_ref())
     }
 
     /// What the last name of a path is called in the directory that it is
@@ -157,7 +157,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        Dispatch::file_name(self, path.as_ref().as_bytes())
+        Dispatch::file_name(self, path.as_ref())
     }
 
     /// Where a symbolic link leads.
@@ -177,7 +177,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::read_link(self, path.as_ref().as_bytes()).map(PathBuf::from)
+        Dispatch::read_link(self, path.as_ref())
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -199,7 +199,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(PathBuf::from)
+        Dispatch::canonicalize(self, path.as_ref())
     }
 
     /// Iterate over the name and kind of everything in a directory.
@@ -225,7 +225,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
-        Dispatch::read_dir(self, path.as_ref().as_bytes())
+        Dispatch::read_dir(self, path.as_ref())
     }
 
     /// The capabilities that a file gives what runs it.
@@ -246,7 +246,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref().as_bytes())
+        Dispatch::capabilities(self, path.as_ref())
     }
 
     /// Create a directory along with those that lead to it, unless it is there
@@ -274,7 +274,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::create_dir_all(self, path.as_ref().as_bytes())
+        Dispatch::create_dir_all(self, path.as_ref())
     }
 
     /// Create a directory as `builder` says, like
@@ -302,7 +302,7 @@ impl Filesystem {
         path: impl AsRef<Path>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        Dispatch::create_dir_with(self, path.as_ref().as_bytes(), builder)
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
     }
 
     /// Set the permission bits of what a path leads to, following symbolic
@@ -324,7 +324,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
+        Dispatch::set_mode(self, path.as_ref(), mode)
     }
 
     /// Set the times of what a path leads to, following symbolic links,
@@ -353,7 +353,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
-        Dispatch::set_times(self, path.as_ref().as_bytes(), times)
+        Dispatch::set_times(self, path.as_ref(), times)
     }
 
     /// Set the times of what is at a path, which is not followed if it is a
@@ -383,7 +383,7 @@ impl Filesystem {
         path: impl AsRef<Path>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
-        Dispatch::set_times_nofollow(self, path.as_ref().as_bytes(), times)
+        Dispatch::set_times_nofollow(self, path.as_ref(), times)
     }
 
     /// Open a file to read it. A directory can be opened too, which can be
@@ -408,7 +408,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::open(self, path.as_ref().as_bytes())
+        Dispatch::open(self, path.as_ref())
     }
 
     /// Open a file as `options` say, see [`unix::OpenOptions`].
@@ -435,7 +435,7 @@ impl Filesystem {
         path: impl AsRef<Path>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
-        Dispatch::open_with(self, path.as_ref().as_bytes(), options)
+        Dispatch::open_with(self, path.as_ref(), options)
     }
 
     /// Create a file to write to, which nothing can be at already, with
@@ -458,7 +458,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref().as_bytes())
+        Dispatch::create(self, path.as_ref())
     }
 
     /// Make a symbolic link at `path` that leads to `target`.
@@ -480,7 +480,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
+        Dispatch::symlink(self, target.as_ref(), path.as_ref())
     }
 
     /// Give what is at `original` another name, which is `path`.
@@ -502,7 +502,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
+        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
     }
 
     /// Copy a file to where nothing is.
@@ -525,7 +525,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
+        Dispatch::copy(self, from.as_ref(), to.as_ref())
     }
 
     /// Move what is at `from` to `to`.
@@ -544,12 +544,12 @@ impl Filesystem {
     /// memory.put(b"/b", b"two")?;
     /// let fs = unix::Filesystem::from(memory.clone());
     /// fs.rename(b"/a", b"/b")?;
-    /// assert_eq!(memory.list(b"/"), [b"/b".to_vec()]);
+    /// assert_eq!(memory.list(b"/"), [unix::Path::new("/b")]);
     /// assert_eq!(fs.metadata(b"/b")?.len(), 3);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
+        Dispatch::rename(self, from.as_ref(), to.as_ref())
     }
 
     /// Exchange what is at two paths at once, which only some filesystems can
@@ -573,7 +573,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
+        Dispatch::exchange(self, a.as_ref(), b.as_ref())
     }
 
     /// Remove something that is not a directory.
@@ -595,7 +595,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_file(self, path.as_ref().as_bytes())
+        Dispatch::remove_file(self, path.as_ref())
     }
 
     /// Remove a directory that is empty.
@@ -616,7 +616,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir(self, path.as_ref().as_bytes())
+        Dispatch::remove_dir(self, path.as_ref())
     }
 
     /// Remove a directory along with everything in it.
@@ -638,7 +638,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
+        Dispatch::remove_dir_all(self, path.as_ref())
     }
 
     /// Lock a file, which is made if it is not there, unless something else
@@ -662,7 +662,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock(self, path.as_ref().as_bytes())
+        Dispatch::try_lock(self, path.as_ref())
     }
 
     /// Lock a file, which is made if it is not there, waiting until nothing
@@ -684,7 +684,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        Dispatch::lock(self, path.as_ref().as_bytes())
+        Dispatch::lock(self, path.as_ref())
     }
 
     /// Whether `this` and `other` are the same filesystem, like
@@ -709,59 +709,59 @@ impl Filesystem {
 /// What every filesystem that behaves like on Unix does, which
 /// [`Filesystem`] erases behind a pointer and a vtable.
 pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
-    fn current_dir(&self) -> io::Result<Vec<u8>>;
+    fn current_dir(&self) -> io::Result<PathBuf>;
 
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()>;
+    fn set_current_dir(&self, path: &Path) -> io::Result<()>;
 
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+    fn metadata(&self, path: &Path) -> io::Result<unix::Metadata>;
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata>;
+    fn symlink_metadata(&self, path: &Path) -> io::Result<unix::Metadata>;
 
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u8>>;
 
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
 
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>>;
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir>;
+    fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir>;
 
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities>;
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()>;
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
 
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()>;
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()>;
 
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()>;
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
 
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+    fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()>;
 
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()>;
+    fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()>;
 
-    fn open(&self, path: &[u8]) -> io::Result<File>;
+    fn open(&self, path: &Path) -> io::Result<File>;
 
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File>;
+    fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File>;
 
-    fn create(&self, path: &[u8]) -> io::Result<File>;
+    fn create(&self, path: &Path) -> io::Result<File>;
 
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()>;
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()>;
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()>;
 
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
 
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()>;
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
 
-    fn remove_file(&self, path: &[u8]) -> io::Result<()>;
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
 
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
 
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
 
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>>;
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
-    fn lock(&self, path: &[u8]) -> io::Result<Lock>;
+    fn lock(&self, path: &Path) -> io::Result<Lock>;
 }
 
 /// What a [`Filesystem`] does with what it has erased.
@@ -780,33 +780,33 @@ struct VTable {
     /// paths into what they are made of here and calls this one.
     #[cfg(unix)]
     paths: &'static crate::filesystem::FilesystemVTable,
-    current_dir: fn(NonNull<()>) -> io::Result<Vec<u8>>,
-    set_current_dir: fn(NonNull<()>, &[u8]) -> io::Result<()>,
-    metadata: fn(NonNull<()>, &[u8]) -> io::Result<unix::Metadata>,
-    symlink_metadata: fn(NonNull<()>, &[u8]) -> io::Result<unix::Metadata>,
-    file_name: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
-    read_link: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
-    canonicalize: fn(NonNull<()>, &[u8]) -> io::Result<Vec<u8>>,
-    read_dir: fn(NonNull<()>, &[u8]) -> io::Result<unix::ReadDir>,
-    capabilities: fn(NonNull<()>, &[u8]) -> io::Result<Capabilities>,
-    create_dir_all: fn(NonNull<()>, &[u8]) -> io::Result<()>,
-    create_dir_with: fn(NonNull<()>, &[u8], &unix::DirBuilder) -> io::Result<()>,
-    set_mode: fn(NonNull<()>, &[u8], u32) -> io::Result<()>,
-    set_times: fn(NonNull<()>, &[u8], unix::FileTimes) -> io::Result<()>,
-    set_times_nofollow: fn(NonNull<()>, &[u8], unix::FileTimes) -> io::Result<()>,
-    open: fn(NonNull<()>, &[u8]) -> io::Result<File>,
-    open_with: fn(NonNull<()>, &[u8], &unix::OpenOptions) -> io::Result<File>,
-    create: fn(NonNull<()>, &[u8]) -> io::Result<File>,
-    symlink: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
-    hard_link: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
-    copy: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
-    rename: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
-    exchange: fn(NonNull<()>, &[u8], &[u8]) -> io::Result<()>,
-    remove_file: fn(NonNull<()>, &[u8]) -> io::Result<()>,
-    remove_dir: fn(NonNull<()>, &[u8]) -> io::Result<()>,
-    remove_dir_all: fn(NonNull<()>, &[u8]) -> io::Result<()>,
-    try_lock: fn(NonNull<()>, &[u8]) -> io::Result<Option<Lock>>,
-    lock: fn(NonNull<()>, &[u8]) -> io::Result<Lock>,
+    current_dir: fn(NonNull<()>) -> io::Result<PathBuf>,
+    set_current_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
+    metadata: fn(NonNull<()>, &Path) -> io::Result<unix::Metadata>,
+    symlink_metadata: fn(NonNull<()>, &Path) -> io::Result<unix::Metadata>,
+    file_name: fn(NonNull<()>, &Path) -> io::Result<Vec<u8>>,
+    read_link: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    canonicalize: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    read_dir: fn(NonNull<()>, &Path) -> io::Result<unix::ReadDir>,
+    capabilities: fn(NonNull<()>, &Path) -> io::Result<Capabilities>,
+    create_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
+    create_dir_with: fn(NonNull<()>, &Path, &unix::DirBuilder) -> io::Result<()>,
+    set_mode: fn(NonNull<()>, &Path, u32) -> io::Result<()>,
+    set_times: fn(NonNull<()>, &Path, unix::FileTimes) -> io::Result<()>,
+    set_times_nofollow: fn(NonNull<()>, &Path, unix::FileTimes) -> io::Result<()>,
+    open: fn(NonNull<()>, &Path) -> io::Result<File>,
+    open_with: fn(NonNull<()>, &Path, &unix::OpenOptions) -> io::Result<File>,
+    create: fn(NonNull<()>, &Path) -> io::Result<File>,
+    symlink: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    hard_link: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    copy: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    rename: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    exchange: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    remove_file: fn(NonNull<()>, &Path) -> io::Result<()>,
+    remove_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
+    remove_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
+    try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
 }
 
 /// The vtable of a `T`, of which there is only the one.
@@ -947,137 +947,137 @@ impl sealed::Sealed for Filesystem {
 
 impl Dispatch for Filesystem {
     #[inline]
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
+    fn current_dir(&self) -> io::Result<PathBuf> {
         (self.vtable.current_dir)(self.pointer)
     }
 
     #[inline]
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         (self.vtable.set_current_dir)(self.pointer, path)
     }
 
     #[inline]
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         (self.vtable.metadata)(self.pointer, path)
     }
 
     #[inline]
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         (self.vtable.symlink_metadata)(self.pointer, path)
     }
 
     #[inline]
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         (self.vtable.file_name)(self.pointer, path)
     }
 
     #[inline]
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         (self.vtable.read_link)(self.pointer, path)
     }
 
     #[inline]
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         (self.vtable.canonicalize)(self.pointer, path)
     }
 
     #[inline]
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+    fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
         (self.vtable.read_dir)(self.pointer, path)
     }
 
     #[inline]
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         (self.vtable.capabilities)(self.pointer, path)
     }
 
     #[inline]
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         (self.vtable.create_dir_all)(self.pointer, path)
     }
 
     #[inline]
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
         (self.vtable.create_dir_with)(self.pointer, path, builder)
     }
 
     #[inline]
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         (self.vtable.set_mode)(self.pointer, path, mode)
     }
 
     #[inline]
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         (self.vtable.set_times)(self.pointer, path, times)
     }
 
     #[inline]
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         (self.vtable.set_times_nofollow)(self.pointer, path, times)
     }
 
     #[inline]
-    fn open(&self, path: &[u8]) -> io::Result<File> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         (self.vtable.open)(self.pointer, path)
     }
 
     #[inline]
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
         (self.vtable.open_with)(self.pointer, path, options)
     }
 
     #[inline]
-    fn create(&self, path: &[u8]) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         (self.vtable.create)(self.pointer, path)
     }
 
     #[inline]
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         (self.vtable.symlink)(self.pointer, target, path)
     }
 
     #[inline]
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         (self.vtable.hard_link)(self.pointer, original, path)
     }
 
     #[inline]
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         (self.vtable.copy)(self.pointer, from, to)
     }
 
     #[inline]
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         (self.vtable.rename)(self.pointer, from, to)
     }
 
     #[inline]
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         (self.vtable.exchange)(self.pointer, a, b)
     }
 
     #[inline]
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
         (self.vtable.remove_file)(self.pointer, path)
     }
 
     #[inline]
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
         (self.vtable.remove_dir)(self.pointer, path)
     }
 
     #[inline]
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         (self.vtable.remove_dir_all)(self.pointer, path)
     }
 
     #[inline]
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         (self.vtable.try_lock)(self.pointer, path)
     }
 
     #[inline]
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
         (self.vtable.lock)(self.pointer, path)
     }
 }
@@ -1101,7 +1101,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
-        Dispatch::current_dir(self).map(PathBuf::from)
+        Dispatch::current_dir(self)
     }
 
     /// See [`Filesystem::set_current_dir`].
@@ -1128,7 +1128,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::set_current_dir(self, path.as_ref().as_bytes())
+        Dispatch::set_current_dir(self, path.as_ref())
     }
 
     /// See [`Filesystem::metadata`].
@@ -1153,7 +1153,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        Dispatch::metadata(self, path.as_ref().as_bytes())
+        Dispatch::metadata(self, path.as_ref())
     }
 
     /// See [`Filesystem::symlink_metadata`].
@@ -1177,7 +1177,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        Dispatch::symlink_metadata(self, path.as_ref().as_bytes())
+        Dispatch::symlink_metadata(self, path.as_ref())
     }
 
     /// See [`Filesystem::file_name`].
@@ -1199,7 +1199,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        Dispatch::file_name(self, path.as_ref().as_bytes())
+        Dispatch::file_name(self, path.as_ref())
     }
 
     /// See [`Filesystem::read_link`].
@@ -1221,7 +1221,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::read_link(self, path.as_ref().as_bytes()).map(PathBuf::from)
+        Dispatch::read_link(self, path.as_ref())
     }
 
     /// See [`Filesystem::canonicalize`].
@@ -1244,7 +1244,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::canonicalize(self, path.as_ref().as_bytes()).map(PathBuf::from)
+        Dispatch::canonicalize(self, path.as_ref())
     }
 
     /// See [`Filesystem::read_dir`].
@@ -1268,7 +1268,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
-        Dispatch::read_dir(self, path.as_ref().as_bytes())
+        Dispatch::read_dir(self, path.as_ref())
     }
 
     /// See [`Filesystem::capabilities`].
@@ -1290,7 +1290,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref().as_bytes())
+        Dispatch::capabilities(self, path.as_ref())
     }
 
     /// See [`Filesystem::create_dir_all`].
@@ -1314,7 +1314,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::create_dir_all(self, path.as_ref().as_bytes())
+        Dispatch::create_dir_all(self, path.as_ref())
     }
 
     /// See [`Filesystem::create_dir_with`].
@@ -1341,7 +1341,7 @@ impl unix::Real {
         path: impl AsRef<Path>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        Dispatch::create_dir_with(self, path.as_ref().as_bytes(), builder)
+        Dispatch::create_dir_with(self, path.as_ref(), builder)
     }
 
     /// See [`Filesystem::set_mode`].
@@ -1364,7 +1364,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref().as_bytes(), mode)
+        Dispatch::set_mode(self, path.as_ref(), mode)
     }
 
     /// See [`Filesystem::set_times`].
@@ -1388,7 +1388,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
-        Dispatch::set_times(self, path.as_ref().as_bytes(), times)
+        Dispatch::set_times(self, path.as_ref(), times)
     }
 
     /// See [`Filesystem::set_times_nofollow`].
@@ -1418,7 +1418,7 @@ impl unix::Real {
         path: impl AsRef<Path>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
-        Dispatch::set_times_nofollow(self, path.as_ref().as_bytes(), times)
+        Dispatch::set_times_nofollow(self, path.as_ref(), times)
     }
 
     /// See [`Filesystem::open`].
@@ -1443,7 +1443,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::open(self, path.as_ref().as_bytes())
+        Dispatch::open(self, path.as_ref())
     }
 
     /// See [`Filesystem::open_with`].
@@ -1472,7 +1472,7 @@ impl unix::Real {
         path: impl AsRef<Path>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
-        Dispatch::open_with(self, path.as_ref().as_bytes(), options)
+        Dispatch::open_with(self, path.as_ref(), options)
     }
 
     /// See [`Filesystem::create`].
@@ -1495,7 +1495,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref().as_bytes())
+        Dispatch::create(self, path.as_ref())
     }
 
     /// See [`Filesystem::symlink`].
@@ -1518,7 +1518,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::symlink(self, target.as_ref().as_bytes(), path.as_ref().as_bytes())
+        Dispatch::symlink(self, target.as_ref(), path.as_ref())
     }
 
     /// See [`Filesystem::hard_link`].
@@ -1541,7 +1541,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::hard_link(self, original.as_ref().as_bytes(), path.as_ref().as_bytes())
+        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
     }
 
     /// See [`Filesystem::copy`].
@@ -1564,7 +1564,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::copy(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
+        Dispatch::copy(self, from.as_ref(), to.as_ref())
     }
 
     /// See [`Filesystem::rename`].
@@ -1589,7 +1589,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::rename(self, from.as_ref().as_bytes(), to.as_ref().as_bytes())
+        Dispatch::rename(self, from.as_ref(), to.as_ref())
     }
 
     /// See [`Filesystem::exchange`].
@@ -1613,7 +1613,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::exchange(self, a.as_ref().as_bytes(), b.as_ref().as_bytes())
+        Dispatch::exchange(self, a.as_ref(), b.as_ref())
     }
 
     /// See [`Filesystem::remove_file`].
@@ -1636,7 +1636,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_file(self, path.as_ref().as_bytes())
+        Dispatch::remove_file(self, path.as_ref())
     }
 
     /// See [`Filesystem::remove_dir`].
@@ -1659,7 +1659,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir(self, path.as_ref().as_bytes())
+        Dispatch::remove_dir(self, path.as_ref())
     }
 
     /// See [`Filesystem::remove_dir_all`].
@@ -1683,7 +1683,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir_all(self, path.as_ref().as_bytes())
+        Dispatch::remove_dir_all(self, path.as_ref())
     }
 
     /// See [`Filesystem::try_lock`].
@@ -1708,7 +1708,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock(self, path.as_ref().as_bytes())
+        Dispatch::try_lock(self, path.as_ref())
     }
 
     /// See [`Filesystem::lock`].
@@ -1732,7 +1732,7 @@ impl unix::Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        Dispatch::lock(self, path.as_ref().as_bytes())
+        Dispatch::lock(self, path.as_ref())
     }
 }
 
@@ -1779,222 +1779,222 @@ pub(crate) mod sealed {
 
 #[cfg(feature = "memory")]
 impl Dispatch for unix::Memory {
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
-        Ok(unix::Memory::current_dir(self).into())
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        Ok(unix::Memory::current_dir(self))
     }
 
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         unix::Memory::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         unix::Memory::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         unix::Memory::symlink_metadata(self, path)
     }
 
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         unix::Memory::file_name(self, path)
     }
 
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::Memory::read_link(self, path).map(Into::into)
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        unix::Memory::read_link(self, path)
     }
 
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::Memory::canonicalize(self, path).map(Into::into)
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        unix::Memory::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+    fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
         unix::Memory::read_dir(self, path)
     }
 
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         unix::Memory::capabilities(self, path)
     }
 
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         unix::Memory::create_dir_all(self, path)
     }
 
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
         unix::Memory::create_dir_with(self, path, builder)
     }
 
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         unix::Memory::set_mode(self, path, mode)
     }
 
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         unix::Memory::set_times(self, path, times)
     }
 
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         unix::Memory::set_times_nofollow(self, path, times)
     }
 
-    fn open(&self, path: &[u8]) -> io::Result<File> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         unix::Memory::open(self, path)
     }
 
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
         unix::Memory::open_with(self, path, options)
     }
 
-    fn create(&self, path: &[u8]) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         unix::Memory::create(self, path)
     }
 
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         unix::Memory::symlink(self, target, path)
     }
 
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         unix::Memory::hard_link(self, original, path)
     }
 
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         unix::Memory::copy(self, from, to)
     }
 
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         unix::Memory::rename(self, from, to)
     }
 
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         unix::Memory::exchange(self, a, b)
     }
 
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
         unix::Memory::remove_file(self, path)
     }
 
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
         unix::Memory::remove_dir(self, path)
     }
 
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         unix::Memory::remove_dir_all(self, path)
     }
 
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         unix::Memory::try_lock(self, path)
     }
 
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
         unix::Memory::lock(self, path)
     }
 }
 
 #[cfg(feature = "staged")]
 impl Dispatch for unix::Staged {
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
-        unix::Staged::current_dir(self).map(Into::into)
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        unix::Staged::current_dir(self)
     }
 
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         unix::Staged::set_current_dir(self, path)
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         unix::Staged::metadata(self, path)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         unix::Staged::symlink_metadata(self, path)
     }
 
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         unix::Staged::file_name(self, path)
     }
 
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::Staged::read_link(self, path).map(Into::into)
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        unix::Staged::read_link(self, path)
     }
 
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
-        unix::Staged::canonicalize(self, path).map(Into::into)
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        unix::Staged::canonicalize(self, path)
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+    fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
         unix::Staged::read_dir(self, path)
     }
 
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         unix::Staged::capabilities(self, path)
     }
 
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         unix::Staged::create_dir_all(self, path)
     }
 
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
         unix::Staged::create_dir_with(self, path, builder)
     }
 
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         unix::Staged::set_mode(self, path, mode)
     }
 
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         unix::Staged::set_times(self, path, times)
     }
 
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         unix::Staged::set_times_nofollow(self, path, times)
     }
 
-    fn open(&self, path: &[u8]) -> io::Result<File> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         unix::Staged::open(self, path)
     }
 
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
         unix::Staged::open_with(self, path, options)
     }
 
-    fn create(&self, path: &[u8]) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         unix::Staged::create(self, path)
     }
 
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         unix::Staged::symlink(self, target, path)
     }
 
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         unix::Staged::hard_link(self, original, path)
     }
 
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         unix::Staged::copy(self, from, to)
     }
 
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         unix::Staged::rename(self, from, to)
     }
 
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         unix::Staged::exchange(self, a, b)
     }
 
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
         unix::Staged::remove_file(self, path)
     }
 
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
         unix::Staged::remove_dir(self, path)
     }
 
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         unix::Staged::remove_dir_all(self, path)
     }
 
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         unix::Staged::try_lock(self, path)
     }
 
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
         unix::Staged::lock(self, path)
     }
 }

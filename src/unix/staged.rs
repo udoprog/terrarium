@@ -148,8 +148,8 @@ type Shared = SharedFile<Found>;
 const OWNER_FILLS: u32 = 0o300;
 
 /// Write where something is as a path.
-fn write(loc: &[Name]) -> Vec<u8> {
-    path::write(loc)
+fn write(loc: &[Name]) -> PathBuf {
+    PathBuf::from_names(loc)
 }
 
 /// Whether two places are written the same, which they can be found by
@@ -269,7 +269,7 @@ impl Staging {
 
     /// What the base calls the last name of a path, if it ignores case and it
     /// is written there the same as `name` but for case.
-    fn stored_name(&self, path: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    fn stored_name(&self, path: &Path, name: &[u8]) -> Option<Vec<u8>> {
         let folding = self.rules.folding()?;
         let stored = self.base.file_name(path).ok()?;
         path::same_name(&stored, name, folding).then_some(stored)
@@ -346,7 +346,7 @@ impl Staging {
 
     /// Where something is below, written from the root, which is written
     /// directly rather than from its names, with nothing more allocated.
-    fn written(&self, found: Found, name: Option<&[u8]>) -> Vec<u8> {
+    fn written(&self, found: Found, name: Option<&[u8]>) -> PathBuf {
         let mut len = name.map_or(0, |name| name.len() + 1);
         let mut at = self.seen(found);
 
@@ -356,7 +356,7 @@ impl Staging {
         }
 
         if len == 0 {
-            return b"/".to_vec();
+            return PathBuf::from(Path::new("/"));
         }
 
         let mut out = alloc::vec![b'/'; len];
@@ -378,7 +378,7 @@ impl Staging {
             at = self.seen(parent);
         }
 
-        out
+        PathBuf::from(out)
     }
 
     fn look(&self, found: Found) -> io::Result<Option<Stat>> {
@@ -697,14 +697,14 @@ impl<'a> State<'a> {
         self.overlay.metadata(thing.key)
     }
 
-    fn contents(&self, thing: Thing) -> io::Result<Contents<Vec<u8>>> {
+    fn contents(&self, thing: Thing) -> io::Result<Contents<PathBuf>> {
         let source = match self.node(thing.key)? {
             Node::Below(_, found, _)
             | Node::Dir(Dir {
                 origin: Some(found),
                 ..
             }) => Source::Base(self.lower.written(*found, None)),
-            Node::Symlink(_, link) => Source::Symlink(link.target.to_vec()),
+            Node::Symlink(_, link) => Source::Symlink(link.target.to_path_buf()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(self.lower.written(*found, None)),
@@ -720,17 +720,17 @@ impl<'a> State<'a> {
     }
 
     /// Where a symbolic link leads.
-    fn target(&self, contents: &Contents<Vec<u8>>) -> io::Result<Vec<u8>> {
+    fn target(&self, contents: &Contents<PathBuf>) -> io::Result<PathBuf> {
         match &contents.source {
             Source::Symlink(target) => Ok(target.clone()),
-            Source::Base(path) => self.base.read_link(path).map(PathBuf::into_vec),
+            Source::Base(path) => self.base.read_link(path),
             _ => error(ErrorKind::InvalidInput),
         }
     }
 
     /// Whether two things are the same. Anything that can't be read is taken
     /// to be different.
-    fn is_same(&self, x: &Contents<Vec<u8>>, y: &Contents<Vec<u8>>) -> bool {
+    fn is_same(&self, x: &Contents<PathBuf>, y: &Contents<PathBuf>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
         if a.kind() == b.kind() && a.mode != b.mode {
@@ -747,8 +747,8 @@ impl<'a> State<'a> {
                     return true;
                 }
 
-                let open = |contents: &Contents<Vec<u8>>| {
-                    common::open(contents, Platform::Unix, |path: &Vec<u8>| {
+                let open = |contents: &Contents<PathBuf>| {
+                    common::open(contents, Platform::Unix, |path: &PathBuf| {
                         self.base.open(path)
                     })
                 };
@@ -869,7 +869,7 @@ impl<'a> State<'a> {
         (moved, kept)
     }
 
-    fn changes(&self) -> io::Result<Vec<Change<Vec<u8>>>> {
+    fn changes(&self) -> io::Result<Vec<Change<PathBuf>>> {
         let (moved, kept) = self.moved();
         let mut out = Vec::<Out>::new();
 
@@ -1115,12 +1115,12 @@ impl State<'_> {
 type Out = (
     Loc,
     Diff<Loc>,
-    Option<Contents<Vec<u8>>>,
-    Option<Contents<Vec<u8>>>,
+    Option<Contents<PathBuf>>,
+    Option<Contents<PathBuf>>,
 );
 
 /// What is in the base somewhere.
-fn base_contents(loc: &[Name], metadata: Stat) -> Contents<Vec<u8>> {
+fn base_contents(loc: &[Name], metadata: Stat) -> Contents<PathBuf> {
     Contents {
         metadata,
         source: Source::Base(write(loc)),
@@ -1129,7 +1129,7 @@ fn base_contents(loc: &[Name], metadata: Stat) -> Contents<Vec<u8>> {
 
 /// Something to do to the base.
 struct Planned {
-    operation: OperationKind<Vec<u8>>,
+    operation: OperationKind<PathBuf>,
     action: Action,
     /// What has to be as it was found before this is done, and where it is by
     /// then.
@@ -1167,7 +1167,7 @@ enum What {
         mode: Option<u32>,
     },
     File(Shared),
-    Symlink(Vec<u8>),
+    Symlink(PathBuf),
     /// What is here in the base, which is moved.
     Base(Loc, Kind),
     /// A copy of something in the base.
@@ -1509,7 +1509,7 @@ impl Planner<'_> {
                 } else {
                     self.symlinks.insert(*id, at.clone());
                     self.set_times(&at, link.times.stamps, None);
-                    What::Symlink(link.target.to_vec())
+                    What::Symlink(link.target.to_path_buf())
                 }
             }
             None => return,
@@ -2006,7 +2006,7 @@ impl Emit<'_> {
 
     fn push(
         &mut self,
-        operation: OperationKind<Vec<u8>>,
+        operation: OperationKind<PathBuf>,
         action: Action,
         watch: Vec<(Loc, Found)>,
     ) {
@@ -2085,7 +2085,7 @@ impl Emit<'_> {
         occupant: Option<(Loc, bool)>,
         mut watch: Vec<(Loc, Found)>,
         is_dir: bool,
-        make: impl FnOnce(Vec<u8>) -> (OperationKind<Vec<u8>>, Action),
+        make: impl FnOnce(PathBuf) -> (OperationKind<PathBuf>, Action),
     ) {
         watch.extend(parent.clone());
 
@@ -2228,7 +2228,7 @@ impl<'a> Apply<'a> {
     }
 
     /// Make sure that what depends on something finds it as it was.
-    fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<Vec<u8>>> {
+    fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<PathBuf>> {
         let seen = self.state.seen(found);
 
         let (true, Some(mut was)) = (seen.depended, seen.metadata) else {
@@ -2305,7 +2305,7 @@ impl<'a> Apply<'a> {
         changed.into_iter().min()
     }
 
-    fn step(&mut self, step: &Planned) -> Result<(), Reason<Vec<u8>>> {
+    fn step(&mut self, step: &Planned) -> Result<(), Reason<PathBuf>> {
         for (loc, found) in &step.watch {
             self.check(loc, *found)?;
         }
@@ -2369,9 +2369,9 @@ impl<'a> Apply<'a> {
     /// matter.
     fn is_itself(
         &self,
-        operation: &OperationKind<Vec<u8>>,
+        operation: &OperationKind<PathBuf>,
         found: &Stat,
-    ) -> Result<bool, Reason<Vec<u8>>> {
+    ) -> Result<bool, Reason<PathBuf>> {
         let OperationKind::Rename { from, to } = operation else {
             return Ok(false);
         };
@@ -2380,7 +2380,7 @@ impl<'a> Apply<'a> {
             return Ok(false);
         };
 
-        if !path::same_name(from, to, folding) {
+        if !path::same_name(from.as_bytes(), to.as_bytes(), folding) {
             return Ok(false);
         }
 
@@ -2433,7 +2433,7 @@ impl<'a> Apply<'a> {
                     && over.kind() != Kind::Dir
                     && stat(base.symlink_metadata(from))?.id() == over.id()
                 {
-                    let name = to.rsplit(|unit| *unit == b'/').next();
+                    let name = to.split_last().ok().map(|(_, name)| name);
 
                     if self.state.lower.rules.case_sensitive
                         || base.file_name(to)?.as_slice() == name.unwrap_or_default()
@@ -2564,23 +2564,18 @@ impl Staged {
 
     /// Where a path is from the root, which is where the filesystem below is
     /// if it is relative.
-    fn absolute<'p>(&self, path: &'p [u8]) -> io::Result<Cow<'p, [u8]>> {
+    fn absolute<'p>(&self, path: &'p Path) -> io::Result<Cow<'p, Path>> {
         if path.is_empty() {
             return error(ErrorKind::NotFound);
         }
 
-        if path.starts_with(b"/") {
+        if path.is_absolute() {
             return Ok(Cow::Borrowed(path));
         }
 
-        let mut out = self.base.current_dir()?.into_vec();
-
-        if !out.ends_with(b"/") {
-            out.push(b'/');
-        }
-
-        out.extend_from_slice(path);
-        Ok(Cow::Owned(out))
+        Ok(Cow::Owned(
+            self.base.current_dir()?.join_name(path.as_bytes()),
+        ))
     }
 
     /// The filesystem below.
@@ -2629,7 +2624,7 @@ impl Staged {
         size: u64,
         read: Elsewhere,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
@@ -2668,13 +2663,13 @@ impl Staged {
         let (open, read_link) = (self.base.clone(), self.base.clone());
         let below = Below::new(
             Platform::Unix,
-            move |path: &Vec<u8>| open.open(path),
-            move |path: &Vec<u8>| read_link.read_link(path).map(PathBuf::into_vec),
+            move |path: &PathBuf| open.open(path),
+            move |path: &PathBuf| read_link.read_link(path),
         );
         let changes = changes.into_iter();
-        let changes = changes.map(|change| types::Change::new(change, &below));
-        let back: fn(&PathBuf) -> io::Result<Vec<u8>> = |path| Ok(path.as_bytes().to_vec());
-        Ok(types::map_changes(changes.collect(), PathBuf::from, back))
+        Ok(changes
+            .map(|change| types::Change::new(change, &below))
+            .collect())
     }
 
     /// Everything that applying what is staged would do, in order. This is worked
@@ -2778,7 +2773,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.base.set_current_dir(path)
     }
 
@@ -2802,7 +2797,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.capabilities(&self.absolute(path)?)
     }
 
@@ -2826,7 +2821,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory
             .metadata(&self.absolute(path)?)
             .map(unix::Metadata::from)
@@ -2851,7 +2846,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory
             .symlink_metadata(&self.absolute(path)?)
             .map(unix::Metadata::from)
@@ -2881,7 +2876,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.file_name(&self.absolute(path)?)
     }
 
@@ -2903,10 +2898,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        let path = path.as_ref().as_bytes();
-        self.memory
-            .read_link(&self.absolute(path)?)
-            .map(PathBuf::from)
+        let path = path.as_ref();
+        self.memory.read_link(&self.absolute(path)?)
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -2928,10 +2921,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        let path = path.as_ref().as_bytes();
-        self.memory
-            .canonicalize(&self.absolute(path)?)
-            .map(PathBuf::from)
+        let path = path.as_ref();
+        self.memory.canonicalize(&self.absolute(path)?)
     }
 
     /// The name and kind of everything in a directory, in order.
@@ -2956,7 +2947,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
         Ok(unix::ReadDir::new(
             path,
@@ -2986,7 +2977,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.create_dir_all(&self.absolute(path)?)
     }
 
@@ -3021,7 +3012,7 @@ impl Staged {
         path: impl AsRef<Path>,
         builder: &unix::DirBuilder,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.create_dir_with(&self.absolute(path)?, builder)
     }
 
@@ -3049,7 +3040,7 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.set_mode(&self.absolute(path)?, mode)
     }
 
@@ -3080,7 +3071,7 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, true)
     }
 
@@ -3112,7 +3103,7 @@ impl Staged {
         path: impl AsRef<Path>,
         times: unix::FileTimes,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.set_times(&self.absolute(path)?, times.0, false)
     }
 
@@ -3138,7 +3129,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.open(&self.absolute(path)?)
     }
 
@@ -3170,7 +3161,7 @@ impl Staged {
         path: impl AsRef<Path>,
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.open_with(&self.absolute(path)?, options)
     }
 
@@ -3196,7 +3187,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.create(&self.absolute(path)?)
     }
 
@@ -3221,8 +3212,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        let target = target.as_ref().as_bytes();
-        let path = path.as_ref().as_bytes();
+        let target = target.as_ref();
+        let path = path.as_ref();
         self.memory.symlink(target, &self.absolute(path)?)
     }
 
@@ -3247,8 +3238,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        let original = original.as_ref().as_bytes();
-        let path = path.as_ref().as_bytes();
+        let original = original.as_ref();
+        let path = path.as_ref();
         let original = self.absolute(original)?;
         self.memory.hard_link(&original, &self.absolute(path)?)
     }
@@ -3274,8 +3265,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref().as_bytes();
-        let to = to.as_ref().as_bytes();
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
     }
 
@@ -3300,8 +3291,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref().as_bytes();
-        let to = to.as_ref().as_bytes();
+        let from = from.as_ref();
+        let to = to.as_ref();
         self.memory
             .rename(&self.absolute(from)?, &self.absolute(to)?)
     }
@@ -3327,8 +3318,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        let a = a.as_ref().as_bytes();
-        let b = b.as_ref().as_bytes();
+        let a = a.as_ref();
+        let b = b.as_ref();
         self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
     }
 
@@ -3352,7 +3343,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.remove_file(&self.absolute(path)?)
     }
 
@@ -3376,7 +3367,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.remove_dir(&self.absolute(path)?)
     }
 
@@ -3402,7 +3393,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.memory.remove_dir_all(&self.absolute(path)?)
     }
 
@@ -3426,7 +3417,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.base.try_lock(path)
     }
 
@@ -3450,13 +3441,13 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref();
         self.base.lock(path)
     }
 }
 
 /// Make the filesystem below what is staged.
-fn apply(overlay: Overlay<'_, Staging>, temporary_prefix: &[u8]) -> Result<(), Failure<Vec<u8>>> {
+fn apply(overlay: Overlay<'_, Staging>, temporary_prefix: &[u8]) -> Result<(), Failure<PathBuf>> {
     for file in overlay.files() {
         guard(file).applied = true;
     }

@@ -27,6 +27,7 @@ use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard};
 use crate::time::Times;
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
+use crate::windows::{Path, PathBuf};
 use crate::{File, Kind, Lock, windows};
 
 use crate::memory::common::{self, Faults, LinkTimes, Locked, NodeId};
@@ -118,8 +119,8 @@ impl Location {
         }
     }
 
-    pub(crate) fn write(&self) -> Vec<u16> {
-        path::write(&self.volume, &self.names)
+    pub(crate) fn write(&self) -> PathBuf {
+        self.volume.path(&self.names)
     }
 }
 
@@ -235,7 +236,7 @@ pub(crate) enum Slot {
 
 pub(crate) struct Link {
     /// What it leads to, which is what it reads as.
-    pub(crate) target: Arc<[u16]>,
+    pub(crate) target: Arc<Path>,
     /// Whether it is a link to a directory.
     pub(crate) dir: bool,
     /// When it was made, and when it was last changed.
@@ -315,14 +316,14 @@ enum Source<'p> {
 
 #[derive(Clone)]
 enum Units<'p> {
-    Borrowed(&'p [u16]),
-    Shared(Arc<[u16]>),
+    Borrowed(&'p Path),
+    Shared(Arc<Path>),
 }
 
 /// Where the name of a step is.
 pub(crate) enum Here<'p> {
     Borrowed(&'p [u16]),
-    Shared(Arc<[u16]>, usize, usize),
+    Shared(Arc<Path>, usize, usize),
     Names(Arc<Location>, usize),
 }
 
@@ -330,7 +331,7 @@ impl Here<'_> {
     fn name(&self) -> &[u16] {
         match self {
             Self::Borrowed(name) => name,
-            Self::Shared(path, start, end) => &path[*start..*end],
+            Self::Shared(path, start, end) => &path.as_wide()[*start..*end],
             Self::Names(location, n) => &location.names[*n],
         }
     }
@@ -356,10 +357,12 @@ impl<'p> Source<'p> {
             Self::Path(units, cursor, up) => loop {
                 let step = match units {
                     Units::Borrowed(path) => {
-                        let path: &'p [u16] = path;
+                        let path: &'p Path = path;
 
                         match cursor.next(path)? {
-                            At::Name(start, end) => Next::Name(Here::Borrowed(&path[start..end])),
+                            At::Name(start, end) => {
+                                Next::Name(Here::Borrowed(&path.as_wide()[start..end]))
+                            }
                             At::Parent => Next::Parent,
                         }
                     }
@@ -881,7 +884,7 @@ where
             return Ok(*id);
         }
 
-        let Some(origin) = self.lower.root(&path::write::<_, Name>(volume, &[]))? else {
+        let Some(origin) = self.lower.root(volume.path::<Name>(&[]).as_wide())? else {
             return error(ErrorKind::NotFound);
         };
 
@@ -914,10 +917,12 @@ where
     }
 
     /// Where a symbolic link leads, if it is one.
-    fn target(&self, id: NodeId) -> io::Result<Option<Arc<[u16]>>> {
+    fn target(&self, id: NodeId) -> io::Result<Option<Arc<Path>>> {
         Ok(match self.find(id)? {
             Node::Symlink(_, link) => Some(link.target.clone()),
-            Node::Below(_, origin, Kind::Symlink) => Some(self.lower.target(*origin)?.into()),
+            Node::Below(_, origin, Kind::Symlink) => {
+                Some(Arc::from(Path::new(&*self.lower.target(*origin)?)))
+            }
             _ => None,
         })
     }
@@ -989,10 +994,10 @@ where
     /// The steps of a path, and the root that they start from.
     fn start<'p>(
         &mut self,
-        path: &'p [u16],
+        path: &'p Path,
         trail: &mut impl Trail,
     ) -> io::Result<(NodeId, Walking<'p>)> {
-        let (anchor, cursor) = path::read(path)?;
+        let (anchor, cursor) = path.read()?;
         let ups = cursor.parents(path);
         let (root, current) = self.anchored(&anchor, ups, None, trail)?;
 
@@ -1014,13 +1019,13 @@ where
     /// from where it starts.
     fn follow(
         &mut self,
-        target: Arc<[u16]>,
+        target: Arc<Path>,
         root: &mut NodeId,
         current: &mut NodeId,
         steps: &mut Walking<'_>,
         trail: &mut impl Trail,
     ) -> io::Result<()> {
-        let (anchor, cursor) = path::read_link(&target)?;
+        let (anchor, cursor) = target.read_target()?;
 
         if anchor == Anchor::Relative {
             steps
@@ -1149,7 +1154,7 @@ where
     /// and `trail` is given where that is without links.
     fn walk(
         &mut self,
-        path: &[u16],
+        path: &Path,
         follow: bool,
         trail: &mut impl Trail,
     ) -> io::Result<Option<NodeId>> {
@@ -1163,7 +1168,7 @@ where
     }
 
     /// What a path leads to.
-    fn resolve(&mut self, path: &[u16], follow: bool) -> io::Result<NodeId> {
+    fn resolve(&mut self, path: &Path, follow: bool) -> io::Result<NodeId> {
         match self.walk(path, follow, &mut ())? {
             Some(id) => Ok(id),
             None => error(ErrorKind::NotFound),
@@ -1173,7 +1178,7 @@ where
     /// The directory that a path leads to, to search what is in it. A link
     /// that is the last name and was made to lead to something other than a
     /// directory is not searched, as it is not one.
-    fn resolve_searched(&mut self, path: &[u16]) -> io::Result<NodeId> {
+    fn resolve_searched(&mut self, path: &Path) -> io::Result<NodeId> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
         steps.typed = ErrorKind::NotADirectory;
         let start = root;
@@ -1185,7 +1190,7 @@ where
     }
 
     /// What a path leads to, and where that is without links.
-    fn resolve_traced(&mut self, path: &[u16], follow: bool) -> io::Result<(Location, NodeId)> {
+    fn resolve_traced(&mut self, path: &Path, follow: bool) -> io::Result<(Location, NodeId)> {
         let mut trail = Location::root(Volume::Drive(b'C'));
 
         match self.walk(path, follow, &mut trail)? {
@@ -1195,17 +1200,13 @@ where
     }
 
     /// The directory that the last name of a path is in, and that name.
-    fn parent<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>)> {
+    fn parent<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>)> {
         self.parent_or(path, ErrorKind::NotFound)
     }
 
     /// The directory that the last name of a path is in, and that name, which
     /// fails with `kind` if that is something other than a directory.
-    fn parent_or<'p>(
-        &mut self,
-        path: &'p [u16],
-        kind: ErrorKind,
-    ) -> io::Result<(NodeId, Here<'p>)> {
+    fn parent_or<'p>(&mut self, path: &'p Path, kind: ErrorKind) -> io::Result<(NodeId, Here<'p>)> {
         let (mut root, steps) = self.start(path, &mut ())?;
         let start = root;
 
@@ -1217,17 +1218,17 @@ where
     }
 
     /// Whether a path is the null device.
-    fn is_nul(&self, path: &[u16]) -> bool {
-        self.rules.nul && path::is_nul(path)
+    fn is_nul(&self, path: &Path) -> bool {
+        self.rules.nul && path.is_nul()
     }
 
     /// Whether what a path leads to has to be a directory, or a link to one.
-    fn trailing(&self, path: &[u16]) -> bool {
-        self.rules.trailing && path::trailing(path)
+    fn trailing(&self, path: &Path) -> bool {
+        self.rules.trailing && path.trailing()
     }
 
     /// Fails if a path has to lead to a directory, and `id` is not one.
-    fn ends(&self, path: &[u16], id: NodeId) -> io::Result<()> {
+    fn ends(&self, path: &Path, id: NodeId) -> io::Result<()> {
         if self.trailing(path) && !self.is_dir_like(id) {
             return error(ErrorKind::NotADirectory);
         }
@@ -1237,7 +1238,7 @@ where
 
     /// What is at the last name of a path, which is not followed if it is a
     /// link, the directory that it is in, and that name.
-    fn entry<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>, NodeId)> {
+    fn entry<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>, NodeId)> {
         let (dir, name) = self.parent(path)?;
 
         match self.lookup(dir, name.name(), true)? {
@@ -1251,7 +1252,7 @@ where
 
     /// Where a file or a link is to be made, which a path that has to lead to
     /// a directory can't be.
-    fn vacant_file<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>)> {
+    fn vacant_file<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>)> {
         let (dir, name) = self.parent(path)?;
 
         if let Some(id) = self.lookup(dir, name.name(), true)? {
@@ -1263,7 +1264,7 @@ where
     }
 
     /// Where something new is to be made.
-    fn vacant<'p>(&mut self, path: &'p [u16]) -> io::Result<(NodeId, Here<'p>)> {
+    fn vacant<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>)> {
         let (dir, name) = self.parent(path)?;
 
         if self.lookup(dir, name.name(), true)?.is_some() {
@@ -1274,13 +1275,13 @@ where
     }
 
     /// Where a path is, made whole, without looking at what is there.
-    fn locate(&self, path: &[u16]) -> io::Result<Location> {
-        let (anchor, cursor) = path::read(path)?;
+    fn locate(&self, path: &Path) -> io::Result<Location> {
+        let (anchor, cursor) = path.read()?;
         Ok(self.locate_at(path, &anchor, cursor))
     }
 
     /// Where a path that has been read is.
-    fn locate_at(&self, path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Location {
+    fn locate_at(&self, path: &Path, anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Location {
         let mut at = match anchor {
             Anchor::Relative => (*self.current).clone(),
             Anchor::Root => Location::root(self.current.volume.clone()),
@@ -1290,7 +1291,7 @@ where
 
         while let Some(step) = cursor.next(path) {
             match step {
-                At::Name(start, end) => at.names.push(path[start..end].into()),
+                At::Name(start, end) => at.names.push(path.as_wide()[start..end].into()),
                 At::Parent => drop(at.names.pop()),
             }
         }
@@ -1306,7 +1307,7 @@ where
         Ok(self.children(id)?.is_empty())
     }
 
-    fn paths(&self, at: &mut Location, id: NodeId, out: &mut Vec<Vec<u16>>) {
+    fn paths(&self, at: &mut Location, id: NodeId, out: &mut Vec<PathBuf>) {
         let Ok(dir) = self.dir(id) else {
             return;
         };
@@ -1404,7 +1405,7 @@ where
     /// Make a file where nothing is.
     fn made(
         &mut self,
-        path: &[u16],
+        path: &Path,
         data: MemoryData<L::Origin>,
     ) -> io::Result<SharedFile<L::Origin>> {
         let (dir, name) = self.parent(path)?;
@@ -1526,7 +1527,7 @@ where
     }
 
     /// Make one directory in a directory that is there, where nothing is.
-    fn create_dir(&mut self, path: &[u16]) -> io::Result<()> {
+    fn create_dir(&mut self, path: &Path) -> io::Result<()> {
         let (parent, name) = self.vacant(path)?;
         self.made_dir(parent, name.name()).map(drop)
     }
@@ -1560,7 +1561,7 @@ where
     /// links lead as well, but not where a link leads to nothing. Only when
     /// the last name is made too are those on the way made like Windows makes
     /// them, see [`Rules::trimmed`].
-    fn create_dirs(&mut self, path: &[u16], parent: bool) -> io::Result<()> {
+    fn create_dirs(&mut self, path: &Path, parent: bool) -> io::Result<()> {
         let (mut root, mut steps) = self.start(path, &mut ())?;
         let mut current = root;
 
@@ -1609,7 +1610,7 @@ where
                     }
                 }
                 Some(..) => return error(ErrorKind::AlreadyExists),
-                None if !parent && left > 0 && self.rules.trimmed && !path::is_verbatim(path) => {
+                None if !parent && left > 0 && self.rules.trimmed && !path.is_verbatim() => {
                     if let Some(trimmed) = path::trimmed(name.name()) {
                         return self.made_trimmed(current, trimmed);
                     }
@@ -1695,7 +1696,7 @@ impl Upper {
         guard(&self.state).faults.later(after, Box::new(f));
     }
 
-    pub(crate) fn opened(&self) -> Vec<Vec<u16>> {
+    pub(crate) fn opened(&self) -> Vec<PathBuf> {
         let opened = core::mem::take(&mut guard(&self.state).opened);
         opened.iter().map(Location::write).collect()
     }
@@ -1716,8 +1717,8 @@ impl Upper {
         }
     }
 
-    pub(crate) fn put(&self, path: &[u16], data: &[u8]) -> io::Result<()> {
-        path::read(path)?;
+    pub(crate) fn put(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        path.read()?;
         self.change()?;
 
         let mut state = guard(&self.state);
@@ -1744,7 +1745,7 @@ impl Upper {
         Ok(())
     }
 
-    pub(crate) fn list(&self, dir: &[u16]) -> Vec<Vec<u16>> {
+    pub(crate) fn list(&self, dir: &Path) -> Vec<PathBuf> {
         let mut state = guard(&self.state);
 
         let Ok((mut at, id)) = state.resolve_traced(dir, true) else {
@@ -1756,7 +1757,7 @@ impl Upper {
         out
     }
 
-    fn locked(&self, path: &[u16]) -> io::Result<Arc<Locked>> {
+    fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
         let mut state = guard(&self.state);
 
         let id = if let Some(id) = state.walk(path, true, &mut ())? {
@@ -1778,11 +1779,11 @@ impl Upper {
         Ok(state.locks.entry(id).or_default().clone())
     }
 
-    pub(crate) fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+    pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         Ok(common::try_lock(self.locked(path)?))
     }
 
-    pub(crate) fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+    pub(crate) fn lock(&self, path: &Path) -> io::Result<Lock> {
         Ok(common::lock(self.locked(path)?))
     }
 }
@@ -1867,13 +1868,13 @@ where
         file::checked(file, move || fs.read())
     }
 
-    pub(crate) fn current_dir(&self) -> Vec<u16> {
+    pub(crate) fn current_dir(&self) -> PathBuf {
         guard(&self.state).current.write()
     }
 
     /// Which is kept the way that it is given, made whole, and becomes the
     /// current directory of its drive too.
-    pub(crate) fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+    pub(crate) fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
 
@@ -1888,27 +1889,27 @@ where
 
     /// Go along with where the lower layer is, without looking at what is
     /// there.
-    pub(crate) fn follow_current_dir(&self, path: &[u16]) -> io::Result<()> {
+    pub(crate) fn follow_current_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = guard(&self.state);
         let current = state.locate(path)?;
         state.change_current(current);
         Ok(())
     }
 
-    pub(crate) fn metadata(&self, path: &[u16]) -> io::Result<Stat> {
+    pub(crate) fn metadata(&self, path: &Path) -> io::Result<Stat> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
         state.looked = state.looked.saturating_add(1);
         state.metadata(id)
     }
 
-    pub(crate) fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub(crate) fn file_name(&self, path: &Path) -> io::Result<Vec<u16>> {
         let mut state = guard(&self.state);
         let (dir, name, _) = state.entry(path)?;
         Ok(state.stored(dir, name.name())?.into_vec())
     }
 
-    pub(crate) fn symlink_metadata(&self, path: &[u16]) -> io::Result<Stat> {
+    pub(crate) fn symlink_metadata(&self, path: &Path) -> io::Result<Stat> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;
         state.looked = state.looked.saturating_add(1);
@@ -1916,19 +1917,19 @@ where
     }
 
     /// Whether something is a symbolic link to a directory.
-    pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
+    pub(crate) fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;
         Ok(!state.is_dir(id) && state.is_dir_like(id))
     }
 
-    pub(crate) fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub(crate) fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         let mut state = guard(&self.state);
         state.faults.read()?;
         let id = state.resolve(path, false)?;
 
         match state.target(id)? {
-            Some(target) => Ok(target.to_vec()),
+            Some(target) => Ok(target.to_path_buf()),
             None if state.rules.errors => {
                 Err(io::Error::from_raw_os_error(ERROR_NOT_A_REPARSE_POINT))
             }
@@ -1936,14 +1937,14 @@ where
         }
     }
 
-    pub(crate) fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    pub(crate) fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let (at, _) = guard(&self.state).resolve_traced(path, true)?;
-        Ok(path::canonical(&at.volume, &at.names))
+        Ok(at.volume.canonical(&at.names))
     }
 
     /// Start reading a directory, whose entries are looked up in the
     /// filesystem as they are read, see [`ReadDir`].
-    pub(crate) fn read_dir(&self, path: &[u16]) -> io::Result<ReadDir<L>> {
+    pub(crate) fn read_dir(&self, path: &Path) -> io::Result<ReadDir<L>> {
         let mut state = guard(&self.state);
         state.faults.read()?;
         let id = state.resolve_searched(path)?;
@@ -1963,29 +1964,29 @@ where
         })
     }
 
-    pub(crate) fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
-        path::read(path)?;
+    pub(crate) fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        path.read()?;
         self.change()?;
         guard(&self.state).create_dirs(path, false)
     }
 
     pub(crate) fn create_dir_with(
         &self,
-        path: &[u16],
+        path: &Path,
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
         if builder.recursive {
             return self.create_dir_all(path);
         }
 
-        path::read(path)?;
+        path.read()?;
         self.change()?;
         guard(&self.state).create_dir(path)
     }
 
     /// Set the times of what is at a path, which is what a symbolic link
     /// there leads to if it is to be followed.
-    pub(crate) fn set_times(&self, path: &[u16], times: Times, follow: bool) -> io::Result<()> {
+    pub(crate) fn set_times(&self, path: &Path, times: Times, follow: bool) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, follow)?;
@@ -1993,7 +1994,7 @@ where
     }
 
     /// Which a directory can't be.
-    pub(crate) fn open(&self, path: &[u16]) -> io::Result<File> {
+    pub(crate) fn open(&self, path: &Path) -> io::Result<File> {
         let mut state = guard(&self.state);
         state.faults.read()?;
 
@@ -2015,11 +2016,7 @@ where
     }
 
     /// Create a file with something in it, which can be written to after.
-    pub(crate) fn create_with(
-        &self,
-        path: &[u16],
-        data: MemoryData<L::Origin>,
-    ) -> io::Result<File> {
+    pub(crate) fn create_with(&self, path: &Path, data: MemoryData<L::Origin>) -> io::Result<File> {
         self.change()?;
         let mut state = guard(&self.state);
 
@@ -2043,7 +2040,7 @@ where
     /// when it is written to, from the lower layer if that is where it is.
     pub(crate) fn open_with(
         &self,
-        path: &[u16],
+        path: &Path,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
         options.check()?;
@@ -2052,7 +2049,7 @@ where
             return self.open(path);
         }
 
-        path::read(path)?;
+        path.read()?;
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
@@ -2099,23 +2096,23 @@ where
         }
     }
 
-    pub(crate) fn create(&self, path: &[u16]) -> io::Result<File> {
+    pub(crate) fn create(&self, path: &Path) -> io::Result<File> {
         self.create_with(path, file::memory(Vec::new()))
     }
 
     /// What is not relative is made whole, and whether it is a link to a
     /// directory is by what it leads to now.
-    pub(crate) fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    pub(crate) fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         self.symlink_with(target, path, None)
     }
 
     /// Make a link that is to a directory or not, whatever it leads to now.
-    pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+    pub(crate) fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
         self.symlink_with(target, path, Some(dir))
     }
 
-    fn symlink_with(&self, target: &[u16], path: &[u16], as_dir: Option<bool>) -> io::Result<()> {
-        let (anchor, cursor) = path::read_link(target)?;
+    fn symlink_with(&self, target: &Path, path: &Path, as_dir: Option<bool>) -> io::Result<()> {
+        let (anchor, cursor) = target.read_target()?;
         self.change()?;
         let mut state = guard(&self.state);
 
@@ -2125,7 +2122,7 @@ where
             Err(e)
                 if e.kind() == ErrorKind::AlreadyExists
                     && state.rules.errors
-                    && path::trailing(path) =>
+                    && path.trailing() =>
             {
                 return error(ErrorKind::PermissionDenied);
             }
@@ -2136,7 +2133,7 @@ where
             return error(ErrorKind::NotADirectory);
         }
 
-        let target: Arc<[u16]> = match anchor {
+        let target: Arc<Path> = match anchor {
             Anchor::Relative => target.into(),
             anchor => state.locate_at(target, &anchor, cursor).write().into(),
         };
@@ -2162,7 +2159,7 @@ where
         state.name(dir, name.name().into(), id)
     }
 
-    pub(crate) fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+    pub(crate) fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
 
@@ -2181,7 +2178,7 @@ where
         state.name(dir, name.name().into(), id)
     }
 
-    pub(crate) fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    pub(crate) fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant_file(to)?;
@@ -2214,7 +2211,7 @@ where
     }
 
     /// Which replaces anything but a directory, or a link to one.
-    pub(crate) fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (from_dir, from_given) = state.parent(from)?;
@@ -2285,12 +2282,12 @@ where
 
     /// Which Windows can't do.
     #[expect(clippy::unused_self, reason = "the same as on other platforms")]
-    pub(crate) fn exchange(&self, _: &[u16], _: &[u16]) -> io::Result<()> {
+    pub(crate) fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
         error(ErrorKind::Unsupported)
     }
 
     /// Which a directory, or a link to one, can't be removed by.
-    pub(crate) fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+    pub(crate) fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name, id) = state.entry(path)?;
@@ -2306,7 +2303,7 @@ where
     }
 
     /// Which also removes a link to a directory.
-    pub(crate) fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+    pub(crate) fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name, id) = state.entry(path)?;
@@ -2327,7 +2324,7 @@ where
     }
 
     /// Which removes a link to a directory rather than what is in it.
-    pub(crate) fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    pub(crate) fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (dir, name, id) = state.entry(path)?;

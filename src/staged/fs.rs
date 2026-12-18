@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::Filesystem;
-use crate::native::{self, NativeFilesystem, NativeStaged, units};
+use crate::native::{self, NativeFilesystem, NativeStaged};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -88,7 +88,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn with_temporary_prefix(mut self, prefix: impl AsRef<OsStr>) -> io::Result<Self> {
-        let prefix = units(Path::new(prefix.as_ref()));
+        let prefix = native::path(Path::new(prefix.as_ref()));
         self.inner = self.inner.with_temporary_prefix(&*prefix)?;
         Ok(self)
     }
@@ -133,7 +133,7 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn create_from(&self, path: &Path, size: u64, read: Elsewhere) -> io::Result<()> {
-        self.inner.create_from(&*units(path), size, read)
+        self.inner.create_from(&*native::path(path), size, read)
     }
 
     /// What applying everything that is staged would change, by path. This is how

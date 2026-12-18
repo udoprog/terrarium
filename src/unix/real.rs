@@ -19,6 +19,8 @@ use alloc::vec::Vec;
 use crate::Capabilities;
 use crate::unix;
 use crate::unix::file_type::RawKind;
+use crate::unix::path::Last;
+use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
 // Where the C library has both, these are the ones which are not limited to
@@ -59,7 +61,8 @@ pub struct Real;
 const STACK: usize = 512;
 
 /// Call `f` with the path ended by a NUL, which is what the C library wants.
-fn with_path<T>(path: &[u8], f: impl FnOnce(*const c_char) -> io::Result<T>) -> io::Result<T> {
+fn with_path<T>(path: &Path, f: impl FnOnce(*const c_char) -> io::Result<T>) -> io::Result<T> {
+    let path = path.as_bytes();
     let mut buf = [0u8; STACK];
 
     let Some(to) = buf.get_mut(..path.len()) else {
@@ -84,8 +87,8 @@ fn with_long_path<T>(path: &[u8], f: impl FnOnce(*const c_char) -> io::Result<T>
 
 /// Call `f` with both paths ended.
 fn with_paths<T>(
-    a: &[u8],
-    b: &[u8],
+    a: &Path,
+    b: &Path,
     f: impl FnOnce(*const c_char, *const c_char) -> io::Result<T>,
 ) -> io::Result<T> {
     with_path(a, |a| with_path(b, |b| f(a, b)))
@@ -161,7 +164,7 @@ fn timespec(nanos: i64) -> io::Result<libc::timespec> {
 
 /// Set the times of what is at a path, which is followed if it is a symbolic
 /// link and `follow` says so.
-fn set_times(path: &[u8], times: crate::time::Times, follow: bool) -> io::Result<()> {
+fn set_times(path: &Path, times: crate::time::Times, follow: bool) -> io::Result<()> {
     if times.created.is_some() {
         return set_created(path, times, follow);
     }
@@ -184,7 +187,7 @@ fn set_times(path: &[u8], times: crate::time::Times, follow: bool) -> io::Result
 /// Set times along with when something was created, which only macOS can,
 /// through `setattrlist` as std does.
 #[cfg(target_vendor = "apple")]
-fn set_created(path: &[u8], times: crate::time::Times, follow: bool) -> io::Result<()> {
+fn set_created(path: &Path, times: crate::time::Times, follow: bool) -> io::Result<()> {
     use std::ffi::OsStr;
     use std::os::darwin::fs::FileTimesExt;
     use std::os::unix::ffi::OsStrExt;
@@ -199,7 +202,7 @@ fn set_created(path: &[u8], times: crate::time::Times, follow: bool) -> io::Resu
         out = out.set_created(crate::time::system_time(created));
     }
 
-    let path = std::path::Path::new(OsStr::from_bytes(path));
+    let path = std::path::Path::new(OsStr::from_bytes(path.as_bytes()));
 
     if follow {
         std::fs::set_times(path, out)
@@ -210,7 +213,7 @@ fn set_created(path: &[u8], times: crate::time::Times, follow: bool) -> io::Resu
 
 /// When something was created can't be set elsewhere.
 #[cfg(not(target_vendor = "apple"))]
-fn set_created(_: &[u8], _: crate::time::Times, _: bool) -> io::Result<()> {
+fn set_created(_: &Path, _: crate::time::Times, _: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -392,7 +395,7 @@ fn stat_with(f: impl FnOnce(*mut stat) -> c_int) -> io::Result<stat> {
     Ok(unsafe { out.assume_init() })
 }
 
-fn stat_path(path: &[u8], follow: bool) -> io::Result<stat> {
+fn stat_path(path: &Path, follow: bool) -> io::Result<stat> {
     with_path(path, |path| {
         stat_with(|out| {
             // SAFETY: The path is ended, and `out` has room for a `stat`.
@@ -414,7 +417,7 @@ fn stat_fd(fd: &impl AsRawFd) -> io::Result<stat> {
 
 /// What is known about a path, following a symbolic link at the end of it
 /// if it is to be followed.
-fn path_metadata(path: &[u8], follow: bool) -> io::Result<unix::Metadata> {
+fn path_metadata(path: &Path, follow: bool) -> io::Result<unix::Metadata> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
@@ -449,7 +452,7 @@ pub(crate) fn file_metadata(file: &StdFile) -> io::Result<unix::Metadata> {
 
 /// Open a path with the given flags, and the mode which it is created with if
 /// it is.
-fn open_path(path: &[u8], flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
+fn open_path(path: &Path, flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
         let fd = cvt_r(|| unsafe { open(path, flags | libc::O_CLOEXEC, mode) })?;
@@ -458,12 +461,12 @@ fn open_path(path: &[u8], flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
     })
 }
 
-fn create(path: &[u8], mode: c_uint) -> io::Result<File> {
+fn create(path: &Path, mode: c_uint) -> io::Result<File> {
     let fd = open_path(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode)?;
     Ok(File::from_std(StdFile::from(fd)))
 }
 
-fn lock_file(path: &[u8]) -> io::Result<OwnedFd> {
+fn lock_file(path: &Path) -> io::Result<OwnedFd> {
     open_path(path, libc::O_WRONLY | libc::O_CREAT, 0o666)
 }
 
@@ -543,7 +546,7 @@ struct Entry<'a> {
 }
 
 impl Dir {
-    fn open(path: &[u8]) -> io::Result<Self> {
+    fn open(path: &Path) -> io::Result<Self> {
         with_path(path, |path| {
             // SAFETY: The path is ended.
             let dir = unsafe { libc::opendir(path) };
@@ -697,7 +700,7 @@ fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<unix::FileType> {
     Ok(file_type(stat.st_mode))
 }
 
-fn mkdir(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
+fn mkdir(path: &Path, mode: libc::mode_t) -> io::Result<()> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
         cvt(unsafe { libc::mkdir(path, mode) })?;
@@ -705,38 +708,12 @@ fn mkdir(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
     })
 }
 
-fn is_dir(path: &[u8]) -> bool {
+fn is_dir(path: &Path) -> bool {
     stat_path(path, true).is_ok_and(|stat| kind(stat.st_mode) == Kind::Dir)
 }
 
-/// The directory that a path is in, which is the empty path if it is relative
-/// and has one name, and nothing for the root.
-fn parent(path: &[u8]) -> Option<&[u8]> {
-    let trimmed = trim_slashes(path);
-    let at = trimmed.iter().rposition(|&b| b == b'/');
-
-    match at {
-        Some(at) => {
-            let parent = trim_slashes(trimmed.get(..at)?);
-
-            if parent.is_empty() {
-                path.get(..1)
-            } else {
-                Some(parent)
-            }
-        }
-        None if trimmed.is_empty() => None,
-        None => Some(&[]),
-    }
-}
-
-fn trim_slashes(path: &[u8]) -> &[u8] {
-    let len = path.iter().rposition(|&b| b != b'/').map_or(0, |at| at + 1);
-    path.get(..len).unwrap_or_default()
-}
-
-fn create_dir_all(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
-    if path.is_empty() {
+fn create_dir_all(path: &Path, mode: libc::mode_t) -> io::Result<()> {
+    if path.as_bytes().is_empty() {
         return Ok(());
     }
 
@@ -747,9 +724,9 @@ fn create_dir_all(path: &[u8], mode: libc::mode_t) -> io::Result<()> {
         Err(e) => return Err(e),
     }
 
-    match parent(path) {
-        Some(parent) => create_dir_all(parent, mode)?,
-        None => return Err(io::Error::other("failed to create whole tree")),
+    match path.last()? {
+        (_, Last::Root, _) => return Err(io::Error::other("failed to create whole tree")),
+        (leading, ..) => create_dir_all(leading, mode)?,
     }
 
     match mkdir(path, mode) {
@@ -834,7 +811,7 @@ fn permissions(mode: u32) -> io::Result<libc::mode_t> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     with_paths(a, b, |a, b| {
         // SAFETY: Both paths are ended. This is called directly, since what
         // calls it in the C library is not in all versions of it.
@@ -855,7 +832,7 @@ fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(target_vendor = "apple")]
-fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     with_paths(a, b, |a, b| {
         // SAFETY: Both paths are ended.
         cvt(unsafe { libc::renamex_np(a, b, libc::RENAME_SWAP) }).map_err(unsupported)?;
@@ -864,7 +841,7 @@ fn exchange(a: &[u8], b: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn exchange(_: &[u8], _: &[u8]) -> io::Result<()> {
+fn exchange(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -884,7 +861,7 @@ fn unsupported(e: io::Error) -> io::Error {
 }
 
 #[cfg(target_os = "linux")]
-fn capabilities(path: &[u8]) -> io::Result<Capabilities> {
+fn capabilities(path: &Path) -> io::Result<Capabilities> {
     /// The size of the largest one that there is.
     const SIZE: usize = 24;
 
@@ -917,7 +894,7 @@ fn capabilities(path: &[u8]) -> io::Result<Capabilities> {
 
 #[cfg(not(target_os = "linux"))]
 #[allow(clippy::unnecessary_wraps, reason = "it can fail on Linux")]
-fn capabilities(_: &[u8]) -> io::Result<Capabilities> {
+fn capabilities(_: &Path) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
@@ -941,27 +918,21 @@ fn rules() -> crate::unix::memory::Rules {
 }
 
 /// What the last name of a path is called in its directory.
-fn file_name(path: &[u8]) -> io::Result<Vec<u8>> {
-    let end = path
-        .iter()
-        .rposition(|byte| *byte != b'/')
-        .map_or(0, |at| at.saturating_add(1));
-    let path = path.get(..end).unwrap_or_default();
-    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-
-    if matches!(name, b"" | b"." | b"..") {
+fn file_name(path: &Path) -> io::Result<Vec<u8>> {
+    let (_, Last::Name(name), _) = path.last()? else {
         return Err(io::ErrorKind::InvalidInput.into());
-    }
+    };
 
-    let name = name.to_vec();
+    // Without what comes after the name, which would follow a link.
+    let path = path.trim_end_separators();
     stat_path(path, false)?;
-    stored_name(path, name)
+    stored_name(path, name.to_vec())
 }
 
 /// What a name is stored as, which on macOS can differ by case from how it was
 /// looked up.
 #[cfg(target_vendor = "apple")]
-fn stored_name(path: &[u8], _: Vec<u8>) -> io::Result<Vec<u8>> {
+fn stored_name(path: &Path, _: Vec<u8>) -> io::Result<Vec<u8>> {
     let mut list = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
@@ -1007,7 +978,7 @@ fn stored_name(path: &[u8], _: Vec<u8>) -> io::Result<Vec<u8>> {
 /// Elsewhere it is the name that it was looked up by.
 #[cfg(not(target_vendor = "apple"))]
 #[allow(clippy::unnecessary_wraps, reason = "the same as on macOS")]
-fn stored_name(_: &[u8], name: Vec<u8>) -> io::Result<Vec<u8>> {
+fn stored_name(_: &Path, name: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(name)
 }
 
@@ -1019,7 +990,7 @@ impl crate::unix::filesystem::sealed::Sealed for Real {
 }
 
 impl crate::unix::filesystem::Dispatch for Real {
-    fn current_dir(&self) -> io::Result<Vec<u8>> {
+    fn current_dir(&self) -> io::Result<PathBuf> {
         grow(|buf| {
             // SAFETY: `buf` has room for as much as is given.
             let dir = unsafe { libc::getcwd(buf.as_mut_ptr().cast(), buf.capacity()) };
@@ -1036,9 +1007,10 @@ impl crate::unix::filesystem::Dispatch for Real {
             // SAFETY: It was written to, and ended.
             Ok(Some(unsafe { CStr::from_ptr(dir) }.count_bytes()))
         })
+        .map(PathBuf::from)
     }
 
-    fn set_current_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         with_path(path, |path| {
             // SAFETY: The path is ended.
             cvt(unsafe { libc::chdir(path) })?;
@@ -1046,19 +1018,19 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         path_metadata(path, true)
     }
 
-    fn symlink_metadata(&self, path: &[u8]) -> io::Result<unix::Metadata> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<unix::Metadata> {
         path_metadata(path, false)
     }
 
-    fn file_name(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         file_name(path)
     }
 
-    fn read_link(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         with_path(path, |path| {
             grow(|buf| {
                 // SAFETY: The path is ended, and `buf` has room for as much as
@@ -1072,9 +1044,10 @@ impl crate::unix::filesystem::Dispatch for Real {
                 Ok((len < buf.capacity()).then_some(len))
             })
         })
+        .map(PathBuf::from)
     }
 
-    fn canonicalize(&self, path: &[u8]) -> io::Result<Vec<u8>> {
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         // realpath on macOS takes away the name before `..` without looking
         // at whether it is a directory, so `file/../other` is found there
         // when it is not anywhere else. Looking up the path first says what
@@ -1094,11 +1067,11 @@ impl crate::unix::filesystem::Dispatch for Real {
             let bytes = unsafe { CStr::from_ptr(real) }.to_bytes().to_vec();
             // SAFETY: It was allocated with malloc, and is not used again.
             unsafe { libc::free(real.cast()) };
-            Ok(bytes)
+            Ok(PathBuf::from(bytes))
         })
     }
 
-    fn read_dir(&self, path: &[u8]) -> io::Result<unix::ReadDir> {
+    fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
         let entries = ReadDir(Some(Dir::open(path)?));
         Ok(unix::ReadDir::new(
             path,
@@ -1107,15 +1080,15 @@ impl crate::unix::filesystem::Dispatch for Real {
         ))
     }
 
-    fn capabilities(&self, path: &[u8]) -> io::Result<Capabilities> {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         capabilities(path)
     }
 
-    fn create_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         create_dir_all(path, 0o777)
     }
 
-    fn create_dir_with(&self, path: &[u8], builder: &unix::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
         let mode = permissions(builder.mode)?;
 
         if builder.recursive {
@@ -1125,7 +1098,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         }
     }
 
-    fn set_mode(&self, path: &[u8], mode: u32) -> io::Result<()> {
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         let mode = permissions(mode)?;
 
         with_path(path, |path| {
@@ -1135,20 +1108,20 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn set_times(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         set_times(path, times.0, true)
     }
 
-    fn set_times_nofollow(&self, path: &[u8], times: unix::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
         set_times(path, times.0, false)
     }
 
-    fn open(&self, path: &[u8]) -> io::Result<File> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         let fd = open_path(path, libc::O_RDONLY, 0)?;
         Ok(File::from_std(StdFile::from(fd)))
     }
 
-    fn open_with(&self, path: &[u8], options: &unix::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
@@ -1181,11 +1154,11 @@ impl crate::unix::filesystem::Dispatch for Real {
         Ok(File::from_std(StdFile::from(fd)))
     }
 
-    fn create(&self, path: &[u8]) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         create(path, 0o666)
     }
 
-    fn symlink(&self, target: &[u8], path: &[u8]) -> io::Result<()> {
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         with_paths(target, path, |target, path| {
             // SAFETY: Both paths are ended.
             cvt(unsafe { libc::symlink(target, path) })?;
@@ -1193,7 +1166,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn hard_link(&self, original: &[u8], path: &[u8]) -> io::Result<()> {
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         with_paths(original, path, |original, path| {
             // SAFETY: Both paths are ended.
             cvt(unsafe { libc::linkat(libc::AT_FDCWD, original, libc::AT_FDCWD, path, 0) })?;
@@ -1201,7 +1174,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn copy(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         match stat_path(to, false) {
             Ok(..) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1230,7 +1203,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         Ok(())
     }
 
-    fn rename(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         with_paths(from, to, |from, to| {
             // SAFETY: Both paths are ended.
             cvt(unsafe { libc::rename(from, to) })?;
@@ -1238,11 +1211,11 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn exchange(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         exchange(a, b)
     }
 
-    fn remove_file(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
         with_path(path, |path| {
             // SAFETY: The path is ended.
             cvt(unsafe { libc::unlink(path) })?;
@@ -1250,7 +1223,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn remove_dir(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
         with_path(path, |path| {
             // SAFETY: The path is ended.
             cvt(unsafe { libc::rmdir(path) })?;
@@ -1258,7 +1231,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         })
     }
 
-    fn remove_dir_all(&self, path: &[u8]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         // A link to a directory is removed, not what is in it.
         if kind(stat_path(path, false)?.st_mode) == Kind::Symlink {
             return self.remove_file(path);
@@ -1269,7 +1242,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         self.remove_dir(path)
     }
 
-    fn try_lock(&self, path: &[u8]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         let fd = lock_file(path)?;
 
         // SAFETY: The descriptor is open.
@@ -1280,7 +1253,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         }
     }
 
-    fn lock(&self, path: &[u8]) -> io::Result<Lock> {
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
         let fd = lock_file(path)?;
         // SAFETY: The descriptor is open.
         cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) })?;

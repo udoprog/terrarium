@@ -16,7 +16,7 @@ fn text(units: &[u16]) -> String {
 }
 
 fn parse(path: &str) -> windows::Parsed {
-    windows::parse(&units(path)).unwrap()
+    windows::Path::new(&units(path)).parse().unwrap()
 }
 
 fn drive(letter: u8) -> Anchor {
@@ -48,30 +48,33 @@ fn steps(path: &str) -> Vec<String> {
 fn unix_paths() {
     use unix::Step::{Current, Name, Parent};
 
-    let steps = |path: &'static [u8]| unix::steps(path).collect::<Vec<_>>();
+    let steps = |path: &'static [u8]| unix::Path::new(path).steps().collect::<Vec<_>>();
 
     // Going up is done by what is there, not by what the path says.
     assert_eq!(
         steps(b"/a//b/./../c/"),
         [Name(b"a"), Name(b"b"), Current, Parent, Name(b"c")]
     );
-    assert!(unix::is_absolute(b"/a"));
-    assert!(!unix::is_absolute(b"a/b"));
+    assert!(unix::Path::new(b"/a").is_absolute());
+    assert!(!unix::Path::new(b"a/b").is_absolute());
     assert!(steps(b"/").is_empty());
 
     // A name is bytes, which do not have to be text.
     assert_eq!(steps(b"/\xff\xfe"), [Name(b"\xff\xfe")]);
 
     // Only a slash means anything.
-    assert!(!unix::is_absolute(br"C:\a"));
+    assert!(!unix::Path::new(br"C:\a").is_absolute());
     assert_eq!(steps(br"C:\a").len(), 1);
 
-    assert!(unix::check(b"").is_err());
-    assert!(unix::check(b"/a\0b").is_err());
-    assert!(unix::check(b"a").is_ok());
+    assert!(unix::Path::new(b"").check().is_err());
+    assert!(unix::Path::new(b"/a\0b").check().is_err());
+    assert!(unix::Path::new(b"a").check().is_ok());
 
     // What leads to the last name, which is borrowed from the path.
-    let split = |path: &'static [u8]| unix::split_last(path).ok();
+    let split = |path: &'static [u8]| {
+        let split = unix::Path::new(path).split_last().ok();
+        split.map(|(leading, name)| (leading.as_bytes(), name))
+    };
     assert_eq!(split(b"/a/b"), Some((b"/a/".as_slice(), b"b".as_slice())));
     assert_eq!(
         split(b"/a/b/./"),
@@ -87,8 +90,14 @@ fn unix_paths() {
 
 #[test]
 fn unix_writes_paths() {
-    assert_eq!(unix::write::<&[u8]>(&[]), b"/");
-    assert_eq!(unix::write(&[b"a", b"b"]), b"/a/b");
+    assert_eq!(
+        unix::PathBuf::from_names::<&[u8]>(&[]),
+        unix::Path::new(b"/")
+    );
+    assert_eq!(
+        unix::PathBuf::from_names(&[b"a", b"b"]),
+        unix::Path::new(b"/a/b")
+    );
 }
 
 #[test]
@@ -196,7 +205,10 @@ fn windows_anchors() {
     assert_eq!(parse(r"\\?\Volume{1}\a").anchor, Anchor::Absolute(volume));
 
     for invalid in ["", r"\\server", r"\\server\", r"\\?\", r"\\.\", "a\0"] {
-        assert!(windows::parse(&units(invalid)).is_err(), "{invalid:?}");
+        assert!(
+            windows::Path::new(&units(invalid)).parse().is_err(),
+            "{invalid:?}"
+        );
     }
 }
 
@@ -227,7 +239,7 @@ fn windows_steps() {
 
 #[test]
 fn windows_links() {
-    let link = |target: &str| windows::parse_link(&units(target)).unwrap();
+    let link = |target: &str| windows::Path::new(&units(target)).parse_target().unwrap();
 
     // Only a backslash separates names in a relative one.
     let parsed = link(r"a/b\..\c");
@@ -250,7 +262,7 @@ fn windows_links() {
 fn windows_names_are_not_text() {
     // An unpaired surrogate is a name like any other.
     let path = [u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0xd800];
-    let parsed = windows::parse(&path).unwrap();
+    let parsed = windows::Path::new(&path).parse().unwrap();
     assert_eq!(
         parsed.steps,
         [windows::Step::Name([0xd800].as_slice().into())]
@@ -278,8 +290,8 @@ fn windows_compares_names_without_case() {
 #[test]
 fn windows_writes_paths() {
     let names = |names: &[&str]| names.iter().map(|name| units(name)).collect::<Vec<_>>();
-    let write = |volume: &Volume, n: &[&str]| text(&windows::write(volume, &names(n)));
-    let canonical = |volume: &Volume, n: &[&str]| text(&windows::canonical(volume, &names(n)));
+    let write = |volume: &Volume, n: &[&str]| text(volume.path(&names(n)).as_wide());
+    let canonical = |volume: &Volume, n: &[&str]| text(volume.canonical(&names(n)).as_wide());
 
     assert_eq!(write(&Volume::Drive(b'C'), &[]), r"C:\");
     assert_eq!(write(&Volume::Drive(b'D'), &["a", "b"]), r"D:\a\b");
@@ -325,11 +337,12 @@ fn windows_agrees_with_windows() {
             windows::Step::Parent => panic!("{path}"),
         });
 
-        let ours = windows::write(volume, &names.collect::<Vec<_>>());
+        let ours = volume.path(&names.collect::<Vec<_>>());
+        let ours = ours.as_wide();
         let theirs = std::path::absolute(Path::new(path)).unwrap();
         let theirs = theirs.as_os_str().encode_wide().collect::<Vec<_>>();
         let theirs = theirs.strip_suffix(&[u16::from(b'\\')]).unwrap_or(&theirs);
-        let ours = ours.strip_suffix(&[u16::from(b'\\')]).unwrap_or(&ours);
+        let ours = ours.strip_suffix(&[u16::from(b'\\')]).unwrap_or(ours);
         let (ours, theirs) = (text(ours), text(theirs));
         assert!(
             ours.eq_ignore_ascii_case(&theirs),

@@ -44,15 +44,16 @@ impl From<Windows> for Filesystem {
 )]
 struct Across<F>(F);
 
-impl<F> crate::read_dir::Lookup<crate::native::Unit, crate::native::NativeMetadata> for Across<F>
+impl<F> crate::read_dir::Lookup<crate::native::NativePath, crate::native::NativeMetadata>
+    for Across<F>
 where
     F: Dispatch,
 {
     fn symlink_metadata(
         &self,
-        path: &[crate::native::Unit],
+        path: &crate::native::NativePath,
     ) -> io::Result<crate::native::NativeMetadata> {
-        let path = crate::native::path(path.to_vec());
+        let path = PathBuf::from(path.to_path_buf());
         Ok(self.0.symlink_metadata(&path)?.0)
     }
 }
@@ -321,11 +322,13 @@ paths!(
                 let (name, kind) = entry?.into_parts();
                 let name = unix_path(name.into_vec())?;
                 let file_type = crate::native::NativeFileType::new(kind, false);
-                Ok((Box::from(&*crate::native::units(&name)), file_type))
+                let name = crate::native::path(&name);
+                let units: &[crate::native::Unit] = (*name).as_ref();
+                Ok((Box::from(units), file_type))
             });
 
             let lookup = Across(Unix(self.0.clone()));
-            let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+            let entries = NativeReadDir::new(&crate::native::path(path), entries, lookup);
             Ok(ReadDir::new(entries))
         }
 
@@ -361,11 +364,13 @@ paths!(
                 let (name, kind) = entry?.into_parts();
                 let name = windows_path(name.into_vec())?;
                 let file_type = crate::native::NativeFileType::from_kind(kind);
-                Ok((Box::from(&*crate::native::units(&name)), file_type))
+                let name = crate::native::path(&name);
+                let units: &[crate::native::Unit] = (*name).as_ref();
+                Ok((Box::from(units), file_type))
             });
 
             let lookup = Across(Windows(self.0.clone()));
-            let entries = NativeReadDir::new(&crate::native::units(path), entries, lookup);
+            let entries = NativeReadDir::new(&crate::native::path(path), entries, lookup);
             Ok(ReadDir::new(entries))
         }
 

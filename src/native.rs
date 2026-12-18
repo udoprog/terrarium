@@ -1,17 +1,20 @@
 //! Types and paths for the platform that this is built for. This is the only
-//! place where [`Path`] and units meet. Nothing is lost
+//! place where [`Path`] and the paths of the platform meet. Nothing is lost
 //! either way: paths are bytes on Unix, and on Windows they are 16-bit units
 //! which [`OsStr`] keeps as they are even when they are not valid UTF-16.
 //!
 //! [`OsStr`]: std::ffi::OsStr
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "staged")]
+use std::path::PathBuf;
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 use alloc::boxed::Box;
+#[cfg(windows)]
 use alloc::vec::Vec;
 
 #[cfg(unix)]
@@ -33,10 +36,14 @@ pub(crate) use crate::{
 
 #[cfg(unix)]
 pub(crate) use crate::unix::Filesystem as NativeFilesystem;
+#[cfg(unix)]
+pub(crate) use crate::unix::Path as NativePath;
 #[cfg(all(unix, feature = "staged"))]
 pub(crate) use crate::unix::PathBuf as NativePathBuf;
 #[cfg(windows)]
 pub(crate) use crate::windows::Filesystem as NativeFilesystem;
+#[cfg(windows)]
+pub(crate) use crate::windows::Path as NativePath;
 #[cfg(all(windows, feature = "staged"))]
 pub(crate) use crate::windows::PathBuf as NativePathBuf;
 
@@ -58,17 +65,17 @@ pub(crate) type Unit = u8;
 #[cfg(windows)]
 pub(crate) type Unit = u16;
 
-/// What a path is made of, which is what it is on Unix.
+/// A path as a path of this platform, which it is on Unix.
 #[cfg(unix)]
-pub(crate) fn units(path: &Path) -> impl core::ops::Deref<Target = [Unit]> + '_ {
+pub(crate) fn path(path: &Path) -> impl core::ops::Deref<Target = NativePath> + '_ {
     use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes()
+    NativePath::new(path.as_os_str().as_bytes())
 }
 
-/// What a path is made of, which is written out on Windows, on the stack
-/// unless it is long.
+/// A path as a path of this platform, which is written out on Windows, on the
+/// stack unless it is long.
 #[cfg(windows)]
-pub(crate) fn units(path: &Path) -> Wide {
+pub(crate) fn path(path: &Path) -> Wide {
     use std::os::windows::ffi::OsStrExt;
 
     let mut out = Wide::Inline(0, [0; INLINE]);
@@ -118,13 +125,13 @@ impl Wide {
 
 #[cfg(windows)]
 impl core::ops::Deref for Wide {
-    type Target = [u16];
+    type Target = NativePath;
 
-    fn deref(&self) -> &[u16] {
-        match self {
+    fn deref(&self) -> &NativePath {
+        NativePath::new(match self {
             Self::Inline(len, units) => units.get(..*len).unwrap_or_default(),
             Self::Heap(heap) => heap,
-        }
+        })
     }
 }
 
@@ -143,23 +150,8 @@ pub(crate) fn name(units: Box<[Unit]>) -> OsString {
     OsString::from_wide(&units)
 }
 
-/// A path made of units.
-#[cfg(unix)]
-pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    PathBuf::from(OsString::from_vec(units))
-}
-
-/// A path made of units.
-#[cfg(windows)]
-#[allow(clippy::needless_pass_by_value, reason = "it is kept on Unix")]
-pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
-    use std::os::windows::ffi::OsStringExt;
-    PathBuf::from(OsString::from_wide(&units))
-}
-
-/// What a path is made of, kept. This is [`path`] the other way, which always
-/// works on the platform that this is built for.
+/// A path of this platform, kept, which a path always is on the platform that
+/// this is built for.
 #[cfg(feature = "staged")]
 #[allow(
     clippy::unnecessary_wraps,
@@ -167,7 +159,7 @@ pub(crate) fn path(units: Vec<Unit>) -> PathBuf {
     reason = "what it is given to wants this"
 )]
 pub(crate) fn back(path: &PathBuf) -> std::io::Result<NativePathBuf> {
-    Ok(NativePathBuf::from(units(path).to_vec()))
+    Ok(NativePathBuf::from(path.clone()))
 }
 
 /// Implement the path-based [`Dispatch`](crate::filesystem::Dispatch)
@@ -176,49 +168,43 @@ macro_rules! impl_dispatch {
     ($ty:ty, |$this:ident| $inner:expr) => {
         impl $crate::filesystem::Dispatch for $ty {
             fn current_dir(&$this) -> std::io::Result<std::path::PathBuf> {
-                Ok($crate::native::path(
-                    $crate::native::NativeDispatch::current_dir($inner)?,
-                ))
+                $crate::native::NativeDispatch::current_dir($inner).map(std::path::PathBuf::from)
             }
 
             fn set_current_dir(&$this, path: &std::path::Path) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::set_current_dir($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::set_current_dir($inner, &$crate::native::path(path))
             }
 
             fn metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
-                $crate::native::NativeDispatch::metadata($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::metadata($inner, &$crate::native::path(path))
                     .map($crate::Metadata)
             }
 
             fn symlink_metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
-                $crate::native::NativeDispatch::symlink_metadata($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::symlink_metadata($inner, &$crate::native::path(path))
                     .map($crate::Metadata)
             }
 
             fn read_link(&$this, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-                Ok($crate::native::path(
-                    $crate::native::NativeDispatch::read_link($inner, &$crate::native::units(path))?,
-                ))
+                $crate::native::NativeDispatch::read_link($inner, &$crate::native::path(path)).map(std::path::PathBuf::from)
             }
 
             fn canonicalize(&$this, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-                Ok($crate::native::path(
-                    $crate::native::NativeDispatch::canonicalize($inner, &$crate::native::units(path))?,
-                ))
+                $crate::native::NativeDispatch::canonicalize($inner, &$crate::native::path(path)).map(std::path::PathBuf::from)
             }
 
             fn read_dir(&$this, path: &std::path::Path) -> std::io::Result<$crate::ReadDir> {
-                let entries = $crate::native::NativeDispatch::read_dir($inner, &$crate::native::units(path))?;
+                let entries = $crate::native::NativeDispatch::read_dir($inner, &$crate::native::path(path))?;
                 Ok($crate::ReadDir::new(entries))
             }
 
             #[cfg(unix)]
             fn capabilities(&$this, path: &std::path::Path) -> std::io::Result<$crate::Capabilities> {
-                $crate::native::NativeDispatch::capabilities($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::capabilities($inner, &$crate::native::path(path))
             }
 
             fn create_dir_all(&$this, path: &std::path::Path) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::create_dir_all($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::create_dir_all($inner, &$crate::native::path(path))
             }
 
             fn create_dir_with(
@@ -228,20 +214,20 @@ macro_rules! impl_dispatch {
             ) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::create_dir_with(
                     $inner,
-                    &$crate::native::units(path),
+                    &$crate::native::path(path),
                     &builder.0,
                 )
             }
 
             #[cfg(unix)]
             fn set_mode(&$this, path: &std::path::Path, mode: u32) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::set_mode($inner, &$crate::native::units(path), mode)
+                $crate::native::NativeDispatch::set_mode($inner, &$crate::native::path(path), mode)
             }
 
             fn set_times_nofollow(&$this, path: &std::path::Path, times: $crate::FileTimes) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::set_times_nofollow(
                     $inner,
-                    &$crate::native::units(path),
+                    &$crate::native::path(path),
                     $crate::native::NativeFileTimes(times.times()?),
                 )
             }
@@ -249,13 +235,13 @@ macro_rules! impl_dispatch {
             fn set_times(&$this, path: &std::path::Path, times: $crate::FileTimes) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::set_times(
                     $inner,
-                    &$crate::native::units(path),
+                    &$crate::native::path(path),
                     $crate::native::NativeFileTimes(times.times()?),
                 )
             }
 
             fn open(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
-                $crate::native::NativeDispatch::open($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::open($inner, &$crate::native::path(path))
             }
 
             fn open_with(
@@ -263,71 +249,71 @@ macro_rules! impl_dispatch {
                 path: &std::path::Path,
                 options: &$crate::OpenOptions,
             ) -> std::io::Result<$crate::File> {
-                $crate::native::NativeDispatch::open_with($inner, &$crate::native::units(path), &options.0)
+                $crate::native::NativeDispatch::open_with($inner, &$crate::native::path(path), &options.0)
             }
 
             fn create(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
-                $crate::native::NativeDispatch::create($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::create($inner, &$crate::native::path(path))
             }
 
             fn symlink(&$this, target: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::symlink(
                     $inner,
-                    &$crate::native::units(target),
-                    &$crate::native::units(path),
+                    &$crate::native::path(target),
+                    &$crate::native::path(path),
                 )
             }
 
             fn hard_link(&$this, original: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::hard_link(
                     $inner,
-                    &$crate::native::units(original),
-                    &$crate::native::units(path),
+                    &$crate::native::path(original),
+                    &$crate::native::path(path),
                 )
             }
 
             fn copy(&$this, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::copy(
                     $inner,
-                    &$crate::native::units(from),
-                    &$crate::native::units(to),
+                    &$crate::native::path(from),
+                    &$crate::native::path(to),
                 )
             }
 
             fn rename(&$this, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::rename(
                     $inner,
-                    &$crate::native::units(from),
-                    &$crate::native::units(to),
+                    &$crate::native::path(from),
+                    &$crate::native::path(to),
                 )
             }
 
             fn exchange(&$this, a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
                 $crate::native::NativeDispatch::exchange(
                     $inner,
-                    &$crate::native::units(a),
-                    &$crate::native::units(b),
+                    &$crate::native::path(a),
+                    &$crate::native::path(b),
                 )
             }
 
             fn remove_file(&$this, path: &std::path::Path) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::remove_file($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::remove_file($inner, &$crate::native::path(path))
             }
 
             fn remove_dir(&$this, path: &std::path::Path) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::remove_dir($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::remove_dir($inner, &$crate::native::path(path))
             }
 
             fn remove_dir_all(&$this, path: &std::path::Path) -> std::io::Result<()> {
-                $crate::native::NativeDispatch::remove_dir_all($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::remove_dir_all($inner, &$crate::native::path(path))
             }
 
             fn try_lock(&$this, path: &std::path::Path) -> std::io::Result<Option<$crate::Lock>> {
-                $crate::native::NativeDispatch::try_lock($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::try_lock($inner, &$crate::native::path(path))
             }
 
             fn lock(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
-                $crate::native::NativeDispatch::lock($inner, &$crate::native::units(path))
+                $crate::native::NativeDispatch::lock($inner, &$crate::native::path(path))
             }
         }
     };

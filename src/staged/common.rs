@@ -154,6 +154,13 @@ pub(crate) enum Source<P> {
 }
 
 impl<P> Source<P> {
+    #[cfg_attr(
+        not(any(unix, windows)),
+        expect(
+            dead_code,
+            reason = "only the paths of this platform are written as those of std"
+        )
+    )]
     pub(crate) fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Source<Q> {
         match self {
             Self::Dir => Source::Dir,

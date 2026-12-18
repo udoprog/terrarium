@@ -238,6 +238,26 @@ macro_rules! platform_path {
             }
         }
 
+        impl From<&$path> for alloc::sync::Arc<$path> {
+            /// Copy the path into a shared one, like
+            /// [`Arc<Path>`](std::path::Path) can be.
+            #[inline]
+            fn from(path: &$path) -> Self {
+                let units: alloc::sync::Arc<[$unit]> = alloc::sync::Arc::from(&path.inner);
+                // SAFETY: The path is a transparent wrapper of the slice, so
+                // a shared slice is a shared path, with the same layout and
+                // the same reference counts in front of it.
+                unsafe { alloc::sync::Arc::from_raw(alloc::sync::Arc::into_raw(units) as *const $path) }
+            }
+        }
+
+        impl From<$buf> for alloc::sync::Arc<$path> {
+            #[inline]
+            fn from(path: $buf) -> Self {
+                alloc::sync::Arc::from(path.as_path())
+            }
+        }
+
         impl From<$buf> for alloc::vec::Vec<$unit> {
             #[inline]
             fn from(path: $buf) -> Self {

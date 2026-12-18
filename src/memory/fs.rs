@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::Clock;
-use crate::native::{self, NativeMemory, units};
+use crate::native::{self, NativeMemory};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -197,7 +197,7 @@ impl Memory {
     /// ```
     #[cfg(windows)]
     pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.inner.add_root(&*units(path.as_ref()))
+        self.inner.add_root(&*native::path(path.as_ref()))
     }
 
     /// Configure whether names that differ only by case are different ones.
@@ -241,7 +241,7 @@ impl Memory {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
-        self.inner.put(&*units(path.as_ref()), data)
+        self.inner.put(&*native::path(path.as_ref()), data)
     }
 
     /// Give capabilities to a file by their names, like `setcap` does. There can
@@ -268,7 +268,8 @@ impl Memory {
     /// ```
     #[cfg(unix)]
     pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
-        self.inner.set_capabilities(&*units(path.as_ref()), names)
+        self.inner
+            .set_capabilities(&*native::path(path.as_ref()), names)
     }
 
     /// The paths of everything other than directories inside of `dir`, in
@@ -288,8 +289,8 @@ impl Memory {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-        let paths = self.inner.list(&*units(dir.as_ref()));
-        paths.into_iter().map(native::path).collect()
+        let paths = self.inner.list(&*native::path(dir.as_ref()));
+        paths.into_iter().map(PathBuf::from).collect()
     }
 
     /// Whether making hard links and exchanging things fails, like on a

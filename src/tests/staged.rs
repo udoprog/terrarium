@@ -1320,7 +1320,7 @@ fn stages_files_opened_with_a_mode() {
 
     fn watch(fs: &unix::Memory, seen: Seen) {
         for path in fs.list(b"/") {
-            if let Ok(data) = read(fs, &path) {
+            if let Ok(data) = read(fs, path.as_bytes()) {
                 let mode = fs.metadata(&path).unwrap().mode();
                 seen.lock().unwrap().push((data, mode));
             }
@@ -1355,7 +1355,7 @@ fn stages_files_opened_with_a_mode() {
     open(b"/wide", 0o777, false);
 
     fn mode(fs: &impl unix::filesystem::Dispatch, path: &[u8]) -> u32 {
-        fs.metadata(path).unwrap().mode()
+        fs.metadata(unix::Path::new(path)).unwrap().mode()
     }
 
     assert_eq!(mode(&fs, b"/replaced"), 0o600);
@@ -2650,7 +2650,10 @@ fn windows_case_after_writing() {
         .unwrap();
 
     staged.apply().unwrap();
-    assert_eq!(base.list(w(r"C:\")), [w(r"C:\Notes.txt")]);
+    assert_eq!(
+        base.list(w(r"C:\")),
+        [windows::PathBuf::from(w(r"C:\Notes.txt"))]
+    );
     let mut data = Vec::new();
     base.open(w(r"C:\Notes.txt"))
         .unwrap()
@@ -2670,14 +2673,18 @@ struct ShortName {
 
 impl ShortName {
     /// A path with the short name written as the long one.
-    fn long(&self, path: &[u16]) -> Vec<u16> {
+    fn long(&self, path: &windows::Path) -> windows::PathBuf {
         let lower =
             |unit: &u16| u8::try_from(*unit).map_or(*unit, |b| b.to_ascii_lowercase().into());
         let is_short = |name: &[u16]| name.iter().map(lower).eq(self.short.iter().map(lower));
 
         let mut out = Vec::new();
 
-        for (n, name) in path.split(|unit| *unit == u16::from(b'\\')).enumerate() {
+        for (n, name) in path
+            .as_wide()
+            .split(|unit| *unit == u16::from(b'\\'))
+            .enumerate()
+        {
             if n > 0 {
                 out.push(u16::from(b'\\'));
             }
@@ -2685,7 +2692,7 @@ impl ShortName {
             out.extend_from_slice(if is_short(name) { &self.long } else { name });
         }
 
-        out
+        windows::PathBuf::from(out)
     }
 }
 
@@ -2696,115 +2703,123 @@ impl crate::windows::filesystem::sealed::Sealed for ShortName {
 }
 
 impl windows::filesystem::Dispatch for ShortName {
-    fn current_dir(&self) -> io::Result<Vec<u16>> {
-        Ok(self.inner.current_dir().into_vec())
+    fn current_dir(&self) -> io::Result<windows::PathBuf> {
+        Ok(self.inner.current_dir())
     }
 
-    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
+    fn set_current_dir(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.set_current_dir(self.long(path))
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    fn metadata(&self, path: &windows::Path) -> io::Result<windows::Metadata> {
         self.inner.metadata(self.long(path))
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    fn symlink_metadata(&self, path: &windows::Path) -> io::Result<windows::Metadata> {
         self.inner.symlink_metadata(self.long(path))
     }
 
-    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    fn file_name(&self, path: &windows::Path) -> io::Result<Vec<u16>> {
         self.inner.file_name(self.long(path))
     }
 
-    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.read_link(self.long(path)).map(Into::into)
+    fn read_link(&self, path: &windows::Path) -> io::Result<windows::PathBuf> {
+        self.inner.read_link(self.long(path))
     }
 
-    fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        self.inner.canonicalize(self.long(path)).map(Into::into)
+    fn canonicalize(&self, path: &windows::Path) -> io::Result<windows::PathBuf> {
+        self.inner.canonicalize(self.long(path))
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
+    fn read_dir(&self, path: &windows::Path) -> io::Result<windows::ReadDir> {
         self.inner.read_dir(self.long(path))
     }
 
-    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.create_dir_all(self.long(path))
     }
 
-    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(
+        &self,
+        path: &windows::Path,
+        builder: &windows::DirBuilder,
+    ) -> io::Result<()> {
         self.inner.create_dir_with(self.long(path), builder)
     }
 
-    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &windows::Path, times: windows::FileTimes) -> io::Result<()> {
         self.inner.set_times(self.long(path), times)
     }
 
-    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(
+        &self,
+        path: &windows::Path,
+        times: windows::FileTimes,
+    ) -> io::Result<()> {
         self.inner.set_times_nofollow(self.long(path), times)
     }
 
-    fn open(&self, path: &[u16]) -> io::Result<File> {
+    fn open(&self, path: &windows::Path) -> io::Result<File> {
         self.inner.open(self.long(path))
     }
 
-    fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &windows::Path, options: &windows::OpenOptions) -> io::Result<File> {
         self.inner.open_with(self.long(path), options)
     }
 
-    fn create(&self, path: &[u16]) -> io::Result<File> {
+    fn create(&self, path: &windows::Path) -> io::Result<File> {
         self.inner.create(self.long(path))
     }
 
-    fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink(&self, target: &windows::Path, path: &windows::Path) -> io::Result<()> {
         self.inner.symlink(target, self.long(path))
     }
 
-    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+    fn hard_link(&self, original: &windows::Path, path: &windows::Path) -> io::Result<()> {
         self.inner.hard_link(self.long(original), self.long(path))
     }
 
-    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    fn copy(&self, from: &windows::Path, to: &windows::Path) -> io::Result<()> {
         self.inner.copy(self.long(from), self.long(to))
     }
 
-    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    fn rename(&self, from: &windows::Path, to: &windows::Path) -> io::Result<()> {
         self.inner.rename(self.long(from), self.long(to))
     }
 
-    fn exchange(&self, a: &[u16], b: &[u16]) -> io::Result<()> {
+    fn exchange(&self, a: &windows::Path, b: &windows::Path) -> io::Result<()> {
         self.inner.exchange(self.long(a), self.long(b))
     }
 
-    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_file(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.remove_file(self.long(path))
     }
 
-    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_dir(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.remove_dir(self.long(path))
     }
 
-    fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.remove_dir_all(self.long(path))
     }
 
-    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &windows::Path) -> io::Result<Option<Lock>> {
         self.inner.try_lock(self.long(path))
     }
 
-    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+    fn lock(&self, path: &windows::Path) -> io::Result<Lock> {
         self.inner.lock(self.long(path))
     }
 
-    fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
+    fn is_symlink_dir(&self, path: &windows::Path) -> io::Result<bool> {
         self.inner.is_symlink_dir(self.long(path))
     }
 
-    fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink_dir(&self, target: &windows::Path, path: &windows::Path) -> io::Result<()> {
         self.inner.symlink_dir(target, self.long(path))
     }
 
-    fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink_file(&self, target: &windows::Path, path: &windows::Path) -> io::Result<()> {
         self.inner.symlink_file(target, self.long(path))
     }
 }

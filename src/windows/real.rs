@@ -41,6 +41,7 @@ use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDi
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::windows;
+use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
 /// The filesystem of the operating system on Windows, which is given paths as
@@ -114,7 +115,9 @@ fn is_verbatim(path: &[u16]) -> bool {
 /// Call `f` with a path ended the way Windows wants it, which is on the stack
 /// unless it is long. A long one is written so that Windows does not stop at
 /// the length paths once had.
-fn with_path<T>(path: &[u16], f: impl FnOnce(*const u16) -> io::Result<T>) -> io::Result<T> {
+fn with_path<T>(path: &Path, f: impl FnOnce(*const u16) -> io::Result<T>) -> io::Result<T> {
+    let path = path.as_wide();
+
     if path.contains(&0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -196,7 +199,7 @@ fn long(path: &[u16]) -> io::Result<Vec<u16>> {
 
 /// Set the times of what is opened at a path with `flags`, which say whether
 /// a symbolic link there is followed.
-fn set_times(path: &[u16], times: windows::FileTimes, flags: u32) -> io::Result<()> {
+fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<()> {
     let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
     let (modified, created) = (time(times.0.modified)?, time(times.0.created)?);
     let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
@@ -230,7 +233,7 @@ fn set_times(path: &[u16], times: windows::FileTimes, flags: u32) -> io::Result<
 }
 
 /// Open something, with `flags` saying how.
-fn open(path: &[u16], access: u32, disposition: u32, flags: u32) -> io::Result<OwnedHandle> {
+fn open(path: &Path, access: u32, disposition: u32, flags: u32) -> io::Result<OwnedHandle> {
     with_path(path, |path| {
         // SAFETY: The path is ended, and nothing else is pointed to.
         let handle = unsafe {
@@ -256,7 +259,7 @@ fn open(path: &[u16], access: u32, disposition: u32, flags: u32) -> io::Result<O
 
 /// Open something to look at it. `follow` is whether that is what a symbolic
 /// link leads to, rather than the link.
-fn open_attributes(path: &[u16], follow: bool) -> io::Result<OwnedHandle> {
+fn open_attributes(path: &Path, follow: bool) -> io::Result<OwnedHandle> {
     let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
 
     if !follow {
@@ -354,7 +357,7 @@ pub(crate) fn file_metadata(file: &StdFile) -> io::Result<windows::Metadata> {
     Ok(metadata_of(file)?.0)
 }
 
-fn metadata(path: &[u16], follow: bool) -> io::Result<windows::Metadata> {
+fn metadata(path: &Path, follow: bool) -> io::Result<windows::Metadata> {
     let (metadata, tag) = metadata_of(&open_attributes(path, follow)?)?;
 
     // What is another name for something is what is looked at, while what is
@@ -390,7 +393,7 @@ fn read_u32(data: &[u8], at: usize) -> io::Result<u32> {
 /// when it was made, so that a link reads back as it was made. Where that is
 /// not there, it is the name that Windows follows, written the way that Windows
 /// takes as it is.
-fn link_target(data: &[u8]) -> io::Result<Vec<u16>> {
+fn link_target(data: &[u8]) -> io::Result<PathBuf> {
     let tag = read_u32(data, 0)?;
 
     // After the tag, its length, and what is reserved.
@@ -419,7 +422,7 @@ fn link_target(data: &[u8]) -> io::Result<Vec<u16>> {
     let shown = name(12)?;
 
     if !shown.is_empty() {
-        return Ok(shown);
+        return Ok(PathBuf::from(shown));
     }
 
     let mut target = name(8)?;
@@ -433,16 +436,17 @@ fn link_target(data: &[u8]) -> io::Result<Vec<u16>> {
         *second = u16::from(b'\\');
     }
 
-    Ok(target)
+    Ok(PathBuf::from(target))
 }
 
 /// Where a path leads to, which is itself unless it is relative.
-fn resolve(target: &[u16], path: &[u16]) -> Vec<u16> {
+fn resolve(target: &Path, path: &Path) -> PathBuf {
+    let (target, path) = (target.as_wide(), path.as_wide());
     let absolute = target.first().copied().is_some_and(is_separator)
         || target.get(1) == Some(&u16::from(b':'));
 
     if absolute {
-        return target.to_vec();
+        return PathBuf::from(target.to_vec());
     }
 
     let parent = match path.iter().rposition(|&unit| is_separator(unit)) {
@@ -453,10 +457,10 @@ fn resolve(target: &[u16], path: &[u16]) -> Vec<u16> {
     let mut out = Vec::with_capacity(parent.len() + target.len());
     out.extend_from_slice(parent);
     out.extend_from_slice(target);
-    out
+    PathBuf::from(out)
 }
 
-fn symlink(target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
     let mut flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
 
     if dir {
@@ -464,7 +468,7 @@ fn symlink(target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
     }
 
     // Where it leads is given as it is, since it can be relative.
-    with_ended(target, |target| {
+    with_ended(target.as_wide(), |target| {
         with_path(path, |path| {
             // SAFETY: Both are ended.
             if unsafe { CreateSymbolicLinkW(path, target, flags) } {
@@ -491,11 +495,11 @@ fn symlink(target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
     })
 }
 
-fn is_dir(path: &[u16]) -> bool {
+fn is_dir(path: &Path) -> bool {
     metadata(path, true).is_ok_and(|metadata| metadata.kind == Kind::Dir)
 }
 
-fn create_dir(path: &[u16]) -> io::Result<()> {
+fn create_dir(path: &Path) -> io::Result<()> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
         if unsafe { CreateDirectoryW(path, ptr::null()) } == 0 {
@@ -507,7 +511,8 @@ fn create_dir(path: &[u16]) -> io::Result<()> {
 }
 
 /// The directory that something is in, if it is in one.
-fn parent(path: &[u16]) -> Option<&[u16]> {
+fn parent(path: &Path) -> Option<&Path> {
+    let path = path.as_wide();
     let end = path.iter().rposition(|&unit| !is_separator(unit))?;
     let path = path.get(..=end)?;
     let at = path.iter().rposition(|&unit| is_separator(unit))?;
@@ -515,14 +520,14 @@ fn parent(path: &[u16]) -> Option<&[u16]> {
 
     // Which is the root of a drive when it ends with what names the drive.
     if parent.last() == Some(&u16::from(b':')) {
-        return path.get(..=at);
+        return path.get(..=at).map(Path::new);
     }
 
-    Some(parent)
+    Some(Path::new(parent))
 }
 
-fn create_dir_all(path: &[u16]) -> io::Result<()> {
-    if path.is_empty() {
+fn create_dir_all(path: &Path) -> io::Result<()> {
+    if path.as_wide().is_empty() {
         return Ok(());
     }
 
@@ -534,7 +539,7 @@ fn create_dir_all(path: &[u16]) -> io::Result<()> {
     }
 
     match parent(path) {
-        Some(parent) if parent.len() < path.len() => create_dir_all(parent)?,
+        Some(parent) if parent.as_wide().len() < path.as_wide().len() => create_dir_all(parent)?,
         _ => return Err(io::Error::other("failed to create whole tree")),
     }
 
@@ -545,7 +550,7 @@ fn create_dir_all(path: &[u16]) -> io::Result<()> {
     }
 }
 
-fn remove_file(path: &[u16]) -> io::Result<()> {
+fn remove_file(path: &Path) -> io::Result<()> {
     with_path(path, |ended| {
         // SAFETY: The path is ended.
         if unsafe { DeleteFileW(ended) } != 0 {
@@ -590,7 +595,7 @@ fn remove_file(path: &[u16]) -> io::Result<()> {
     })
 }
 
-fn remove_dir(path: &[u16]) -> io::Result<()> {
+fn remove_dir(path: &Path) -> io::Result<()> {
     with_path(path, |path| {
         // SAFETY: The path is ended.
         if unsafe { RemoveDirectoryW(path) } == 0 {
@@ -680,11 +685,11 @@ impl Iterator for ReadDir {
 
 impl core::iter::FusedIterator for ReadDir {}
 
-fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
+fn read_dir(path: &Path) -> io::Result<ReadDir> {
     // What is searched for in the empty path is what is in the current
     // directory, which is not what it is anywhere else, so it is not found,
     // like std has it.
-    if path.is_empty() {
+    if path.as_wide().is_empty() {
         return Err(io::Error::from_raw_os_error(
             ERROR_PATH_NOT_FOUND.cast_signed(),
         ));
@@ -693,7 +698,7 @@ fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
     // Written like the path of what is found in it is, so that `C:` is
     // searched as `C:*`, which is in the current directory of the drive, and
     // not as `C:\*`, which is in its root.
-    let pattern = crate::windows::read_dir::join(path, &[u16::from(b'*')]);
+    let pattern = path.join_name(&[u16::from(b'*')]);
 
     let mut data = WIN32_FIND_DATAW::default();
 
@@ -738,12 +743,13 @@ fn read_dir(path: &[u16]) -> io::Result<ReadDir> {
 
 /// What the last name of a path is called in its directory, which is what
 /// searching the directory for that name alone finds.
-fn file_name(path: &[u16]) -> io::Result<Vec<u16>> {
-    let start = path
+fn file_name(path: &Path) -> io::Result<Vec<u16>> {
+    let units = path.as_wide();
+    let start = units
         .iter()
         .rposition(|&unit| is_separator(unit))
         .map_or(0, |at| at.saturating_add(1));
-    let name = path.get(start..).unwrap_or_default();
+    let name = units.get(start..).unwrap_or_default();
 
     // Which would be searched for as a pattern, and which no name has.
     let pattern = |unit: u16| matches!(u8::try_from(unit), Ok(b'*' | b'?' | b'<' | b'>' | b'"'));
@@ -783,11 +789,11 @@ fn file_name(path: &[u16]) -> io::Result<Vec<u16>> {
     Ok(data.cFileName.get(..len).unwrap_or_default().to_vec())
 }
 
-fn remove_dir_all(path: &[u16]) -> io::Result<()> {
+fn remove_dir_all(path: &Path) -> io::Result<()> {
     fn remove(path: &mut Vec<u16>) -> io::Result<()> {
         // Everything is read before anything is removed, so that the search
         // is not changed under it, and one search is open at a time.
-        let entries = read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+        let entries = read_dir(Path::new(path))?.collect::<io::Result<Vec<_>>>()?;
 
         for (name, file_type) in entries {
             let kind = file_type.kind();
@@ -797,15 +803,15 @@ fn remove_dir_all(path: &[u16]) -> io::Result<()> {
 
             let result = match kind {
                 Kind::Dir => remove(path),
-                Kind::Symlink if is_symlink_dir(path)? => remove_dir(path),
-                _ => remove_file(path),
+                Kind::Symlink if is_symlink_dir(Path::new(path))? => remove_dir(Path::new(path)),
+                _ => remove_file(Path::new(path)),
             };
 
             path.truncate(len);
             result?;
         }
 
-        remove_dir(path)
+        remove_dir(Path::new(path))
     }
 
     let handle = open_attributes(path, false)?;
@@ -823,17 +829,17 @@ fn remove_dir_all(path: &[u16]) -> io::Result<()> {
         return remove_dir(path);
     }
 
-    remove(&mut path.to_vec())
+    remove(&mut path.as_wide().to_vec())
 }
 
-fn is_symlink_dir(path: &[u16]) -> io::Result<bool> {
+fn is_symlink_dir(path: &Path) -> io::Result<bool> {
     let handle = open_attributes(path, false)?;
     let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
     Ok(is_link(tag.FileAttributes, tag.ReparseTag)
         && tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
 }
 
-fn lock_file(path: &[u16]) -> io::Result<StdFile> {
+fn lock_file(path: &Path) -> io::Result<StdFile> {
     let handle = open(path, GENERIC_WRITE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL)?;
     Ok(StdFile::from(handle))
 }
@@ -841,7 +847,7 @@ fn lock_file(path: &[u16]) -> io::Result<StdFile> {
 impl crate::windows::filesystem::sealed::Sealed for Real {}
 
 impl crate::windows::filesystem::Dispatch for Real {
-    fn current_dir(&self) -> io::Result<Vec<u16>> {
+    fn current_dir(&self) -> io::Result<PathBuf> {
         let mut stack = [0u16; STACK];
         let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);
 
@@ -855,7 +861,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         if len < STACK
             && let Some(units) = stack.get(..len)
         {
-            return Ok(units.to_vec());
+            return Ok(PathBuf::from(units.to_vec()));
         }
 
         let mut heap = Vec::<u16>::with_capacity(len);
@@ -872,15 +878,15 @@ impl crate::windows::filesystem::Dispatch for Real {
             if len < heap.capacity() {
                 // SAFETY: Windows wrote this much, without what ends it.
                 unsafe { heap.set_len(len) };
-                return Ok(heap);
+                return Ok(PathBuf::from(heap));
             }
 
             heap.reserve(len);
         }
     }
 
-    fn set_current_dir(&self, path: &[u16]) -> io::Result<()> {
-        with_ended(path, |path| {
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        with_ended(path.as_wide(), |path| {
             // SAFETY: The path is ended.
             if unsafe { SetCurrentDirectoryW(path) } == 0 {
                 return last_error();
@@ -890,19 +896,19 @@ impl crate::windows::filesystem::Dispatch for Real {
         })
     }
 
-    fn metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    fn metadata(&self, path: &Path) -> io::Result<windows::Metadata> {
         metadata(path, true)
     }
 
-    fn symlink_metadata(&self, path: &[u16]) -> io::Result<windows::Metadata> {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<windows::Metadata> {
         metadata(path, false)
     }
 
-    fn file_name(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    fn file_name(&self, path: &Path) -> io::Result<Vec<u16>> {
         file_name(path)
     }
 
-    fn read_link(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
         let handle = open(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags)?;
         let mut data = alloc::vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
@@ -931,7 +937,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         link_target(data.get(..len as usize).unwrap_or_default())
     }
 
-    fn canonicalize(&self, path: &[u16]) -> io::Result<Vec<u16>> {
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let handle = open(path, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS)?;
         let mut out = Vec::<u16>::with_capacity(STACK);
 
@@ -952,14 +958,14 @@ impl crate::windows::filesystem::Dispatch for Real {
             if len < out.capacity() {
                 // SAFETY: Windows wrote this much, without what ends it.
                 unsafe { out.set_len(len) };
-                return Ok(out);
+                return Ok(PathBuf::from(out));
             }
 
             out.reserve(len);
         }
     }
 
-    fn read_dir(&self, path: &[u16]) -> io::Result<windows::ReadDir> {
+    fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
         Ok(windows::ReadDir::new(
             path,
             read_dir(path)?,
@@ -967,11 +973,11 @@ impl crate::windows::filesystem::Dispatch for Real {
         ))
     }
 
-    fn create_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         create_dir_all(path)
     }
 
-    fn create_dir_with(&self, path: &[u16], builder: &windows::DirBuilder) -> io::Result<()> {
+    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
         if builder.recursive {
             create_dir_all(path)
         } else {
@@ -979,11 +985,11 @@ impl crate::windows::filesystem::Dispatch for Real {
         }
     }
 
-    fn set_times(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
         set_times(path, times, FILE_FLAG_BACKUP_SEMANTICS)
     }
 
-    fn set_times_nofollow(&self, path: &[u16], times: windows::FileTimes) -> io::Result<()> {
+    fn set_times_nofollow(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
         set_times(
             path,
             times,
@@ -991,14 +997,14 @@ impl crate::windows::filesystem::Dispatch for Real {
         )
     }
 
-    fn open(&self, path: &[u16]) -> io::Result<File> {
+    fn open(&self, path: &Path) -> io::Result<File> {
         // Which is denied for a directory, since that needs a flag that std
         // does not give either.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
         Ok(File::from_std(StdFile::from(handle)))
     }
 
-    fn open_with(&self, path: &[u16], options: &windows::OpenOptions) -> io::Result<File> {
+    fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
         options.check()?;
 
         // Appending is writing without being allowed to write anywhere but at
@@ -1034,18 +1040,18 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(File::from_std(StdFile::from(handle)))
     }
 
-    fn create(&self, path: &[u16]) -> io::Result<File> {
+    fn create(&self, path: &Path) -> io::Result<File> {
         // A link is not followed, so that what is there is not written through.
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         let handle = open(path, GENERIC_WRITE, CREATE_NEW, flags)?;
         Ok(File::from_std(StdFile::from(handle)))
     }
 
-    fn symlink(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         symlink(target, path, is_dir(&resolve(target, path)))
     }
 
-    fn hard_link(&self, original: &[u16], path: &[u16]) -> io::Result<()> {
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         with_path(original, |original| {
             with_path(path, |path| {
                 // SAFETY: Both are ended.
@@ -1058,7 +1064,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         })
     }
 
-    fn copy(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         match metadata(to, false) {
             Ok(..) => return Err(io::ErrorKind::AlreadyExists.into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1104,7 +1110,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(())
     }
 
-    fn rename(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         // Which is denied if it would replace a directory, or if something in
         // what is renamed is open.
         with_path(from, |from| {
@@ -1119,23 +1125,23 @@ impl crate::windows::filesystem::Dispatch for Real {
         })
     }
 
-    fn exchange(&self, _: &[u16], _: &[u16]) -> io::Result<()> {
+    fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    fn remove_file(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
         remove_file(path)
     }
 
-    fn remove_dir(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
         remove_dir(path)
     }
 
-    fn remove_dir_all(&self, path: &[u16]) -> io::Result<()> {
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         remove_dir_all(path)
     }
 
-    fn try_lock(&self, path: &[u16]) -> io::Result<Option<Lock>> {
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
         let file = lock_file(path)?;
 
         match file.try_lock() {
@@ -1145,21 +1151,21 @@ impl crate::windows::filesystem::Dispatch for Real {
         }
     }
 
-    fn lock(&self, path: &[u16]) -> io::Result<Lock> {
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
         let file = lock_file(path)?;
         file.lock()?;
         Ok(Lock::new(file))
     }
 
-    fn is_symlink_dir(&self, path: &[u16]) -> io::Result<bool> {
+    fn is_symlink_dir(&self, path: &Path) -> io::Result<bool> {
         is_symlink_dir(path)
     }
 
-    fn symlink_dir(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink_dir(&self, target: &Path, path: &Path) -> io::Result<()> {
         symlink(target, path, true)
     }
 
-    fn symlink_file(&self, target: &[u16], path: &[u16]) -> io::Result<()> {
+    fn symlink_file(&self, target: &Path, path: &Path) -> io::Result<()> {
         symlink(target, path, false)
     }
 }

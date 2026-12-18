@@ -108,7 +108,7 @@ const TEMPORARY_PREFIX: &str = ".terrarium-";
 
 /// Write where something is as a path, where the first name is the root of a
 /// volume, like `C:` or `\\server\share`.
-fn write(loc: &[Name]) -> Vec<u16> {
+fn write(loc: &[Name]) -> PathBuf {
     let mut out = Vec::new();
     let mut names = loc.iter();
 
@@ -126,7 +126,7 @@ fn write(loc: &[Name]) -> Vec<u16> {
         out.extend_from_slice(name);
     }
 
-    out
+    PathBuf::from(out)
 }
 
 /// Something in a directory.
@@ -185,7 +185,7 @@ type Paths = windows::Filesystem;
 
 /// Whether something below is removed like a directory, which a link to one
 /// also is.
-fn is_dir_like(base: &Paths, path: &[u16], metadata: &Stat) -> bool {
+fn is_dir_like(base: &Paths, path: &Path, metadata: &Stat) -> bool {
     match metadata.kind() {
         Kind::Dir => true,
         Kind::Symlink => base.is_symlink_dir(path).unwrap_or(false),
@@ -622,14 +622,14 @@ impl<'a> State<'a> {
         self.overlay.metadata(thing.key)
     }
 
-    fn contents(&self, thing: Thing) -> io::Result<Contents<Vec<u16>>> {
+    fn contents(&self, thing: Thing) -> io::Result<Contents<PathBuf>> {
         let source = match self.node(thing.key)? {
             Node::Below(_, found, _)
             | Node::Dir(Dir {
                 origin: Some(found),
                 ..
             }) => Source::Base(write(&self.base_path(*found))),
-            Node::Symlink(_, link) => Source::Symlink(link.target.to_vec()),
+            Node::Symlink(_, link) => Source::Symlink(link.target.to_path_buf()),
             Node::File(file) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(write(&self.base_path(*found))),
@@ -645,17 +645,17 @@ impl<'a> State<'a> {
     }
 
     /// Where a symbolic link leads.
-    fn target(&self, contents: &Contents<Vec<u16>>) -> io::Result<Vec<u16>> {
+    fn target(&self, contents: &Contents<PathBuf>) -> io::Result<PathBuf> {
         match &contents.source {
             Source::Symlink(target) => Ok(target.clone()),
-            Source::Base(path) => self.base.read_link(path).map(PathBuf::into_vec),
+            Source::Base(path) => self.base.read_link(path),
             _ => error(ErrorKind::InvalidInput),
         }
     }
 
     /// Whether two things are the same. Anything that can't be read is taken
     /// to be different.
-    fn is_same(&self, x: &Contents<Vec<u16>>, y: &Contents<Vec<u16>>) -> bool {
+    fn is_same(&self, x: &Contents<PathBuf>, y: &Contents<PathBuf>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
 
         match (a.kind(), b.kind()) {
@@ -668,8 +668,8 @@ impl<'a> State<'a> {
                     return true;
                 }
 
-                let open = |contents: &Contents<Vec<u16>>| {
-                    common::open(contents, Platform::Windows, |path: &Vec<u16>| {
+                let open = |contents: &Contents<PathBuf>| {
+                    common::open(contents, Platform::Windows, |path: &PathBuf| {
                         self.base.open(path)
                     })
                 };
@@ -834,7 +834,7 @@ impl<'a> State<'a> {
         Ok(())
     }
 
-    fn changes(&self) -> io::Result<Vec<Change<Vec<u16>>>> {
+    fn changes(&self) -> io::Result<Vec<Change<PathBuf>>> {
         let (moved, kept) = self.moved();
         let mut out = Vec::<Out>::new();
 
@@ -1027,8 +1027,8 @@ impl State<'_> {
 type Out = (
     Loc,
     Diff<Loc>,
-    Option<Contents<Vec<u16>>>,
-    Option<Contents<Vec<u16>>>,
+    Option<Contents<PathBuf>>,
+    Option<Contents<PathBuf>>,
 );
 
 /// The names of a place as they are written.
@@ -1042,7 +1042,7 @@ fn same_last(a: &[Name], b: &[Name]) -> bool {
 }
 
 /// What is in the base somewhere.
-fn base_contents(loc: &[Name], metadata: Stat) -> Contents<Vec<u16>> {
+fn base_contents(loc: &[Name], metadata: Stat) -> Contents<PathBuf> {
     Contents {
         metadata,
         source: Source::Base(write(loc)),
@@ -1051,7 +1051,7 @@ fn base_contents(loc: &[Name], metadata: Stat) -> Contents<Vec<u16>> {
 
 /// Something to do to the base.
 struct Planned {
-    operation: OperationKind<Vec<u16>>,
+    operation: OperationKind<PathBuf>,
     action: Action,
     /// What has to be as it was found before this is done, and where it is by
     /// then.
@@ -1088,7 +1088,7 @@ enum What {
     Dir,
     File(Shared),
     /// Where it leads, and whether it is to a directory.
-    Symlink(Vec<u16>, bool),
+    Symlink(PathBuf, bool),
     /// What is here in the base, which is moved.
     Base(Loc, Kind),
     /// A copy of something in the base.
@@ -1373,7 +1373,7 @@ impl Planner<'_> {
                 } else {
                     self.symlinks.insert(*id, at.clone());
                     self.set_times(&at, link.times.stamps, None);
-                    What::Symlink(link.target.to_vec(), link.dir)
+                    What::Symlink(link.target.to_path_buf(), link.dir)
                 }
             }
             None => return,
@@ -1807,7 +1807,7 @@ impl Emit<'_> {
 
     fn push(
         &mut self,
-        operation: OperationKind<Vec<u16>>,
+        operation: OperationKind<PathBuf>,
         action: Action,
         watch: Vec<(Loc, Found)>,
     ) {
@@ -1886,7 +1886,7 @@ impl Emit<'_> {
         occupant: Option<(Loc, bool)>,
         mut watch: Vec<(Loc, Found)>,
         is_dir: bool,
-        make: impl FnOnce(Vec<u16>) -> (OperationKind<Vec<u16>>, Action),
+        make: impl FnOnce(PathBuf) -> (OperationKind<PathBuf>, Action),
     ) {
         watch.extend(parent.clone());
 
@@ -1997,7 +1997,7 @@ impl<'a> Apply<'a> {
     }
 
     /// Make sure that what depends on something finds it as it was.
-    fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<Vec<u16>>> {
+    fn check(&self, loc: &[Name], found: Found) -> Result<(), Reason<PathBuf>> {
         let seen = self.state.seen(found);
 
         let (true, Some(mut was)) = (seen.depended, seen.metadata) else {
@@ -2068,7 +2068,7 @@ impl<'a> Apply<'a> {
         changed.into_iter().min()
     }
 
-    fn step(&mut self, step: &Planned) -> Result<(), Reason<Vec<u16>>> {
+    fn step(&mut self, step: &Planned) -> Result<(), Reason<PathBuf>> {
         for (loc, found) in &step.watch {
             self.check(loc, *found)?;
         }
@@ -2141,14 +2141,14 @@ impl<'a> Apply<'a> {
     /// which it is given a name that differs only by case.
     fn is_itself(
         &self,
-        operation: &OperationKind<Vec<u16>>,
+        operation: &OperationKind<PathBuf>,
         found: &Stat,
-    ) -> Result<bool, Reason<Vec<u16>>> {
+    ) -> Result<bool, Reason<PathBuf>> {
         let OperationKind::Rename { from, to } = operation else {
             return Ok(false);
         };
 
-        if !same_name(from, to) {
+        if !same_name(from.as_wide(), to.as_wide()) {
             return Ok(false);
         }
 
@@ -2181,7 +2181,7 @@ impl<'a> Apply<'a> {
                     && over.kind() != Kind::Dir
                     && stat(base.symlink_metadata(from))?.id() == over.id()
                 {
-                    let name = to.rsplit(|unit| *unit == BACKSLASH).next();
+                    let name = to.as_wide().rsplit(|unit| *unit == BACKSLASH).next();
 
                     if base.file_name(to)?.as_slice() == name.unwrap_or_default() {
                         return base.remove_file(from);
@@ -2315,14 +2315,13 @@ impl Staged {
 
     /// Where a path is, which is where the filesystem below is if it is
     /// relative, so that is where the upper layer goes first.
-    fn absolute(&self, path: &[u16]) -> io::Result<Vec<u16>> {
-        if path.is_empty() {
+    fn absolute<'p>(&self, path: &'p Path) -> io::Result<&'p Path> {
+        if path.as_wide().is_empty() {
             return error(ErrorKind::NotFound);
         }
 
-        self.memory
-            .follow_current_dir(self.base.current_dir()?.as_wide())?;
-        Ok(path.to_vec())
+        self.memory.follow_current_dir(&self.base.current_dir()?)?;
+        Ok(path)
     }
 
     /// The filesystem below.
@@ -2373,11 +2372,11 @@ impl Staged {
         size: u64,
         read: Elsewhere,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         let path = self.absolute(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
-        self.memory.create_with(&path, data)?;
+        self.memory.create_with(path, data)?;
 
         Ok(())
     }
@@ -2413,13 +2412,13 @@ impl Staged {
         let (open, read_link) = (self.base.clone(), self.base.clone());
         let below = Below::new(
             Platform::Windows,
-            move |path: &Vec<u16>| open.open(path),
-            move |path: &Vec<u16>| read_link.read_link(path).map(PathBuf::into_vec),
+            move |path: &PathBuf| open.open(path),
+            move |path: &PathBuf| read_link.read_link(path),
         );
         let changes = changes.into_iter();
-        let changes = changes.map(|change| types::Change::new(change, &below));
-        let back: fn(&PathBuf) -> io::Result<Vec<u16>> = |path| Ok(path.as_wide().to_vec());
-        Ok(types::map_changes(changes.collect(), PathBuf::from, back))
+        Ok(changes
+            .map(|change| types::Change::new(change, &below))
+            .collect())
     }
 
     /// Everything that applying what is staged would do, in order. This is worked
@@ -2527,7 +2526,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         self.base.set_current_dir(path)
     }
 
@@ -2552,9 +2551,9 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         self.memory
-            .metadata(&self.absolute(path)?)
+            .metadata(self.absolute(path)?)
             .map(windows::Metadata::from)
     }
 
@@ -2578,9 +2577,9 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         self.memory
-            .symlink_metadata(&self.absolute(path)?)
+            .symlink_metadata(self.absolute(path)?)
             .map(windows::Metadata::from)
     }
 
@@ -2608,8 +2607,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
-        let path = path.as_ref().as_wide();
-        self.memory.file_name(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.file_name(self.absolute(path)?)
     }
 
     /// What it does the way Windows does it, which is what the filesystem
@@ -2625,14 +2624,14 @@ impl Staged {
 
     /// Whether something is a symbolic link to a directory, see
     /// [`windows::Filesystem::is_symlink_dir`].
-    pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
-        self.memory.is_dir_link(&self.absolute(path)?)
+    pub(crate) fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
+        self.memory.is_dir_link(self.absolute(path)?)
     }
 
     /// Make a symbolic link that is to a directory or not, see
     /// [`windows::Filesystem::symlink_dir`].
-    pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
-        self.memory.symlink_as(target, &self.absolute(path)?, dir)
+    pub(crate) fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
+        self.memory.symlink_as(target, self.absolute(path)?, dir)
     }
 
     /// Where a symbolic link leads.
@@ -2655,10 +2654,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        let path = path.as_ref().as_wide();
-        self.memory
-            .read_link(&self.absolute(path)?)
-            .map(PathBuf::from)
+        let path = path.as_ref();
+        self.memory.read_link(self.absolute(path)?)
     }
 
     /// Where a path leads, from the root and without symbolic links, which starts
@@ -2682,10 +2679,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        let path = path.as_ref().as_wide();
-        self.memory
-            .canonicalize(&self.absolute(path)?)
-            .map(PathBuf::from)
+        let path = path.as_ref();
+        self.memory.canonicalize(self.absolute(path)?)
     }
 
     /// The name and kind of everything in a directory, in order.
@@ -2711,8 +2706,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
-        let path = path.as_ref().as_wide();
-        let entries = self.memory.read_dir(&self.absolute(path)?)?;
+        let path = path.as_ref();
+        let entries = self.memory.read_dir(self.absolute(path)?)?;
         Ok(windows::ReadDir::new(
             path,
             entries,
@@ -2742,8 +2737,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.create_dir_all(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.create_dir_all(self.absolute(path)?)
     }
 
     /// Stage a directory as `builder` says, like
@@ -2775,8 +2770,8 @@ impl Staged {
         path: impl AsRef<Path>,
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.create_dir_with(&self.absolute(path)?, builder)
+        let path = path.as_ref();
+        self.memory.create_dir_with(self.absolute(path)?, builder)
     }
 
     /// Stage the times of what a path leads to, following symbolic links,
@@ -2805,8 +2800,8 @@ impl Staged {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.set_times(&self.absolute(path)?, times.0, true)
+        let path = path.as_ref();
+        self.memory.set_times(self.absolute(path)?, times.0, true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -2838,8 +2833,8 @@ impl Staged {
         path: impl AsRef<Path>,
         times: windows::FileTimes,
     ) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.set_times(&self.absolute(path)?, times.0, false)
+        let path = path.as_ref();
+        self.memory.set_times(self.absolute(path)?, times.0, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below.
@@ -2865,8 +2860,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref().as_wide();
-        self.memory.open(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.open(self.absolute(path)?)
     }
 
     /// Open a file as `options` say, see [`windows::OpenOptions`]. Writing to a file
@@ -2898,8 +2893,8 @@ impl Staged {
         path: impl AsRef<Path>,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
-        let path = path.as_ref().as_wide();
-        self.memory.open_with(&self.absolute(path)?, options)
+        let path = path.as_ref();
+        self.memory.open_with(self.absolute(path)?, options)
     }
 
     /// Stage a file that is empty, to write to it. Nothing can be there already.
@@ -2925,8 +2920,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref().as_wide();
-        self.memory.create(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.create(self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`. Whether it is a link
@@ -2952,9 +2947,9 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        let target = target.as_ref().as_wide();
-        let path = path.as_ref().as_wide();
-        self.memory.symlink(target, &self.absolute(path)?)
+        let target = target.as_ref();
+        let path = path.as_ref();
+        self.memory.symlink(target, self.absolute(path)?)
     }
 
     /// Give what is at `original` another name, which is `path`. Nothing is read to
@@ -2979,10 +2974,10 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        let original = original.as_ref().as_wide();
-        let path = path.as_ref().as_wide();
+        let original = original.as_ref();
+        let path = path.as_ref();
         let original = self.absolute(original)?;
-        self.memory.hard_link(&original, &self.absolute(path)?)
+        self.memory.hard_link(original, self.absolute(path)?)
     }
 
     /// Stage a new file at `to` with what is in the file at `from`. Nothing is read
@@ -3007,9 +3002,9 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref().as_wide();
-        let to = to.as_ref().as_wide();
-        self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
+        let from = from.as_ref();
+        let to = to.as_ref();
+        self.memory.copy(self.absolute(from)?, self.absolute(to)?)
     }
 
     /// Move what is at `from` to `to`, replacing what is there unless that is a
@@ -3034,10 +3029,9 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref().as_wide();
-        let to = to.as_ref().as_wide();
-        self.memory
-            .rename(&self.absolute(from)?, &self.absolute(to)?)
+        let from = from.as_ref();
+        let to = to.as_ref();
+        self.memory.rename(self.absolute(from)?, self.absolute(to)?)
     }
 
     /// Which Windows can't do.
@@ -3057,9 +3051,9 @@ impl Staged {
     /// assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        let a = a.as_ref().as_wide();
-        let b = b.as_ref().as_wide();
-        self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
+        let a = a.as_ref();
+        let b = b.as_ref();
+        self.memory.exchange(self.absolute(a)?, self.absolute(b)?)
     }
 
     /// Stage removing something that is not a directory, or a link to one.
@@ -3083,8 +3077,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.remove_file(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.remove_file(self.absolute(path)?)
     }
 
     /// Stage removing a directory that is empty, or a link to a directory.
@@ -3108,8 +3102,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.remove_dir(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.remove_dir(self.absolute(path)?)
     }
 
     /// Stage removing a directory along with everything in it, or a link to a
@@ -3135,8 +3129,8 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref().as_wide();
-        self.memory.remove_dir_all(&self.absolute(path)?)
+        let path = path.as_ref();
+        self.memory.remove_dir_all(self.absolute(path)?)
     }
 
     /// Lock a file below, which is made if it is not there, unless it is locked
@@ -3160,7 +3154,7 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         self.base.try_lock(path)
     }
 
@@ -3185,13 +3179,13 @@ impl Staged {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        let path = path.as_ref().as_wide();
+        let path = path.as_ref();
         self.base.lock(path)
     }
 }
 
 /// Make the filesystem below what is staged.
-fn apply(overlay: Overlay<'_, Staging>, temporary_prefix: &[u16]) -> Result<(), Failure<Vec<u16>>> {
+fn apply(overlay: Overlay<'_, Staging>, temporary_prefix: &[u16]) -> Result<(), Failure<PathBuf>> {
     for file in overlay.files() {
         guard(file).applied = true;
     }

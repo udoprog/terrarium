@@ -6,6 +6,14 @@
 //! away the name before it no matter what that is, unless the path starts with
 //! `\\?\`, which is taken as it is.
 
+#![cfg_attr(
+    not(any(feature = "memory", feature = "staged")),
+    allow(
+        dead_code,
+        reason = "how paths are read is for the filesystems in memory"
+    )
+)]
+
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -166,6 +174,54 @@ where
             },
             Self::Device(name) => Volume::Device(name.as_ref().to_vec()),
         }
+    }
+
+    /// Write a path from the root of a volume.
+    pub(crate) fn path<N: AsRef<[u16]>>(&self, names: &[N]) -> PathBuf {
+        let mut out = Vec::new();
+
+        match self {
+            Volume::Drive(letter) => {
+                out.extend([u16::from(*letter), COLON]);
+            }
+            Volume::Share { server, share } => {
+                out.extend([BACKSLASH, BACKSLASH]);
+                out.extend_from_slice(server.as_ref());
+                out.push(BACKSLASH);
+                out.extend_from_slice(share.as_ref());
+            }
+            Volume::Device(name) => {
+                out.extend(ascii(r"\\.\"));
+                out.extend_from_slice(name.as_ref());
+            }
+        }
+
+        push_names(&mut out, names);
+        PathBuf::from(out)
+    }
+
+    /// Write a path from the root of a volume the way that a canonical one is,
+    /// which is the same except that it starts with `\\?\`.
+    pub(crate) fn canonical<N: AsRef<[u16]>>(&self, names: &[N]) -> PathBuf {
+        let mut out = Vec::from_iter(ascii(r"\\?\"));
+
+        match self {
+            Volume::Drive(letter) => {
+                out.extend([u16::from(*letter), COLON]);
+            }
+            Volume::Share { server, share } => {
+                out.extend(ascii(r"UNC\"));
+                out.extend_from_slice(server.as_ref());
+                out.push(BACKSLASH);
+                out.extend_from_slice(share.as_ref());
+            }
+            Volume::Device(name) => {
+                out.extend_from_slice(name.as_ref());
+            }
+        }
+
+        push_names(&mut out, names);
+        PathBuf::from(out)
     }
 }
 
@@ -340,7 +396,9 @@ impl Cursor {
     }
 
     /// The next step of a path.
-    pub(crate) fn next(&mut self, path: &[u16]) -> Option<At> {
+    pub(crate) fn next(&mut self, path: &Path) -> Option<At> {
+        let path = path.as_wide();
+
         loop {
             let (start, end) = self.part(path)?;
 
@@ -382,7 +440,7 @@ impl Cursor {
     }
 
     /// How many times what is left of a path goes up before any name.
-    pub(crate) fn parents(mut self, path: &[u16]) -> usize {
+    pub(crate) fn parents(mut self, path: &Path) -> usize {
         let mut count = 0;
 
         while let Some(At::Parent) = self.next(path) {
@@ -393,61 +451,148 @@ impl Cursor {
     }
 }
 
-/// Read where a path starts, and where its steps start after that, which is
-/// made whole first.
-///
-/// # Errors
-///
-/// If it is not a path at all, like an empty one.
-pub(crate) fn read(path: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> {
-    if path.is_empty() || path.contains(&0) {
-        return Err(ErrorKind::InvalidInput.into());
+impl Path {
+    /// Read where a path starts, and where its steps start after that, which is
+    /// made whole first.
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    pub(crate) fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+        let path = self.as_wide();
+
+        if path.is_empty() || path.contains(&0) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+
+        if let Some(rest) = strip(path, r"\\?\") {
+            return verbatim(path, rest);
+        }
+
+        let (anchor, rest) = anchor(path)?;
+        let trailing = path.last().is_some_and(|unit| is_separator(*unit));
+
+        let form = Form {
+            slash: true,
+            literal: false,
+            trim: !trailing,
+            dot: true,
+            rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
+        };
+
+        Ok((anchor, cursor(path, rest, form)))
     }
 
-    if let Some(rest) = strip(path, r"\\?\") {
-        return verbatim(path, rest);
+    /// Read what a symbolic link leads to. Only a backslash separates names in
+    /// one that is relative, and nothing else is changed in it but going up.
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    pub(crate) fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+        let target = self.as_wide();
+
+        if target.is_empty() || target.contains(&0) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+
+        if let Some(rest) = strip(target, r"\\?\") {
+            return verbatim(target, rest);
+        }
+
+        let (anchor, rest) = anchor(target)?;
+
+        let form = Form {
+            slash: anchor != Anchor::Relative,
+            literal: false,
+            trim: false,
+            dot: false,
+            rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
+        };
+
+        Ok((anchor, cursor(target, rest, form)))
     }
 
-    let (anchor, rest) = anchor(path)?;
-    let trailing = path.last().is_some_and(|unit| is_separator(*unit));
-
-    let form = Form {
-        slash: true,
-        literal: false,
-        trim: !trailing,
-        dot: true,
-        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
-    };
-
-    Ok((anchor, cursor(path, rest, form)))
-}
-
-/// Read what a symbolic link leads to. Only a backslash separates names in
-/// one that is relative, and nothing else is changed in it but going up.
-///
-/// # Errors
-///
-/// If it is not a path at all, like an empty one.
-pub(crate) fn read_link(target: &[u16]) -> io::Result<(Anchor<&[u16]>, Cursor)> {
-    if target.is_empty() || target.contains(&0) {
-        return Err(ErrorKind::InvalidInput.into());
+    /// Read a path, which is made whole first. See [`Self::read`].
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    #[cfg(test)]
+    pub(crate) fn parse(&self) -> io::Result<Parsed> {
+        let (anchor, cursor) = self.read()?;
+        Ok(parsed(self, &anchor, cursor))
     }
 
-    if let Some(rest) = strip(target, r"\\?\") {
-        return verbatim(target, rest);
+    /// Read what a symbolic link leads to. See [`Self::read_target`].
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    #[cfg(test)]
+    pub(crate) fn parse_target(&self) -> io::Result<Parsed> {
+        let (anchor, cursor) = self.read_target()?;
+        Ok(parsed(self, &anchor, cursor))
     }
 
-    let (anchor, rest) = anchor(target)?;
+    /// Whether a path ends with a separator, which says that what it leads to is
+    /// a directory. Only a backslash is one after `\\?\`.
+    pub(crate) fn trailing(&self) -> bool {
+        let verbatim = self.is_verbatim();
+        let path = self.as_wide();
 
-    let form = Form {
-        slash: anchor != Anchor::Relative,
-        literal: false,
-        trim: false,
-        dot: false,
-        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
-    };
+        path.last()
+            .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
+    }
 
-    Ok((anchor, cursor(target, rest, form)))
+    /// Whether a path starts with `\\?\`, after which it is taken as it is.
+    pub(crate) fn is_verbatim(&self) -> bool {
+        strip(self.as_wide(), r"\\?\").is_some()
+    }
+
+    /// Whether a path is the null device, which `NUL` is in any directory and in
+    /// any case, unless the path starts with `\\?\` or ends with a separator.
+    /// `\\.\NUL` and `\\?\NUL` are it too.
+    pub(crate) fn is_nul(&self) -> bool {
+        let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
+
+        let Ok((anchor, mut cursor)) = self.read() else {
+            return false;
+        };
+
+        let mut last = None;
+
+        while let Some(at) = cursor.next(self) {
+            last = Some(at);
+        }
+
+        match (anchor, last) {
+            (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
+            (_, Some(At::Name(start, end))) if !cursor.form.literal && !self.trailing() => {
+                self.as_wide().get(start..end).is_some_and(nul)
+            }
+            _ => false,
+        }
+    }
+
+    /// The path of a name in the directory at this path, which is written
+    /// like [`Path::join`] writes it, so `C:` and a name is `C:name`.
+    ///
+    /// [`Path::join`]: std::path::Path::join
+    pub(crate) fn join_name(&self, name: &[u16]) -> PathBuf {
+        let dir = self.as_wide();
+        let drive = matches!(dir, [letter, colon] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == COLON);
+
+        let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
+        path.extend_from_slice(dir);
+
+        if !drive && dir.last().is_some_and(|&unit| !is_separator(unit)) {
+            path.push(BACKSLASH);
+        }
+
+        path.extend_from_slice(name);
+        PathBuf::from(path)
+    }
 }
 
 /// Where the steps that are `rest` of a path start in it.
@@ -461,10 +606,11 @@ fn cursor(path: &[u16], rest: &[u16], form: Form) -> Cursor {
 
 /// The steps of a path that has been read, which are kept.
 #[cfg(test)]
-fn parsed(path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
+fn parsed(path: &Path, anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
     let mut steps = Vec::new();
 
     while let Some(at) = cursor.next(path) {
+        let path = path.as_wide();
         steps.push(match at {
             At::Name(start, end) => Step::Name(path[start..end].into()),
             At::Parent => Step::Parent,
@@ -477,73 +623,12 @@ fn parsed(path: &[u16], anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Parsed {
         |unit| unit == BACKSLASH
     };
 
-    let trailing = path.last().is_some_and(|unit| separator(*unit)) && !steps.is_empty();
+    let trailing = path.as_wide().last().is_some_and(|unit| separator(*unit)) && !steps.is_empty();
 
     Parsed {
         anchor: anchor.owned(),
         steps,
         trailing,
-    }
-}
-
-/// Read a path, which is made whole first. See [`read`].
-///
-/// # Errors
-///
-/// If it is not a path at all, like an empty one.
-#[cfg(test)]
-pub(crate) fn parse(path: &[u16]) -> io::Result<Parsed> {
-    let (anchor, cursor) = read(path)?;
-    Ok(parsed(path, &anchor, cursor))
-}
-
-/// Read what a symbolic link leads to. See [`read_link`].
-///
-/// # Errors
-///
-/// If it is not a path at all, like an empty one.
-#[cfg(test)]
-pub(crate) fn parse_link(target: &[u16]) -> io::Result<Parsed> {
-    let (anchor, cursor) = read_link(target)?;
-    Ok(parsed(target, &anchor, cursor))
-}
-
-/// Whether a path ends with a separator, which says that what it leads to is
-/// a directory. Only a backslash is one after `\\?\`.
-pub(crate) fn trailing(path: &[u16]) -> bool {
-    let verbatim = is_verbatim(path);
-
-    path.last()
-        .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
-}
-
-/// Whether a path starts with `\\?\`, after which it is taken as it is.
-pub(crate) fn is_verbatim(path: &[u16]) -> bool {
-    strip(path, r"\\?\").is_some()
-}
-
-/// Whether a path is the null device, which `NUL` is in any directory and in
-/// any case, unless the path starts with `\\?\` or ends with a separator.
-/// `\\.\NUL` and `\\?\NUL` are it too.
-pub(crate) fn is_nul(path: &[u16]) -> bool {
-    let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
-
-    let Ok((anchor, mut cursor)) = read(path) else {
-        return false;
-    };
-
-    let mut last = None;
-
-    while let Some(at) = cursor.next(path) {
-        last = Some(at);
-    }
-
-    match (anchor, last) {
-        (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
-        (_, Some(At::Name(start, end))) if !cursor.form.literal && !trailing(path) => {
-            path.get(start..end).is_some_and(nul)
-        }
-        _ => false,
     }
 }
 
@@ -591,57 +676,6 @@ pub(crate) fn check_name(name: &[u16]) -> io::Result<()> {
     }
 
     Ok(())
-}
-
-/// Write a path from the root of a volume.
-pub(crate) fn write<S: AsRef<[u16]>, N: AsRef<[u16]>>(volume: &Volume<S>, names: &[N]) -> Vec<u16> {
-    let mut out = Vec::new();
-
-    match volume {
-        Volume::Drive(letter) => {
-            out.extend([u16::from(*letter), COLON]);
-        }
-        Volume::Share { server, share } => {
-            out.extend([BACKSLASH, BACKSLASH]);
-            out.extend_from_slice(server.as_ref());
-            out.push(BACKSLASH);
-            out.extend_from_slice(share.as_ref());
-        }
-        Volume::Device(name) => {
-            out.extend(ascii(r"\\.\"));
-            out.extend_from_slice(name.as_ref());
-        }
-    }
-
-    push_names(&mut out, names);
-    out
-}
-
-/// Write a path from the root of a volume the way that a canonical one is,
-/// which is the same except that it starts with `\\?\`.
-pub(crate) fn canonical<S: AsRef<[u16]>, N: AsRef<[u16]>>(
-    volume: &Volume<S>,
-    names: &[N],
-) -> Vec<u16> {
-    let mut out = Vec::from_iter(ascii(r"\\?\"));
-
-    match volume {
-        Volume::Drive(letter) => {
-            out.extend([u16::from(*letter), COLON]);
-        }
-        Volume::Share { server, share } => {
-            out.extend(ascii(r"UNC\"));
-            out.extend_from_slice(server.as_ref());
-            out.push(BACKSLASH);
-            out.extend_from_slice(share.as_ref());
-        }
-        Volume::Device(name) => {
-            out.extend_from_slice(name.as_ref());
-        }
-    }
-
-    push_names(&mut out, names);
-    out
 }
 
 /// What a unit is compared by, like in the table that NTFS compares names by,

@@ -17,7 +17,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::windows;
-    use crate::windows::path::{self, Anchor, Volume};
+    use crate::windows::path::{Anchor, Volume};
     use crate::windows::{Path, PathBuf};
     use crate::{Clock, File, Lock};
 
@@ -192,8 +192,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
-            let (Anchor::Absolute(volume), _) = path::read(path)? else {
+            let path = path.as_ref();
+            let (Anchor::Absolute(volume), _) = path.read()? else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the path does not start from a volume",
@@ -385,7 +385,7 @@ mod public {
         ///
         /// fs.nul_device(false);
         /// fs.create(&w(r"C:\nul"))?.write_all(b"kept")?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\nul")]);
+        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\nul"))]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn nul_device(&self, yes: bool) {
@@ -445,7 +445,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.put(path, data)
         }
 
@@ -460,12 +460,12 @@ mod public {
         /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\a"), b"one")?;
         /// fs.put(&w(r"C:\b\c"), b"two")?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\a"), w(r"C:\b\c")]);
+        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\a")), windows::Path::new(&w(r"C:\b\c"))]);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
-        pub fn list(&self, dir: impl AsRef<Path>) -> Vec<Vec<u16>> {
-            let dir = dir.as_ref().as_wide();
+        pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
+            let dir = dir.as_ref();
             self.inner.list(dir)
         }
 
@@ -584,7 +584,7 @@ mod public {
         /// ```
         #[must_use]
         pub fn opened(&self) -> Vec<PathBuf> {
-            self.inner.opened().into_iter().map(PathBuf::from).collect()
+            self.inner.opened()
         }
 
         /// How many times the metadata of something has been asked for since the last
@@ -622,7 +622,7 @@ mod public {
         /// ```
         #[must_use]
         pub fn current_dir(&self) -> PathBuf {
-            PathBuf::from(self.inner.current_dir())
+            self.inner.current_dir()
         }
 
         /// Change the current directory, which relative paths start from. It becomes
@@ -647,7 +647,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.set_current_dir(path)
         }
 
@@ -671,7 +671,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.metadata(path).map(windows::Metadata::from)
         }
 
@@ -696,7 +696,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner
                 .symlink_metadata(path)
                 .map(windows::Metadata::from)
@@ -724,7 +724,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.file_name(path)
         }
 
@@ -749,8 +749,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-            let path = path.as_ref().as_wide();
-            self.inner.read_link(path).map(PathBuf::from)
+            let path = path.as_ref();
+            self.inner.read_link(path)
         }
 
         /// Where a path leads, from the root and without symbolic links, which starts
@@ -774,8 +774,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-            let path = path.as_ref().as_wide();
-            self.inner.canonicalize(path).map(PathBuf::from)
+            let path = path.as_ref();
+            self.inner.canonicalize(path)
         }
 
         /// The name and kind of everything in a directory, in order.
@@ -800,7 +800,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
             Ok(windows::ReadDir::new(
                 path,
@@ -830,7 +830,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.create_dir_all(path)
         }
 
@@ -865,7 +865,7 @@ mod public {
             path: impl AsRef<Path>,
             builder: &windows::DirBuilder,
         ) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.create_dir_with(path, builder)
         }
 
@@ -901,7 +901,7 @@ mod public {
             path: impl AsRef<Path>,
             times: windows::FileTimes,
         ) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.set_times(path, times.0, true)
         }
 
@@ -932,7 +932,7 @@ mod public {
             path: impl AsRef<Path>,
             times: windows::FileTimes,
         ) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.set_times(path, times.0, false)
         }
 
@@ -958,7 +958,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.open(path)
         }
 
@@ -987,7 +987,7 @@ mod public {
             path: impl AsRef<Path>,
             options: &windows::OpenOptions,
         ) -> io::Result<File> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.open_with(path, options)
         }
 
@@ -1012,7 +1012,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.create(path)
         }
 
@@ -1038,8 +1038,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-            let target = target.as_ref().as_wide();
-            let path = path.as_ref().as_wide();
+            let target = target.as_ref();
+            let path = path.as_ref();
             self.inner.symlink(target, path)
         }
 
@@ -1068,8 +1068,8 @@ mod public {
             original: impl AsRef<Path>,
             path: impl AsRef<Path>,
         ) -> io::Result<()> {
-            let original = original.as_ref().as_wide();
-            let path = path.as_ref().as_wide();
+            let original = original.as_ref();
+            let path = path.as_ref();
             self.inner.hard_link(original, path)
         }
 
@@ -1094,8 +1094,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-            let from = from.as_ref().as_wide();
-            let to = to.as_ref().as_wide();
+            let from = from.as_ref();
+            let to = to.as_ref();
             self.inner.copy(from, to)
         }
 
@@ -1116,13 +1116,13 @@ mod public {
         /// fs.put(&w(r"C:\a"), b"one")?;
         /// fs.put(&w(r"C:\b"), b"two")?;
         /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
-        /// assert_eq!(fs.list(&w(r"C:\")), [w(r"C:\b")]);
+        /// assert_eq!(fs.list(&w(r"C:\")), [windows::Path::new(&w(r"C:\b"))]);
         /// assert_eq!(fs.metadata(&w(r"C:\b"))?.len(), 3);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-            let from = from.as_ref().as_wide();
-            let to = to.as_ref().as_wide();
+            let from = from.as_ref();
+            let to = to.as_ref();
             self.inner.rename(from, to)
         }
 
@@ -1146,8 +1146,8 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-            let a = a.as_ref().as_wide();
-            let b = b.as_ref().as_wide();
+            let a = a.as_ref();
+            let b = b.as_ref();
             self.inner.exchange(a, b)
         }
 
@@ -1170,7 +1170,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.remove_file(path)
         }
 
@@ -1194,7 +1194,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.remove_dir(path)
         }
 
@@ -1219,7 +1219,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.remove_dir_all(path)
         }
 
@@ -1245,7 +1245,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.try_lock(path)
         }
 
@@ -1269,7 +1269,7 @@ mod public {
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-            let path = path.as_ref().as_wide();
+            let path = path.as_ref();
             self.inner.lock(path)
         }
     }
@@ -1285,7 +1285,7 @@ mod public {
         /// [`windows::Filesystem::is_symlink_dir`].
         ///
         /// [`windows::Filesystem::is_symlink_dir`]: crate::windows::Filesystem::is_symlink_dir
-        pub(crate) fn is_dir_link(&self, path: &[u16]) -> io::Result<bool> {
+        pub(crate) fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
             self.inner.is_dir_link(path)
         }
 
@@ -1293,7 +1293,7 @@ mod public {
         /// [`windows::Filesystem::symlink_dir`].
         ///
         /// [`windows::Filesystem::symlink_dir`]: crate::windows::Filesystem::symlink_dir
-        pub(crate) fn symlink_as(&self, target: &[u16], path: &[u16], dir: bool) -> io::Result<()> {
+        pub(crate) fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
             self.inner.symlink_as(target, path, dir)
         }
     }

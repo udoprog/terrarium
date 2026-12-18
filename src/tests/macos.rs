@@ -374,7 +374,7 @@ fn applied() {
     assert_eq!(shown(&staged.clone().into()), expected);
     staged.apply().unwrap();
     assert_eq!(shown(&base.clone().into()), expected);
-    assert_eq!(base.list(b"/m"), [b"/m/x".to_vec()]);
+    assert_eq!(base.list(b"/m"), [unix::Path::new(b"/m/x")]);
     let mut data = Vec::new();
     base.open(b"/G").unwrap().read_to_end(&mut data).unwrap();
     assert_eq!(data, b"a");
@@ -411,10 +411,10 @@ fn settings() {
     assert_eq!(kind(fs.create(b"/g/").map(drop)), IsADirectory);
 
     fs.rename(b"/f", b"/a").unwrap();
-    assert!(fs.list(b"/").contains(&b"/A".to_vec()));
+    assert!(fs.list(b"/").contains(&unix::PathBuf::from(b"/A".to_vec())));
     fs.keep_replaced_case(false);
     fs.rename(b"/a", b"/B").unwrap();
-    assert!(fs.list(b"/").contains(&b"/B".to_vec()));
+    assert!(fs.list(b"/").contains(&unix::PathBuf::from(b"/B".to_vec())));
 
     fs.case_sensitive(true);
     assert!(fs.metadata(b"/b").is_err());
@@ -423,7 +423,7 @@ fn settings() {
 /// Everything in a directory below, as it is called there, sorted.
 fn listed(fs: &impl unix::filesystem::Dispatch, dir: &[u8]) -> Vec<String> {
     let mut names = fs
-        .read_dir(dir)
+        .read_dir(unix::Path::new(dir))
         .unwrap()
         .map(|entry| String::from_utf8(entry.unwrap().file_name().to_vec()).unwrap())
         .collect::<Vec<_>>();
@@ -433,7 +433,10 @@ fn listed(fs: &impl unix::filesystem::Dispatch, dir: &[u8]) -> Vec<String> {
 
 fn contents(fs: &impl unix::filesystem::Dispatch, path: &[u8]) -> Vec<u8> {
     let mut data = Vec::new();
-    fs.open(path).unwrap().read_to_end(&mut data).unwrap();
+    fs.open(unix::Path::new(path))
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
     data
 }
 
@@ -443,7 +446,7 @@ fn write(fs: &impl unix::filesystem::Dispatch, path: &[u8], data: &[u8]) {
 
     let mut options = unix::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    fs.open_with(path, &options)
+    fs.open_with(unix::Path::new(path), &options)
         .unwrap()
         .write_all(data)
         .unwrap();
