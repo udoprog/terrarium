@@ -349,6 +349,14 @@ enum Walked<'p> {
     Parent(NodeId, Here<'p>),
 }
 
+/// Where a walk to make a file ends up.
+enum Creating<'p> {
+    /// What the path leads to.
+    At(NodeId),
+    /// Nothing is there, and the file is made by this name in this directory.
+    Missing(NodeId, Here<'p>),
+}
+
 impl<'p> Source<'p> {
     fn next(&mut self) -> Option<Next<'p>> {
         match self {
@@ -1170,11 +1178,23 @@ where
         }
     }
 
-    /// What a path leads to, or where a file is to be made if nothing is there.
-    fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
+    /// What a path leads to, or where a file is to be made if nothing is there,
+    /// which is where the last link leads if there are any.
+    fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Creating<'p>> {
         let (mut root, steps) = self.start(path, &mut ())?;
         let start = root;
-        self.walk_on(&mut root, start, steps, true, false, 0, &mut ())
+
+        match self.walk_on(&mut root, start, steps, true, false, 0, &mut ())? {
+            Walked::At(id) => Ok(Creating::At(id)),
+            Walked::Missing(dir, name, false) => Ok(Creating::Missing(dir, name)),
+            // No file is made where a directory is said to be, not even where
+            // a link leads.
+            Walked::Missing(..) => {
+                let (dir, name) = self.creatable(path)?;
+                Ok(Creating::Missing(dir, name))
+            }
+            Walked::Parent(..) => error(ErrorKind::InvalidInput),
+        }
     }
 
     /// What a path leads to.
@@ -1375,28 +1395,32 @@ where
         self.locks.retain(|id, _| live.contains(id));
     }
 
-    /// Make a file where nothing is.
-    fn made(
-        &mut self,
-        path: &Path,
-        data: MemoryData<L::Origin>,
-    ) -> io::Result<SharedFile<L::Origin>> {
+    /// Where a file can be made by a path that nothing is at.
+    fn creatable<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>)> {
         let (dir, name) = self.parent(path)?;
 
         // Windows does not let a directory be opened to make a file where it
         // is, which is what it does to see whether anything is there.
         match self.lookup(dir, name.name(), true)? {
             Some(id) if matches!(self.find(id)?, Node::Dir(..) | Node::Below(_, _, Kind::Dir)) => {
-                return error(ErrorKind::PermissionDenied);
+                error(ErrorKind::PermissionDenied)
             }
             Some(id) => {
                 self.ends(path, id)?;
-                return error(ErrorKind::AlreadyExists);
+                error(ErrorKind::AlreadyExists)
             }
-            None if self.trailing(path) => return error(ErrorKind::NotADirectory),
-            None => {}
+            None if self.trailing(path) => error(ErrorKind::NotADirectory),
+            None => Ok((dir, name)),
         }
+    }
 
+    /// Make a file where nothing is.
+    fn made(
+        &mut self,
+        path: &Path,
+        data: MemoryData<L::Origin>,
+    ) -> io::Result<SharedFile<L::Origin>> {
+        let (dir, name) = self.creatable(path)?;
         self.made_at(dir, name.name(), data)
     }
 
@@ -1674,22 +1698,14 @@ impl Upper {
         let mut state = guard(&self.state);
         state.create_parents(path)?;
 
-        if let Some(id) = state.walk(path, true, &mut ())? {
-            match state.find(id)? {
+        match state.walk_creating(path)? {
+            Creating::At(id) => match state.find(id)? {
                 Node::File(file) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::PermissionDenied),
+            },
+            Creating::Missing(dir, name) => {
+                state.made_at(dir, name.name(), file::memory(data.to_vec()))?;
             }
-        } else {
-            let (dir, name) = state.vacant(path)?;
-            let id = common::next_id();
-            let file = file::new_file(
-                state.lower.made(id),
-                file::memory(data.to_vec()),
-                state.now(),
-                Platform::Windows,
-            );
-            let id = state.insert(Node::File(file));
-            state.name(dir, name.name().into(), id)?;
         }
 
         Ok(())
@@ -1698,20 +1714,12 @@ impl Upper {
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
         let mut state = guard(&self.state);
 
-        let id = if let Some(id) = state.walk(path, true, &mut ())? {
-            id
-        } else {
-            let (dir, name) = state.vacant(path)?;
-            let id = common::next_id();
-            let file = file::new_file(
-                state.lower.made(id),
-                file::memory(Vec::new()),
-                state.now(),
-                Platform::Windows,
-            );
-            let id = state.insert(Node::File(file));
-            state.name(dir, name.name().into(), id)?;
-            id
+        let id = match state.walk_creating(path)? {
+            Creating::At(id) => id,
+            Creating::Missing(dir, name) => {
+                let file = state.made_at(dir, name.name(), file::memory(Vec::new()))?;
+                file::file_id(&file)
+            }
         };
 
         Ok(state.locks.entry(id).or_default().clone())
@@ -1989,12 +1997,8 @@ where
             Ok(state.made(path, data)?)
         } else if options.creates() {
             match state.walk_creating(path)? {
-                Walked::Missing(dir, name, false) => Ok(state.made_at(dir, name.name(), data)?),
-                // No file is made where a directory is said to be, not even
-                // where a link leads.
-                Walked::Missing(..) => Ok(state.made(path, data)?),
-                Walked::At(id) => Err(id),
-                Walked::Parent(..) => return error(ErrorKind::InvalidInput),
+                Creating::At(id) => Err(id),
+                Creating::Missing(dir, name) => Ok(state.made_at(dir, name.name(), data)?),
             }
         } else {
             Err(state.resolve(path, true)?)

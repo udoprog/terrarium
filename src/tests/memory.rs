@@ -197,6 +197,35 @@ mod unix {
         );
     }
 
+    /// A file is put where a link leads if nothing is there, but not where a
+    /// link says that a directory is.
+    #[test]
+    fn puts_through_links() {
+        let fs = unix::Memory::default();
+        fs.create_dir_all(b"/other").unwrap();
+        fs.create_dir_all(b"/dir").unwrap();
+        fs.symlink(b"../other/file", b"/dir/up").unwrap();
+        fs.symlink(b"dir/up", b"/link").unwrap();
+        fs.symlink(b"missing/file", b"/nowhere").unwrap();
+        fs.symlink(b"new/", b"/slash").unwrap();
+
+        fs.put(b"/link", b"one").unwrap();
+        assert_eq!(read(&fs, b"/other/file").unwrap(), b"one");
+        fs.put(b"/link", b"two").unwrap();
+        assert_eq!(read(&fs, b"/other/file").unwrap(), b"two");
+
+        for link in [&b"/link"[..], b"/dir/up"] {
+            let kind = fs.symlink_metadata(link).unwrap().kind();
+            assert_eq!(kind, crate::Kind::Symlink);
+        }
+
+        let kind = |path: &[u8]| fs.put(path, b"x").unwrap_err().kind();
+        assert_eq!(kind(b"/nowhere"), NotFound);
+        assert_eq!(kind(b"/slash"), IsADirectory);
+        assert_eq!(kind(b"/new/"), IsADirectory);
+        assert_eq!(fs.metadata(b"/new").unwrap_err().kind(), NotFound);
+    }
+
     #[test]
     fn is_case_sensitive_to_begin_with() {
         let fs = unix::Memory::default();
@@ -680,6 +709,35 @@ mod windows {
             .map(windows::PathBuf::from)
             .collect::<Vec<_>>()
         );
+    }
+
+    /// A file is put where a link leads if nothing is there, but not where a
+    /// path or a link says that a directory is.
+    #[test]
+    fn puts_through_links() {
+        let fs = windows::Memory::new_ntfs();
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
+        fs.create_dir_all(w(r"C:\other")).unwrap();
+        fs.symlink(w(r"..\other\file"), w(r"C:\dir\up")).unwrap();
+        fs.symlink(w(r"dir\up"), w(r"C:\link")).unwrap();
+        fs.symlink(w(r"missing\file"), w(r"C:\nowhere")).unwrap();
+        fs.symlink_dir(w("new"), w(r"C:\to_dir")).unwrap();
+
+        put(&fs, r"C:\link", b"one");
+        assert_eq!(read(&fs, r"C:\other\file").unwrap(), b"one");
+        put(&fs, r"C:\link", b"two");
+        assert_eq!(read(&fs, r"C:\other\file").unwrap(), b"two");
+
+        for link in [r"C:\link", r"C:\dir\up"] {
+            let kind = fs.symlink_metadata(w(link)).unwrap().kind();
+            assert_eq!(kind, crate::Kind::Symlink);
+        }
+
+        let kind = |path: &str| fs.put(w(path), b"x").unwrap_err().kind();
+        assert_eq!(kind(r"C:\nowhere"), NotFound);
+        assert_eq!(kind(r"C:\to_dir"), AlreadyExists);
+        assert_eq!(kind(r"C:\new\"), NotADirectory);
+        assert_eq!(fs.metadata(w(r"C:\new")).unwrap_err().kind(), NotFound);
     }
 
     /// Where Windows gives another error than the one that says most.

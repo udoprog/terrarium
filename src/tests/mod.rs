@@ -413,6 +413,12 @@ tests!(
     reading_from_threads
 );
 
+// Locks are not staged, so they are not made through links that are.
+tests!(@ real_lock_tests, real, plain, locking_through_links);
+tests!(@ memory_lock_tests, memory, plain, locking_through_links);
+tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links);
+tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links);
+
 /// What is read from a directory says what it is like std does, and can look
 /// itself up after what read it is gone.
 fn entries(env: &Env<'_>) {
@@ -1279,6 +1285,37 @@ fn locking(env: &Env) {
         env.fs.try_lock(&path).unwrap().is_some()
     });
     assert!(unlocked);
+}
+
+/// A link to where nothing is leads to where the file that is locked is made.
+fn locking_through_links(env: &Env) {
+    let lock = |path: &str| env.fs.try_lock(env.path(path)).map_err(|e| e.kind());
+
+    env.mkdir("dir").unwrap();
+    env.mkdir("other").unwrap();
+    env.symlink("a", "link");
+    env.symlink("../other/b", "dir/up");
+    env.symlink("dir/up", "second");
+    env.symlink("missing/c", "nowhere");
+
+    let held = lock("link").unwrap();
+    assert!(held.is_some());
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("a"), Ok(Kind::File));
+    assert_eq!(env.read("a").as_deref(), Ok(""));
+    assert!(lock("a").unwrap().is_none());
+    assert!(lock("link").unwrap().is_none());
+
+    // Through every link, from where each of them is.
+    let held = env.fs.lock(env.path("second")).unwrap();
+    assert_eq!(env.kind("second"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("dir/up"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("other/b"), Ok(Kind::File));
+    assert!(lock("other/b").unwrap().is_none());
+    drop(held);
+
+    assert_eq!(lock("nowhere").err(), Some(NotFound));
+    assert_eq!(env.kind("missing"), Err(NotFound));
 }
 
 fn syncing(env: &Env) {

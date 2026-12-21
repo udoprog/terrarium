@@ -822,8 +822,10 @@ where
     }
 
     /// What a path leads to, or where a file is to be made if nothing is there,
-    /// which is where the last link leads if there are any.
+    /// which is where the last link leads if there are any. Fails for a path
+    /// that says that it is a directory.
     fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
+        self.creatable(path, false)?;
         let root = self.root()?;
         let mut steps = Walking::new(path, &self.current);
         steps.creating = true;
@@ -1474,22 +1476,14 @@ impl Upper {
         let mut state = guard(&self.state);
         state.create_dirs(leading)?;
 
-        if let Some(id) = state.walk(path, true, &mut ())? {
-            match state.find(id)? {
+        match state.walk_creating(path)? {
+            Walked::At(id) => match state.find(id)? {
                 Node::File(file) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::IsADirectory),
+            },
+            Walked::Missing(dir, name) => {
+                state.made_at(dir, name.name(), file::memory(data.to_vec()))?;
             }
-        } else {
-            let (dir, name) = state.vacant(path)?;
-            let id = common::next_id();
-            let file = file::new_file(
-                state.lower.made(id),
-                file::memory(data.to_vec()),
-                state.now(),
-                Platform::Unix,
-            );
-            let id = state.insert(Node::File(file));
-            state.name(dir, name.into(), id)?;
         }
 
         Ok(())
@@ -1505,20 +1499,12 @@ impl Upper {
         path.check()?;
         let mut state = guard(&self.state);
 
-        let id = if let Some(id) = state.walk(path, true, &mut ())? {
-            id
-        } else {
-            let (dir, name) = state.vacant(path)?;
-            let id = common::next_id();
-            let file = file::new_file(
-                state.lower.made(id),
-                file::memory(Vec::new()),
-                state.now(),
-                Platform::Unix,
-            );
-            let id = state.insert(Node::File(file));
-            state.name(dir, name.into(), id)?;
-            id
+        let id = match state.walk_creating(path)? {
+            Walked::At(id) => id,
+            Walked::Missing(dir, name) => {
+                let file = state.made_at(dir, name.name(), file::memory(Vec::new()))?;
+                file::file_id(&file)
+            }
         };
 
         Ok(state.locks.entry(id).or_default().clone())
@@ -1792,11 +1778,6 @@ where
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
-
-        // Nothing that says that it is a directory is opened to be made.
-        if options.creates() || options.creates_new() {
-            state.creatable(path, options.creates_new())?;
-        }
 
         let data = file::memory(Vec::new());
 
