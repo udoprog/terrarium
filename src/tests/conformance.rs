@@ -61,6 +61,9 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
                 fs.open_with(path(1), &options)?;
                 String::new()
             }
+            "put" => fs
+                .write(path(1), words.get(2).unwrap_or(&""))
+                .map(|()| String::new())?,
             "append" => {
                 let options = OpenOptions::new().append(true).clone();
                 fs.open_with(path(1), &options)?
@@ -792,6 +795,93 @@ fn symbolic_links() {
         (
             "copied when dangling",
             &["symlink missing l", "cp l g", "ls ."],
+        ),
+    ]);
+}
+
+/// A file is made where a link leads when it is opened to be made if it is not
+/// there.
+#[test]
+fn creating_through_links() {
+    check(&[
+        (
+            "in a chain",
+            &[
+                "symlink missing l",
+                "symlink l m",
+                "append m x",
+                "put m x",
+                "ls .",
+                "lstat l",
+                "cat missing",
+            ],
+        ),
+        (
+            "relative to where they are",
+            &[
+                "mkdir d",
+                "mkdir e",
+                "symlink ../e/f d/l",
+                "symlink d k",
+                "put k/l x",
+                "ls d",
+                "cat e/f",
+            ],
+        ),
+        (
+            "into nothing",
+            &["symlink missing/f l", "put l x", "write f", "ls ."],
+        ),
+        (
+            "in a loop",
+            &["symlink a b", "symlink b a", "put a x", "ls ."],
+        ),
+    ]);
+}
+
+/// What a link says is a directory is not where a file is made.
+#[cfg(unix)]
+#[test]
+fn creating_through_links_to_directories() {
+    check(&[
+        (
+            "with a separator after what is missing",
+            &["rawlink missing/ l", "put l x", "put l/ x", "ls ."],
+        ),
+        (
+            "with a separator after a link",
+            &["symlink missing l", "rawlink l/ m", "put m x", "ls ."],
+        ),
+        (
+            "with a separator after a file",
+            &["write f y", "rawlink f/ l", "put l x", "cat f"],
+        ),
+        (
+            "with a separator after a directory",
+            &["mkdir d", "rawlink d/ l", "put l x", "ls d"],
+        ),
+        (
+            "with a separator after a missing directory",
+            &["rawlink missing/f/ l", "put l x", "ls ."],
+        ),
+        (
+            "with dots",
+            &[
+                "mkdir d",
+                "rawlink missing/. l",
+                "put l x",
+                "rawlink missing/.. m",
+                "put m x",
+                "rawlink d/.. n",
+                "put n x",
+                "rawlink d/../f o",
+                "put o x",
+                "ls .",
+            ],
+        ),
+        (
+            "into a file",
+            &["write f", "symlink f/g l", "put l x", "ls ."],
         ),
     ]);
 }

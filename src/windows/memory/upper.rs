@@ -340,9 +340,11 @@ enum Next<'p> {
 
 /// Where a walk ends up.
 enum Walked<'p> {
-    /// What the path leads to, which is nothing if only the last name is not
-    /// there.
-    At(Option<NodeId>),
+    /// What the path leads to.
+    At(NodeId),
+    /// Only the last name is not there, which is this one in this directory,
+    /// and whether the path or a link on the way says that it is a directory.
+    Missing(NodeId, Here<'p>, bool),
     /// The directory that the last name is in, and that name.
     Parent(NodeId, Here<'p>),
 }
@@ -1060,6 +1062,7 @@ where
         // Whether the last name is a link that was made to lead to something
         // other than a directory, which Windows does not follow to one.
         let mut to_file = false;
+        let mut directory = steps.trailing;
 
         while let Some(next) = steps.next() {
             let name = match next {
@@ -1093,7 +1096,7 @@ where
 
             let Some(next) = self.lookup(current, name.name(), last)? else {
                 if last && !parent {
-                    return Ok(Walked::At(None));
+                    return Ok(Walked::Missing(current, name, directory));
                 }
 
                 return error(ErrorKind::NotFound);
@@ -1116,11 +1119,14 @@ where
                     return Err(filesystem_loop());
                 }
 
+                let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
+
                 if last && !parent {
-                    to_file = self.rules.typed && !self.is_dir_like(next);
+                    let to_dir = self.is_dir_like(next);
+                    to_file = self.rules.typed && !to_dir;
+                    directory |= self.rules.typed && to_dir || self.trailing(&target);
                 }
 
-                let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
                 self.follow(target, root, &mut current, &mut steps, trail)?;
                 continue;
             }
@@ -1142,7 +1148,7 @@ where
             return error(steps.typed);
         }
 
-        Ok(Walked::At(Some(current)))
+        Ok(Walked::At(current))
     }
 
     /// What a path leads to, which is nothing if only the last name is not
@@ -1158,9 +1164,17 @@ where
         let start = root;
 
         match self.walk_on(&mut root, start, steps, follow, false, 0, trail)? {
-            Walked::At(found) => Ok(found),
+            Walked::At(id) => Ok(Some(id)),
+            Walked::Missing(..) => Ok(None),
             Walked::Parent(..) => error(ErrorKind::InvalidInput),
         }
+    }
+
+    /// What a path leads to, or where a file is to be made if nothing is there.
+    fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
+        let (mut root, steps) = self.start(path, &mut ())?;
+        let start = root;
+        self.walk_on(&mut root, start, steps, true, false, 0, &mut ())
     }
 
     /// What a path leads to.
@@ -1180,7 +1194,7 @@ where
         let start = root;
 
         match self.walk_on(&mut root, start, steps, true, false, 0, &mut ())? {
-            Walked::At(Some(id)) => Ok(id),
+            Walked::At(id) => Ok(id),
             _ => error(ErrorKind::NotFound),
         }
     }
@@ -1209,7 +1223,7 @@ where
         match self.walk_on(&mut root, start, steps, true, true, 0, &mut ())? {
             Walked::Parent(dir, name) if self.is_dir(dir) => Ok((dir, name)),
             Walked::Parent(..) => error(kind),
-            Walked::At(..) => error(ErrorKind::NotFound),
+            _ => error(ErrorKind::NotFound),
         }
     }
 
@@ -1383,10 +1397,20 @@ where
             None => {}
         }
 
+        self.made_at(dir, name.name(), data)
+    }
+
+    /// Make a file in a directory that has nothing by its name.
+    fn made_at(
+        &mut self,
+        dir: NodeId,
+        name: &[u16],
+        data: MemoryData<L::Origin>,
+    ) -> io::Result<SharedFile<L::Origin>> {
         let id = common::next_id();
         let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Windows);
         let id = self.insert(Node::File(file.clone()));
-        self.name(dir, name.name().into(), id)?;
+        self.name(dir, name.into(), id)?;
         Ok(file)
     }
 
@@ -1537,7 +1561,7 @@ where
                     });
 
                     match found {
-                        Ok(Walked::At(Some(id))) if self.is_dir(id) => {
+                        Ok(Walked::At(id)) if self.is_dir(id) => {
                             current = id;
                             root = on;
                         }
@@ -1959,22 +1983,31 @@ where
             return Ok(File::new(Null));
         }
 
-        let (id, file) = if options.creates_new() {
-            let file = state.made(path, file::memory(Vec::new()))?;
-            (file::file_id(&file), Some(file))
-        } else if let Some(id) = state.walk(path, true, &mut ())? {
-            if options.truncates() {
+        let data = file::memory(Vec::new());
+
+        let made = if options.creates_new() {
+            Ok(state.made(path, data)?)
+        } else if options.creates() {
+            match state.walk_creating(path)? {
+                Walked::Missing(dir, name, false) => Ok(state.made_at(dir, name.name(), data)?),
+                // No file is made where a directory is said to be, not even
+                // where a link leads.
+                Walked::Missing(..) => Ok(state.made(path, data)?),
+                Walked::At(id) => Err(id),
+                Walked::Parent(..) => return error(ErrorKind::InvalidInput),
+            }
+        } else {
+            Err(state.resolve(path, true)?)
+        };
+
+        let (id, file) = match made {
+            Ok(file) => (file::file_id(&file), Some(file)),
+            Err(id) if options.truncates() => {
                 let file = state.writable(id, false)?;
                 file::truncate(&file, state.now())?;
                 (id, Some(file))
-            } else {
-                (id, state.ready(id)?)
             }
-        } else if options.creates() {
-            let file = state.made(path, file::memory(Vec::new()))?;
-            (file::file_id(&file), Some(file))
-        } else {
-            return error(ErrorKind::NotFound);
+            Err(id) => (id, state.ready(id)?),
         };
 
         drop(state);
@@ -2047,7 +2080,7 @@ where
                 state.walk_on(&mut root, at, steps, true, false, 0, &mut ())
             });
 
-            matches!(found, Ok(Walked::At(Some(id))) if state.is_dir(id))
+            matches!(found, Ok(Walked::At(id)) if state.is_dir(id))
         });
 
         let link = Link {

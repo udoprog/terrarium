@@ -241,6 +241,9 @@ struct Walking<'p> {
     links: Vec<(Arc<Path>, usize)>,
     current: Option<(Arc<Path>, usize)>,
     path: &'p Path,
+    /// Whether a file is made if nothing is where the steps lead, which can't
+    /// be where a link says that a directory is.
+    creating: bool,
 }
 
 /// Where the name of a step is.
@@ -256,12 +259,28 @@ impl Here<'_> {
             Self::Shared(path, start, end) => &path.as_bytes()[*start..*end],
         }
     }
+
+    /// Whether anything comes after the name where a link leads, which is only
+    /// separators if it is the last one.
+    fn trailing(&self) -> bool {
+        match self {
+            Self::Path(..) => false,
+            Self::Shared(path, _, end) => *end < path.as_bytes().len(),
+        }
+    }
 }
 
 enum Next<'p> {
     Name(Here<'p>),
     Parent,
     Current,
+}
+
+/// Where a walk ends up.
+enum Walked<'p> {
+    At(NodeId),
+    /// Only the last name is not there, which is this one in this directory.
+    Missing(NodeId, Here<'p>),
 }
 
 impl<'p> Walking<'p> {
@@ -271,6 +290,7 @@ impl<'p> Walking<'p> {
             links: Vec::new(),
             current: (!path.is_absolute()).then(|| (current.clone(), 0)),
             path,
+            creating: false,
         }
     }
 
@@ -280,6 +300,7 @@ impl<'p> Walking<'p> {
             links: Vec::new(),
             current: None,
             path,
+            creating: false,
         }
     }
 
@@ -792,29 +813,38 @@ where
         // a link there is followed to see.
         let directory = path.trailing();
         let walking = Walking::new(path, &self.current);
-        let found = self.walk_from(root, walking, follow || directory, 0, trail)?;
 
-        if let Some(id) = found
-            && directory
-            && !self.is_dir(id)
-        {
-            return error(ErrorKind::NotADirectory);
+        match self.walk_from(root, walking, follow || directory, 0, trail)? {
+            Walked::At(id) if directory && !self.is_dir(id) => error(ErrorKind::NotADirectory),
+            Walked::At(id) => Ok(Some(id)),
+            Walked::Missing(..) => Ok(None),
         }
+    }
 
-        Ok(found)
+    /// What a path leads to, or where a file is to be made if nothing is there,
+    /// which is where the last link leads if there are any.
+    fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
+        let root = self.root()?;
+        let mut steps = Walking::new(path, &self.current);
+        steps.creating = true;
+        self.walk_from(root, steps, true, 0, &mut ())
     }
 
     /// Like [`Self::walk`], for steps that start from `start` unless they are
     /// from the root, after `followed` links.
-    fn walk_from(
+    fn walk_from<'p>(
         &mut self,
         start: NodeId,
-        mut steps: Walking<'_>,
+        mut steps: Walking<'p>,
         follow: bool,
         mut followed: usize,
         trail: &mut impl Trail,
-    ) -> io::Result<Option<NodeId>> {
+    ) -> io::Result<Walked<'p>> {
         let root = self.root()?;
+
+        // Whether a link that is followed to make a file says that it leads to
+        // a directory.
+        let mut directory = false;
 
         let mut current = if steps.current.is_some() || steps.path.is_absolute() {
             root
@@ -842,9 +872,18 @@ where
 
             let last = !steps.more();
 
+            if steps.creating && last && name.trailing() {
+                // Which macOS looks through first, like in `creatable`.
+                if !self.macos_separators() {
+                    return error(ErrorKind::IsADirectory);
+                }
+
+                directory = true;
+            }
+
             let Some(next) = self.lookup(current, name.name(), last)? else {
-                if last {
-                    return Ok(None);
+                if last && !directory {
+                    return Ok(Walked::Missing(current, name));
                 }
 
                 return error(ErrorKind::NotFound);
@@ -880,7 +919,11 @@ where
             current = next;
         }
 
-        Ok(Some(current))
+        if directory && !self.is_dir(current) {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        Ok(Walked::At(current))
     }
 
     /// What a path leads to.
@@ -1149,6 +1192,16 @@ where
             return error(ErrorKind::AlreadyExists);
         }
 
+        self.made_at(dir, name, data)
+    }
+
+    /// Make a file in a directory that has nothing by its name.
+    fn made_at(
+        &mut self,
+        dir: NodeId,
+        name: &[u8],
+        data: MemoryData<L::Origin>,
+    ) -> io::Result<SharedFile<L::Origin>> {
         let id = common::next_id();
         let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Unix);
         let id = self.insert(Node::File(file.clone()));
@@ -1295,7 +1348,12 @@ where
                     let found = self.target(id).and_then(|target| {
                         let target = target.ok_or(ErrorKind::InvalidInput)?;
                         target.check()?;
-                        self.walk_from(current, Walking::from_here(&target), true, 1, &mut ())
+                        let steps = Walking::from_here(&target);
+
+                        Ok(match self.walk_from(current, steps, true, 1, &mut ())? {
+                            Walked::At(id) => Some(id),
+                            Walked::Missing(..) => None,
+                        })
                     });
 
                     match found {
@@ -1740,28 +1798,30 @@ where
             state.creatable(path, options.creates_new())?;
         }
 
-        let made = |state: &mut State<L>| {
-            let file = state.made(path, file::memory(Vec::new()))?;
-            guard(&file).mode = Some(options.mode & mode::BITS & !mode::UMASK);
-            Ok::<_, io::Error>(file)
+        let data = file::memory(Vec::new());
+
+        let made = if options.creates_new() {
+            Ok(state.made(path, data)?)
+        } else if options.creates() {
+            match state.walk_creating(path)? {
+                Walked::At(id) => Err(id),
+                Walked::Missing(dir, name) => Ok(state.made_at(dir, name.name(), data)?),
+            }
+        } else {
+            Err(state.resolve(path, true)?)
         };
 
-        let (id, file) = if options.creates_new() {
-            let file = made(&mut state)?;
-            (file::file_id(&file), Some(file))
-        } else if let Some(id) = state.walk(path, true, &mut ())? {
-            if options.truncates() {
+        let (id, file) = match made {
+            Ok(file) => {
+                guard(&file).mode = Some(options.mode & mode::BITS & !mode::UMASK);
+                (file::file_id(&file), Some(file))
+            }
+            Err(id) if options.truncates() => {
                 let file = state.writable(id, false)?;
                 file::truncate(&file, state.now())?;
                 (id, Some(file))
-            } else {
-                (id, state.ready(id)?)
             }
-        } else if options.creates() {
-            let file = made(&mut state)?;
-            (file::file_id(&file), Some(file))
-        } else {
-            return error(ErrorKind::NotFound);
+            Err(id) => (id, state.ready(id)?),
         };
 
         drop(state);

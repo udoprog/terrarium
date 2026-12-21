@@ -403,6 +403,7 @@ tests!(
     appending,
     reading_and_writing,
     opening_to_create,
+    creating_through_links,
     opening_with_invalid_options,
     writing_whole_files,
     modes,
@@ -1739,6 +1740,59 @@ fn opening_to_create(env: &Env) {
     assert_eq!(error.kind(), NotFound);
     let error = env.fs.open_with(env.path("dir"), &create).err().unwrap();
     assert_eq!(error.kind(), env.either(IsADirectory, PermissionDenied));
+}
+
+/// A link to where nothing is leads to where a file is made, unless it has to
+/// be a new one.
+fn creating_through_links(env: &Env) {
+    let create = OpenOptions::new().write(true).create(true).clone();
+    let truncate = create.clone().truncate(true).clone();
+    let create_new = OpenOptions::new().write(true).create_new(true).clone();
+    let open = |path: &str, options: &OpenOptions| {
+        let result = env.fs.open_with(env.path(path), options);
+        result.map_err(|e| e.kind())
+    };
+
+    env.mkdir("dir").unwrap();
+    env.mkdir("other").unwrap();
+    env.symlink("a", "link");
+    env.symlink("b", "first");
+    env.symlink("first", "second");
+    env.symlink("../other/c", "dir/up");
+    env.symlink("dir/up", "third");
+    env.symlink("missing/d", "nowhere");
+    env.symlink("y", "x");
+    env.symlink("x", "y");
+
+    assert_eq!(open("link", &create_new).err(), Some(AlreadyExists));
+    let error = env.fs.create(env.path("link")).err().unwrap();
+    assert_eq!(error.kind(), AlreadyExists);
+    assert_eq!(env.read("a"), Err(NotFound));
+
+    let mut file = open("link", &create).unwrap();
+    file.write_all(b"one").unwrap();
+    drop(file);
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("a"), Ok(Kind::File));
+    assert_eq!(env.read("a").as_deref(), Ok("one"));
+    assert!(!env.executable("a"));
+
+    // Through every link, from where each of them is.
+    let mut file = open("second", &truncate).unwrap();
+    file.write_all(b"two").unwrap();
+    drop(file);
+    assert_eq!(env.kind("first"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("second"), Ok(Kind::Symlink));
+    assert_eq!(env.read("b").as_deref(), Ok("two"));
+
+    env.fs.write(env.path("third"), "three").unwrap();
+    assert_eq!(env.kind("dir/up"), Ok(Kind::Symlink));
+    assert_eq!(env.read("other/c").as_deref(), Ok("three"));
+
+    assert_eq!(open("nowhere", &create).err(), Some(NotFound));
+    assert_eq!(env.kind("missing"), Err(NotFound));
+    let looping = env.fs.open(env.path("x")).err().unwrap().kind();
+    assert_eq!(open("x", &create).err(), Some(looping));
 }
 
 fn writing_whole_files(env: &Env) {
