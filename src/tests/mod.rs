@@ -404,6 +404,7 @@ tests!(
     reading_and_writing,
     opening_to_create,
     opening_with_invalid_options,
+    writing_whole_files,
     modes,
     shared_reads,
     reading_at,
@@ -1738,6 +1739,38 @@ fn opening_to_create(env: &Env) {
     assert_eq!(error.kind(), NotFound);
     let error = env.fs.open_with(env.path("dir"), &create).err().unwrap();
     assert_eq!(error.kind(), env.either(IsADirectory, PermissionDenied));
+}
+
+fn writing_whole_files(env: &Env) {
+    let write = |path: &str, contents: &str| {
+        let result = env.fs.write(env.path(path), contents);
+        result.map_err(|e| e.kind())
+    };
+
+    env.mkdir("dir").unwrap();
+    env.symlink("a", "link");
+    drop(env.executable_file("run"));
+
+    write("a", "hello world").unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("hello world"));
+
+    // Nothing is left of what was there.
+    write("a", "hello").unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+    write("a", "").unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok(""));
+
+    write("link", "through").unwrap();
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    assert_eq!(env.read("a").as_deref(), Ok("through"));
+
+    write("run", "other").unwrap();
+    assert_eq!(env.read("run").as_deref(), Ok("other"));
+    assert_eq!(env.executable("run"), env.executables());
+
+    assert_eq!(write("nope/a", "x"), Err(NotFound));
+    let in_the_way = env.either(IsADirectory, PermissionDenied);
+    assert_eq!(write("dir", "x"), Err(in_the_way));
 }
 
 fn opening_with_invalid_options(env: &Env) {

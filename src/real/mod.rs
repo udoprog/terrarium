@@ -639,6 +639,24 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     read_to_string;
+    /// See [`Filesystem::write`](crate::Filesystem::write).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// fs.write(dir.path().join("file"), b"hello")?;
+    /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    write;
 }
 
 impl From<Real> for crate::Filesystem {

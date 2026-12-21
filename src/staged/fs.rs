@@ -890,6 +890,27 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     read_to_string;
+    /// See [`Filesystem::write`](crate::Filesystem::write).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory.clone());
+    /// fs.write(Path::new("/file"), b"there")?;
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"there");
+    /// assert_eq!(memory.read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    write;
 }
 
 impl From<Staged> for Filesystem {

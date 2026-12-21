@@ -1442,6 +1442,15 @@ pub(crate) fn read_to_string(fs: &impl Dispatch, path: &Path) -> io::Result<Stri
     Ok(out)
 }
 
+/// Write an entire file of whichever [`Dispatch`] says, replacing what is in
+/// it.
+#[cfg(any(unix, windows))]
+pub(crate) fn write(fs: &impl Dispatch, path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    fs.open_with(path, &options)?.write_all(contents)
+}
+
 /// What a [`Filesystem`] does with its erased value, for every operation.
 #[cfg(any(unix, windows))]
 pub(crate) struct FilesystemVTable {
@@ -2658,6 +2667,31 @@ impl Filesystem {
         read_to_string(self, path.as_ref())
     }
 
+    /// Write an entire file, which is made if there is none and has what is in
+    /// it replaced if there is, like [`std::fs::write`]. Symbolic links are
+    /// followed, and a file that is there keeps its permissions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, in
+    /// which case some of `contents` might have been written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// fs.write(Path::new("/file"), b"hello world")?;
+    /// fs.write(Path::new("/file"), "hello")?;
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn write(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+        write(self, path.as_ref(), contents.as_ref())
+    }
+
     /// The filesystem for this platform that this is, keeping what it has.
     pub(crate) fn into_native(self) -> NativeFilesystem {
         let this = core::mem::ManuallyDrop::new(self);
@@ -2721,6 +2755,7 @@ macro_rules! impl_dispatch_api {
         $(#[$lock:meta])* lock;
         $(#[$read:meta])* read;
         $(#[$read_to_string:meta])* read_to_string;
+        $(#[$write:meta])* write;
     ) => {
         impl $ty {
             $(#[$current_dir])*
@@ -2936,6 +2971,15 @@ macro_rules! impl_dispatch_api {
                 path: impl AsRef<std::path::Path>,
             ) -> std::io::Result<std::string::String> {
                 $crate::filesystem::read_to_string(self, path.as_ref())
+            }
+
+            $(#[$write])*
+            pub fn write(
+                &self,
+                path: impl AsRef<std::path::Path>,
+                contents: impl AsRef<[u8]>,
+            ) -> std::io::Result<()> {
+                $crate::filesystem::write(self, path.as_ref(), contents.as_ref())
             }
         }
     };
