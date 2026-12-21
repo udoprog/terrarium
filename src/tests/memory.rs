@@ -1031,3 +1031,48 @@ fn created_times() {
     assert_eq!(created(&staged, "/dir/moved"), UNIX_EPOCH);
     assert_eq!(created(&staged, "/dir/new"), later + Duration::from_secs(1));
 }
+
+/// Something can be given to another user, which goes with it whatever it is
+/// called and whatever is written to it, but not with a copy of it.
+#[test]
+fn set_owner() {
+    let fs = crate::unix::Memory::new();
+    let owner = |path: &[u8]| {
+        let metadata = fs.symlink_metadata(path).unwrap();
+        (metadata.uid(), metadata.gid())
+    };
+
+    fs.put(b"/file", b"hello").unwrap();
+    fs.create_dir_all(b"/dir").unwrap();
+    fs.symlink(b"/file", b"/link").unwrap();
+    let made = owner(b"/file");
+    let other = (made.0 + 1, made.1 + 2);
+    assert_eq!(owner(b"/dir"), made);
+
+    let before = fs.metadata(b"/dir").unwrap();
+    fs.set_owner(b"/dir", other.0, other.1).unwrap();
+    let after = fs.metadata(b"/dir").unwrap();
+    assert_eq!(owner(b"/dir"), other);
+    assert_eq!(after.modified(), before.modified());
+    assert!(after.changed() > before.changed());
+
+    // Which is not denied anything, nor passed on to what is in it.
+    fs.put(b"/dir/inside", b"hello").unwrap();
+    assert_eq!(owner(b"/dir/inside"), made);
+
+    // What a link leads to is given away, and not the link.
+    fs.set_owner(b"/link", other.0, other.1).unwrap();
+    assert_eq!(owner(b"/file"), other);
+    assert_eq!(owner(b"/link"), made);
+
+    fs.put(b"/file", b"there").unwrap();
+    fs.hard_link(b"/file", b"/hard").unwrap();
+    fs.copy(b"/file", b"/copy").unwrap();
+    fs.rename(b"/file", b"/moved").unwrap();
+    assert_eq!(owner(b"/hard"), other);
+    assert_eq!(owner(b"/moved"), other);
+    assert_eq!(owner(b"/copy"), made);
+
+    let error = fs.set_owner(b"/missing", 1, 1).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+}

@@ -570,6 +570,42 @@ impl Lower for Staging {
         self.current(node)
     }
 
+    /// Which is what [`Planner::node`] does with a directory that is made where
+    /// there is one that nothing else refers to.
+    fn becomes(
+        &self,
+        dir: Found,
+        names: &[&[u8]],
+        used: impl FnOnce() -> Vec<Found>,
+    ) -> io::Result<Option<Stat>> {
+        // It was looked for when it was made, which is most of them.
+        if let Some(first) = names.first()
+            && self.seen(dir).vacant.contains(*first)
+        {
+            return Ok(None);
+        }
+
+        let mut at = self.base_path(dir);
+        let mut on_the_way = Vec::new();
+        let mut last = None;
+
+        for name in names {
+            at.push(self.name(name));
+
+            match absent(stat(self.base.symlink_metadata(write(&at))))? {
+                Some(metadata) if metadata.kind() == Kind::Dir => last = Some(metadata),
+                _ => return Ok(None),
+            }
+
+            on_the_way.push(at.clone());
+        }
+
+        let used = used()
+            .into_iter()
+            .any(|found| on_the_way.contains(&self.base_path(found)));
+        Ok(last.filter(|_| !used))
+    }
+
     fn target(&self, node: Found) -> io::Result<Box<[u8]>> {
         Ok(self
             .base

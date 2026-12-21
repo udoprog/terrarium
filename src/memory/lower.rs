@@ -95,6 +95,24 @@ pub(crate) trait Lower: Send + 'static {
     /// If the lower layer can't be looked at.
     fn metadata(&self, node: Self::Origin) -> io::Result<Stat>;
 
+    /// What is known about the directory that is found by following `names` from
+    /// `dir`, if one that is made there in the upper layer becomes that one
+    /// rather than a new one. It does not if anything on the way there is
+    /// among what is `used` for something else.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't be looked at.
+    fn becomes(
+        &self,
+        dir: Self::Origin,
+        names: &[&[Self::Unit]],
+        used: impl FnOnce() -> Vec<Self::Origin>,
+    ) -> io::Result<Option<Stat>> {
+        _ = (dir, names, used);
+        Ok(None)
+    }
+
     /// Where a symbolic link leads.
     ///
     /// # Errors

@@ -381,6 +381,7 @@ tests!(
     changes,
     identity,
     inode_numbers,
+    owners,
     copying,
     directories,
     building_directories,
@@ -666,6 +667,61 @@ fn identity(env: &Env) {
     );
     assert!(changed(&after) > changed(&before));
     drop(open);
+}
+
+/// What is made belongs to who makes it, whichever way it is made.
+fn owners(env: &Env) {
+    let Some(unix) = env.unix() else {
+        return;
+    };
+
+    #[cfg(unix)]
+    // SAFETY: Neither takes anything, and they can't fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    #[cfg(not(unix))]
+    let (uid, gid) = (0, 0);
+
+    env.write("file", "hello");
+    env.mkdir("dir/deeper").unwrap();
+    env.symlink("file", "link");
+    env.symlink("missing", "dangling");
+    env.fs.copy(env.path("file"), env.path("copy")).unwrap();
+    env.fs
+        .hard_link(env.path("file"), env.path("hard"))
+        .unwrap();
+    env.write("replaced", "one");
+    env.rename("replaced", "copy").unwrap();
+    env.fs.remove_dir(env.path("dir/deeper")).unwrap();
+    env.mkdir("dir/deeper").unwrap();
+
+    for name in [
+        "file",
+        "dir",
+        "dir/deeper",
+        "link",
+        "dangling",
+        "copy",
+        "hard",
+    ] {
+        let path = env.path(name);
+        let metadata = unix.symlink_metadata(paths::unix(&path).unwrap()).unwrap();
+        assert_eq!(metadata.uid(), uid, "{name}");
+
+        // Elsewhere, a real filesystem can give what is made the group of the
+        // directory that it is in.
+        if cfg!(target_os = "linux") {
+            assert_eq!(metadata.gid(), gid, "{name}");
+        }
+
+        #[cfg(unix)]
+        {
+            let native = env.fs.symlink_metadata(&path).unwrap();
+            assert_eq!(
+                (native.uid(), native.gid()),
+                (metadata.uid(), metadata.gid())
+            );
+        }
+    }
 }
 
 /// Hard links have the same device and inode number, and other files another

@@ -1510,6 +1510,7 @@ where
                     (None, time) => common::dir_metadata(
                         self.lower.made(dir.id),
                         None,
+                        None,
                         time.unwrap_or_default(),
                         dir.created,
                     ),
@@ -1525,9 +1526,13 @@ where
 
                 metadata
             }
-            Node::Symlink(id, link) => {
-                common::link_metadata(self.lower.made(*id), 0, Platform::Windows, &link.times)
-            }
+            Node::Symlink(id, link) => common::link_metadata(
+                self.lower.made(*id),
+                0,
+                Platform::Windows,
+                None,
+                &link.times,
+            ),
             Node::File(file) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })

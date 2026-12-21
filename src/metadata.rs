@@ -19,16 +19,43 @@ use crate::{FileId, Kind};
 
 /// What the memory and staged filesystems of either platform go by, which
 /// is never seen outside of them. Only those that behave like on Unix give it
-/// permission bits.
+/// permission bits and an owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
     pub(crate) mode: Option<u32>,
+    pub(crate) owner: Option<Owner>,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
     pub(crate) id: FileId,
+}
+
+/// The user and group that something belongs to on Unix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Owner {
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+}
+
+#[cfg(any(feature = "memory", feature = "staged"))]
+impl Owner {
+    /// Who has what this process makes, which is the superuser where there are
+    /// no users, or where Miri can't ask for them.
+    pub(crate) fn process() -> Self {
+        #[cfg(all(unix, not(miri)))]
+        // SAFETY: Neither takes anything, and they can't fail.
+        return unsafe {
+            Self {
+                uid: libc::geteuid(),
+                gid: libc::getegid(),
+            }
+        };
+
+        #[cfg(any(not(unix), miri))]
+        return Self::default();
+    }
 }
 
 #[cfg_attr(
@@ -64,8 +91,8 @@ impl Stat {
 /// What is known about something in a filesystem, which is what a
 /// [`Filesystem`] says. It is what a [`unix::Metadata`] or a
 /// [`windows::Metadata`] is, whichever this is built for. The permission bits
-/// that only Unix has are there through `unix::MetadataExt`, which is only
-/// there on Unix.
+/// and the owner that only Unix has are there through `unix::MetadataExt`,
+/// which is only there on Unix.
 ///
 /// [`Filesystem`]: crate::Filesystem
 /// [`unix::Metadata`]: crate::unix::Metadata

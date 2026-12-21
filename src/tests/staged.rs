@@ -3097,3 +3097,143 @@ fn staged_times_follow_the_base_clock() {
     assert_eq!(modified("/a"), secs(15));
     assert_eq!(super::changed(&fs.metadata(p("/a")).unwrap()), secs(15));
 }
+
+/// What is staged says who has it once it is applied, whoever has what it was
+/// made from or takes the place of.
+#[test]
+fn staged_owners() {
+    type Stage = fn(&unix::Staged);
+    type Owners = &'static [(&'static [u8], bool)];
+
+    fn write(fs: &unix::Staged, path: &[u8]) {
+        let mut options = unix::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = fs.open_with(path, &options).unwrap();
+        file.write_all(b"there").unwrap();
+    }
+
+    // What is staged, and whether each path then belongs to who has what is
+    // below rather than to this process.
+    let stages: &[(Stage, Owners)] = &[
+        (
+            |_| {},
+            &[(b"/file", true), (b"/dir", true), (b"/dir/in", true)],
+        ),
+        (
+            |fs| {
+                write(fs, b"/file");
+                write(fs, b"/dir/new");
+            },
+            &[(b"/file", false), (b"/dir", true), (b"/dir/new", false)],
+        ),
+        (
+            |fs| {
+                fs.set_mode(b"/file", 0o600).unwrap();
+                fs.set_mode(b"/dir", 0o700).unwrap();
+            },
+            &[(b"/file", true), (b"/dir", true)],
+        ),
+        (
+            |fs| {
+                fs.copy(b"/file", b"/copy").unwrap();
+                fs.hard_link(b"/file", b"/hard").unwrap();
+                fs.rename(b"/dir", b"/moved").unwrap();
+                fs.symlink(b"/file", b"/link").unwrap();
+            },
+            &[
+                (b"/file", true),
+                (b"/copy", false),
+                (b"/hard", true),
+                (b"/moved", true),
+                (b"/moved/in", true),
+                (b"/link", false),
+            ],
+        ),
+        // A directory that is made where one is below is that one.
+        (
+            |fs| {
+                fs.remove_dir_all(b"/dir").unwrap();
+                fs.create_dir_all(b"/dir/sub/new").unwrap();
+            },
+            &[
+                (b"/dir", true),
+                (b"/dir/sub", true),
+                (b"/dir/sub/new", false),
+            ],
+        ),
+        // Unless it is somewhere else.
+        (
+            |fs| {
+                fs.rename(b"/dir", b"/moved").unwrap();
+                fs.create_dir_all(b"/dir/sub").unwrap();
+            },
+            &[
+                (b"/dir", false),
+                (b"/dir/sub", false),
+                (b"/moved", true),
+                (b"/moved/sub", true),
+            ],
+        ),
+        // Until it is not.
+        (
+            |fs| {
+                fs.rename(b"/dir", b"/moved").unwrap();
+                fs.create_dir_all(b"/dir").unwrap();
+                fs.remove_dir_all(b"/moved").unwrap();
+            },
+            &[(b"/dir", true)],
+        ),
+        // One that is made somewhere else is that one once it is moved there.
+        (
+            |fs| {
+                fs.create_dir_all(b"/made").unwrap();
+                fs.remove_dir_all(b"/dir").unwrap();
+                fs.rename(b"/made", b"/dir").unwrap();
+            },
+            &[(b"/dir", true)],
+        ),
+        (
+            |fs| {
+                fs.remove_file(b"/file").unwrap();
+                fs.create_dir_all(b"/file").unwrap();
+                fs.remove_dir_all(b"/dir").unwrap();
+                write(fs, b"/dir");
+            },
+            &[(b"/file", false), (b"/dir", false)],
+        ),
+    ];
+
+    for (index, (stage, expected)) in stages.iter().enumerate() {
+        let base = unix::Memory::new();
+        base.put(b"/file", b"hello").unwrap();
+        base.put(b"/dir/in", b"hello").unwrap();
+        base.create_dir_all(b"/dir/sub").unwrap();
+        let made = base.metadata(b"/file").unwrap();
+        let made = (made.uid(), made.gid());
+        let below = (made.0 + 1, made.1 + 2);
+
+        for path in [&b"/file"[..], b"/dir", b"/dir/in", b"/dir/sub"] {
+            base.set_owner(path, below.0, below.1).unwrap();
+        }
+
+        let fs = unix::Staged::new(base.clone());
+        stage(&fs);
+
+        let check = |fs: &unix::Filesystem, when: &str| {
+            for (path, theirs) in *expected {
+                let metadata = fs.symlink_metadata(path).unwrap();
+                assert_eq!(
+                    (metadata.uid(), metadata.gid()),
+                    if *theirs { below } else { made },
+                    "{index} {when}: {}",
+                    path.escape_ascii()
+                );
+            }
+        };
+
+        check(&fs.clone().into(), "staged");
+        fs.apply().unwrap();
+        check(&base.clone().into(), "applied");
+        check(&fs.clone().into(), "after");
+    }
+}

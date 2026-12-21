@@ -133,6 +133,48 @@ pub trait MetadataExt: ext::Sealed {
     #[must_use]
     fn executable(&self) -> bool;
 
+    /// The user that it belongs to, like
+    /// [`std::os::unix::fs::MetadataExt::uid`], see [`Metadata::uid`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::uid`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.uid
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.set_owner("/file", 1000, 100)?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.uid(), 1000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn uid(&self) -> u32;
+
+    /// The group that it belongs to, like
+    /// [`std::os::unix::fs::MetadataExt::gid`], see [`Metadata::gid`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::gid`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.gid
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.set_owner("/file", 1000, 100)?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.gid(), 100);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn gid(&self) -> u32;
+
     /// The device it is on, like [`std::os::unix::fs::MetadataExt::dev`],
     /// see [`Metadata::dev`]. Unlike [`Metadata::id`](crate::Metadata::id),
     /// it says the same from one build to the next, so it can be saved.
@@ -241,6 +283,16 @@ impl MetadataExt for crate::Metadata {
     #[inline]
     fn executable(&self) -> bool {
         self.0.executable()
+    }
+
+    #[inline]
+    fn uid(&self) -> u32 {
+        self.0.uid()
+    }
+
+    #[inline]
+    fn gid(&self) -> u32 {
+        self.0.gid()
     }
 
     #[inline]

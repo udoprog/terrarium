@@ -169,6 +169,7 @@ impl From<Metadata> for Stat {
             kind: metadata.kind,
             len: metadata.len,
             mode: None,
+            owner: None,
             changed: metadata.changed,
             modified: metadata.modified,
             created: metadata.created,

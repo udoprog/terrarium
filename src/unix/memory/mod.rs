@@ -22,6 +22,7 @@ mod public {
     use alloc::vec::Vec;
 
     use crate::capabilities::Capabilities;
+    use crate::metadata::Owner;
     use crate::unix;
     use crate::unix::filesystem::Dispatch;
     use crate::unix::{CaseFolding, TrailingSeparators};
@@ -407,6 +408,31 @@ mod public {
         pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
             let path = path.as_ref();
             self.inner.set_capabilities(path, names)
+        }
+
+        /// Give something to another user and group, like `chown` does, which a symbolic
+        /// link is followed for. Nothing is denied by who something belongs to, so this
+        /// is for testing what looks at it.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// fs.set_owner(b"/dir", 1000, 100)?;
+        /// let metadata = fs.metadata(b"/dir")?;
+        /// assert_eq!((metadata.uid(), metadata.gid()), (1000, 100));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_owner(&self, path: impl AsRef<Path>, uid: u32, gid: u32) -> io::Result<()> {
+            let path = path.as_ref();
+            self.inner.set_owner(path, Owner { uid, gid })
         }
 
         /// Whether making hard links and exchanging things fails, like on a filesystem

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 use crate::filesystem::{Io, Source, read_slice, seek};
-use crate::metadata::Stat;
+use crate::metadata::{Owner, Stat};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
@@ -37,6 +37,9 @@ pub(crate) struct MemoryFile<B> {
     pub(crate) data: MemoryData<B>,
     /// Its permission bits, which only Unix has.
     pub(crate) mode: Option<u32>,
+    /// Who it belongs to, which only Unix has. One that is copied from the
+    /// lower layer is a new file, so it does not belong to who has that one.
+    pub(crate) owner: Option<Owner>,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
     pub(crate) capabilities: Capabilities,
@@ -71,6 +74,10 @@ impl<B> MemoryFile<B> {
             data,
             mode: match platform {
                 Platform::Unix => Some(mode::FILE),
+                Platform::Windows => None,
+            },
+            owner: match platform {
+                Platform::Unix => Some(Owner::process()),
                 Platform::Windows => None,
             },
             capabilities: Capabilities::NONE,
@@ -145,6 +152,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         kind: Kind::File,
         len: file.len(),
         mode: file.mode,
+        owner: file.owner,
         changed: file.changed,
         modified: file.modified,
         created: file.created,
@@ -175,6 +183,13 @@ pub(crate) fn set_capabilities<O>(
 pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32, now: i64) {
     let mut file = guard(file);
     file.mode = Some(mode & mode::BITS);
+    file.changed = now;
+}
+
+/// Give a file to another owner, which only those on Unix have.
+pub(crate) fn set_owner<O>(file: &SharedFile<O>, owner: Owner, now: i64) {
+    let mut file = guard(file);
+    file.owner = Some(owner);
     file.changed = now;
 }
 

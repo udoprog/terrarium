@@ -274,6 +274,34 @@ impl Memory {
             .set_capabilities(&*native::path(path.as_ref()), names)
     }
 
+    /// Give something to another user and group, like `chown` does, which a symbolic
+    /// link is followed for. Nothing is denied by who something belongs to, so this
+    /// is for testing what looks at it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_all(Path::new("/dir"))?;
+    /// fs.set_owner("/dir", 1000, 100)?;
+    /// let metadata = fs.metadata(Path::new("/dir"))?;
+    /// assert_eq!((metadata.uid(), metadata.gid()), (1000, 100));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    pub fn set_owner(&self, path: impl AsRef<Path>, uid: u32, gid: u32) -> io::Result<()> {
+        self.inner
+            .set_owner(&*native::path(path.as_ref()), uid, gid)
+    }
+
     /// Whether making hard links and exchanging things fails, like on a
     /// filesystem that does not know of such things.
     ///

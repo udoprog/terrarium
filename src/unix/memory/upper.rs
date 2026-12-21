@@ -19,7 +19,7 @@ use core::ops::Bound;
 
 use crate::capabilities::Capabilities;
 use crate::clock::Clock;
-use crate::metadata::Stat;
+use crate::metadata::{Owner, Stat};
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
 use crate::time::Times;
@@ -143,12 +143,17 @@ pub(crate) struct Dir<O> {
     /// The directory that it is in, which is the only one since directories
     /// have one name, and itself for the root.
     parent: NodeId,
+    /// What it is called in the directory that it is in, if it was given that
+    /// name here.
+    name: Name,
     /// The directory in the lower layer that what is not here is looked up in.
     pub(crate) origin: Option<O>,
     pub(crate) entries: BTreeMap<Name, Slot>,
     /// Its permission bits, unless it is in the lower layer, if it was given
     /// them rather than those that a directory gets.
     pub(crate) mode: Option<u32>,
+    /// Who it belongs to, unless it is in the lower layer.
+    owner: Option<Owner>,
     /// When something was last given or lost a name in it, unless it is in
     /// the lower layer and nothing has been since, when it is the time there.
     pub(crate) time: Option<i64>,
@@ -164,6 +169,7 @@ pub(crate) struct Dir<O> {
 pub(crate) struct Link {
     /// What it leads to, which is what it reads as.
     pub(crate) target: Arc<Path>,
+    owner: Owner,
     /// When it was made, and when it was last changed.
     pub(crate) times: LinkTimes,
 }
@@ -223,6 +229,8 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> N
     Node::Dir(Dir {
         id,
         parent,
+        name: Name::default(),
+        owner: origin.is_none().then(Owner::process),
         time,
         stamp: None,
         created: time,
@@ -540,11 +548,12 @@ where
             entries.remove(&had);
         }
 
-        entries.insert(name, Slot::At(id));
+        entries.insert(name.clone(), Slot::At(id));
         self.touched(dir)?;
 
         if let Some(Node::Dir(named)) = self.nodes.get_mut(&id) {
             named.parent = dir;
+            named.name = name;
         }
 
         Ok(())
@@ -1111,7 +1120,8 @@ where
         Ok(())
     }
 
-    fn prune(&mut self) {
+    /// Everything that has a name.
+    fn live(&self) -> HashSet<NodeId> {
         let mut live = HashSet::new();
         let mut queue = Vec::from([self.root]);
 
@@ -1128,8 +1138,49 @@ where
             }
         }
 
+        live
+    }
+
+    fn prune(&mut self) {
+        let live = self.live();
         self.nodes.retain(|id, _| live.contains(id));
         self.locks.retain(|id, _| live.contains(id));
+    }
+
+    /// Who a directory that is made here belongs to, which is who has the one
+    /// in the lower layer if that is what it becomes.
+    fn dir_owner(&self, dir: &Dir<L::Origin>) -> io::Result<Option<Owner>> {
+        // Nothing is in the lower layer if the root is not.
+        if self.dir(self.root)?.origin.is_none() {
+            return Ok(dir.owner);
+        }
+
+        let mut names = Vec::new();
+        let mut at = dir;
+
+        let origin = loop {
+            if let Some(origin) = at.origin {
+                break origin;
+            }
+
+            names.push(&*at.name);
+
+            // Which is not there if it has been removed while it is open.
+            at = match self.dir(at.parent) {
+                Ok(parent) if names.len() <= self.nodes.len() => parent,
+                _ => return Ok(dir.owner),
+            };
+        };
+
+        names.reverse();
+
+        let used = || {
+            let live = self.live();
+            live.into_iter().filter_map(|id| self.origin(id)).collect()
+        };
+
+        let becomes = self.lower.becomes(origin, &names, used)?;
+        Ok(becomes.map_or(dir.owner, |metadata| metadata.owner))
     }
 
     fn metadata(&self, id: NodeId) -> io::Result<Stat> {
@@ -1149,6 +1200,7 @@ where
                     (None, time) => common::dir_metadata(
                         self.lower.made(dir.id),
                         Some(dir.mode.unwrap_or(mode::DIR)),
+                        self.dir_owner(dir)?,
                         time.unwrap_or_default(),
                         dir.created,
                     ),
@@ -1168,6 +1220,7 @@ where
                 self.lower.made(*id),
                 link.target.as_bytes().len() as u64,
                 Platform::Unix,
+                Some(link.owner),
                 &link.times,
             ),
             Node::File(file) => file::file_metadata(file),
@@ -1493,6 +1546,25 @@ impl Upper {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
         file::set_capabilities(state.file(id)?, names, state.now())
+    }
+
+    pub(crate) fn set_owner(&self, path: &Path, owner: Owner) -> io::Result<()> {
+        let mut state = guard(&self.state);
+        let id = state.resolve(path, true)?;
+        let modified = state.metadata(id)?.modified;
+        let now = state.now();
+
+        match state.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::set_owner(file, owner, now),
+            Some(Node::Dir(dir)) => {
+                dir.owner = Some(owner);
+                dir.time = Some(now);
+                dir.stamp = Some(modified);
+            }
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
     }
 
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
@@ -1836,6 +1908,7 @@ where
         let (dir, name) = state.vacant(path)?;
         let link = Link {
             target: target.into(),
+            owner: Owner::process(),
             times: LinkTimes::new(state.now()),
         };
 

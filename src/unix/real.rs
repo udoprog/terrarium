@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
+use crate::metadata::Owner;
 use crate::unix;
 use crate::unix::file_type::RawKind;
 use crate::unix::path::Last;
@@ -276,6 +277,10 @@ fn metadata(stat: &stat) -> unix::Metadata {
         kind: kind(stat.st_mode),
         len: stat.st_size as u64,
         mode: (stat.st_mode & 0o7777) as u32,
+        owner: Owner {
+            uid: stat.st_uid as u32,
+            gid: stat.st_gid as u32,
+        },
         changed,
         modified,
         created,
@@ -295,6 +300,7 @@ mod statx {
     use std::io;
 
     use crate::FileId;
+    use crate::metadata::Owner;
     use crate::unix;
 
     use super::{cvt, kind, nanos};
@@ -379,6 +385,10 @@ mod statx {
             kind: kind(mode),
             len: out.stx_size,
             mode: u32::from(out.stx_mode) & 0o7777,
+            owner: Owner {
+                uid: out.stx_uid,
+                gid: out.stx_gid,
+            },
             changed: time(out.stx_ctime),
             modified: time(out.stx_mtime),
             created: (out.stx_mask & libc::STATX_BTIME != 0).then(|| time(out.stx_btime)),

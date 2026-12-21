@@ -1,7 +1,7 @@
 //! What is known about something in a filesystem that behaves like one on
 //! Unix.
 
-use crate::metadata::Stat;
+use crate::metadata::{Owner, Stat};
 use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
@@ -26,6 +26,7 @@ pub struct Metadata {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
     pub(crate) mode: u32,
+    pub(crate) owner: Owner,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
@@ -109,6 +110,56 @@ impl Metadata {
     #[must_use]
     pub const fn executable(&self) -> bool {
         self.mode & 0o100 != 0
+    }
+
+    /// The user that it belongs to, like
+    /// [`std::os::unix::fs::MetadataExt::uid`]. Nothing is denied by it in memory.
+    ///
+    /// What is made in memory belongs to the effective user of this process,
+    /// or to `0` when this is not built for Unix, until it is given to another
+    /// with `unix::Memory::set_owner`. What is staged says who has it once it
+    /// is applied: a file below that is written to is replaced by a new one,
+    /// which belongs to this process.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::uid`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.uid
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.set_owner(b"/file", 1000, 100)?;
+    /// assert_eq!(fs.metadata(b"/file")?.uid(), 1000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn uid(&self) -> u32 {
+        self.owner.uid
+    }
+
+    /// The group that it belongs to, like
+    /// [`std::os::unix::fs::MetadataExt::gid`]. What is made in memory gets
+    /// that of this process like for [`Self::uid`], where a real filesystem can
+    /// give it that of the directory it is made in.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::gid`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.gid
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.set_owner(b"/file", 1000, 100)?;
+    /// assert_eq!(fs.metadata(b"/file")?.gid(), 100);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn gid(&self) -> u32 {
+        self.owner.gid
     }
 
     /// When anything about a file was last changed, in nanoseconds since the
@@ -257,6 +308,7 @@ impl From<Metadata> for Stat {
             kind: metadata.kind,
             len: metadata.len,
             mode: Some(metadata.mode),
+            owner: Some(metadata.owner),
             changed: metadata.changed,
             modified: metadata.modified,
             created: metadata.created,
@@ -267,12 +319,13 @@ impl From<Metadata> for Stat {
 
 impl From<Stat> for Metadata {
     /// Those that behave like on Unix always give what they go by permission
-    /// bits.
+    /// bits and an owner.
     fn from(stat: Stat) -> Self {
         Self {
             kind: stat.kind,
             len: stat.len,
             mode: stat.mode.unwrap_or_default(),
+            owner: stat.owner.unwrap_or_default(),
             changed: stat.changed,
             modified: stat.modified,
             created: stat.created,
