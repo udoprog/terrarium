@@ -1572,6 +1572,7 @@ impl Upper {
         let mut state = guard(&self.state);
 
         let id = match state.walk_creating(path)? {
+            Walked::At(id) if state.is_dir(id) => return error(ErrorKind::IsADirectory),
             Walked::At(id) => id,
             Walked::Missing(dir, name) => {
                 let file = state.made_at(dir, name.name(), file::memory(Vec::new()))?;

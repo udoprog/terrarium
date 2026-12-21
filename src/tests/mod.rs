@@ -414,11 +414,11 @@ tests!(
     reading_from_threads
 );
 
-// Locks are not staged, so they are not made through links that are.
-tests!(@ real_lock_tests, real, plain, locking_through_links);
-tests!(@ memory_lock_tests, memory, plain, locking_through_links);
-tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links);
-tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links);
+// Locks are not staged, so they do not see links or directories that are.
+tests!(@ real_lock_tests, real, plain, locking_through_links, locking_directories);
+tests!(@ memory_lock_tests, memory, plain, locking_through_links, locking_directories);
+tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links, locking_directories);
+tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links, locking_directories);
 
 /// What is read from a directory says what it is like std does, and can look
 /// itself up after what read it is gone.
@@ -1372,6 +1372,22 @@ fn locking_through_links(env: &Env) {
 
     assert_eq!(lock("nowhere").err(), Some(NotFound));
     assert_eq!(env.kind("missing"), Err(NotFound));
+}
+
+/// A directory is not something that is locked, whatever leads to it.
+fn locking_directories(env: &Env) {
+    env.mkdir("dir").unwrap();
+    env.symlink("dir", "link");
+    let expected = env.either(IsADirectory, PermissionDenied);
+
+    for path in ["dir", "link"] {
+        let error = env.fs.try_lock(env.path(path)).err().unwrap();
+        assert_eq!(error.kind(), expected, "{path}");
+        let error = env.fs.lock(env.path(path)).err().unwrap();
+        assert_eq!(error.kind(), expected, "{path}");
+    }
+
+    assert_eq!(env.kind("dir"), Ok(Kind::Dir));
 }
 
 fn syncing(env: &Env) {
