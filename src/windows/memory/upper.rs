@@ -103,6 +103,7 @@ impl Default for Upper {
     fn default() -> Self {
         let memory = Self::on(NoLower::default());
         memory.add_volume(Volume::Drive(b'C'));
+        guard(&memory.state).opened = Some(Vec::new());
         memory
     }
 }
@@ -150,8 +151,9 @@ where
     /// for as long as something else than this keeps it, see [`Open`].
     names: HashMap<(NodeId, Name), Arc<()>>,
     faults: Faults<Upper<L>>,
-    /// Every file that has been opened to read it.
-    opened: Vec<Location>,
+    /// Every file that has been opened to read it, if that is kept, which it
+    /// only is where it can be taken again.
+    opened: Option<Vec<Location>>,
     /// How many times something has been looked up with its metadata.
     looked: usize,
     /// Whether hard links can't be made.
@@ -530,7 +532,7 @@ where
             locks: HashMap::new(),
             names: HashMap::new(),
             faults: Faults::default(),
-            opened: Vec::new(),
+            opened: None,
             looked: 0,
             basic: false,
             case_sensitive: false,
@@ -1793,7 +1795,8 @@ impl Upper {
     }
 
     pub(crate) fn opened(&self) -> Vec<PathBuf> {
-        let opened = core::mem::take(&mut guard(&self.state).opened);
+        let mut state = guard(&self.state);
+        let opened = state.opened.as_mut().map_or_default(core::mem::take);
         opened.iter().map(Location::write).collect()
     }
 
@@ -2115,7 +2118,11 @@ where
         };
 
         let open = state.open_at(&at)?;
-        state.opened.push(at);
+
+        if let Some(opened) = &mut state.opened {
+            opened.push(at);
+        }
+
         let locked = state.lock_of(id);
         drop(state);
         Ok(self.checked_unlocked(file, locked, open))

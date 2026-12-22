@@ -2788,6 +2788,12 @@ impl Staged {
             .map_err(|failure| types::ApplyError::new(failure).map(PathBuf::from))
     }
 
+    /// Every file that it remembers having opened.
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> Vec<PathBuf> {
+        self.memory.opened()
+    }
+
     /// The current directory, which is that of the filesystem below.
     ///
     /// # Errors

@@ -419,6 +419,9 @@ impl Memory {
 
     /// Every file that has been read since the last time.
     ///
+    /// Each time that one is opened is kept until this takes it, which is
+    /// something to call now and then where many are.
+    ///
     /// # Examples
     ///
     /// ```

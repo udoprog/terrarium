@@ -96,7 +96,9 @@ const NAME_MAX: usize = 255;
 
 impl Default for Upper {
     fn default() -> Self {
-        Self::on(NoLower::default(), Rules::default())
+        let memory = Self::on(NoLower::default(), Rules::default());
+        guard(&memory.state).opened = Some(Vec::new());
+        memory
     }
 }
 
@@ -117,8 +119,9 @@ where
     /// any since it was found, which is by one.
     names: HashMap<NodeId, u64>,
     faults: Faults<Upper<L>>,
-    /// Every file that has been opened to read it.
-    opened: Vec<PathBuf>,
+    /// Every file that has been opened to read it, if that is kept, which it
+    /// only is where it can be taken again.
+    opened: Option<Vec<PathBuf>>,
     /// How many times something has been looked up with its metadata.
     looked: usize,
     /// Whether hard links can't be made, and things can't be exchanged.
@@ -424,7 +427,7 @@ where
             locks: HashMap::new(),
             names: HashMap::new(),
             faults: Faults::default(),
-            opened: Vec::new(),
+            opened: None,
             looked: 0,
             basic: false,
             rules,
@@ -1561,10 +1564,6 @@ impl Upper {
         guard(&self.state).faults.later(after, Box::new(f));
     }
 
-    pub(crate) fn opened(&self) -> Vec<PathBuf> {
-        core::mem::take(&mut guard(&self.state).opened)
-    }
-
     pub(crate) fn looked(&self) -> usize {
         core::mem::take(&mut guard(&self.state).looked)
     }
@@ -1672,6 +1671,11 @@ where
         let rules = state.rules;
         let before = core::mem::replace(&mut *state, State::new(lower, rules));
         f(Overlay(&before))
+    }
+
+    pub(crate) fn opened(&self) -> Vec<PathBuf> {
+        let mut state = guard(&self.state);
+        state.opened.as_mut().map_or_default(core::mem::take)
     }
 
     /// Has to come before anything is changed.
@@ -1867,7 +1871,10 @@ where
             _ => return error(ErrorKind::IsADirectory),
         };
 
-        state.opened.push(at.rooted());
+        if let Some(opened) = &mut state.opened {
+            opened.push(at.rooted());
+        }
+
         drop(state);
 
         // Which can be done to what is only open to read on Unix, since that

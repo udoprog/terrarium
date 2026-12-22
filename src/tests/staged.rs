@@ -3390,3 +3390,28 @@ fn staged_owners() {
         check(&fs.clone().into(), "after");
     }
 }
+
+/// What nothing can take again would only ever grow.
+#[test]
+fn what_is_opened_is_not_remembered() {
+    let base = unix::Memory::new();
+    base.put(b"/below", b"a").unwrap();
+    let staged = unix::Staged::new(base.clone());
+    staged.create(b"/staged").unwrap();
+
+    for path in ["/below", "/staged", "/below"] {
+        staged.open(path.as_bytes()).unwrap();
+    }
+
+    assert!(staged.opened().is_empty());
+    assert_eq!(base.opened(), ["/below", "/below"].map(unix::Path::new));
+
+    // Which is what any other is staged in.
+    let upper = windows::memory::Upper::on(crate::memory::lower::NoLower::default());
+    upper.add_volume(windows::path::Volume::Drive(b'C'));
+    let path = r"C:\file".encode_utf16().collect::<Vec<_>>();
+    let path = windows::Path::new(&path);
+    upper.create(path).unwrap();
+    upper.open(path).unwrap();
+    assert!(upper.opened().is_empty());
+}
