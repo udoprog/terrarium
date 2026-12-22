@@ -5,8 +5,10 @@
 //! long. Then it is made whole and written so that Windows does not stop at
 //! the length that paths once had, like [`std::fs`] does.
 
+use std::ffi::OsString;
 use std::fs::{File as StdFile, TryLockError};
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use alloc::boxed::Box;
@@ -16,9 +18,8 @@ use core::mem::{MaybeUninit, size_of};
 use core::ptr;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-    ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
+    ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_ALWAYS, CREATE_NEW, CopyFileExW,
@@ -749,47 +750,10 @@ fn file_name(path: &Path) -> io::Result<Vec<u16>> {
     Ok(data.cFileName.get(..len).unwrap_or_default().to_vec())
 }
 
+/// Which std does by handles, so that a directory that is swapped for a link
+/// meanwhile is not followed.
 fn remove_dir_all(path: &Path) -> io::Result<()> {
-    fn remove(path: &mut Vec<u16>) -> io::Result<()> {
-        // Everything is read before anything is removed, so that the search
-        // is not changed under it, and one search is open at a time.
-        let entries = read_dir(Path::new(path))?.collect::<io::Result<Vec<_>>>()?;
-
-        for (name, file_type) in entries {
-            let kind = file_type.kind();
-            let len = path.len();
-            path.push(u16::from(b'\\'));
-            path.extend_from_slice(&name);
-
-            let result = match kind {
-                Kind::Dir => remove(path),
-                Kind::Symlink if is_symlink_dir(Path::new(path))? => remove_dir(Path::new(path)),
-                _ => remove_file(Path::new(path)),
-            };
-
-            path.truncate(len);
-            result?;
-        }
-
-        remove_dir(Path::new(path))
-    }
-
-    let handle = open_attributes(path, false)?;
-    let tag = query::<FILE_ATTRIBUTE_TAG_INFO>(handle.as_raw_handle(), FileAttributeTagInfo)?;
-    drop(handle);
-
-    if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        return Err(io::Error::from_raw_os_error(
-            i32::try_from(ERROR_DIRECTORY).unwrap_or_default(),
-        ));
-    }
-
-    // A link to a directory is removed, rather than what is in it.
-    if is_link(tag.FileAttributes, tag.ReparseTag) {
-        return remove_dir(path);
-    }
-
-    remove(&mut path.as_wide().to_vec())
+    std::fs::remove_dir_all(OsString::from_wide(path.as_wide()))
 }
 
 fn is_symlink_dir(path: &Path) -> io::Result<bool> {

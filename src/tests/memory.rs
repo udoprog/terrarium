@@ -471,6 +471,42 @@ mod windows {
         assert_eq!(read(&fs, r"D:dir\file").unwrap(), b"d");
     }
 
+    /// A drive on its own is the current directory on it, so what is removed
+    /// is what is in there, and not what has the same name in the root.
+    #[test]
+    fn remove_dir_all_of_a_drive() {
+        for rules in [windows::Memory::new, windows::Memory::new_ntfs] {
+            let make = || {
+                let fs = rules();
+                fs.add_drive(b'D').unwrap();
+                put(&fs, r"C:\work\file", b"");
+                put(&fs, r"C:\work\sub\file", b"");
+                put(&fs, r"C:\file", b"");
+                put(&fs, r"C:\sub\file", b"");
+                fs.set_current_dir(w(r"C:\work")).unwrap();
+                fs.set_current_dir(w(r"D:\")).unwrap();
+                fs
+            };
+
+            let check = |fs: windows::Filesystem| {
+                fs.remove_dir_all(w("C:")).unwrap();
+                let gone = fs.metadata(w(r"C:\work")).unwrap_err();
+                assert_eq!(gone.kind(), NotFound);
+                fs.metadata(w(r"C:\file")).unwrap();
+                fs.metadata(w(r"C:\sub\file")).unwrap();
+            };
+
+            check(make().into());
+
+            let base = make();
+            // Which is where the current directory of `C` is seen.
+            base.set_current_dir(w(r"C:\work")).unwrap();
+            let staged = windows::Staged::new(base.clone());
+            check(staged.clone().into());
+            assert!(base.metadata(w(r"C:\work\sub\file")).is_ok());
+        }
+    }
+
     /// Volumes that are written in more than one way are the same.
     #[test]
     fn volumes() {

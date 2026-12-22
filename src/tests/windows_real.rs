@@ -3,9 +3,20 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::process::Command;
+use std::ptr;
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
+
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::windows;
 
@@ -42,6 +53,169 @@ fn both(path: &Path) -> (Entries, Entries) {
     ours.sort();
     std.sort();
     (ours, std)
+}
+
+/// Set where a test is run again by [`in_dir`].
+const IN_DIR: &str = "TERRARIUM_TEST_IN_DIR";
+
+/// Run one of the tests here again with `dir` as the current directory, in a
+/// process of its own, since every other test has the one of this process.
+fn in_dir(dir: &Path, test: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{test}")])
+        .env(IN_DIR, "1")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{stderr}"
+    );
+}
+
+/// Whether this is a test that [`in_dir`] runs.
+fn is_in_dir() -> bool {
+    std::env::var_os(IN_DIR).is_some()
+}
+
+/// Make a directory a junction to another, which only takes a path that is
+/// whole.
+fn junction(target: &Path, path: &Path) {
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+    std::fs::create_dir(path).unwrap();
+    let dir = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .unwrap();
+
+    let target = r"\??\"
+        .encode_utf16()
+        .chain(units(target))
+        .collect::<Vec<_>>();
+    let len = u16::try_from(target.len() * 2).unwrap();
+
+    // Where the name that is followed is and how long it is, and the same for
+    // the one that is shown, which is empty. Both are ended.
+    let mut data = Vec::new();
+    data.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    data.extend(
+        [len + 12, 0, 0, len, len + 2, 0]
+            .map(u16::to_le_bytes)
+            .concat(),
+    );
+    data.extend(
+        target
+            .iter()
+            .chain(&[0, 0])
+            .flat_map(|unit| unit.to_le_bytes()),
+    );
+
+    let mut written = 0;
+
+    // SAFETY: The handle is open, and what is read has the size given.
+    let set = unsafe {
+        DeviceIoControl(
+            dir.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            data.as_ptr().cast(),
+            u32::try_from(data.len()).unwrap(),
+            ptr::null_mut(),
+            0,
+            &raw mut written,
+            ptr::null_mut(),
+        )
+    };
+
+    assert_ne!(set, 0, "{}", io::Error::last_os_error());
+}
+
+/// Links to directories are removed rather than what they lead to, also where
+/// it is the path that is given, while a file is not removed.
+#[test]
+fn remove_dir_all_does_not_follow_links() {
+    let fs = windows::Real;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept");
+    let file = kept.join("file");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(&file, b"").unwrap();
+
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join(r"sub\empty")).unwrap();
+    std::fs::write(tree.join(r"sub\file"), b"").unwrap();
+    junction(&kept, &tree.join("junction"));
+    fs.symlink(units(&kept), units(&tree.join("link"))).unwrap();
+    fs.symlink(units(&file), units(&tree.join(r"sub\link")))
+        .unwrap();
+    assert!(tree.join(r"junction\file").exists());
+
+    let mut readonly = std::fs::metadata(tree.join(r"sub\file"))
+        .unwrap()
+        .permissions();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(tree.join(r"sub\file"), readonly).unwrap();
+
+    fs.remove_dir_all(units(&tree)).unwrap();
+    assert!(tree.symlink_metadata().is_err());
+    assert!(file.exists());
+
+    let link = dir.path().join("link");
+    junction(&kept, &link);
+    fs.remove_dir_all(units(&link)).unwrap();
+    assert!(link.symlink_metadata().is_err());
+    fs.symlink(units(&kept), units(&link)).unwrap();
+    fs.remove_dir_all(units(&link)).unwrap();
+    assert!(link.symlink_metadata().is_err());
+
+    let error = fs.remove_dir_all(units(&file)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    assert!(file.exists());
+
+    let error = fs.remove_dir_all(units(&link)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
+/// A drive on its own is the current directory on it, so that is what is
+/// emptied, and not the root of the drive. It can't be removed itself, since
+/// it is what the process is in.
+#[test]
+fn remove_dir_all_of_a_drive() {
+    if !is_in_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        std::fs::write(work.join(r"sub\terrarium"), b"").unwrap();
+        std::fs::write(work.join("terrarium"), b"").unwrap();
+        std::fs::write(dir.path().join("terrarium"), b"").unwrap();
+
+        in_dir(&work, "remove_dir_all_of_a_drive");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        assert!(dir.path().join("terrarium").exists());
+        return;
+    }
+
+    let current = std::env::current_dir().unwrap();
+    let drive = match units(&current).as_slice() {
+        [letter, colon, ..] if *colon == u16::from(b':') => [*letter, *colon],
+        _ => return,
+    };
+
+    // Nothing is removed unless it is certain that it is from here.
+    let whole = Path::new(&OsString::from_wide(&drive))
+        .canonicalize()
+        .unwrap();
+    assert_eq!(whole, current.canonicalize().unwrap());
+    assert!(whole.ends_with("work"));
+
+    windows::Real.remove_dir_all(drive).unwrap_err();
 }
 
 #[test]
