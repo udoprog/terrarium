@@ -11,7 +11,9 @@
 //! like writing to a temporary file that is then moved over another one, is
 //! not repeated. What it was for is: anything that takes the place of
 //! something is made beside it and moved over it, which Unix does at once, see
-//! [`Emit`].
+//! [`Emit`]. A file that has more than one name below is written to where it is
+//! instead, since its other names would be left with what was in it, and there
+//! is no way to tell where they are.
 //!
 //! Nothing below is read in order to move, link or copy it, and only what is
 //! different from it is in the upper layer. Something from below refers to
@@ -147,6 +149,9 @@ type Shared = SharedFile<Found>;
 /// The permission bits that the owner of a directory needs to put something
 /// in it, which are to write to it and to go through it.
 const OWNER_FILLS: u32 = 0o300;
+
+/// The permission bit that the owner of a file needs to write to it.
+const OWNER_WRITES: u32 = 0o200;
 
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> PathBuf {
@@ -573,6 +578,12 @@ impl Lower for Staging {
         self.current(node)
     }
 
+    fn shared(&self, node: Found) -> Option<FileId> {
+        let metadata = self.seen(node).metadata?;
+        let shared = metadata.kind() == Kind::File && metadata.nlink.is_some_and(|n| n > 1);
+        shared.then(|| metadata.id())
+    }
+
     fn linked(&mut self, node: Found, more: i64) {
         if let Some(metadata) = self.seen(node).metadata {
             let links = self.links.entry(metadata.id()).or_default();
@@ -761,7 +772,7 @@ impl<'a> State<'a> {
                 ..
             }) => Source::Base(self.lower.written(*found, None)),
             Node::Symlink(_, link) => Source::Symlink(link.target.to_path_buf()),
-            Node::File(file) => match &guard(file).data {
+            Node::File(file, _) => match &guard(file).data {
                 MemoryData::Memory(data) => Source::Memory(data.clone()),
                 MemoryData::Base(found, _) => Source::Base(self.lower.written(*found, None)),
                 MemoryData::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
@@ -799,7 +810,11 @@ impl<'a> State<'a> {
                 matches!((self.target(x), self.target(y)), (Ok(a), Ok(b)) if a == b)
             }
             (Kind::File, Kind::File) => {
-                if a.id() == b.id() {
+                // Unless it is that file with something else written to it.
+                let written =
+                    |contents: &Contents<PathBuf>| matches!(contents.source, Source::Memory(..));
+
+                if a.id() == b.id() && !written(x) && !written(y) {
                     return true;
                 }
 
@@ -1139,7 +1154,7 @@ impl State<'_> {
                 modified: dir.stamp,
                 created: dir.birth,
             },
-            Some(Node::File(file)) => file::stamps(&guard(file)),
+            Some(Node::File(file, _)) => file::stamps(&guard(file)),
             Some(Node::Symlink(_, link)) => link.times.stamps,
             Some(Node::Below(..)) => self
                 .lower
@@ -1198,6 +1213,7 @@ struct Planned {
 enum Action {
     CreateDir,
     Create(Shared),
+    Write(Shared),
     SetMode,
     SetTimes,
     Symlink,
@@ -1250,6 +1266,7 @@ fn plan(state: &State<'_>, temporary_prefix: &[u8]) -> Vec<Planned> {
         inplace: HashSet::new(),
         files: HashMap::new(),
         symlinks: HashMap::new(),
+        writes: Vec::new(),
         modes: Vec::new(),
         moded: HashSet::new(),
         times: Vec::new(),
@@ -1304,6 +1321,9 @@ struct Planner<'a> {
     files: HashMap<usize, Loc>,
     /// Where each symbolic link that is made is first.
     symlinks: HashMap<NodeId, Loc>,
+    /// What is written to where it is once everything is in place, and what
+    /// it was found to be.
+    writes: Vec<(Loc, Shared, Found)>,
     /// What is given other permission bits once everything is in place, and
     /// what it was found to be if it was in the base.
     modes: Vec<(Loc, u32, Option<Found>)>,
@@ -1356,6 +1376,70 @@ impl Planner<'_> {
         if !stamp.is_empty() && self.timed.insert(was.id()) {
             self.times.push((at.to_vec(), stamp, Some(origin)));
         }
+    }
+
+    /// What a file that is not in the base is made from, which is where it is
+    /// first if it has more than one name.
+    fn file(&mut self, at: &[Name], file: &Shared) -> What {
+        let id = Arc::as_ptr(file).cast::<()>() as usize;
+
+        if let Some(first) = self.files.get(&id) {
+            return What::Link(first.clone());
+        }
+
+        self.files.insert(id, at.to_vec());
+
+        let held = guard(file);
+
+        self.set_times(at, file::stamps(&held), None);
+
+        let MemoryData::Base(origin, _) = &held.data else {
+            return What::File(file.clone());
+        };
+
+        // What is copied has the permission bits of what it is a copy of.
+        if let Some(mode) = held.mode
+            && self
+                .state
+                .seen(*origin)
+                .metadata
+                .is_none_or(|metadata| metadata.mode != Some(mode))
+        {
+            self.modes.push((at.to_vec(), mode, None));
+        }
+
+        What::Copy(*origin)
+    }
+
+    /// Write to a file in the base that has other names there once everything is
+    /// in place, by the first of those that it has here. Those that are not
+    /// known here have what is written as well, which they would not if it was
+    /// replaced.
+    fn write(&mut self, at: &[Name], file: &Shared, origin: Found) {
+        let id = Arc::as_ptr(file).cast::<()>() as usize;
+
+        if self.files.insert(id, at.to_vec()).is_some() {
+            return;
+        }
+
+        let held = guard(file);
+        let was = self.state.seen(origin).metadata;
+
+        // It has the times that it is set to have, and not those that it gets
+        // by being written to.
+        let mut times = file::stamps(&held);
+        times.created = held
+            .created
+            .filter(|created| was.is_some_and(|was| was.created() != Some(*created)));
+        self.set_times(at, times, None);
+
+        if let Some(mode) = held.mode
+            && was.is_none_or(|was| was.mode != Some(mode) || mode & OWNER_WRITES == 0)
+        {
+            self.modes.push((at.to_vec(), mode, None));
+        }
+
+        self.writes.push((at.to_vec(), file.clone(), origin));
     }
 
     /// Set the times of a directory, once everything is in place, if they
@@ -1515,8 +1599,12 @@ impl Planner<'_> {
                 self.dir(&at, key, None);
                 return;
             }
-            Some(Node::Below(_, origin, _)) => {
-                self.restamp(&at, *origin);
+            Some(node @ (Node::Below(_, origin, _) | Node::File(_, Some(origin)))) => {
+                match node {
+                    Node::File(file, _) => self.write(&at, file, *origin),
+                    _ => self.restamp(&at, *origin),
+                }
+
                 let from = state.base_path(*origin);
 
                 if virt.as_ref().is_some_and(|virt| spelled(virt, &from)) {
@@ -1528,37 +1616,7 @@ impl Planner<'_> {
 
                 return;
             }
-            Some(Node::File(file)) => {
-                let id = Arc::as_ptr(file).cast::<()>() as usize;
-
-                if let Some(first) = self.files.get(&id) {
-                    What::Link(first.clone())
-                } else {
-                    self.files.insert(id, at.clone());
-
-                    let held = guard(file);
-
-                    self.set_times(&at, file::stamps(&held), None);
-
-                    match &held.data {
-                        MemoryData::Base(origin, _) => {
-                            // What is copied has the permission bits of what it
-                            // is a copy of.
-                            if let Some(mode) = held.mode
-                                && state
-                                    .seen(*origin)
-                                    .metadata
-                                    .is_none_or(|metadata| metadata.mode != Some(mode))
-                            {
-                                self.modes.push((at.clone(), mode, None));
-                            }
-
-                            What::Copy(*origin)
-                        }
-                        _ => What::File(file.clone()),
-                    }
-                }
-            }
+            Some(Node::File(file, None)) => self.file(&at, file),
             Some(Node::Symlink(id, link)) => {
                 if let Some(first) = self.symlinks.get(id) {
                     What::Link(first.clone())
@@ -1720,6 +1778,7 @@ impl Planner<'_> {
             removed: HashSet::new(),
             ops: Vec::new(),
             replace: Vec::new(),
+            writes: self.writes,
             modes: self.modes,
             times: self.times,
         };
@@ -1787,6 +1846,9 @@ struct Emit<'a> {
     removed: HashSet<Loc>,
     ops: Vec<Planned>,
     replace: Vec<Planned>,
+    /// What is written to where it is, which is done after everything that
+    /// relies on what was in it.
+    writes: Vec<(Loc, Shared, Found)>,
     /// What is given other permission bits, which is done last so that
     /// nothing that is done before relies on them.
     modes: Vec<(Loc, u32, Option<Found>)>,
@@ -2007,6 +2069,24 @@ impl Emit<'_> {
             self.watch(loc, &now, &mut watch);
             let operation = OperationKind::RemoveFile { path: write(&now) };
             self.push(operation, Action::RemoveFile, watch);
+        }
+
+        for (loc, file, found) in core::mem::take(&mut self.writes) {
+            let mut watch = Vec::from([(loc.clone(), found)]);
+
+            // It gets the permission bits that it is to have after.
+            if let Some(mode) = self.state.seen(found).metadata.and_then(|was| was.mode)
+                && mode & OWNER_WRITES == 0
+            {
+                let operation = OperationKind::SetMode {
+                    path: write(&loc),
+                    mode: mode | OWNER_WRITES,
+                };
+                self.push(operation, Action::SetMode, core::mem::take(&mut watch));
+            }
+
+            let operation = OperationKind::Write { path: write(&loc) };
+            self.push(operation, Action::Write(file), watch);
         }
 
         // Before permission bits, which could keep what is in a directory from
@@ -2381,7 +2461,7 @@ impl<'a> Apply<'a> {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
-            Action::RemoveFile | Action::SetMode | Action::SetTimes => {}
+            Action::RemoveFile | Action::Write(..) | Action::SetMode | Action::SetTimes => {}
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
@@ -2470,6 +2550,11 @@ impl<'a> Apply<'a> {
                 let mut out = base.open_with(path, &options)?;
                 common::write_out(file, &mut out)
             }
+            (Action::Write(file), OperationKind::Write { path }) => {
+                let mut out = base.open_with(path, unix::OpenOptions::new().write(true))?;
+                common::write_out(file, &mut out)?;
+                out.set_len(guard(file).len())
+            }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
                 base.set_times_nofollow(path, unix::FileTimes(*times))
@@ -2523,6 +2608,12 @@ impl<'a> Apply<'a> {
 /// What is staged gets its times from the [`Clock`] of the filesystem below if
 /// that one is in memory, whichever clock it has by then, and otherwise from
 /// that of the system.
+///
+/// A file that is written to is replaced at once when it is applied, unless it
+/// has more than one name below. It is then written to where it is, so that
+/// every name has what is written, and has a part of it if that is
+/// interrupted. What is written is lost if every name that has been used here
+/// is removed or replaced before it is applied.
 ///
 /// [`Clock`]: crate::Clock
 /// [`Staged`]: crate::Staged

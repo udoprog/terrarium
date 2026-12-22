@@ -1852,6 +1852,10 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         15 => fs.remove_file(&x),
         16 => fs.remove_dir(&x),
         18 if !env.windows => env.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
+        // Where it does not matter which names of a file there were below.
+        19 if !env.windows => fs
+            .open_with(&x, OpenOptions::new().append(true))
+            .and_then(|mut file| file.write_all(b.as_bytes())),
         _ => fs.remove_dir_all(&x),
     };
 
@@ -1898,7 +1902,7 @@ fn generate(seed: u64, names: &'static [&'static str]) -> Vec<Do> {
     let mut log = Vec::new();
 
     for _ in 0..steps() {
-        log.push(Do::Step(random.next(19), random.path(), random.path()));
+        log.push(Do::Step(random.next(20), random.path(), random.path()));
 
         // These go through symbolic links and directories that something has been
         // done to since they were last used.
@@ -2387,8 +2391,7 @@ fn replaces_another_name_of_the_same_file() {
 }
 
 /// How many names a file below has goes by what is staged, also when only some of
-/// them have been looked at, and it loses those that are written to, since that
-/// is another file once it is applied.
+/// them have been looked at, and it keeps them all when it is written to.
 #[test]
 fn counts_names_below() {
     let base = unix::Memory::new();
@@ -2420,25 +2423,107 @@ fn counts_names_below() {
     assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
     assert_eq!(open.stat().unwrap().nlink, Some(4));
 
-    // Both of the names that lead to it here go along.
+    // It is the same file by every name that it has.
     let mut file = staged.open_with(b"/e", &append).unwrap();
     assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
     file.write_all(&[0; 500]).unwrap();
-    assert_eq!(file.stat().unwrap().nlink, Some(2));
-    assert_eq!(look(staged.clone(), &["/b", "/e"]), [(2, 3); 2]);
-    assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(2, 2); 2]);
+    assert_eq!(file.stat().unwrap().nlink, Some(4));
+    assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 3); 3]);
+    assert_eq!(look(staged.clone(), &["/dir/d"]), [(4, 3)]);
 
     staged.rename(b"/other", b"/c").unwrap();
-    assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(1, 1), (1, 2)]);
+    assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(1, 1), (3, 3)]);
     staged.remove_dir_all(b"/dir").unwrap();
-    assert_eq!(open.stat().unwrap().nlink, Some(0));
+    assert_eq!(open.stat().unwrap().nlink, Some(2));
     assert_eq!(look(base.clone(), &["/a", "/other"]), [(4, 2), (1, 1)]);
 
     staged.apply().unwrap();
     let expected = [(2, 3), (1, 1), (2, 3)];
     assert_eq!(look(staged, &["/b", "/c", "/e"]), expected);
     assert_eq!(look(base, &["/b", "/c", "/e"]), expected);
-    assert_eq!(open.stat().unwrap().nlink, Some(0));
+    assert_eq!(open.stat().unwrap().nlink, Some(2));
+}
+
+/// A file that has more than one name below is written to where it is, so that
+/// it is the same file by all of them once it is applied, whichever of them
+/// have been looked up.
+#[test]
+fn writes_to_every_name_below() {
+    type Look = fn(&unix::Staged);
+
+    let append = unix::OpenOptions::new().append(true).clone();
+
+    let looks: &[(Look, Look)] = &[
+        (|_| {}, |_| {}),
+        (|fs| _ = fs.metadata(b"/dir/b").unwrap(), |_| {}),
+        (|_| {}, |fs| _ = fs.metadata(b"/dir/b").unwrap()),
+        (|fs| _ = fs.read_dir(b"/dir").unwrap(), |_| {}),
+    ];
+
+    for (before, after) in looks {
+        let base = unix::Memory::new();
+        base.put(b"/a", b"hello").unwrap();
+        base.create_dir_all(b"/dir").unwrap();
+        base.hard_link(b"/a", b"/dir/b").unwrap();
+        let id = base.metadata(b"/a").unwrap().id();
+
+        let staged = unix::Staged::new(base.clone());
+        before(&staged);
+        let mut file = staged.open_with(b"/a", &append).unwrap();
+        file.write_all(b"!").unwrap();
+        after(&staged);
+
+        let operations = staged.operations();
+        let operations = operations.iter().map(|o| (o.name(), o.path()));
+        let expected = [("write", unix::Path::new("/a"))];
+        assert_eq!(operations.collect::<Vec<_>>(), expected);
+
+        let changes = staged.changes().unwrap();
+        assert!(!changes.is_empty());
+
+        for change in &changes {
+            assert_eq!(change.change, ChangeKind::Changed);
+            let read = |contents: &Option<Contents<unix::PathBuf>>| {
+                let mut data = Vec::new();
+                let mut file = contents.as_ref().unwrap().open().unwrap();
+                file.read_to_end(&mut data).unwrap();
+                data
+            };
+            assert_eq!(read(&change.before), b"hello");
+            assert_eq!(read(&change.after), b"hello!");
+        }
+
+        staged.apply().unwrap();
+        assert!(file.write_all(b"?").is_err());
+
+        for name in [&b"/a"[..], b"/dir/b"] {
+            assert_eq!(base.metadata(name).unwrap().id(), id);
+            assert_eq!(base.metadata(name).unwrap().nlink(), 2);
+            let mut data = Vec::new();
+            base.open(name).unwrap().read_to_end(&mut data).unwrap();
+            assert_eq!(data, b"hello!");
+        }
+    }
+}
+
+/// What has been written by one name is not written if the file was changed
+/// below by another one.
+#[test]
+fn finds_changes_by_other_names_below() {
+    let base = unix::Memory::new();
+    base.put(b"/a", b"hello").unwrap();
+    base.hard_link(b"/a", b"/b").unwrap();
+    let staged = unix::Staged::new(base.clone());
+    let append = unix::OpenOptions::new().append(true).clone();
+    let mut file = staged.open_with(b"/a", &append).unwrap();
+    file.write_all(b"!").unwrap();
+    base.put(b"/b", b"other").unwrap();
+
+    let error = staged.apply().unwrap_err();
+    assert!(matches!(error.reason, Reason::Changed(..)));
+    let mut data = Vec::new();
+    base.open(b"/a").unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data, b"other");
 }
 
 /// A symbolic link that is staged and given another name is one thing, and

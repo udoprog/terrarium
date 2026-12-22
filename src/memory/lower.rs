@@ -124,6 +124,13 @@ pub(crate) trait Lower: Send + 'static {
         Ok(None)
     }
 
+    /// What a file is known as in the lower layer, if it has more than one name
+    /// there, so that what is written by one of them is written to them all.
+    fn shared(&self, node: Self::Origin) -> Option<FileId> {
+        _ = node;
+        None
+    }
+
     /// Be told how many more names what is relied on has than it had, or fewer.
     fn linked(&mut self, node: Self::Origin, more: i64) {
         _ = (node, more);

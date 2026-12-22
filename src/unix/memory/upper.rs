@@ -25,7 +25,7 @@ use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
 use crate::time::Times;
 use crate::unix::path::{self, Last, Step};
 use crate::unix::{Path, PathBuf};
-use crate::{File, Kind, Lock, unix};
+use crate::{File, FileId, Kind, Lock, unix};
 
 use crate::memory::common::{self, Faults, Hold, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, Access, MemoryData, SharedFile};
@@ -120,6 +120,10 @@ where
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
     names: HashMap<NodeId, u64>,
+    /// What each of the names of a file that has more than one in the lower
+    /// layer is here, by what the file is known as there. It is in memory either
+    /// by all of them or by none.
+    shared: HashMap<FileId, HashSet<NodeId>>,
     /// What is open, which stays for as long as it is, even without a name.
     held: HashMap<NodeId, Held>,
     faults: Faults<Upper<L>>,
@@ -150,7 +154,10 @@ struct Held {
 pub(crate) enum Node<O> {
     Dir(Dir<O>),
     Symlink(NodeId, Link),
-    File(SharedFile<O>),
+    /// A file, with what it is in the lower layer if it has other names there.
+    /// It is then still that file, where each of the names is a node which has
+    /// the same file in memory, see [`State::share`].
+    File(SharedFile<O>, Option<O>),
     /// A file or symbolic link in the lower layer, which is whatever it is
     /// there.
     Below(NodeId, O, Kind),
@@ -213,11 +220,11 @@ where
         match self {
             Self::Dir(dir) => dir.id,
             Self::Symlink(id, ..) | Self::Below(id, ..) => *id,
-            Self::File(file) => file::file_id(file),
+            Self::File(file, _) => file::file_id(file),
         }
     }
 
-    /// What it is in the lower layer.
+    /// What it is in the lower layer, unless what is in it is in memory.
     pub(crate) fn origin(&self) -> Option<O> {
         match self {
             Self::Dir(dir) => dir.origin,
@@ -443,6 +450,7 @@ where
             current_id: root,
             locks: HashMap::new(),
             names: HashMap::new(),
+            shared: HashMap::new(),
             held: HashMap::new(),
             faults: Faults::default(),
             opened: None,
@@ -475,7 +483,7 @@ where
         let now = self.now();
 
         match self.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_times(file, times, now),
+            Some(Node::File(file, _)) => file::set_times(file, times, now),
             Some(Node::Symlink(_, link)) => link.times.set(times, now),
             Some(Node::Dir(dir)) => {
                 dir.time = Some(now);
@@ -621,7 +629,13 @@ where
     /// layer has to be relied on by then.
     fn linked(&mut self, id: NodeId, more: i64) {
         match self.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::linked(file, more),
+            Some(Node::File(file, origin)) => {
+                file::linked(file, more);
+
+                if let Some(origin) = origin {
+                    self.lower.linked(*origin, more);
+                }
+            }
             Some(Node::Symlink(_, link)) => {
                 link.nlink = link.nlink.saturating_add_signed(more);
             }
@@ -730,7 +744,10 @@ where
                 };
 
                 match self.lower.refresh(origin)? {
-                    Fresh::Same => Ok(Some(id)),
+                    Fresh::Same => {
+                        self.join(id)?;
+                        Ok(Some(id))
+                    }
                     Fresh::Gone => {
                         self.forget(dir, name)?;
                         Ok(None)
@@ -739,6 +756,7 @@ where
                         let id = self.below(dir, origin, kind);
                         let name = self.stored(dir, name)?;
                         self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+                        self.join(id)?;
                         Ok(Some(id))
                     }
                 }
@@ -757,9 +775,90 @@ where
                 let name = self.lower.name(origin).unwrap_or(name).into();
                 let id = self.below(dir, origin, kind);
                 self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+                self.join(id)?;
                 Ok(Some(id))
             }
         }
+    }
+
+    /// Has to come after something was looked up in the lower layer. If it is a
+    /// file that has other names there, it is what those are here.
+    fn join(&mut self, id: NodeId) -> io::Result<()> {
+        let Some(Node::Below(_, origin, Kind::File)) = self.nodes.get(&id) else {
+            return Ok(());
+        };
+
+        let origin = *origin;
+
+        let Some(shared) = self.lower.shared(origin) else {
+            return Ok(());
+        };
+
+        let names = self.shared.entry(shared).or_default();
+
+        let file = match names.iter().find_map(|name| self.nodes.get(name)) {
+            Some(Node::File(file, _)) => Some(file.clone()),
+            _ => None,
+        };
+
+        names.insert(id);
+
+        match file {
+            Some(file) => self.become_shared(id, origin, file),
+            None => Ok(()),
+        }
+    }
+
+    /// Have one of the names of a file in the lower layer be `file`, which is
+    /// what is in that one by now.
+    fn become_shared(
+        &mut self,
+        id: NodeId,
+        origin: L::Origin,
+        file: SharedFile<L::Origin>,
+    ) -> io::Result<()> {
+        self.lower.rely(Rely::Node(origin))?;
+        self.names.remove(&id);
+        self.nodes.insert(id, Node::File(file, Some(origin)));
+        Ok(())
+    }
+
+    /// Put a file that has more than one name in the lower layer, where it is
+    /// known as `shared`, in memory by every name of it that is known here.
+    /// It is still the same file, with as many names as it had and who it
+    /// belonged to.
+    fn share(
+        &mut self,
+        id: NodeId,
+        origin: L::Origin,
+        shared: FileId,
+        kept: bool,
+    ) -> io::Result<SharedFile<L::Origin>> {
+        let metadata = self.lower.metadata(origin)?;
+        let file = file::copy_up(shared, origin, &self.lower, kept, Platform::Unix)?;
+        guard(&file).owner = metadata.owner;
+        let names = metadata.nlink.unwrap_or_default();
+        file::linked(&file, 0_i64.saturating_add_unsigned(names));
+
+        let others = self.shared.entry(shared).or_default();
+        others.insert(id);
+
+        for other in others.iter().copied().collect::<Vec<_>>() {
+            let Some(Node::Below(_, origin, _)) = self.nodes.get(&other) else {
+                continue;
+            };
+
+            let origin = *origin;
+
+            // What was found by that name can be gone from there by now.
+            if other == id || matches!(self.lower.refresh(origin)?, Fresh::Same) {
+                self.become_shared(other, origin, file.clone())?;
+            } else if let Some(others) = self.shared.get_mut(&shared) {
+                others.remove(&other);
+            }
+        }
+
+        Ok(file)
     }
 
     /// Make everything that is in a directory in the lower layer known, as it
@@ -1140,6 +1239,7 @@ where
             (Node::Below(_, a, _), Node::Below(_, b, _)) => {
                 self.lower.metadata(*a)?.id() == self.lower.metadata(*b)?.id()
             }
+            (Node::File(a, _), Node::File(b, _)) => Arc::ptr_eq(a, b),
             _ => false,
         })
     }
@@ -1149,7 +1249,7 @@ where
         let now = self.now();
 
         match self.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::renamed(file, now),
+            Some(Node::File(file, _)) => file::renamed(file, now),
             Some(Node::Symlink(_, link)) => link.times.changed = now,
             Some(Node::Below(_, origin, _)) => {
                 self.lower.rely(Rely::Node(*origin))?;
@@ -1230,6 +1330,10 @@ where
 
         let nodes = &self.nodes;
         self.names.retain(|id, _| nodes.contains_key(id));
+        self.shared.retain(|_, names| {
+            names.retain(|id| nodes.contains_key(id));
+            !names.is_empty()
+        });
     }
 
     /// Keep something for as long as it is open, which is until it is
@@ -1360,14 +1464,14 @@ where
                 Some(link.nlink),
                 &link.times,
             ),
-            Node::File(file) => file::file_metadata(file),
+            Node::File(file, _) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })
     }
 
     fn file(&self, id: NodeId) -> io::Result<&SharedFile<L::Origin>> {
         match self.find(id)? {
-            Node::File(file) => Ok(file),
+            Node::File(file, _) => Ok(file),
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -1396,7 +1500,7 @@ where
     ) -> io::Result<SharedFile<L::Origin>> {
         let id = common::next_id();
         let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Unix);
-        let id = self.insert(Node::File(file.clone()));
+        let id = self.insert(Node::File(file.clone(), None));
         self.name(dir, name.into(), id)?;
         Ok(file)
     }
@@ -1406,7 +1510,7 @@ where
     /// which relies on it being what it was.
     fn writable(&mut self, id: NodeId, kept: bool) -> io::Result<SharedFile<L::Origin>> {
         let file = match self.find(id)? {
-            Node::File(file) => {
+            Node::File(file, _) => {
                 let file = file.clone();
                 file::own(&file, &self.lower, kept)?;
                 return Ok(file);
@@ -1414,6 +1518,11 @@ where
             Node::Below(_, origin, Kind::File) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
+
+                if let Some(shared) = self.lower.shared(origin) {
+                    return self.share(id, origin, shared, kept);
+                }
+
                 let file = file::copy_up(
                     self.lower.made(id),
                     origin,
@@ -1433,14 +1542,14 @@ where
             _ => return error(ErrorKind::IsADirectory),
         };
 
-        self.nodes.insert(id, Node::File(file.clone()));
+        self.nodes.insert(id, Node::File(file.clone(), None));
         Ok(file)
     }
 
     /// A file that is to be written to, if it is in memory.
     fn ready(&self, id: NodeId) -> io::Result<Option<SharedFile<L::Origin>>> {
         match self.find(id)? {
-            Node::File(file) => Ok(file::ready(file)),
+            Node::File(file, _) => Ok(file::ready(file)),
             Node::Below(_, _, Kind::File) => Ok(None),
             _ => error(ErrorKind::IsADirectory),
         }
@@ -1449,7 +1558,7 @@ where
     /// Read a file wherever it is.
     fn read(&self, id: NodeId) -> io::Result<File> {
         match self.find(id)? {
-            Node::File(file) => file::open(file, &self.lower, Platform::Unix),
+            Node::File(file, _) => file::open(file, &self.lower, Platform::Unix),
             Node::Below(_, origin, Kind::File) => self.lower.open(*origin),
             _ => error(ErrorKind::IsADirectory),
         }
@@ -1458,7 +1567,7 @@ where
     /// How much is in a file wherever it is.
     fn len(&self, id: NodeId) -> io::Result<u64> {
         match self.find(id)? {
-            Node::File(file) => Ok(guard(file).len()),
+            Node::File(file, _) => Ok(guard(file).len()),
             Node::Below(_, origin, Kind::File) => Ok(self.lower.metadata(*origin)?.len()),
             _ => error(ErrorKind::IsADirectory),
         }
@@ -1624,7 +1733,7 @@ where
             .nodes
             .iter()
             .filter_map(move |(id, node)| match node {
-                Node::File(file) if !removed(id) => Some(file),
+                Node::File(file, _) if !removed(id) => Some(file),
                 _ => None,
             })
     }
@@ -1677,7 +1786,7 @@ impl Upper {
 
         match state.walk_creating(path)? {
             Walked::At(id) => match state.find(id)? {
-                Node::File(file) => file::replace(file, data, state.now()),
+                Node::File(file, _) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::IsADirectory),
             },
             Walked::Missing(dir, name) => {
@@ -1700,7 +1809,7 @@ impl Upper {
         let now = state.now();
 
         match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_owner(file, owner, now),
+            Some(Node::File(file, _)) => file::set_owner(file, owner, now),
             Some(Node::Dir(dir)) => {
                 dir.owner = Some(owner);
                 dir.changed = Some(now);
@@ -1907,7 +2016,7 @@ where
         let node = state.find(id)?;
 
         match (node, node.origin()) {
-            (Node::File(file), _) => Ok(guard(file).capabilities),
+            (Node::File(file, _), _) => Ok(guard(file).capabilities),
             (_, Some(origin)) => state.lower.capabilities(origin),
             _ => Ok(Capabilities::NONE),
         }
@@ -1932,7 +2041,7 @@ where
         let now = state.now();
 
         match state.nodes.get_mut(&id) {
-            Some(Node::File(file)) => file::set_mode(file, mode, now),
+            Some(Node::File(file, _)) => file::set_mode(file, mode, now),
             Some(Node::Dir(dir)) => {
                 match dir.origin {
                     Some(origin) => state.lower.set_mode(origin, mode & mode::BITS)?,
@@ -1965,7 +2074,7 @@ where
         let (at, id) = state.resolve_traced(path, true)?;
 
         let file = match state.find(id)? {
-            Node::File(file) => file::open(file, &state.lower, Platform::Unix)?,
+            Node::File(file, _) => file::open(file, &state.lower, Platform::Unix)?,
             Node::Below(_, origin, Kind::File) => self.below(state.lower.open(*origin)?, id),
             Node::Dir(..) => self.directory(state.metadata(id)?, id),
             _ => return error(ErrorKind::IsADirectory),
@@ -2124,7 +2233,7 @@ where
         let (dir, name) = state.creatable(to, true)?;
 
         let (data, metadata) = match state.find(id)? {
-            Node::File(file) => {
+            Node::File(file, _) => {
                 let data = guard(file).data.clone();
                 (data, file::file_metadata(file))
             }
@@ -2147,7 +2256,7 @@ where
 
         guard(&copy).mode = metadata.mode;
 
-        let id = state.insert(Node::File(copy));
+        let id = state.insert(Node::File(copy, None));
         state.name(dir, name.into(), id)
     }
 

@@ -38,6 +38,11 @@ pub(crate) enum OperationKind<P> {
         path: P,
         mode: u32,
     },
+    /// What is in a file that is there is replaced, and it still is the same
+    /// file, which only those on Unix do.
+    Write {
+        path: P,
+    },
     SetMode {
         path: P,
         mode: u32,
@@ -80,6 +85,7 @@ impl<P> OperationKind<P> {
             | Self::CreateDirWithMode { path, .. }
             | Self::Create { path, .. }
             | Self::CreateWithMode { path, .. }
+            | Self::Write { path, .. }
             | Self::SetMode { path, .. }
             | Self::SetTimes { path, .. }
             | Self::Symlink { path, .. }
@@ -104,6 +110,7 @@ impl<P> OperationKind<P> {
                 path: f(path),
                 mode,
             },
+            Self::Write { path } => OperationKind::Write { path: f(path) },
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,

@@ -265,6 +265,7 @@ impl<P> Operation<P> {
             OperationKind::CreateDirWithMode { .. } => "create_dir_with_mode",
             OperationKind::Create { .. } => "create",
             OperationKind::CreateWithMode { .. } => "create_with_mode",
+            OperationKind::Write { .. } => "write",
             OperationKind::SetMode { .. } => "set_mode",
             OperationKind::SetTimes { .. } => "set_times",
             OperationKind::Symlink { .. } => "symlink",
@@ -298,6 +299,7 @@ impl<P> Operation<P> {
             | OperationKind::CreateDirWithMode { path, .. }
             | OperationKind::Create { path, .. }
             | OperationKind::CreateWithMode { path, .. }
+            | OperationKind::Write { path, .. }
             | OperationKind::SetMode { path, .. }
             | OperationKind::SetTimes { path, .. }
             | OperationKind::Symlink { path, .. }
@@ -770,6 +772,9 @@ macro_rules! display {
                     OperationKind::CreateDirWithMode { path, mode }
                     | OperationKind::CreateWithMode { path, mode } => {
                         write!(f, "creating {} with mode {mode:o}", ($show)(path))
+                    }
+                    OperationKind::Write { path } => {
+                        write!(f, "writing to {}", ($show)(path))
                     }
                     OperationKind::SetMode { path, mode } => {
                         write!(f, "setting the mode of {} to {mode:o}", ($show)(path))
