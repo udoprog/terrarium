@@ -21,7 +21,9 @@ use super::lower::Lower;
 /// each time that something needs it.
 ///
 /// The filesystem can be locked while this is called, so it must not use the
-/// filesystem that the file is in, which can deadlock.
+/// filesystem that the file is in, which can deadlock. It must not own a file
+/// that was opened from that filesystem either, since the filesystem is locked
+/// when such a file is dropped, which can be along with this.
 ///
 /// # Examples
 ///
