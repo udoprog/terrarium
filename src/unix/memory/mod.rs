@@ -1248,5 +1248,57 @@ mod public {
             let path = path.as_ref();
             self.inner.lock(path)
         }
+
+        /// Share a lock on a file, which is made if it is not there, unless something
+        /// holds it with [`Self::lock`]. Any number can share it at once, and
+        /// [`Self::lock`] waits for all of them.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// let one = fs.try_lock_shared(b"/lock")?;
+        /// let two = fs.try_lock_shared(b"/lock")?;
+        /// assert!(one.is_some() && two.is_some());
+        /// assert!(fs.try_lock(b"/lock")?.is_none());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+            let path = path.as_ref();
+            self.inner.try_lock_shared(path)
+        }
+
+        /// Share a lock on a file, which is made if it is not there, waiting until
+        /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+        /// [`Self::lock`] waits for all of them.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// let one = fs.lock_shared(b"/lock")?;
+        /// let two = fs.lock_shared(b"/lock")?;
+        /// drop(one);
+        /// assert!(fs.try_lock(b"/lock")?.is_none());
+        /// drop(two);
+        /// assert!(fs.try_lock(b"/lock")?.is_some());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+            let path = path.as_ref();
+            self.inner.lock_shared(path)
+        }
     }
 }

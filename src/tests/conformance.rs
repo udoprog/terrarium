@@ -247,6 +247,13 @@ impl Kept {
                     }
                     None => String::from("held"),
                 },
+                "share" => match subject.fs.try_lock_shared(path())? {
+                    Some(lock) => {
+                        self.locks.push((words[1].to_string(), lock));
+                        String::from("shared")
+                    }
+                    None => String::from("held"),
+                },
                 "unlock" => {
                     self.locks.retain(|(name, _)| name != words[1]);
                     String::new()
@@ -1200,6 +1207,101 @@ fn locking() {
     );
 }
 
+/// The same as [`locking`] for a lock that is shared, which on Windows only
+/// keeps what is in a file from being written.
+#[test]
+fn sharing_locks() {
+    check_locking(
+        false,
+        &[
+            (
+                "shared twice",
+                &["share f", "link f g", "share g", "lock f", "lock g", "ls ."],
+            ),
+            (
+                "one of two let go",
+                &["share f", "link f g", "share g", "unlock f", "lock f"],
+            ),
+            (
+                "locked alone",
+                &["lock f", "share f", "link f g", "share g"],
+            ),
+            (
+                "read",
+                &["write f hello", "link f g", "share f", "cat f", "cat g"],
+            ),
+            (
+                "read through what was open",
+                &["write f hello", "reader f", "share f", "read f 5"],
+            ),
+            (
+                "nothing read or written",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "share f",
+                    "read f 0",
+                    "overwrite f",
+                ],
+            ),
+            (
+                "written",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "share f",
+                    "overwrite f HELLO",
+                    "cat f",
+                ],
+            ),
+            (
+                "written while one of two is left",
+                &[
+                    "write f hello",
+                    "link f g",
+                    "share f",
+                    "share g",
+                    "unlock f",
+                    "append f !",
+                    "cat f",
+                    "unlock g",
+                    "append f !",
+                    "cat f",
+                ],
+            ),
+            (
+                "opened to truncate",
+                &["write f hello", "share f", "truncate f", "cat f"],
+            ),
+            (
+                "resized",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "share f",
+                    "resize f 2",
+                    "cat f",
+                    "resize f 9",
+                    "size f",
+                ],
+            ),
+            (
+                "copied",
+                &["write f hello", "share f", "cp f g", "cat g", "ls ."],
+            ),
+            ("removed", &["write f hello", "share f", "rm f", "ls ."]),
+            (
+                "renamed",
+                &["write f hello", "share f", "mv f g", "cat g", "lock g"],
+            ),
+            (
+                "renamed over",
+                &["write f hello", "write g x", "share f", "mv g f", "ls ."],
+            ),
+        ],
+    );
+}
+
 /// What is staged locks what is below, which keeps what is there from being
 /// read and replaced, but not what is staged from being changed.
 #[test]
@@ -1272,6 +1374,40 @@ fn locking_below_what_is_staged() {
                     "lock f",
                     "apply",
                     "below ls .",
+                ],
+            ),
+            (
+                "shared",
+                &["share f", "share f", "lock f", "below ls .", "ls ."],
+            ),
+            (
+                "read and staged while shared",
+                &[
+                    "below write f hello",
+                    "share f",
+                    "cat f",
+                    "append f !",
+                    "cat f",
+                ],
+            ),
+            (
+                "replaced while shared",
+                &[
+                    "below write f hello",
+                    "append f !",
+                    "share f",
+                    "apply",
+                    "below cat f",
+                ],
+            ),
+            (
+                "copied while shared",
+                &[
+                    "below write f hello",
+                    "cp f g",
+                    "share f",
+                    "apply",
+                    "below cat g",
                 ],
             ),
         ],

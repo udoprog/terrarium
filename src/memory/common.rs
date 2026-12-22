@@ -98,42 +98,85 @@ impl LinkTimes {
     }
 }
 
+/// How something is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// By this one alone.
+    Exclusive,
+    /// Along with any number of others that share it.
+    Shared,
+}
+
+/// What holds a lock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Holders {
+    #[default]
+    None,
+    Exclusive,
+    /// This many, besides the first.
+    Shared(usize),
+}
+
+impl Holders {
+    /// What holds it with one more, if it can be held by that as well.
+    fn with(self, hold: Hold) -> Option<Self> {
+        match (self, hold) {
+            (Self::None, Hold::Exclusive) => Some(Self::Exclusive),
+            (Self::None, Hold::Shared) => Some(Self::Shared(0)),
+            (Self::Shared(more), Hold::Shared) => Some(Self::Shared(more.checked_add(1)?)),
+            _ => None,
+        }
+    }
+
+    /// What holds it once one of them does not.
+    fn without(self) -> Self {
+        match self {
+            Self::None | Self::Exclusive => Self::None,
+            Self::Shared(more) => more.checked_sub(1).map_or(Self::None, Self::Shared),
+        }
+    }
+}
+
 /// Something that can be locked.
 #[derive(Default)]
 pub(crate) struct Locked {
-    held: Mutex<bool>,
+    holders: Mutex<Holders>,
     released: Condvar,
 }
 
 impl Locked {
-    /// Whether something holds it.
-    pub(crate) fn is_held(&self) -> bool {
-        *guard(&self.held)
+    /// What holds it.
+    pub(crate) fn holders(&self) -> Holders {
+        *guard(&self.holders)
     }
 }
 
-/// Take a lock if nothing else holds it.
-pub(crate) fn try_lock(locked: Arc<Locked>) -> Option<Lock> {
-    if core::mem::replace(&mut *guard(&locked.held), true) {
-        return None;
+/// Take a lock if nothing else that holds it is in the way.
+pub(crate) fn try_lock(locked: Arc<Locked>, hold: Hold) -> Option<Lock> {
+    {
+        let mut holders = guard(&locked.holders);
+        *holders = holders.with(hold)?;
     }
 
     Some(Lock::new(Held(locked)))
 }
 
-/// Take a lock once nothing else holds it.
-pub(crate) fn lock(locked: Arc<Locked>) -> Lock {
+/// Take a lock once nothing else that holds it is in the way.
+pub(crate) fn lock(locked: Arc<Locked>, hold: Hold) -> Lock {
     {
-        let mut held = guard(&locked.held);
+        let mut holders = guard(&locked.holders);
 
-        while *held {
-            held = locked
+        loop {
+            if let Some(with) = holders.with(hold) {
+                *holders = with;
+                break;
+            }
+
+            holders = locked
                 .released
-                .wait(held)
+                .wait(holders)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-
-        *held = true;
     }
 
     Lock::new(Held(locked))
@@ -144,8 +187,11 @@ struct Held(Arc<Locked>);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        *guard(&self.0.held) = false;
-        self.0.released.notify_one();
+        let mut holders = guard(&self.0.holders);
+        *holders = holders.without();
+        drop(holders);
+        // More than one can go on if they share it.
+        self.0.released.notify_all();
     }
 }
 

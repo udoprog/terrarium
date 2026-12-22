@@ -27,8 +27,8 @@ use crate::unix::path::{self, Last, Step};
 use crate::unix::{Path, PathBuf};
 use crate::{File, Kind, Lock, unix};
 
-use crate::memory::common::{self, Faults, LinkTimes, Locked, NodeId};
-use crate::memory::file::{self, MemoryData, SharedFile};
+use crate::memory::common::{self, Faults, Hold, LinkTimes, Locked, NodeId};
+use crate::memory::file::{self, Access, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 use super::rules::{Rules, TrailingSeparators};
@@ -1584,11 +1584,19 @@ impl Upper {
     }
 
     pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-        Ok(common::try_lock(self.locked(path)?))
+        Ok(common::try_lock(self.locked(path)?, Hold::Exclusive))
     }
 
     pub(crate) fn lock(&self, path: &Path) -> io::Result<Lock> {
-        Ok(common::lock(self.locked(path)?))
+        Ok(common::lock(self.locked(path)?, Hold::Exclusive))
+    }
+
+    pub(crate) fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        Ok(common::try_lock(self.locked(path)?, Hold::Shared))
+    }
+
+    pub(crate) fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        Ok(common::lock(self.locked(path)?, Hold::Shared))
     }
 }
 
@@ -2228,7 +2236,7 @@ where
     }
 
     /// A lock on Unix only keeps out other locks.
-    fn access(&self) -> io::Result<()> {
+    fn access(&self, _: Access) -> io::Result<()> {
         Ok(())
     }
 

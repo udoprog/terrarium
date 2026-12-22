@@ -3484,6 +3484,58 @@ impl Staged {
         let path = path.as_ref();
         self.base.lock(path)
     }
+
+    /// Share a lock on a file below, which is made if it is not there, unless
+    /// something holds it with [`Self::lock`]. Locks are not staged, so the directory
+    /// that it is in has to be there below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let one = staged.try_lock_shared(b"/lock")?;
+    /// let two = staged.try_lock_shared(b"/lock")?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(staged.try_lock(b"/lock")?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        let path = path.as_ref();
+        self.base.try_lock_shared(path)
+    }
+
+    /// Share a lock on a file below, which is made if it is not there, waiting until
+    /// nothing holds it with [`Self::lock`]. Locks are not staged, so the directory
+    /// that it is in has to be there below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// let one = staged.lock_shared(b"/lock")?;
+    /// let two = staged.lock_shared(b"/lock")?;
+    /// drop(one);
+    /// assert!(staged.try_lock(b"/lock")?.is_none());
+    /// drop(two);
+    /// assert!(staged.try_lock(b"/lock")?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        let path = path.as_ref();
+        self.base.lock_shared(path)
+    }
 }
 
 /// Make the filesystem below what is staged.

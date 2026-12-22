@@ -476,8 +476,19 @@ fn create(path: &Path, mode: c_uint) -> io::Result<File> {
     Ok(File::from_std(StdFile::from(fd)))
 }
 
-fn lock_file(path: &Path) -> io::Result<OwnedFd> {
-    open_path(path, libc::O_WRONLY | libc::O_CREAT, 0o666)
+fn try_lock(path: &Path, access: c_int, how: c_int) -> io::Result<Option<Lock>> {
+    match lock(path, access, how | libc::LOCK_NB) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn lock(path: &Path, access: c_int, how: c_int) -> io::Result<Lock> {
+    let fd = open_path(path, access | libc::O_CREAT, 0o666)?;
+    // SAFETY: The descriptor is open.
+    cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), how) })?;
+    Ok(Lock::new(StdFile::from(fd)))
 }
 
 /// Read what the C library writes into a buffer which it says is too small by
@@ -1221,20 +1232,20 @@ impl crate::unix::filesystem::Dispatch for Real {
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-        let fd = lock_file(path)?;
-
-        // SAFETY: The descriptor is open.
-        match cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) {
-            Ok(..) => Ok(Some(Lock::new(StdFile::from(fd)))),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
-        }
+        try_lock(path, libc::O_WRONLY, libc::LOCK_EX)
     }
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {
-        let fd = lock_file(path)?;
-        // SAFETY: The descriptor is open.
-        cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) })?;
-        Ok(Lock::new(StdFile::from(fd)))
+        lock(path, libc::O_WRONLY, libc::LOCK_EX)
+    }
+
+    // NFS only shares a lock through what is open to read, and a directory is
+    // only refused everywhere by what is open to write.
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        try_lock(path, libc::O_RDWR, libc::LOCK_SH)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        lock(path, libc::O_RDWR, libc::LOCK_SH)
     }
 }

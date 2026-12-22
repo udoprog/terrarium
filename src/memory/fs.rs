@@ -1046,6 +1046,48 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     lock;
+    /// See [`Filesystem::try_lock_shared`](crate::Filesystem::try_lock_shared).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// let one = fs.try_lock_shared(Path::new("/lock"))?;
+    /// let two = fs.try_lock_shared(Path::new("/lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    try_lock_shared;
+    /// See [`Filesystem::lock_shared`](crate::Filesystem::lock_shared).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// let one = fs.lock_shared(Path::new("/lock"))?;
+    /// let two = fs.lock_shared(Path::new("/lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// drop(two);
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    lock_shared;
     /// See [`Filesystem::read`](crate::Filesystem::read).
     ///
     /// # Errors

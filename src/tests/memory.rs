@@ -849,6 +849,19 @@ mod windows {
             check(open.read(&mut [0]).unwrap_err());
             drop(lock);
             assert_eq!(open.read(&mut [0]).unwrap(), 1);
+
+            // Which goes for writing it alone while the lock is shared.
+            let one = fs.lock_shared(w(r"C:\other")).unwrap();
+            let two = fs.lock_shared(w(r"C:\other")).unwrap();
+            assert_eq!(read(&fs, r"C:\other").unwrap(), b"y");
+            fs.copy(w(r"C:\other"), w(r"C:\copy")).unwrap();
+            check(fs.put(w(r"C:\other"), b"z").unwrap_err());
+            drop(one);
+            check(fs.put(w(r"C:\other"), b"z").unwrap_err());
+            let error = fs.rename(w(r"C:\copy"), w(r"C:\other")).unwrap_err();
+            assert_eq!(error.kind(), PermissionDenied);
+            drop(two);
+            fs.put(w(r"C:\other"), b"z").unwrap();
         }
     }
 

@@ -297,6 +297,14 @@ macro_rules! paths {
             fn lock(&self, path: &Path) -> io::Result<Lock> {
                 self.0.lock(&$units(path)?)
             }
+
+            fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+                self.0.try_lock_shared(&$units(path)?)
+            }
+
+            fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+                self.0.lock_shared(&$units(path)?)
+            }
         }
     };
 }

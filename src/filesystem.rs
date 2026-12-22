@@ -1294,7 +1294,8 @@ impl FileTimes {
 /// Holds a lock for as long as it is kept around.
 ///
 /// On Windows, nothing can read or write what is in a file while it is locked,
-/// not even what holds the lock. On Unix only other locks are kept out.
+/// not even what holds the lock, except that it can be read while the lock is
+/// shared. On Unix only other locks are kept out.
 ///
 /// The wrapped value is dropped with the [`Lock`], allowing its destructor to
 /// release whichever lock it represents.
@@ -1427,6 +1428,10 @@ pub(crate) trait Dispatch: Send + Sync + 'static {
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
     fn lock(&self, path: &Path) -> io::Result<Lock>;
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>>;
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock>;
 }
 
 /// Read an entire file of whichever [`Dispatch`] says.
@@ -1487,6 +1492,8 @@ pub(crate) struct FilesystemVTable {
     remove_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
     try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    try_lock_shared: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    lock_shared: fn(NonNull<()>, &Path) -> io::Result<Lock>,
     into_native: unsafe fn(NonNull<()>) -> NativeFilesystem,
 }
 
@@ -1734,6 +1741,12 @@ where
             A::with(pointer, |value| Dispatch::try_lock(value, path))
         },
         lock: |pointer, path| unsafe { A::with(pointer, |value| Dispatch::lock(value, path)) },
+        try_lock_shared: |pointer, path| unsafe {
+            A::with(pointer, |value| Dispatch::try_lock_shared(value, path))
+        },
+        lock_shared: |pointer, path| unsafe {
+            A::with(pointer, |value| Dispatch::lock_shared(value, path))
+        },
     };
 }
 
@@ -1869,6 +1882,16 @@ impl Dispatch for Filesystem {
     #[inline]
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         (self.vtable.lock)(self.pointer, path)
+    }
+
+    #[inline]
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        (self.vtable.try_lock_shared)(self.pointer, path)
+    }
+
+    #[inline]
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        (self.vtable.lock_shared)(self.pointer, path)
     }
 }
 
@@ -2626,6 +2649,58 @@ impl Filesystem {
         Dispatch::lock(self, path.as_ref())
     }
 
+    /// Share a lock on a file, which is made if it is not there, unless something
+    /// holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// let one = fs.try_lock_shared(Path::new("/lock"))?;
+    /// let two = fs.try_lock_shared(Path::new("/lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock_shared(self, path.as_ref())
+    }
+
+    /// Share a lock on a file, which is made if it is not there, waiting until
+    /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// let one = fs.lock_shared(Path::new("/lock"))?;
+    /// let two = fs.lock_shared(Path::new("/lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
+    /// drop(two);
+    /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        Dispatch::lock_shared(self, path.as_ref())
+    }
+
     /// Read an entire file.
     ///
     /// # Errors
@@ -2756,6 +2831,8 @@ macro_rules! impl_dispatch_api {
         $(#[$remove_dir_all:meta])* remove_dir_all;
         $(#[$try_lock:meta])* try_lock;
         $(#[$lock:meta])* lock;
+        $(#[$try_lock_shared:meta])* try_lock_shared;
+        $(#[$lock_shared:meta])* lock_shared;
         $(#[$read:meta])* read;
         $(#[$read_to_string:meta])* read_to_string;
         $(#[$write:meta])* write;
@@ -2958,6 +3035,22 @@ macro_rules! impl_dispatch_api {
             $(#[$lock])*
             pub fn lock(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<$crate::Lock> {
                 $crate::filesystem::Dispatch::lock(self, path.as_ref())
+            }
+
+            $(#[$try_lock_shared])*
+            pub fn try_lock_shared(
+                &self,
+                path: impl AsRef<std::path::Path>,
+            ) -> std::io::Result<Option<$crate::Lock>> {
+                $crate::filesystem::Dispatch::try_lock_shared(self, path.as_ref())
+            }
+
+            $(#[$lock_shared])*
+            pub fn lock_shared(
+                &self,
+                path: impl AsRef<std::path::Path>,
+            ) -> std::io::Result<$crate::Lock> {
+                $crate::filesystem::Dispatch::lock_shared(self, path.as_ref())
             }
 
             $(#[$read])*

@@ -411,6 +411,44 @@ fn locks() {
     assert!(fs.try_lock(&path).unwrap().is_none());
 }
 
+/// Both kinds are what `flock` takes on the file itself, so they are kept out by
+/// what others hold that way and keep it out, and the file can be written by its
+/// path in the meantime.
+#[test]
+fn locks_like_flock() {
+    use std::fs::TryLockError;
+
+    let (dir, root) = root();
+    let fs = unix::Real;
+    let path = join(&root, b"lock");
+    let shared = fs.lock_shared(&path).unwrap();
+    let other = std::fs::File::open(dir.path().join("lock")).unwrap();
+
+    other.try_lock_shared().unwrap();
+    assert!(fs.try_lock(&path).unwrap().is_none());
+    assert!(fs.try_lock_shared(&path).unwrap().is_some());
+    std::fs::write(dir.path().join("lock"), b"shared").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("lock")).unwrap(), b"shared");
+
+    other.unlock().unwrap();
+    assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+    drop(shared);
+
+    // What starts a process has the lock open in it for a moment.
+    other.lock().unwrap();
+    assert!(fs.try_lock(&path).unwrap().is_none());
+    assert!(fs.try_lock_shared(&path).unwrap().is_none());
+    other.unlock().unwrap();
+
+    let _alone = fs.lock(&path).unwrap();
+    assert!(matches!(
+        other.try_lock_shared(),
+        Err(TryLockError::WouldBlock)
+    ));
+    std::fs::write(dir.path().join("lock"), b"alone").unwrap();
+    assert_eq!(std::fs::read(dir.path().join("lock")).unwrap(), b"alone");
+}
+
 /// What only Unix has is told apart as a directory is read, both where paths
 /// are bytes and where they are paths.
 #[test]

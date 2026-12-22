@@ -351,9 +351,9 @@ mod public {
         ///   directory or a link to one, fails with
         ///   [`io::ErrorKind::PermissionDenied`] rather than
         ///   [`io::ErrorKind::AlreadyExists`].
-        /// * Reading or writing what is in a file that is locked fails with
-        ///   `ERROR_LOCK_VIOLATION`, as a raw OS error as well, rather than with
-        ///   [`io::ErrorKind::ResourceBusy`].
+        /// * Reading or writing what is in a file that is locked, or only writing
+        ///   it if the lock is shared, fails with `ERROR_LOCK_VIOLATION`, as a raw
+        ///   OS error as well, rather than with [`io::ErrorKind::ResourceBusy`].
         ///
         /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
         ///
@@ -1274,6 +1274,66 @@ mod public {
         pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
             let path = path.as_ref();
             self.inner.lock(path)
+        }
+
+        /// Share a lock on a file, which is made if it is not there, unless something
+        /// holds it with [`Self::lock`]. Any number can share it at once, and
+        /// [`Self::lock`] waits for all of them.
+        ///
+        /// Until then what is in the file can be read, but not written or replaced by
+        /// moving something over it, like on Windows.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// let one = fs.try_lock_shared(&w(r"C:\lock"))?;
+        /// let two = fs.try_lock_shared(&w(r"C:\lock"))?;
+        /// assert!(one.is_some() && two.is_some());
+        /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+            let path = path.as_ref();
+            self.inner.try_lock_shared(path)
+        }
+
+        /// Share a lock on a file, which is made if it is not there, waiting until
+        /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+        /// [`Self::lock`] waits for all of them.
+        ///
+        /// Until then what is in the file can be read, but not written or replaced by
+        /// moving something over it, like on Windows.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// let one = fs.lock_shared(&w(r"C:\lock"))?;
+        /// let two = fs.lock_shared(&w(r"C:\lock"))?;
+        /// drop(one);
+        /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+        /// drop(two);
+        /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+            let path = path.as_ref();
+            self.inner.lock_shared(path)
         }
     }
 

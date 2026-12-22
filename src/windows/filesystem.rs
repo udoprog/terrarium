@@ -666,6 +666,58 @@ impl Filesystem {
         Dispatch::lock(self, path.as_ref())
     }
 
+    /// Share a lock on a file, which is made if it is not there, unless something
+    /// holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let one = fs.try_lock_shared(&w(r"C:\lock"))?;
+    /// let two = fs.try_lock_shared(&w(r"C:\lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock_shared(self, path.as_ref())
+    }
+
+    /// Share a lock on a file, which is made if it is not there, waiting until
+    /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let one = fs.lock_shared(&w(r"C:\lock"))?;
+    /// let two = fs.lock_shared(&w(r"C:\lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// drop(two);
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        Dispatch::lock_shared(self, path.as_ref())
+    }
+
     /// Whether something is a symbolic link to a directory, which is decided
     /// when it is made, and which is removed like a directory.
     ///
@@ -825,6 +877,10 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn lock(&self, path: &Path) -> io::Result<Lock>;
 
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>>;
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock>;
+
     fn is_symlink_dir(&self, path: &Path) -> io::Result<bool>;
 
     fn symlink_dir(&self, target: &Path, path: &Path) -> io::Result<()>;
@@ -954,6 +1010,8 @@ struct VTable {
     remove_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
     try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    try_lock_shared: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    lock_shared: fn(NonNull<()>, &Path) -> io::Result<Lock>,
     is_symlink_dir: fn(NonNull<()>, &Path) -> io::Result<bool>,
     symlink_dir: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     symlink_file: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
@@ -1024,6 +1082,10 @@ where
         },
         try_lock: |pointer, path| T::try_lock(unsafe { erased::get::<T>(pointer) }, path),
         lock: |pointer, path| T::lock(unsafe { erased::get::<T>(pointer) }, path),
+        try_lock_shared: |pointer, path| {
+            T::try_lock_shared(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        lock_shared: |pointer, path| T::lock_shared(unsafe { erased::get::<T>(pointer) }, path),
         is_symlink_dir: |pointer, path| {
             T::is_symlink_dir(unsafe { erased::get::<T>(pointer) }, path)
         },
@@ -1214,6 +1276,16 @@ impl Dispatch for Filesystem {
     #[inline]
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         (self.vtable.lock)(self.pointer, path)
+    }
+
+    #[inline]
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        (self.vtable.try_lock_shared)(self.pointer, path)
+    }
+
+    #[inline]
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        (self.vtable.lock_shared)(self.pointer, path)
     }
 
     #[inline]
@@ -1846,6 +1918,54 @@ impl windows::Real {
         Dispatch::lock(self, path.as_ref())
     }
 
+    /// See [`Filesystem::try_lock_shared`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
+    /// let fs = windows::Real;
+    /// let one = fs.try_lock_shared(path("lock"))?;
+    /// let two = fs.try_lock_shared(path("lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock_shared(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::lock_shared`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
+    /// let fs = windows::Real;
+    /// let one = fs.lock_shared(path("lock"))?;
+    /// let two = fs.lock_shared(path("lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        Dispatch::lock_shared(self, path.as_ref())
+    }
+
     /// See [`Filesystem::is_symlink_dir`].
     ///
     /// # Errors
@@ -2200,6 +2320,14 @@ impl Dispatch for windows::Memory {
         windows::Memory::lock(self, path)
     }
 
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        windows::Memory::try_lock_shared(self, path)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        windows::Memory::lock_shared(self, path)
+    }
+
     fn is_symlink_dir(&self, path: &Path) -> io::Result<bool> {
         windows::Memory::is_dir_link(self, path)
     }
@@ -2316,6 +2444,14 @@ impl Dispatch for windows::Staged {
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         windows::Staged::lock(self, path)
+    }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        windows::Staged::try_lock_shared(self, path)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        windows::Staged::lock_shared(self, path)
     }
 
     fn is_symlink_dir(&self, path: &Path) -> io::Result<bool> {

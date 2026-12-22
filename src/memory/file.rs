@@ -336,6 +336,13 @@ fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     File::from_reader(Shared(file), platform, metadata)
 }
 
+/// What is done with what is in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Read,
+    Write,
+}
+
 /// What a file that is open to write to needs from the filesystem that it is
 /// in, which is where it is until it is written to.
 pub(crate) trait Backing: Send + Sync + 'static {
@@ -346,8 +353,9 @@ pub(crate) trait Backing: Send + Sync + 'static {
     fn change(&self) -> io::Result<()>;
 
     /// Has to come before anything is read from it or written to it, which
-    /// Windows does not let happen while it is locked.
-    fn access(&self) -> io::Result<()>;
+    /// Windows does not let happen while it is locked, except for reading what is
+    /// shared.
+    fn access(&self, access: Access) -> io::Result<()>;
 
     /// The time that a change gets.
     fn now(&self) -> i64;
@@ -539,7 +547,7 @@ impl<B: Backing> Handle<B> {
         }
 
         if !buf.is_empty() {
-            self.backing.access()?;
+            self.backing.access(Access::Read)?;
         }
 
         if let Some(file) = self.ready()? {
@@ -631,7 +639,7 @@ impl<B: Backing> Io for Handle<B> {
         let mut position = cursor.position;
 
         if !buf.is_empty() {
-            self.backing.access()?;
+            self.backing.access(Access::Write)?;
         }
 
         self.modify(|data| {

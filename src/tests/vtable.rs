@@ -96,6 +96,10 @@ fn every_entry(fs: &Filesystem) {
     assert!(lock.is_some());
     drop(lock);
     drop(fs.lock(p("lock")).unwrap());
+    let shared = fs.try_lock_shared(p("lock")).unwrap();
+    assert!(shared.is_some());
+    drop(fs.lock_shared(p("lock")).unwrap());
+    drop(shared);
 
     let entries = fs.read_dir(&root).unwrap();
     assert_eq!(entries.count(), 6);
@@ -160,6 +164,8 @@ fn every_unix_entry(fs: &unix::Filesystem) {
 
     assert!(fs.try_lock(b"/lock").unwrap().is_some());
     drop(fs.lock(b"/lock").unwrap());
+    assert!(fs.try_lock_shared(b"/lock").unwrap().is_some());
+    drop(fs.lock_shared(b"/lock").unwrap());
 
     assert_eq!(fs.read_dir(b"/").unwrap().count(), 6);
 
@@ -232,6 +238,8 @@ fn every_windows_entry(fs: &windows::Filesystem) {
 
     assert!(fs.try_lock(p("lock")).unwrap().is_some());
     drop(fs.lock(p("lock")).unwrap());
+    assert!(fs.try_lock_shared(p("lock")).unwrap().is_some());
+    drop(fs.lock_shared(p("lock")).unwrap());
 
     assert_eq!(fs.read_dir(&root).unwrap().count(), 8);
 

@@ -689,6 +689,56 @@ impl Filesystem {
         Dispatch::lock(self, path.as_ref())
     }
 
+    /// Share a lock on a file, which is made if it is not there, unless something
+    /// holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// let one = fs.try_lock_shared(b"/lock")?;
+    /// let two = fs.try_lock_shared(b"/lock")?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(b"/lock")?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock_shared(self, path.as_ref())
+    }
+
+    /// Share a lock on a file, which is made if it is not there, waiting until
+    /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// let one = fs.lock_shared(b"/lock")?;
+    /// let two = fs.lock_shared(b"/lock")?;
+    /// drop(one);
+    /// assert!(fs.try_lock(b"/lock")?.is_none());
+    /// drop(two);
+    /// assert!(fs.try_lock(b"/lock")?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        Dispatch::lock_shared(self, path.as_ref())
+    }
+
     /// Whether `this` and `other` are the same filesystem, like
     /// [`Arc::ptr_eq`](alloc::sync::Arc::ptr_eq). This is only `true` for
     /// clones of one, not for ones that are merely alike.
@@ -786,6 +836,10 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
 
     fn lock(&self, path: &Path) -> io::Result<Lock>;
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>>;
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock>;
 }
 
 /// Create a directory along with those that lead to it with `mode`, the way
@@ -918,6 +972,8 @@ struct VTable {
     remove_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
     try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    try_lock_shared: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    lock_shared: fn(NonNull<()>, &Path) -> io::Result<Lock>,
 }
 
 /// The vtable of a `T`, of which there is only the one.
@@ -991,6 +1047,10 @@ where
         },
         try_lock: |pointer, path| T::try_lock(unsafe { erased::get::<T>(pointer) }, path),
         lock: |pointer, path| T::lock(unsafe { erased::get::<T>(pointer) }, path),
+        try_lock_shared: |pointer, path| {
+            T::try_lock_shared(unsafe { erased::get::<T>(pointer) }, path)
+        },
+        lock_shared: |pointer, path| T::lock_shared(unsafe { erased::get::<T>(pointer) }, path),
     };
 }
 
@@ -1182,6 +1242,16 @@ impl Dispatch for Filesystem {
     #[inline]
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         (self.vtable.lock)(self.pointer, path)
+    }
+
+    #[inline]
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        (self.vtable.try_lock_shared)(self.pointer, path)
+    }
+
+    #[inline]
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        (self.vtable.lock_shared)(self.pointer, path)
     }
 }
 
@@ -1837,6 +1907,54 @@ impl unix::Real {
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
         Dispatch::lock(self, path.as_ref())
     }
+
+    /// See [`Filesystem::try_lock_shared`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let one = fs.try_lock_shared(path("lock"))?;
+    /// let two = fs.try_lock_shared(path("lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        Dispatch::try_lock_shared(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::lock_shared`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// let one = fs.lock_shared(path("lock"))?;
+    /// let two = fs.lock_shared(path("lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(path("lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        Dispatch::lock_shared(self, path.as_ref())
+    }
 }
 
 #[cfg(feature = "memory")]
@@ -1981,6 +2099,14 @@ impl Dispatch for unix::Memory {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         unix::Memory::lock(self, path)
     }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        unix::Memory::try_lock_shared(self, path)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        unix::Memory::lock_shared(self, path)
+    }
 }
 
 #[cfg(feature = "staged")]
@@ -2083,6 +2209,14 @@ impl Dispatch for unix::Staged {
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         unix::Staged::lock(self, path)
+    }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        unix::Staged::try_lock_shared(self, path)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        unix::Staged::lock_shared(self, path)
     }
 }
 

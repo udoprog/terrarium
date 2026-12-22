@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{Clock, FileTimes, Filesystem, Kind, Memory, OpenOptions, Real, unix, windows};
+use super::{Clock, FileTimes, Filesystem, Kind, Lock, Memory, OpenOptions, Real, unix, windows};
 
 mod capabilities;
 mod conformance;
@@ -396,6 +396,8 @@ tests!(
     removing,
     removing_links,
     locking,
+    sharing_locks,
+    waiting_for_locks,
     syncing,
     opening_directories,
     resizing,
@@ -415,10 +417,10 @@ tests!(
 );
 
 // Locks are not staged, so they do not see links or directories that are.
-tests!(@ real_lock_tests, real, plain, locking_through_links, locking_directories, locking_contents);
-tests!(@ memory_lock_tests, memory, plain, locking_through_links, locking_directories, locking_contents);
-tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links, locking_directories, locking_contents);
-tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links, locking_directories, locking_contents);
+tests!(@ real_lock_tests, real, plain, locking_through_links, locking_directories, locking_contents, sharing_locks_through_links, sharing_contents);
+tests!(@ memory_lock_tests, memory, plain, locking_through_links, locking_directories, locking_contents, sharing_locks_through_links, sharing_contents);
+tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links, locking_directories, locking_contents, sharing_locks_through_links, sharing_contents);
+tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links, locking_directories, locking_contents, sharing_locks_through_links, sharing_contents);
 
 /// What is read from a directory says what it is like std does, and can look
 /// itself up after what read it is gone.
@@ -1333,14 +1335,88 @@ fn locking(env: &Env) {
     let lock = env.fs.lock(&path).unwrap();
     assert!(env.fs.try_lock(&path).unwrap().is_none());
     drop(lock);
+    eventually(|| env.fs.try_lock(&path));
+}
 
-    // Tests that start a process have every file open in it for a moment, which
-    // includes this one if they do so while it is locked.
-    let unlocked = (0..500).any(|_| {
+/// Take a lock that nothing holds any more. Tests that start a process have
+/// every file open in it for a moment, which includes what is locked if they do
+/// so while it is.
+fn eventually(take: impl Fn() -> std::io::Result<Option<Lock>>) -> Lock {
+    let taken = (0..500).find_map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(1));
-        env.fs.try_lock(&path).unwrap().is_some()
+        take().unwrap()
     });
-    assert!(unlocked);
+    taken.unwrap()
+}
+
+/// Any number share a lock, also through clones, and none of them do while
+/// something has it alone.
+fn sharing_locks(env: &Env) {
+    let path = env.path("lock");
+    let other = env.fs.clone();
+
+    let one = env.fs.try_lock_shared(&path).unwrap();
+    assert!(one.is_some());
+    assert_eq!(env.fs.metadata(&path).unwrap().len(), 0);
+    let two = other.lock_shared(&path).unwrap();
+    let three = other.try_lock_shared(&path).unwrap();
+    assert!(three.is_some());
+    assert!(env.fs.try_lock(&path).unwrap().is_none());
+    assert!(other.try_lock(&path).unwrap().is_none());
+
+    // For as long as any of them do.
+    drop(one);
+    assert!(other.try_lock(&path).unwrap().is_none());
+    drop(three);
+    assert!(env.fs.try_lock(&path).unwrap().is_none());
+    let four = env.fs.try_lock_shared(&path).unwrap();
+    assert!(four.is_some());
+    drop(two);
+    assert!(env.fs.try_lock(&path).unwrap().is_none());
+    drop(four);
+
+    let alone = eventually(|| env.fs.try_lock(&path));
+    assert!(env.fs.try_lock_shared(&path).unwrap().is_none());
+    assert!(other.try_lock_shared(&path).unwrap().is_none());
+    drop(alone);
+    drop(eventually(|| other.try_lock_shared(&path)));
+}
+
+/// What waits for a lock goes on once the last of what is in the way is gone,
+/// and everything that waits to share it does.
+fn waiting_for_locks(env: &Env) {
+    let path = env.path("lock");
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let one = env.fs.lock_shared(&path).unwrap();
+    let two = env.fs.lock_shared(&path).unwrap();
+
+    std::thread::scope(|scope| {
+        let alone = scope.spawn(|| drop(env.fs.lock(&path).unwrap()));
+        wait();
+        assert!(!alone.is_finished());
+        drop(one);
+        wait();
+        assert!(!alone.is_finished());
+        drop(two);
+    });
+
+    let alone = env.fs.lock(&path).unwrap();
+    // None of them lets go until all of them have it.
+    let all = std::sync::Barrier::new(3);
+
+    std::thread::scope(|scope| {
+        let share = || {
+            let lock = env.fs.lock_shared(&path).unwrap();
+            all.wait();
+            drop(lock);
+        };
+
+        let shared = [(); 3].map(|()| scope.spawn(share));
+        wait();
+        assert!(shared.iter().all(|shared| !shared.is_finished()));
+        drop(alone);
+    });
 }
 
 /// A link to where nothing is leads to where the file that is locked is made.
@@ -1410,6 +1486,69 @@ fn locking_contents(env: &Env) {
     assert_eq!(env.read("b").as_deref(), Ok("after"));
 }
 
+/// A lock is shared by what a file is, whichever of its names or links to it is
+/// used, and what is not there is made where a link leads.
+fn sharing_locks_through_links(env: &Env) {
+    env.symlink("a", "link");
+    let one = env.fs.lock_shared(env.path("link")).unwrap();
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    assert_eq!(env.kind("a"), Ok(Kind::File));
+    env.fs.hard_link(env.path("a"), env.path("b")).unwrap();
+
+    let two = env.fs.try_lock_shared(env.path("b")).unwrap();
+    assert!(two.is_some());
+    drop(one);
+
+    for name in ["a", "b", "link"] {
+        assert!(env.fs.try_lock(env.path(name)).unwrap().is_none(), "{name}");
+    }
+
+    drop(two);
+    let _alone = eventually(|| env.fs.try_lock(env.path("a")));
+
+    for name in ["a", "b", "link"] {
+        let shared = env.fs.try_lock_shared(env.path(name)).unwrap();
+        assert!(shared.is_none(), "{name}");
+    }
+}
+
+/// On Windows nothing writes what is in a file while a lock on it is shared, but
+/// everything can read it. On Unix it can be written as well.
+fn sharing_contents(env: &Env) {
+    env.write("a", "hello");
+    env.fs.hard_link(env.path("a"), env.path("b")).unwrap();
+
+    let options = OpenOptions::new().read(true).write(true).clone();
+    let append = OpenOptions::new().append(true).clone();
+    let mut writer = env.fs.open_with(env.path("a"), &options).unwrap();
+    let mut buf = [0; 5];
+
+    let one = env.fs.lock_shared(env.path("a")).unwrap();
+    let two = env.fs.lock_shared(env.path("b")).unwrap();
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+    assert_eq!(env.read("b").as_deref(), Ok("hello"));
+    writer.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hello");
+    env.fs.copy(env.path("a"), env.path("c")).unwrap();
+    assert_eq!(env.read("c").as_deref(), Ok("hello"));
+
+    // Also once only one of them is left.
+    for held in [Some(one), None] {
+        writer.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(writer.write(b"HELLO").is_err(), env.windows);
+        let mut appender = env.fs.open_with(env.path("b"), &append).unwrap();
+        assert_eq!(appender.write(b"!").is_err(), env.windows);
+        drop(held);
+    }
+
+    assert_eq!(env.read("a").as_deref(), Ok(env.either("HELLO!!", "hello")));
+    drop(two);
+    writer.seek(SeekFrom::Start(0)).unwrap();
+    writer.write_all(b"after").unwrap();
+    let expected = env.either("after!!", "after");
+    assert_eq!(env.read("b").as_deref(), Ok(expected));
+}
+
 /// A directory is not something that is locked, whatever leads to it.
 fn locking_directories(env: &Env) {
     env.mkdir("dir").unwrap();
@@ -1420,6 +1559,10 @@ fn locking_directories(env: &Env) {
         let error = env.fs.try_lock(env.path(path)).err().unwrap();
         assert_eq!(error.kind(), expected, "{path}");
         let error = env.fs.lock(env.path(path)).err().unwrap();
+        assert_eq!(error.kind(), expected, "{path}");
+        let error = env.fs.try_lock_shared(env.path(path)).err().unwrap();
+        assert_eq!(error.kind(), expected, "{path}");
+        let error = env.fs.lock_shared(env.path(path)).err().unwrap();
         assert_eq!(error.kind(), expected, "{path}");
     }
 

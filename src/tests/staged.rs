@@ -497,6 +497,14 @@ impl<S: Staging> Dispatch for Stepwise<S> {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         self.fs().lock(path)
     }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.fs().try_lock_shared(path)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        self.fs().lock_shared(path)
+    }
 }
 
 /// A time this many seconds after the Unix epoch.
@@ -913,6 +921,25 @@ fn locked_below_on_windows() {
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     drop(lock);
     assert_eq!(read(&below).unwrap(), b"hello");
+
+    // What is shared can be read, and so be staged, but not be replaced.
+    let base = windows::Memory::new_ntfs();
+    base.put(w(r"C:\file"), b"hello").unwrap();
+    let staged = windows::Staged::new(base.clone());
+    let fs = windows::Filesystem::from(staged.clone());
+    let lock = staged.lock_shared(w(r"C:\file")).unwrap();
+    assert!(base.try_lock(w(r"C:\file")).unwrap().is_none());
+    assert_eq!(read(&fs).unwrap(), b"hello");
+    let mut file = staged.open_with(w(r"C:\file"), &append).unwrap();
+    file.write_all(b"!").unwrap();
+    assert_eq!(read(&fs).unwrap(), b"hello!");
+
+    let error = staged.apply().unwrap_err();
+    let Reason::Failed(error) = error.reason else {
+        panic!("nothing was changed in the meantime");
+    };
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    drop(lock);
 }
 
 #[test]
@@ -2848,6 +2875,14 @@ impl windows::filesystem::Dispatch for ShortName {
 
     fn lock(&self, path: &windows::Path) -> io::Result<Lock> {
         self.inner.lock(self.long(path))
+    }
+
+    fn try_lock_shared(&self, path: &windows::Path) -> io::Result<Option<Lock>> {
+        self.inner.try_lock_shared(self.long(path))
+    }
+
+    fn lock_shared(&self, path: &windows::Path) -> io::Result<Lock> {
+        self.inner.lock_shared(self.long(path))
     }
 
     fn is_symlink_dir(&self, path: &windows::Path) -> io::Result<bool> {

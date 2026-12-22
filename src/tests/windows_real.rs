@@ -97,20 +97,25 @@ fn read_dir_of_nothing_is_not_found() {
 /// writing what is locked, which has no kind to compare.
 #[test]
 fn locked_errors_in_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let real = locked_errors(&windows::Real.into(), &units(dir.path()));
+    let locked = Some(33);
 
-    let fs = windows::Memory::new_ntfs();
-    let root = units(Path::new(r"C:\dir"));
-    fs.create_dir_all(&root).unwrap();
-    let memory = locked_errors(&fs.into(), &root);
+    for (shared, expected) in [(false, [locked; 4]), (true, [None, locked, locked, None])] {
+        let dir = tempfile::tempdir().unwrap();
+        let real = locked_errors(&windows::Real.into(), &units(dir.path()), shared);
 
-    assert_eq!(memory, real);
-    assert_eq!(real, [Some(33); 4]);
+        let fs = windows::Memory::new_ntfs();
+        let root = units(Path::new(r"C:\dir"));
+        fs.create_dir_all(&root).unwrap();
+        let memory = locked_errors(&fs.into(), &root, shared);
+
+        assert_eq!(memory, real);
+        assert_eq!(real, expected);
+    }
 }
 
-/// What reading, writing, appending to and copying a locked file fail with.
-fn locked_errors(fs: &windows::Filesystem, root: &[u16]) -> [Option<i32>; 4] {
+/// What reading, writing, appending to and copying a file fail with, if they do,
+/// while a lock on it is held, which can be `shared`.
+fn locked_errors(fs: &windows::Filesystem, root: &[u16], shared: bool) -> [Option<i32>; 4] {
     let path = |name: &str| {
         let mut path = root.to_vec();
         path.push(u16::from(b'\\'));
@@ -118,7 +123,7 @@ fn locked_errors(fs: &windows::Filesystem, root: &[u16]) -> [Option<i32>; 4] {
         path
     };
 
-    let raw = |result: io::Result<usize>| result.unwrap_err().raw_os_error();
+    let raw = |result: io::Result<usize>| result.err().map(|e| e.raw_os_error().unwrap());
     let write = windows::OpenOptions::new().write(true).clone();
     let append = windows::OpenOptions::new().append(true).clone();
 
@@ -126,7 +131,10 @@ fn locked_errors(fs: &windows::Filesystem, root: &[u16]) -> [Option<i32>; 4] {
     file.write_all(b"hello").unwrap();
     drop(file);
 
-    let _lock = fs.lock(path("file")).unwrap();
+    let _lock = match shared {
+        true => fs.lock_shared(path("file")).unwrap(),
+        false => fs.lock(path("file")).unwrap(),
+    };
     let mut writer = fs.open_with(path("file"), &write).unwrap();
     let mut appender = fs.open_with(path("file"), &append).unwrap();
 

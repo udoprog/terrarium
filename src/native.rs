@@ -315,6 +315,17 @@ macro_rules! impl_dispatch {
             fn lock(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
                 $crate::native::NativeDispatch::lock($inner, &$crate::native::path(path))
             }
+
+            fn try_lock_shared(
+                &$this,
+                path: &std::path::Path,
+            ) -> std::io::Result<Option<$crate::Lock>> {
+                $crate::native::NativeDispatch::try_lock_shared($inner, &$crate::native::path(path))
+            }
+
+            fn lock_shared(&$this, path: &std::path::Path) -> std::io::Result<$crate::Lock> {
+                $crate::native::NativeDispatch::lock_shared($inner, &$crate::native::path(path))
+            }
         }
     };
 }

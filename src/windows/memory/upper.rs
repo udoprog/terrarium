@@ -30,8 +30,8 @@ use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, Kind, Lock, windows};
 
-use crate::memory::common::{self, Faults, LinkTimes, Locked, NodeId};
-use crate::memory::file::{self, MemoryData, SharedFile};
+use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
+use crate::memory::file::{self, Access, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 type Name = Box<[u16]>;
@@ -1496,10 +1496,12 @@ where
     }
 
     /// Has to come before what is in a file is read or written, since a lock
-    /// on Windows keeps everything else from doing so.
-    fn unlocked(&self, locked: &Locked) -> io::Result<()> {
-        if !locked.is_held() {
-            return Ok(());
+    /// on Windows keeps everything else from doing so, except for reading it
+    /// while the lock is shared.
+    fn unlocked(&self, locked: &Locked, access: Access) -> io::Result<()> {
+        match (locked.holders(), access) {
+            (Holders::None, _) | (Holders::Shared(..), Access::Read) => return Ok(()),
+            (Holders::Shared(..), Access::Write) | (Holders::Exclusive, _) => {}
         }
 
         if self.rules.errors {
@@ -1823,7 +1825,7 @@ impl Upper {
 
                 match state.find(id)? {
                     Node::File(file) => {
-                        state.unlocked(&locked)?;
+                        state.unlocked(&locked, Access::Write)?;
                         file::replace(file, data, state.now());
                     }
                     _ => return error(ErrorKind::PermissionDenied),
@@ -1855,14 +1857,30 @@ impl Upper {
         Ok((state.lock_of(id), open))
     }
 
-    pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+    fn try_hold(&self, path: &Path, hold: Hold) -> io::Result<Option<Lock>> {
         let (locked, open) = self.locked(path)?;
-        Ok(common::try_lock(locked).map(|lock| Lock::new((lock, open))))
+        Ok(common::try_lock(locked, hold).map(|lock| Lock::new((lock, open))))
+    }
+
+    fn hold(&self, path: &Path, hold: Hold) -> io::Result<Lock> {
+        let (locked, open) = self.locked(path)?;
+        Ok(Lock::new((common::lock(locked, hold), open)))
+    }
+
+    pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.try_hold(path, Hold::Exclusive)
     }
 
     pub(crate) fn lock(&self, path: &Path) -> io::Result<Lock> {
-        let (locked, open) = self.locked(path)?;
-        Ok(Lock::new((common::lock(locked), open)))
+        self.hold(path, Hold::Exclusive)
+    }
+
+    pub(crate) fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.try_hold(path, Hold::Shared)
+    }
+
+    pub(crate) fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        self.hold(path, Hold::Shared)
     }
 }
 
@@ -1960,7 +1978,7 @@ where
                 return Ok(());
             }
 
-            guard(&fs.state).unlocked(&locked)
+            guard(&fs.state).unlocked(&locked, Access::Read)
         })
     }
 
@@ -2299,7 +2317,7 @@ where
         // locked.
         if state.len(id)? > 0 {
             let locked = state.lock_of(id);
-            state.unlocked(&locked)?;
+            state.unlocked(&locked, Access::Read)?;
         }
 
         // What it is a copy of is relied on, which goes for a copy of a copy
@@ -2471,8 +2489,8 @@ where
         self.fs.change()
     }
 
-    fn access(&self) -> io::Result<()> {
-        guard(&self.fs.state).unlocked(&self.locked)
+    fn access(&self, access: Access) -> io::Result<()> {
+        guard(&self.fs.state).unlocked(&self.locked, access)
     }
 
     fn now(&self) -> i64 {
