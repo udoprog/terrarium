@@ -2,8 +2,8 @@
 //! Windows, which are given to the functions of Windows that take them.
 //!
 //! A path is copied to the stack to end it the way Windows wants, unless it is
-//! long. Then it is made whole and written so that Windows does not stop at
-//! the length that paths once had, like [`std::fs`] does.
+//! long once it is made whole. Then it is written whole, so that Windows does
+//! not stop at the length that paths once had, like [`std::fs`] does.
 
 use std::ffi::OsString;
 use std::fs::{File as StdFile, TryLockError};
@@ -76,8 +76,8 @@ const EPOCH: i64 = 116_444_736_000_000_000;
 
 /// How long a path can be before it has to be written so that Windows does
 /// not stop at the length that paths once had, which is less for directories
-/// than for files.
-const LEGACY: usize = 248;
+/// than for files. Windows also counts what ends it.
+const LEGACY: usize = 247;
 
 /// How many units a path can have and still be ended on the stack.
 const STACK: usize = 512;
@@ -107,28 +107,52 @@ fn is_separator(unit: u16) -> bool {
     unit == u16::from(b'\\') || unit == u16::from(b'/')
 }
 
+/// What is after `prefix`, which is written in ASCII, in a path.
+fn after<'p>(path: &'p [u16], prefix: &str) -> Option<&'p [u16]> {
+    let (head, rest) = path.split_at_checked(prefix.len())?;
+    head.iter()
+        .copied()
+        .eq(prefix.encode_utf16())
+        .then_some(rest)
+}
+
 /// Whether a path is already written the way Windows takes it as it is.
 fn is_verbatim(path: &[u16]) -> bool {
-    let start = |prefix: &str| path.iter().copied().take(4).eq(prefix.encode_utf16());
-    start(r"\\?\") || start(r"\??\") || start(r"\\.\")
+    [r"\\?\", r"\??\", r"\\.\"]
+        .iter()
+        .any(|prefix| after(path, prefix).is_some())
+}
+
+/// Whether where a path leads does not depend on any current directory.
+fn is_whole(path: &[u16]) -> bool {
+    match path {
+        [a, b, ..] if is_separator(*a) => is_separator(*b),
+        [_, colon, separator, ..] => *colon == u16::from(b':') && is_separator(*separator),
+        _ => false,
+    }
 }
 
 /// Call `f` with a path ended the way Windows wants it, which is on the stack
-/// unless it is long. A long one is written so that Windows does not stop at
-/// the length paths once had.
+/// unless it is long. One that is long, by itself or once it is made whole, is
+/// written so that Windows does not stop at the length paths once had.
 fn with_path<T>(path: &Path, f: impl FnOnce(*const u16) -> io::Result<T>) -> io::Result<T> {
     let path = path.as_wide();
+    let is_long = path.len() >= LEGACY;
 
-    if path.contains(&0) {
-        return Err(io::ErrorKind::InvalidInput.into());
+    if path.is_empty() || is_verbatim(path) || (!is_long && is_whole(path)) {
+        return with_ended(path, f);
     }
 
-    if path.len() >= LEGACY && !is_verbatim(path) {
-        let long = long(path)?;
-        return f(long.as_ptr());
-    }
+    with_ended(path, |ended| {
+        let long = with_whole(ended, |whole| {
+            (is_long || whole.len() >= LEGACY).then(|| verbatim(whole))
+        })?;
 
-    with_ended(path, f)
+        match long {
+            Some(long) => f(long.as_ptr()),
+            None => f(ended),
+        }
+    })
 }
 
 /// Call `f` with a path ended the way Windows wants it, as it is.
@@ -152,50 +176,65 @@ fn with_ended<T>(path: &[u16], f: impl FnOnce(*const u16) -> io::Result<T>) -> i
     f(heap.as_ptr())
 }
 
-/// A path made whole and written so that Windows does not stop at the length
-/// that paths once had, ended.
-fn long(path: &[u16]) -> io::Result<Vec<u16>> {
-    let mut ended = Vec::with_capacity(path.len() + 1);
-    ended.extend_from_slice(path);
-    ended.push(0);
-
-    let mut full = Vec::<u16>::new();
+/// Call `f` with what `write` writes, which gives how much that is, or how much
+/// room it needs if there is not enough.
+fn written<T>(write: impl Fn(&mut [u16]) -> u32, f: impl FnOnce(&[u16]) -> T) -> io::Result<T> {
+    let mut stack = [0u16; STACK];
+    let mut heap = Vec::new();
+    let mut buffer = stack.as_mut_slice();
 
     loop {
-        let capacity = u32::try_from(full.capacity()).unwrap_or(u32::MAX);
-        // SAFETY: The path is ended, and what is written to has the capacity
-        // given.
-        let len = unsafe {
-            GetFullPathNameW(ended.as_ptr(), capacity, full.as_mut_ptr(), ptr::null_mut())
-        };
-        let len = len as usize;
+        let len = write(buffer) as usize;
 
         if len == 0 {
             return last_error();
         }
 
-        if len < full.capacity() {
-            // SAFETY: Windows wrote this much, without what ends it.
-            unsafe { full.set_len(len) };
-            break;
+        if len < buffer.len() {
+            return Ok(f(buffer.get(..len).unwrap_or_default()));
         }
 
-        full.reserve(len);
+        heap.resize(len.saturating_add(1), 0);
+        buffer = heap.as_mut_slice();
     }
+}
 
-    let unc = full.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]);
-    let mut out = Vec::with_capacity(full.len() + 9);
+/// How many units fit in a buffer, the way Windows wants it.
+fn capacity(buffer: &[u16]) -> u32 {
+    u32::try_from(buffer.len()).unwrap_or(u32::MAX)
+}
 
-    if unc {
-        out.extend(r"\\?\UNC".encode_utf16());
-        out.extend_from_slice(full.get(1..).unwrap_or_default());
+/// Call `f` with a path that is ended made whole, which Windows does without
+/// looking at what is there.
+fn with_whole<T>(path: *const u16, f: impl FnOnce(&[u16]) -> T) -> io::Result<T> {
+    written(
+        // SAFETY: The path is ended, and what is written to has the capacity
+        // given.
+        |buffer| unsafe {
+            GetFullPathNameW(path, capacity(buffer), buffer.as_mut_ptr(), ptr::null_mut())
+        },
+        f,
+    )
+}
+
+/// A path that has been made whole, written so that Windows does not stop at
+/// the length that paths once had, ended.
+fn verbatim(whole: &[u16]) -> Vec<u16> {
+    let (prefix, rest) = if let Some(device) = after(whole, r"\\.\") {
+        (r"\\?\", device)
+    } else if is_verbatim(whole) {
+        ("", whole)
+    } else if let Some(share) = after(whole, r"\\") {
+        (r"\\?\UNC\", share)
     } else {
-        out.extend(r"\\?\".encode_utf16());
-        out.extend_from_slice(&full);
-    }
+        (r"\\?\", whole)
+    };
 
-    out.push(0);
-    Ok(out)
+    prefix
+        .encode_utf16()
+        .chain(rest.iter().copied())
+        .chain([0])
+        .collect()
 }
 
 /// Set the times of what is opened at a path with `flags`, which say whether
@@ -440,25 +479,20 @@ fn link_target(data: &[u8]) -> io::Result<PathBuf> {
     Ok(PathBuf::from(target))
 }
 
-/// Where a path leads to, which is itself unless it is relative.
-fn resolve(target: &Path, path: &Path) -> PathBuf {
-    let (target, path) = (target.as_wide(), path.as_wide());
-    let absolute = target.first().copied().is_some_and(is_separator)
-        || target.get(1) == Some(&u16::from(b':'));
+/// Where a link at `path` leads to, which is `target` unless that is relative.
+/// A link at `C:link` is in the current directory of the drive, and what it
+/// leads to is from there.
+pub(crate) fn resolve(target: &Path, path: &Path) -> PathBuf {
+    let units = target.as_wide();
+    let absolute =
+        units.first().copied().is_some_and(is_separator) || units.get(1) == Some(&u16::from(b':'));
 
     if absolute {
-        return PathBuf::from(target.to_vec());
+        return target.to_path_buf();
     }
 
-    let parent = match path.iter().rposition(|&unit| is_separator(unit)) {
-        Some(at) => path.get(..=at).unwrap_or_default(),
-        None => &[],
-    };
-
-    let mut out = Vec::with_capacity(parent.len() + target.len());
-    out.extend_from_slice(parent);
-    out.extend_from_slice(target);
-    PathBuf::from(out)
+    path.parent()
+        .map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
 }
 
 fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
@@ -781,41 +815,11 @@ impl crate::windows::filesystem::sealed::Sealed for Real {}
 
 impl crate::windows::filesystem::Dispatch for Real {
     fn current_dir(&self) -> io::Result<PathBuf> {
-        let mut stack = [0u16; STACK];
-        let capacity = u32::try_from(stack.len()).unwrap_or(u32::MAX);
-
-        // SAFETY: What is written to has the capacity given.
-        let len = unsafe { GetCurrentDirectoryW(capacity, stack.as_mut_ptr()) } as usize;
-
-        if len == 0 {
-            return last_error();
-        }
-
-        if len < STACK
-            && let Some(units) = stack.get(..len)
-        {
-            return Ok(PathBuf::from(units.to_vec()));
-        }
-
-        let mut heap = Vec::<u16>::with_capacity(len);
-
-        loop {
-            let capacity = u32::try_from(heap.capacity()).unwrap_or(u32::MAX);
+        written(
             // SAFETY: What is written to has the capacity given.
-            let len = unsafe { GetCurrentDirectoryW(capacity, heap.as_mut_ptr()) } as usize;
-
-            if len == 0 {
-                return last_error();
-            }
-
-            if len < heap.capacity() {
-                // SAFETY: Windows wrote this much, without what ends it.
-                unsafe { heap.set_len(len) };
-                return Ok(PathBuf::from(heap));
-            }
-
-            heap.reserve(len);
-        }
+            |buffer| unsafe { GetCurrentDirectoryW(capacity(buffer), buffer.as_mut_ptr()) },
+            |units| PathBuf::from(units.to_vec()),
+        )
     }
 
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {

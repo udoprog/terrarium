@@ -218,6 +218,104 @@ fn remove_dir_all_of_a_drive() {
     windows::Real.remove_dir_all(drive).unwrap_err();
 }
 
+/// A path that is short but relative is long once it is made whole, if the
+/// current directory is long enough.
+#[test]
+fn relative_paths_that_are_long_once_whole() {
+    if !is_in_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        // Which a current directory can still be.
+        let len = 200usize.checked_sub(units(dir.path()).len() + 1).unwrap();
+        let work = dir.path().join("w".repeat(len));
+        std::fs::create_dir(&work).unwrap();
+        assert_eq!(units(&work).len(), 200);
+
+        in_dir(&work, "relative_paths_that_are_long_once_whole");
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        return;
+    }
+
+    let fs = windows::Real;
+    let current = std::env::current_dir().unwrap();
+    let drive = units(&current)[..2].to_vec();
+    let name = "n".repeat(100);
+
+    // From the current directory, and from that of its drive.
+    for start in [Vec::new(), drive] {
+        let at = |rest: &str| {
+            let mut path = start.clone();
+            path.extend(name.encode_utf16().chain(rest.encode_utf16()));
+            path
+        };
+
+        let there = |rest: &str| current.join(format!("{name}{rest}")).exists();
+
+        fs.create_dir_with(at(""), &windows::DirBuilder::new())
+            .unwrap();
+        assert!(there(""));
+        fs.create_dir_all(at(r"\sub\sub")).unwrap();
+        assert!(there(r"\sub\sub"));
+
+        let mut file = fs.create(at(r"\file")).unwrap();
+        file.write_all(b"hello").unwrap();
+        drop(file);
+        assert!(there(r"\file"));
+
+        let mut data = Vec::new();
+        fs.open(at(r"\file"))
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, b"hello");
+        assert_eq!(fs.metadata(at(r"\file")).unwrap().len(), 5);
+        assert_eq!(
+            fs.file_name(at(r"\file")).unwrap(),
+            units(Path::new("file"))
+        );
+
+        let mut names = fs
+            .read_dir(at(""))
+            .unwrap()
+            .map(|entry| OsString::from_wide(entry.unwrap().file_name()))
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["file", "sub"]);
+
+        fs.copy(at(r"\file"), at(r"\copy")).unwrap();
+        fs.rename(at(r"\copy"), at(r"\moved")).unwrap();
+        assert!(there(r"\moved") && !there(r"\copy"));
+        fs.symlink(units(Path::new("sub")), at(r"\link")).unwrap();
+        assert!(fs.is_symlink_dir(at(r"\link")).unwrap());
+
+        fs.remove_file(at(r"\file")).unwrap();
+        assert!(!there(r"\file"));
+        fs.remove_dir(at(r"\sub\sub")).unwrap();
+        assert!(!there(r"\sub\sub"));
+        fs.remove_dir_all(at("")).unwrap();
+        assert!(!there(""));
+    }
+}
+
+/// What a relative link leads to is from the directory that it is in, which
+/// for one at `C:link` is the current directory of the drive.
+#[test]
+fn relative_links_are_from_where_they_are() {
+    for (path, expected) in [
+        ("link", "to"),
+        (r"dir\link", r"dir\to"),
+        (r"C:\link", r"C:\to"),
+        (r"C:\dir\link", r"C:\dir\to"),
+        ("C:link", "C:to"),
+        (r"C:dir\link", r"C:dir\to"),
+    ] {
+        let resolved = windows::real::resolve(
+            windows::Path::new(&units(Path::new("to"))),
+            windows::Path::new(&units(Path::new(path))),
+        );
+        assert_eq!(resolved.as_wide(), units(Path::new(expected)), "{path}");
+    }
+}
+
 #[test]
 fn read_dir_like_std() {
     let dir = tempfile::tempdir().unwrap();
