@@ -740,6 +740,38 @@ mod windows {
         assert_eq!(fs.metadata(w(r"C:\new")).unwrap_err().kind(), NotFound);
     }
 
+    /// What a file that is locked fails with when it is read or written, also
+    /// once it has no name.
+    #[test]
+    fn locked_errors() {
+        for (fs, raw, kind) in [
+            (windows::Memory::new(), None, Some(ResourceBusy)),
+            (windows::Memory::new_ntfs(), Some(33), None),
+        ] {
+            let check = |error: std::io::Error| {
+                assert_eq!(error.raw_os_error(), raw);
+
+                if let Some(kind) = kind {
+                    assert_eq!(error.kind(), kind);
+                }
+            };
+
+            put(&fs, r"C:\file", b"x");
+            let mut open = fs.open(w(r"C:\file")).unwrap();
+            let lock = fs.lock(w(r"C:\file")).unwrap();
+
+            check(read(&fs, r"C:\file").unwrap_err());
+            check(fs.put(w(r"C:\file"), b"y").unwrap_err());
+            check(fs.copy(w(r"C:\file"), w(r"C:\copy")).unwrap_err());
+            assert_eq!(open.read(&mut []).unwrap(), 0);
+
+            fs.remove_file(w(r"C:\file")).unwrap();
+            check(open.read(&mut [0]).unwrap_err());
+            drop(lock);
+            assert_eq!(open.read(&mut [0]).unwrap(), 1);
+        }
+    }
+
     /// Where Windows gives another error than the one that says most.
     #[test]
     fn native_errors() {

@@ -1660,7 +1660,7 @@ where
     /// A file that is read through this, which fails when reads are made to.
     fn checked(&self, file: File) -> File {
         let fs = self.clone();
-        file::checked(file, move || fs.read())
+        file::checked(file, move |_| fs.read())
     }
 
     pub(crate) fn current_dir(&self) -> PathBuf {
@@ -2225,6 +2225,11 @@ where
 
     fn change(&self) -> io::Result<()> {
         self.fs.change()
+    }
+
+    /// A lock on Unix only keeps out other locks.
+    fn access(&self) -> io::Result<()> {
+        Ok(())
     }
 
     fn now(&self) -> i64 {

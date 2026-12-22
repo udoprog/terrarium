@@ -263,12 +263,12 @@ impl Source for Directory {
     }
 }
 
-/// A file which asks `check` whether it can be read each time that it is,
-/// so that reads fail when the filesystem it is from has been told to make
-/// them.
+/// A file which asks `check` whether as much as it is given can be read each
+/// time that it is, so that reads fail when the filesystem it is from has been
+/// told to make them, or when something else has locked it on Windows.
 pub(crate) fn checked<C>(file: File, check: C) -> File
 where
-    C: Fn() -> io::Result<()> + Send + Sync + 'static,
+    C: Fn(usize) -> io::Result<()> + Send + Sync + 'static,
 {
     File::new(Checked { file, check })
 }
@@ -280,15 +280,15 @@ struct Checked<C> {
 
 impl<C> Io for Checked<C>
 where
-    C: Fn() -> io::Result<()> + Send + Sync,
+    C: Fn(usize) -> io::Result<()> + Send + Sync,
 {
     fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        (self.check)()?;
+        (self.check)(buf.len())?;
         (&self.file).read(buf)
     }
 
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        (self.check)()?;
+        (self.check)(buf.len())?;
         self.file.read_at(buf, offset)
     }
 
@@ -341,6 +341,10 @@ pub(crate) trait Backing: Send + Sync + 'static {
 
     /// Has to come before anything is changed.
     fn change(&self) -> io::Result<()>;
+
+    /// Has to come before anything is read from it or written to it, which
+    /// Windows does not let happen while it is locked.
+    fn access(&self) -> io::Result<()>;
 
     /// The time that a change gets.
     fn now(&self) -> i64;
@@ -531,6 +535,10 @@ impl<B: Backing> Handle<B> {
             });
         }
 
+        if !buf.is_empty() {
+            self.backing.access()?;
+        }
+
         if let Some(file) = self.ready()? {
             let file = guard(file);
 
@@ -618,6 +626,10 @@ impl<B: Backing> Io for Handle<B> {
         let mut cursor = guard(&self.cursor);
         let append = self.append;
         let mut position = cursor.position;
+
+        if !buf.is_empty() {
+            self.backing.access()?;
+        }
 
         self.modify(|data| {
             if append {

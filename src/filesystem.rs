@@ -1293,6 +1293,9 @@ impl FileTimes {
 
 /// Holds a lock for as long as it is kept around.
 ///
+/// On Windows, nothing can read or write what is in a file while it is locked,
+/// not even what holds the lock. On Unix only other locks are kept out.
+///
 /// The wrapped value is dropped with the [`Lock`], allowing its destructor to
 /// release whichever lock it represents.
 ///

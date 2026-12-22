@@ -105,6 +105,13 @@ pub(crate) struct Locked {
     released: Condvar,
 }
 
+impl Locked {
+    /// Whether something holds it.
+    pub(crate) fn is_held(&self) -> bool {
+        *guard(&self.held)
+    }
+}
+
 /// Take a lock if nothing else holds it.
 pub(crate) fn try_lock(locked: Arc<Locked>) -> Option<Lock> {
     if core::mem::replace(&mut *guard(&locked.held), true) {

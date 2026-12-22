@@ -313,6 +313,9 @@ mod public {
         ///   directory or a link to one, fails with
         ///   [`io::ErrorKind::PermissionDenied`] rather than
         ///   [`io::ErrorKind::AlreadyExists`].
+        /// * Reading or writing what is in a file that is locked fails with
+        ///   `ERROR_LOCK_VIOLATION`, as a raw OS error as well, rather than with
+        ///   [`io::ErrorKind::ResourceBusy`].
         ///
         /// Not to begin with, but like on Windows with [`Memory::new_ntfs`].
         ///
@@ -1182,7 +1185,8 @@ mod public {
         }
 
         /// Lock a file, which is made if it is not there, unless it is locked already.
-        /// The lock is held until what is returned is dropped.
+        /// The lock is held until what is returned is dropped. Until then nothing can
+        /// read or write what is in the file, like on Windows.
         ///
         /// # Errors
         ///
@@ -1208,7 +1212,8 @@ mod public {
         }
 
         /// Lock a file, which is made if it is not there, waiting until nothing else
-        /// holds it. The lock is held until what is returned is dropped.
+        /// holds it. The lock is held until what is returned is dropped. Until then
+        /// nothing can read or write what is in the file, like on Windows.
         ///
         /// # Errors
         ///

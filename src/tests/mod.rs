@@ -1,7 +1,7 @@
 //! Run against every implementation, to make sure that they behave the same.
 
 use std::io::ErrorKind::{self, *};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -415,10 +415,10 @@ tests!(
 );
 
 // Locks are not staged, so they do not see links or directories that are.
-tests!(@ real_lock_tests, real, plain, locking_through_links, locking_directories);
-tests!(@ memory_lock_tests, memory, plain, locking_through_links, locking_directories);
-tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links, locking_directories);
-tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links, locking_directories);
+tests!(@ real_lock_tests, real, plain, locking_through_links, locking_directories, locking_contents);
+tests!(@ memory_lock_tests, memory, plain, locking_through_links, locking_directories, locking_contents);
+tests!(@ unix_lock_tests, unix_memory, plain, locking_through_links, locking_directories, locking_contents);
+tests!(@ windows_lock_tests, windows_memory, plain, locking_through_links, locking_directories, locking_contents);
 
 /// What is read from a directory says what it is like std does, and can look
 /// itself up after what read it is gone.
@@ -1374,6 +1374,40 @@ fn locking_through_links(env: &Env) {
 
     assert_eq!(lock("nowhere").err(), Some(NotFound));
     assert_eq!(env.kind("missing"), Err(NotFound));
+}
+
+/// On Windows nothing reads or writes what is in a file while it is locked, by
+/// any of its names or through what had it open before.
+fn locking_contents(env: &Env) {
+    env.write("a", "hello");
+    env.fs.hard_link(env.path("a"), env.path("b")).unwrap();
+
+    let options = OpenOptions::new().read(true).write(true).clone();
+    let mut reader = env.fs.open(env.path("a")).unwrap();
+    let mut writer = env.fs.open_with(env.path("a"), &options).unwrap();
+    let mut buf = [0; 5];
+
+    let held = env.fs.lock(env.path("a")).unwrap();
+    assert_eq!(env.read("a").is_err(), env.windows);
+    assert_eq!(env.read("b").is_err(), env.windows);
+    assert_eq!(reader.read(&mut buf).is_err(), env.windows);
+    assert_eq!(writer.read(&mut buf).is_err(), env.windows);
+    writer.seek(SeekFrom::Start(0)).unwrap();
+    assert_eq!(writer.write(b"HELLO").is_err(), env.windows);
+    let copied = env.fs.copy(env.path("a"), env.path("c"));
+    assert_eq!(copied.is_err(), env.windows);
+
+    // What is known about it is not what is in it.
+    let metadata = env.fs.metadata(env.path("a")).unwrap();
+    assert_eq!(metadata.len(), 5);
+    drop(held);
+
+    let expected = env.either("HELLO", "hello");
+    assert_eq!(env.read("a").as_deref(), Ok(expected));
+    assert_eq!(env.kind("c"), env.either(Ok(Kind::File), Err(NotFound)));
+    writer.seek(SeekFrom::Start(0)).unwrap();
+    writer.write_all(b"after").unwrap();
+    assert_eq!(env.read("b").as_deref(), Ok("after"));
 }
 
 /// A directory is not something that is locked, whatever leads to it.

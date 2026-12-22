@@ -191,6 +191,10 @@ impl Rules {
 /// no kind of its own for.
 const ERROR_NOT_A_REPARSE_POINT: i32 = 4390;
 
+/// What Windows says when what something else has locked is read or written,
+/// which std has no kind of its own for either.
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
 /// Something that has a name, where `O` is what something in the lower layer
 /// is.
 pub(crate) enum Node<O> {
@@ -1395,6 +1399,25 @@ where
         self.locks.retain(|id, _| live.contains(id));
     }
 
+    /// What a file is locked by, whichever of its names is used.
+    fn lock_of(&mut self, id: NodeId) -> Arc<Locked> {
+        self.locks.entry(id).or_default().clone()
+    }
+
+    /// Has to come before what is in a file is read or written, since a lock
+    /// on Windows keeps everything else from doing so.
+    fn unlocked(&self, locked: &Locked) -> io::Result<()> {
+        if !locked.is_held() {
+            return Ok(());
+        }
+
+        if self.rules.errors {
+            return Err(io::Error::from_raw_os_error(ERROR_LOCK_VIOLATION));
+        }
+
+        error(ErrorKind::ResourceBusy)
+    }
+
     /// Where a file can be made by a path that nothing is at.
     fn creatable<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Here<'p>)> {
         let (dir, name) = self.parent(path)?;
@@ -1704,10 +1727,17 @@ impl Upper {
         state.create_parents(path)?;
 
         match state.walk_creating(path)? {
-            Creating::At(id) => match state.find(id)? {
-                Node::File(file) => file::replace(file, data, state.now()),
-                _ => return error(ErrorKind::PermissionDenied),
-            },
+            Creating::At(id) => {
+                let locked = state.lock_of(id);
+
+                match state.find(id)? {
+                    Node::File(file) => {
+                        state.unlocked(&locked)?;
+                        file::replace(file, data, state.now());
+                    }
+                    _ => return error(ErrorKind::PermissionDenied),
+                }
+            }
             Creating::Missing(dir, name) => {
                 state.made_at(dir, name.name(), file::memory(data.to_vec()))?;
             }
@@ -1728,7 +1758,7 @@ impl Upper {
             }
         };
 
-        Ok(state.locks.entry(id).or_default().clone())
+        Ok(state.lock_of(id))
     }
 
     pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
@@ -1817,7 +1847,23 @@ where
     /// A file that is read through this, which fails when reads are made to.
     fn checked(&self, file: File) -> File {
         let fs = self.clone();
-        file::checked(file, move || fs.read())
+        file::checked(file, move |_| fs.read())
+    }
+
+    /// Like [`Upper::checked`], for one that is only open to read it, which
+    /// also fails while it is locked.
+    fn checked_unlocked(&self, file: File, locked: Arc<Locked>) -> File {
+        let fs = self.clone();
+
+        file::checked(file, move |len| {
+            fs.read()?;
+
+            if len == 0 {
+                return Ok(());
+            }
+
+            guard(&fs.state).unlocked(&locked)
+        })
     }
 
     pub(crate) fn current_dir(&self) -> PathBuf {
@@ -1950,8 +1996,9 @@ where
         };
 
         state.opened.push(at);
+        let locked = state.lock_of(id);
         drop(state);
-        Ok(self.checked(file))
+        Ok(self.checked_unlocked(file, locked))
     }
 
     /// Create a file with something in it, which can be written to after.
@@ -1964,14 +2011,15 @@ where
         }
 
         let file = state.made(path, data)?;
-        drop(state);
         let id = file::file_id(&file);
+        let locked = state.lock_of(id);
+        drop(state);
         Ok(file::handle(
             Some(file),
             false,
             false,
             Platform::Windows,
-            self.backing(id),
+            self.backing(id, locked),
         ))
     }
 
@@ -2020,8 +2068,9 @@ where
             Err(id) => (id, state.ready(id)?),
         };
 
+        let locked = state.lock_of(id);
         drop(state);
-        let backing = self.backing(id);
+        let backing = self.backing(id, locked);
         let file = file::handle(
             file,
             options.reads(),
@@ -2033,10 +2082,11 @@ where
     }
 
     /// What a file that is open to write to is in.
-    fn backing(&self, id: NodeId) -> Opened<L> {
+    fn backing(&self, id: NodeId, locked: Arc<Locked>) -> Opened<L> {
         Opened {
             fs: self.clone(),
             id,
+            locked,
         }
     }
 
@@ -2140,6 +2190,9 @@ where
         if state.trailing(to) {
             return error(ErrorKind::NotADirectory);
         }
+
+        let locked = state.lock_of(id);
+        state.unlocked(&locked)?;
 
         // What it is a copy of is relied on, which goes for a copy of a copy
         // as well.
@@ -2275,6 +2328,8 @@ where
 {
     fs: Upper<L>,
     id: NodeId,
+    /// Kept since the file can be open for longer than it has a name.
+    locked: Arc<Locked>,
 }
 
 impl<L> file::Backing for Opened<L>
@@ -2285,6 +2340,10 @@ where
 
     fn change(&self) -> io::Result<()> {
         self.fs.change()
+    }
+
+    fn access(&self) -> io::Result<()> {
+        guard(&self.fs.state).unlocked(&self.locked)
     }
 
     fn now(&self) -> i64 {
