@@ -373,6 +373,11 @@ impl Lower for Staging {
         )))
     }
 
+    fn current_dir_of(&self, drive: u8) -> io::Result<Option<Units>> {
+        let current = Dispatch::current_dir_of(&self.base, drive)?;
+        Ok(Some(current.into_vec().into()))
+    }
+
     fn lookup(&mut self, dir: Found, name: &[u16]) -> io::Result<Option<(Found, Kind)>> {
         let path = write(&join(&self.base_path(dir), name));
 

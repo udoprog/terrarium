@@ -822,6 +822,12 @@ impl crate::windows::filesystem::Dispatch for Real {
         )
     }
 
+    fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        with_ended(&[u16::from(drive), u16::from(b':')], |drive| {
+            with_whole(drive, |whole| PathBuf::from(whole.to_vec()))
+        })
+    }
+
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         with_ended(path.as_wide(), |path| {
             // SAFETY: The path is ended.

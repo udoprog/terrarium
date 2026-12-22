@@ -808,6 +808,11 @@ impl Filesystem {
 pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     fn current_dir(&self) -> io::Result<PathBuf>;
 
+    /// The current directory of a drive, by its letter in upper case, which is
+    /// where a path like `C:file` starts from. That is the root of the drive
+    /// if it has had no other, whether or not the drive is there.
+    fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf>;
+
     fn set_current_dir(&self, path: &Path) -> io::Result<()>;
 
     fn metadata(&self, path: &Path) -> io::Result<windows::Metadata>;
@@ -987,6 +992,7 @@ struct VTable {
     #[cfg(windows)]
     paths: &'static crate::filesystem::FilesystemVTable,
     current_dir: fn(NonNull<()>) -> io::Result<PathBuf>,
+    current_dir_of: fn(NonNull<()>, u8) -> io::Result<PathBuf>,
     set_current_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
     metadata: fn(NonNull<()>, &Path) -> io::Result<windows::Metadata>,
     symlink_metadata: fn(NonNull<()>, &Path) -> io::Result<windows::Metadata>,
@@ -1043,6 +1049,9 @@ where
         #[cfg(feature = "staged")]
         clock: |pointer| sealed::Sealed::clock(unsafe { erased::get::<T>(pointer) }),
         current_dir: |pointer| T::current_dir(unsafe { erased::get::<T>(pointer) }),
+        current_dir_of: |pointer, drive| {
+            T::current_dir_of(unsafe { erased::get::<T>(pointer) }, drive)
+        },
         set_current_dir: |pointer, path| {
             T::set_current_dir(unsafe { erased::get::<T>(pointer) }, path)
         },
@@ -1161,6 +1170,11 @@ impl Dispatch for Filesystem {
     #[inline]
     fn current_dir(&self) -> io::Result<PathBuf> {
         (self.vtable.current_dir)(self.pointer)
+    }
+
+    #[inline]
+    fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        (self.vtable.current_dir_of)(self.pointer, drive)
     }
 
     #[inline]
@@ -2232,6 +2246,10 @@ impl Dispatch for windows::Memory {
         Ok(windows::Memory::current_dir(self))
     }
 
+    fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        windows::Memory::current_dir_of(self, drive)
+    }
+
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         windows::Memory::set_current_dir(self, path)
     }
@@ -2356,6 +2374,10 @@ impl sealed::Sealed for windows::Staged {
 impl Dispatch for windows::Staged {
     fn current_dir(&self) -> io::Result<PathBuf> {
         windows::Staged::current_dir(self)
+    }
+
+    fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        Dispatch::current_dir_of(self.base(), drive)
     }
 
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {

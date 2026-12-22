@@ -19,6 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::windows;
+use crate::windows::filesystem::Dispatch;
 
 fn units(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().collect()
@@ -355,6 +356,17 @@ fn read_dir_of_a_drive_is_its_current_directory() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(&ours), names(&here));
+}
+
+/// The current directory of each drive is what std takes it to be, which is the
+/// root of one that has none, or is not there.
+#[test]
+fn current_directories_of_drives() {
+    for drive in b'A'..=b'Z' {
+        let current = Dispatch::current_dir_of(&windows::Real, drive).unwrap();
+        let std = std::path::absolute(format!("{}:", char::from(drive))).unwrap();
+        assert_eq!(current.as_wide(), units(&std));
+    }
 }
 
 #[test]

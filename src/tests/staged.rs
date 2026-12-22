@@ -2855,6 +2855,10 @@ impl windows::filesystem::Dispatch for ShortName {
         Ok(self.inner.current_dir())
     }
 
+    fn current_dir_of(&self, drive: u8) -> io::Result<windows::PathBuf> {
+        self.inner.current_dir_of(drive)
+    }
+
     fn set_current_dir(&self, path: &windows::Path) -> io::Result<()> {
         self.inner.set_current_dir(self.long(path))
     }
@@ -3008,6 +3012,68 @@ fn windows_short_names_below() {
         matches!(&error.reason, Reason::Changed(path) if path.as_wide() == w(r"C:\Users\RUNNER~1")),
         "{error:?}"
     );
+}
+
+/// A path like `C:file` is from the current directory of that drive in the
+/// filesystem below, whatever of it was seen by what is staged, also after
+/// that has been applied.
+#[test]
+fn windows_current_directories_of_drives() {
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+
+    let read = |fs: &windows::Filesystem, path: &str| {
+        let mut data = String::new();
+        fs.open(w(path))?.read_to_string(&mut data)?;
+        Ok::<_, io::Error>(data)
+    };
+
+    let write = |fs: &windows::Staged, path: &str| {
+        fs.create(w(path)).unwrap().write_all(b"made").unwrap();
+    };
+
+    let base = windows::Memory::new();
+    base.add_drive(b'D').unwrap();
+    base.put(w(r"C:\f"), b"root").unwrap();
+    base.put(w(r"C:\a\f"), b"a").unwrap();
+    base.put(w(r"C:\b\f"), b"b").unwrap();
+    base.put(w(r"D:\f"), b"d").unwrap();
+    base.set_current_dir(w(r"C:\a")).unwrap();
+    base.set_current_dir(w(r"D:\")).unwrap();
+
+    // Which never sees `C:\a` as the current directory.
+    let staged = windows::Staged::new(base.clone());
+    let fs = windows::Filesystem::from(staged.clone());
+    let twice = windows::Filesystem::from(windows::Staged::new(staged.clone()));
+
+    for fs in [&fs, &twice] {
+        assert_eq!(read(fs, "C:f").unwrap(), "a");
+        assert_eq!(read(fs, r"C:..\f").unwrap(), "root");
+        assert_eq!(read(fs, "f").unwrap(), "d");
+        assert_eq!(read(fs, "D:f").unwrap(), "d");
+        // A drive that is not there.
+        assert_eq!(read(fs, "E:f").unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    write(&staged, "C:new");
+    staged.symlink(w("C:f"), w(r"D:\link")).unwrap();
+    staged.apply().unwrap();
+    assert_eq!(read(&base.clone().into(), r"C:\a\new").unwrap(), "made");
+    assert!(base.metadata(w(r"C:\new")).is_err());
+    assert_eq!(read(&base.clone().into(), r"D:\link").unwrap(), "a");
+
+    assert_eq!(read(&fs, "C:f").unwrap(), "a");
+    write(&staged, "C:again");
+
+    // It is where the filesystem below is by now, without that being seen
+    // while it is on the drive.
+    base.set_current_dir(w(r"C:\b")).unwrap();
+    base.set_current_dir(w(r"D:\")).unwrap();
+    assert_eq!(read(&fs, "C:f").unwrap(), "b");
+    assert_eq!(read(&twice, "C:f").unwrap(), "b");
+
+    staged.apply().unwrap();
+    assert_eq!(read(&base.clone().into(), r"C:\a\again").unwrap(), "made");
+    assert_eq!(read(&fs, "C:f").unwrap(), "b");
 }
 
 /// What is staged is on a device of its own until it is applied, and what is

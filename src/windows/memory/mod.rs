@@ -622,6 +622,11 @@ mod public {
             self.inner.current_dir()
         }
 
+        /// The current directory of a drive, by its letter in upper case.
+        pub(crate) fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+            self.inner.current_dir_of(drive)
+        }
+
         /// Change the current directory, which relative paths start from. It becomes
         /// the current directory of its drive too, which paths like `D:file` start
         /// from.

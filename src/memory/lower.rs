@@ -43,6 +43,17 @@ pub(crate) trait Lower: Send + 'static {
     /// If the lower layer can't be looked at.
     fn root(&mut self, root: &[Self::Unit]) -> io::Result<Option<Self::Origin>>;
 
+    /// The current directory of a drive, by its letter, if the lower layer is
+    /// what has them, which only matters on Windows.
+    ///
+    /// # Errors
+    ///
+    /// If the lower layer can't say.
+    fn current_dir_of(&self, drive: u8) -> io::Result<Option<Box<[Self::Unit]>>> {
+        _ = drive;
+        Ok(None)
+    }
+
     /// What is called `name` in a directory, if anything.
     ///
     /// # Errors

@@ -126,6 +126,22 @@ impl Location {
     pub(crate) fn write(&self) -> PathBuf {
         self.volume.path(&self.names)
     }
+
+    /// Where the steps that are left of a path lead from here, without looking
+    /// at what is there.
+    fn walk(mut self, path: &Path, mut cursor: Cursor) -> Self {
+        while let Some(step) = cursor.next(path) {
+            match step {
+                At::Name(start, end) => {
+                    let name = path.as_wide().get(start..end).unwrap_or_default();
+                    self.names.push(name.into());
+                }
+                At::Parent => drop(self.names.pop()),
+            }
+        }
+
+        self
+    }
 }
 
 /// Kept by whatever has something open, by the name that it was opened by. The
@@ -144,7 +160,8 @@ where
     /// The current directory, which is on the volume that paths that start
     /// from a root are on. It is shared with walks that start from it.
     current: Arc<Location>,
-    /// The current directory of each other volume that has had one.
+    /// The current directory of each other volume that has had one, unless
+    /// the lower layer is what has them.
     elsewhere: BTreeMap<Volume, Arc<Location>>,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// The names in directories that things have been opened by. Each is open
@@ -941,16 +958,34 @@ where
         Ok(id)
     }
 
-    /// The current directory of a volume.
-    fn current_of<S: AsRef<[u16]>>(&self, volume: &Volume<S>) -> Arc<Location> {
-        if self.current.volume == *volume {
-            return self.current.clone();
+    /// The current directory of a volume, which is the one that the lower layer
+    /// has for it if it has any.
+    fn current_of<S: AsRef<[u16]>>(&self, volume: &Volume<S>) -> io::Result<Arc<Location>> {
+        if let Volume::Drive(drive) = volume
+            && let Some(current) = self.lower.current_dir_of(*drive)?
+        {
+            let current = Path::new(&current);
+            let (anchor, cursor) = current.read()?;
+
+            // Anything else would be from a current directory in turn.
+            let Anchor::Absolute(volume) = anchor else {
+                return error(ErrorKind::InvalidInput);
+            };
+
+            let root = Location::root(volume.owned());
+            return Ok(Arc::new(root.walk(current, cursor)));
         }
 
-        match self.elsewhere.iter().find(|(other, _)| *other == volume) {
-            Some((_, current)) => current.clone(),
-            None => Arc::new(Location::root(volume.owned())),
+        if self.current.volume == *volume {
+            return Ok(self.current.clone());
         }
+
+        Ok(
+            match self.elsewhere.iter().find(|(other, _)| *other == volume) {
+                Some((_, current)) => current.clone(),
+                None => Arc::new(Location::root(volume.owned())),
+            },
+        )
     }
 
     /// Make somewhere the current directory, which the one before stays for
@@ -1010,7 +1045,7 @@ where
     ) -> io::Result<(NodeId, Option<Source<'static>>)> {
         let current = match anchor {
             Anchor::Relative => self.current.clone(),
-            Anchor::Current(volume) => self.current_of(volume),
+            Anchor::Current(volume) => self.current_of(volume)?,
             Anchor::Root => {
                 let root = match here {
                     Some(root) => root,
@@ -1348,26 +1383,24 @@ where
     /// Where a path is, made whole, without looking at what is there.
     fn locate(&self, path: &Path) -> io::Result<Location> {
         let (anchor, cursor) = path.read()?;
-        Ok(self.locate_at(path, &anchor, cursor))
+        self.locate_at(path, &anchor, cursor)
     }
 
     /// Where a path that has been read is.
-    fn locate_at(&self, path: &Path, anchor: &Anchor<&[u16]>, mut cursor: Cursor) -> Location {
-        let mut at = match anchor {
+    fn locate_at(
+        &self,
+        path: &Path,
+        anchor: &Anchor<&[u16]>,
+        cursor: Cursor,
+    ) -> io::Result<Location> {
+        let start = match anchor {
             Anchor::Relative => (*self.current).clone(),
             Anchor::Root => Location::root(self.current.volume.clone()),
-            Anchor::Current(volume) => (*self.current_of(volume)).clone(),
+            Anchor::Current(volume) => (*self.current_of(volume)?).clone(),
             Anchor::Absolute(volume) => Location::root(volume.owned()),
         };
 
-        while let Some(step) = cursor.next(path) {
-            match step {
-                At::Name(start, end) => at.names.push(path.as_wide()[start..end].into()),
-                At::Parent => drop(at.names.pop()),
-            }
-        }
-
-        at
+        Ok(start.walk(path, cursor))
     }
 
     fn is_empty(&mut self, id: NodeId) -> io::Result<bool> {
@@ -1990,6 +2023,11 @@ where
         guard(&self.state).current.write()
     }
 
+    pub(crate) fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        let volume = Volume::<Vec<u16>>::Drive(drive);
+        Ok(guard(&self.state).current_of(&volume)?.write())
+    }
+
     /// Which is kept the way that it is given, made whole, and becomes the
     /// current directory of its drive too.
     pub(crate) fn set_current_dir(&self, path: &Path) -> io::Result<()> {
@@ -2006,11 +2044,11 @@ where
     }
 
     /// Go along with where the lower layer is, without looking at what is
-    /// there.
+    /// there. It also has the current directories of other drives, which are
+    /// asked for when they are needed.
     pub(crate) fn follow_current_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let current = state.locate(path)?;
-        state.change_current(current);
+        state.current = Arc::new(state.locate(path)?);
         Ok(())
     }
 
@@ -2259,7 +2297,7 @@ where
 
         let target: Arc<Path> = match anchor {
             Anchor::Relative => target.into(),
-            anchor => state.locate_at(target, &anchor, cursor).write().into(),
+            anchor => state.locate_at(target, &anchor, cursor)?.write().into(),
         };
 
         let is_dir = as_dir.unwrap_or_else(|| {
