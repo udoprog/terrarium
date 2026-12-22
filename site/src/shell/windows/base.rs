@@ -55,12 +55,12 @@ version = \"0.1.0\"
 edition = \"2024\"
 
 [dependencies]
-terrarium = \"0.6\"
+terrarium = \"0.9\"
 ";
 
 const MAIN_RS: &str = r#"use std::path::Path;
 
-use terrarium::{Filesystem, Memory};
+use terrarium::Memory;
 
 fn main() -> std::io::Result<()> {
     let fs = Memory::new();

@@ -2416,7 +2416,7 @@ impl Filesystem {
     }
 
     /// Copy the file at `from` to `to`, which fails if there is something at that
-    /// path. The data is shared between them if the filesystem can.
+    /// path. The data can be shared between them, where the filesystem supports it.
     ///
     /// # Errors
     ///

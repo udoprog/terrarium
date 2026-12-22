@@ -20,6 +20,9 @@ use super::lower::Lower;
 /// Reads what is in a file that is somewhere else than in the filesystem below,
 /// each time that something needs it.
 ///
+/// The filesystem can be locked while this is called, so it must not use the
+/// filesystem that the file is in, which can deadlock.
+///
 /// # Examples
 ///
 /// ```
