@@ -540,3 +540,48 @@ fn switching() {
     assert_eq!(ok(&mut shell, "cat made"), "macos\n");
     assert_eq!(shell.history(), ["status", "echo macos > MADE", "cat made"]);
 }
+
+#[test]
+fn copying_over() {
+    let mut shell = shell();
+
+    for flags in ["", "/y "] {
+        ok(&mut shell, "echo old text, longer > there.txt");
+        ok(&mut shell, "echo new> new.txt");
+        assert_eq!(
+            ok(&mut shell, &format!("copy {flags}new.txt THERE.txt")),
+            "        1 file(s) copied.\n"
+        );
+        assert_eq!(ok(&mut shell, "type there.txt"), "new\n");
+    }
+
+    assert_eq!(names(&mut shell, "there.txt"), "there.txt\n");
+
+    ok(&mut shell, r"copy Documents\*.* there.txt");
+    assert!(ok(&mut shell, "type there.txt").starts_with("item,amount\n"));
+
+    ok(&mut shell, r"md into\new.txt");
+    assert_eq!(
+        fails(&mut shell, "copy new.txt into"),
+        "Access is denied.\n"
+    );
+
+    ok(&mut shell, "mklink /h hard.txt new.txt");
+    ok(&mut shell, "mklink soft.txt new.txt");
+
+    for to in ["new.txt", "hard.txt", "soft.txt"] {
+        assert_eq!(
+            fails(&mut shell, &format!("copy new.txt {to}")),
+            "The file cannot be copied onto itself.\n"
+        );
+    }
+
+    assert_eq!(ok(&mut shell, "type new.txt"), "new\n");
+}
+
+#[test]
+fn dates() {
+    let mut shell = shell();
+    let dir = ok(&mut shell, "dir README.txt");
+    assert!(dir.contains("12/17/2026  03:32    "), "{dir}");
+}

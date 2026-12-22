@@ -244,12 +244,7 @@ impl World {
                 }
             }
 
-            let written = self
-                .fs
-                .create(&dest)
-                .and_then(|mut file| file.write_all(&data));
-
-            if let Err(error) = written {
+            if let Err(error) = self.write(&dest, &data) {
                 io.error(&self.error(&dest, &error));
                 io.line("        0 file(s) copied.");
                 return 1;
@@ -266,7 +261,7 @@ impl World {
                 dest.clone()
             };
 
-            if same_name(&self.cased(&found.path), &self.cased(&to)) {
+            if self.is_same(&found.path, &to) {
                 io.error("The file cannot be copied onto itself.");
                 status = 1;
                 continue;
@@ -276,7 +271,7 @@ impl World {
                 io.line(&show(&found.name));
             }
 
-            match self.fs.copy(&found.path, &to) {
+            match self.copy_file(&found.path, &to) {
                 Ok(()) => copied = copied.saturating_add(1),
                 Err(error) => {
                     io.error(&self.error(&to, &error));
@@ -287,6 +282,30 @@ impl World {
 
         io.line(&format!("        {copied} file(s) copied."));
         status
+    }
+
+    /// Whether both paths lead to the same file.
+    fn is_same(&self, a: &[u16], b: &[u16]) -> bool {
+        match (self.fs.metadata(a), self.fs.metadata(b)) {
+            (Ok(a), Ok(b)) => a.id() == b.id(),
+            _ => false,
+        }
+    }
+
+    /// Copy a file, replacing what is in the one at `to` if there is one.
+    fn copy_file(&self, from: &[u16], to: &[u16]) -> io::Result<()> {
+        if self.fs.metadata(to).is_err() {
+            return self.fs.copy(from, to);
+        }
+
+        self.write(to, &self.read(from)?)
+    }
+
+    /// Write a file, replacing what is in it if it is there.
+    fn write(&self, path: &[u16], data: &[u8]) -> io::Result<()> {
+        let mut options = windows::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        self.fs.open_with(path, &options)?.write_all(data)
     }
 
     pub(super) fn del(&self, args: &[String], io: &mut Io) -> u32 {
@@ -427,8 +446,7 @@ impl World {
                 }
 
                 let (month, day, year, hour, minute) = {
-                    let (year, month, day, hour, minute, _) =
-                        date(found.metadata.modified().div_euclid(1_000_000_000));
+                    let (year, month, day, hour, minute, _) = date(found.metadata.modified());
                     (month, day, year, hour, minute)
                 };
 

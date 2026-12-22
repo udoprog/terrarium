@@ -14,6 +14,8 @@ mod windows;
 
 use std::io;
 
+use terrarium::Clock;
+
 pub use self::changes::{Body, Change, ChangeKind};
 
 /// Where output went.
@@ -98,19 +100,24 @@ pub struct Shell {
     width: usize,
 }
 
-impl Default for Shell {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Shell {
-    /// Every shell, each over its base, with nothing staged.
+    /// Every shell at a time that only moves by a nanosecond with each change:
+    /// 2026-12-17 03:32:04.
+    #[cfg(test)]
     pub fn new() -> Self {
+        let clock = Clock::manual();
+        let since = std::time::Duration::from_secs(1_797_478_324);
+        clock.advance(since).unwrap();
+        Self::with_clock(&clock)
+    }
+
+    /// Every shell, each over its base, with nothing staged. They all go by
+    /// `clock`.
+    pub fn with_clock(clock: &Clock) -> Self {
         Self {
-            linux: unix::World::new(unix::System::Linux),
-            macos: unix::World::new(unix::System::Macos),
-            windows: windows::World::new(),
+            linux: unix::World::new(unix::System::Linux, clock),
+            macos: unix::World::new(unix::System::Macos, clock),
+            windows: windows::World::new(clock),
             os: Os::Linux,
             width: 80,
         }

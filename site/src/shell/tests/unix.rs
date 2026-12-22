@@ -1,3 +1,7 @@
+use std::time::{Duration, UNIX_EPOCH};
+
+use terrarium::Clock;
+
 use crate::shell::{Body, ChangeKind, Shell, Stream};
 
 /// Run `line`, and what it printed to standard output, failing on errors.
@@ -554,4 +558,118 @@ fn completion_escapes() {
         [String::from("with\\ space ")]
     );
     assert_eq!(ok(&mut shell, "cat with\\ space"), "");
+}
+
+#[test]
+fn dates() {
+    let clock = Clock::manual();
+    let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+    clock.set(at(951_782_400)).unwrap();
+    let mut shell = Shell::with_clock(&clock);
+
+    let long = ok(&mut shell, "ls -l notes.txt");
+    assert!(long.contains(" Feb 29 00:00 notes.txt\n"), "{long}");
+    let stat = ok(&mut shell, "stat notes.txt");
+    assert!(
+        stat.ends_with("Modify: 2000-02-29 00:00:00\nChange: 2000-02-29 00:00:00\n"),
+        "{stat}"
+    );
+
+    clock.set(at(1_797_478_324)).unwrap();
+    ok(&mut shell, "chmod 600 notes.txt");
+    let stat = ok(&mut shell, "stat notes.txt");
+    assert!(
+        stat.ends_with("Modify: 2000-02-29 00:00:00\nChange: 2026-12-17 03:32:04\n"),
+        "{stat}"
+    );
+}
+
+#[test]
+fn touching() {
+    let clock = Clock::manual();
+    let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+    clock.set(at(951_782_400)).unwrap();
+    let mut shell = Shell::with_clock(&clock);
+
+    clock.set(at(1_797_478_324)).unwrap();
+    ok(&mut shell, "touch notes.txt project");
+
+    for path in ["notes.txt", "project"] {
+        let stat = ok(&mut shell, &format!("stat {path}"));
+        assert!(stat.contains("Modify: 2026-12-17 03:32:04\n"), "{stat}");
+    }
+
+    assert!(ok(&mut shell, "cat notes.txt").starts_with("- water"));
+    assert_eq!(
+        ok(&mut shell, "status"),
+        "m  /home/guest/notes.txt (times)\nm  /home/guest/project (times)\n"
+    );
+    ok(&mut shell, "apply");
+    let long = ok(&mut shell, "ls -l notes.txt");
+    assert!(long.contains(" Dec 17 03:32 notes.txt\n"), "{long}");
+}
+
+#[test]
+fn copying_over() {
+    let mut shell = Shell::new();
+    ok(&mut shell, "cp notes.txt project/run.sh");
+    ok(&mut shell, "chmod 755 project/run.sh");
+    ok(&mut shell, "cp /etc/hostname project/run.sh");
+    assert_eq!(ok(&mut shell, "cat project/run.sh"), "terrarium\n");
+    assert!(ok(&mut shell, "stat project/run.sh").contains("(0755/"));
+
+    // Through a link, which stays one.
+    ok(&mut shell, "cp /etc/hostname project.md");
+    assert_eq!(ok(&mut shell, "readlink project.md"), "project/README.md\n");
+    assert_eq!(ok(&mut shell, "cat project/README.md"), "terrarium\n");
+
+    // A copied link takes the place of what is there.
+    ok(&mut shell, "cp -r /bin notes.txt");
+    assert_eq!(ok(&mut shell, "readlink notes.txt"), "usr/bin\n");
+
+    ok(&mut shell, "mkdir -p into/README");
+    assert_eq!(
+        fails(&mut shell, "cp README into"),
+        "cp: cannot create 'into/README': Is a directory\n"
+    );
+
+    ok(&mut shell, "cp -r project backup");
+    ok(&mut shell, "echo changed > project/Cargo.toml");
+    ok(&mut shell, "cp -r project/. backup");
+    assert_eq!(ok(&mut shell, "cat backup/Cargo.toml"), "changed\n");
+}
+
+#[test]
+fn copying_onto_itself() {
+    let mut shell = Shell::new();
+    ok(&mut shell, "ln README hard");
+    ok(&mut shell, "ln -s README soft");
+    let before = ok(&mut shell, "cat README");
+
+    for (from, to) in [
+        ("README", "README"),
+        ("README", "./README"),
+        ("README", "."),
+        ("README", "hard"),
+        ("README", "soft"),
+        ("soft", "README"),
+    ] {
+        for flags in ["", "-r "] {
+            let error = fails(&mut shell, &format!("cp {flags}{from} {to}"));
+            assert!(error.ends_with(" are the same file\n"), "{error}");
+        }
+    }
+
+    assert_eq!(
+        fails(&mut shell, "cp README hard"),
+        "cp: 'README' and 'hard' are the same file\n"
+    );
+    assert_eq!(ok(&mut shell, "cat README"), before);
+    assert_eq!(ok(&mut shell, "readlink soft"), "README\n");
+}
+
+#[test]
+fn exports() {
+    let mut shell = Shell::new();
+    assert!(ok(&mut shell, "export").contains("declare -x USER=\"guest\"\n"));
 }

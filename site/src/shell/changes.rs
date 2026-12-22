@@ -22,7 +22,7 @@ pub enum ChangeKind {
     },
     /// It is something else now, like a file where there was a directory.
     Retyped,
-    /// Only its permission bits changed.
+    /// Only its permission bits or its times changed.
     Metadata,
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn changed(
         _ => before.0.body == after.0.body,
     };
 
-    if same_contents && before.0.mode != after.0.mode {
+    if same_contents {
         ChangeKind::Metadata
     } else {
         ChangeKind::Modified
@@ -143,7 +143,11 @@ pub(crate) fn status(changes: &[Change]) -> String {
             ChangeKind::Moved { from } => format!("R  {from} -> {}", change.path),
             ChangeKind::Retyped => format!("T  {}", change.path),
             ChangeKind::Metadata => {
-                format!("m  {} ({})", change.path, modes(change).unwrap_or_default())
+                format!(
+                    "m  {} ({})",
+                    change.path,
+                    modes(change).unwrap_or_else(|| String::from("times"))
+                )
             }
         };
 
@@ -164,7 +168,7 @@ fn slash(entry: Option<&Entry>) -> &'static str {
 fn modes(change: &Change) -> Option<String> {
     let before = change.before.as_ref()?.mode?;
     let after = change.after.as_ref()?.mode?;
-    Some(format!("mode {before:o} -> {after:o}"))
+    (before != after).then(|| format!("mode {before:o} -> {after:o}"))
 }
 
 /// The changes as a unified diff, like `git diff`.

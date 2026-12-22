@@ -3,7 +3,7 @@
 
 use std::io;
 
-use terrarium::unix;
+use terrarium::{Clock, unix};
 
 use super::System;
 
@@ -110,16 +110,17 @@ Jan  1 00:00:04 terrarium login[42]: session opened for user guest
 /// Something that looks like the start of a program, which is not text.
 const PROGRAM: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0";
 
-/// Build the base of `system`.
-pub(crate) fn build(system: System) -> io::Result<unix::Memory> {
+/// Build the base of `system`, which goes by `clock`.
+pub(crate) fn build(system: System, clock: &Clock) -> io::Result<unix::Memory> {
     match system {
-        System::Linux => linux(),
-        System::Macos => macos(),
+        System::Linux => linux(clock),
+        System::Macos => macos(clock),
     }
 }
 
-fn linux() -> io::Result<unix::Memory> {
+fn linux(clock: &Clock) -> io::Result<unix::Memory> {
     let fs = unix::Memory::new();
+    fs.set_clock(clock.clone());
 
     let files: &[(&[u8], &[u8])] = &[
         (b"/etc/hostname", b"terrarium\n"),
@@ -243,8 +244,9 @@ Jan  1 00:00:03 terrarium loginwindow[42]: Login window started
 /// text.
 const MACH_O: &[u8] = b"\xcf\xfa\xed\xfe\x0c\0\0\x01\0\0\0\0\x02\0\0\0";
 
-fn macos() -> io::Result<unix::Memory> {
+fn macos(clock: &Clock) -> io::Result<unix::Memory> {
     let fs = unix::Memory::new_apfs();
+    fs.set_clock(clock.clone());
 
     let files: &[(&[u8], &[u8])] = &[
         (b"/Users/guest/README", MACOS_WELCOME.as_bytes()),

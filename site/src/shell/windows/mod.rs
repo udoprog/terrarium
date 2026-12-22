@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 
 use terrarium::windows;
-use terrarium::{ChangeKind as Staged, Contents, Kind};
+use terrarium::{ChangeKind as Staged, Clock, Contents, Kind};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind};
@@ -38,10 +38,10 @@ pub(crate) struct World {
 }
 
 impl World {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(clock: &Clock) -> Self {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
-        let base = base::build().unwrap_or_default();
+        let base = base::build(clock).unwrap_or_default();
         let fs = windows::Staged::new(base.clone());
 
         let mut world = Self {
@@ -740,7 +740,7 @@ names are the same whatever their case.
   TREE [/F] [path]           the directories below one, and /F their files
   TYPE file...               what is in files
   ECHO text [> file]         printing, or writing to a file (>> appends)
-  COPY from [to]             copying files
+  COPY [/Y] from [to]        copying files, always replacing those there are
   MOVE from to               moving files and directories
   REN path name              renaming
   DEL [/Q] path...           deleting files, or the files in a directory

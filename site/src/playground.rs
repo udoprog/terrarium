@@ -2,8 +2,11 @@
 //! staged.
 
 use std::rc::Rc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use yew::prelude::*;
+
+use terrarium::Clock;
 
 use sockel::{
     Button, ButtonSize, ButtonVariant, Choice, ChoiceOption, Cluster, DiffView, Gap, PromptLine,
@@ -56,6 +59,7 @@ const WINDOWS_TRY: &[&str] = &[
 /// Every shell and a terminal for each, which keep what they show while
 /// another one is in front.
 struct Session {
+    clock: Clock,
     shell: Shell,
     linux: TerminalHandle,
     macos: TerminalHandle,
@@ -64,10 +68,13 @@ struct Session {
 
 impl Session {
     fn new(cols: u16) -> Self {
-        let mut shell = Shell::new();
+        let clock = Clock::manual();
+        catch_up(&clock);
+        let mut shell = Shell::with_clock(&clock);
         shell.set_width(cols.into());
 
         let mut session = Self {
+            clock,
             shell,
             linux: TerminalHandle::new(cols, ROWS),
             macos: TerminalHandle::new(cols, ROWS),
@@ -95,16 +102,21 @@ impl Session {
         styled_prompt(self.shell.os(), &self.shell.prompt())
     }
 
+    fn run(&mut self, line: &str) -> Output {
+        catch_up(&self.clock);
+        self.shell.run(line)
+    }
+
     /// Run a line the terminal has already written after its prompt.
     fn submitted(&mut self, line: &str) {
-        let output = self.shell.run(line);
+        let output = self.run(line);
         show(self.terminal(), &output);
     }
 
     /// Run a line as if it was typed at the prompt.
     fn typed(&mut self, line: &str) {
         let prompt = self.prompt();
-        let output = self.shell.run(line);
+        let output = self.run(line);
         let terminal = self.terminal();
 
         if !output.clear {
@@ -147,6 +159,20 @@ impl Session {
             Ok(changes) => Ok(changes.into_iter().map(change).collect()),
             Err(error) => Err(format!("What is staged can't be read: {error}")),
         }
+    }
+}
+
+/// Move `clock` along to the browser's time, but never back.
+fn catch_up(clock: &Clock) {
+    let now = Duration::try_from_secs_f64(js_sys::Date::now() / 1_000.0)
+        .ok()
+        .and_then(|since| UNIX_EPOCH.checked_add(since));
+
+    if let Some(now) = now
+        && now > clock.time()
+    {
+        // Setting a manual clock only fails some 292 years from the epoch.
+        let _ = clock.set(now);
     }
 }
 

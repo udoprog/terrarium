@@ -3,7 +3,7 @@
 
 use std::io;
 
-use terrarium::windows;
+use terrarium::{Clock, windows};
 
 pub(crate) const HOME: &str = r"C:\Users\guest";
 
@@ -109,9 +109,10 @@ fn w(path: &str) -> Vec<u16> {
     path.encode_utf16().collect()
 }
 
-/// Build the base.
-pub(crate) fn build() -> io::Result<windows::Memory> {
+/// Build the base, which goes by `clock`.
+pub(crate) fn build(clock: &Clock) -> io::Result<windows::Memory> {
     let fs = windows::Memory::new_ntfs();
+    fs.set_clock(clock.clone());
 
     let files: &[(&str, &[u8])] = &[
         (r"C:\Users\guest\README.txt", WELCOME.as_bytes()),

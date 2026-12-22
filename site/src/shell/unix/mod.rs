@@ -6,9 +6,10 @@ mod commands;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::time::UNIX_EPOCH;
 
 use terrarium::unix;
-use terrarium::{ChangeKind as Staged, Contents, Kind};
+use terrarium::{ChangeKind as Staged, Clock, Contents, Kind};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind, Word};
@@ -60,10 +61,10 @@ pub(crate) struct World {
 }
 
 impl World {
-    pub(crate) fn new(system: System) -> Self {
+    pub(crate) fn new(system: System, clock: &Clock) -> Self {
         // Building the base only fails if it is written wrong, which the tests
         // catch; an empty filesystem is still a shell.
-        let base = base::build(system).unwrap_or_default();
+        let base = base::build(system, clock).unwrap_or_default();
         let fs = unix::Staged::new(base.clone());
         let home = show(system.home());
 
@@ -321,6 +322,17 @@ impl World {
                 127
             }
         }
+    }
+
+    /// The time that the shell's clock is at, in nanoseconds since the epoch.
+    fn now(&self) -> i64 {
+        self.base
+            .clock()
+            .time()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_nanos()).ok())
+            .unwrap_or_default()
     }
 
     /// Where `arg` is, from the root.
@@ -739,9 +751,9 @@ Everything here is staged on top of an in-memory filesystem.
   find [DIR] [-name PATTERN] [-type f|d|l]
   stat PATH...               all there is to know about something
   echo [-n] TEXT... [> FILE] printing, or writing to a file (>> appends)
-  touch FILE...              making empty files
+  touch FILE...              making empty files, or setting when they were modified
   mkdir [-p] DIR...          making directories
-  cp [-r] FROM... TO         copying
+  cp [-r] FROM... TO         copying, replacing what is in files
   mv FROM... TO              moving and renaming
   ln [-s] TARGET [NAME]      linking
   readlink [-f] PATH         where a link points

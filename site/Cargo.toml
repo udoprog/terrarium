@@ -4,6 +4,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+js-sys = "0.3.107"
 similar = { version = "3.3.0", default-features = false, features = ["text"] }
 sockel = { version = "0.26", default-features = false, features = ["brand-logo", "button", "layout", "code-snippet", "card-grid", "choice", "diff", "terminal"] }
 terrarium = { version = "0.9.3", path = "..", default-features = false, features = ["std", "alloc", "memory", "staged"] }

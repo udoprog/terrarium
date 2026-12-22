@@ -182,3 +182,11 @@ fn apply() {
         "Desktop  Documents  Notes.txt  README  project\n"
     );
 }
+
+#[test]
+fn exports() {
+    let mut shell = shell();
+    let env = ok(&mut shell, "export");
+    assert!(env.starts_with("HOME=/Users/guest\n"), "{env}");
+    assert!(env.contains("\nUSER=guest\n"), "{env}");
+}

@@ -1,6 +1,6 @@
 //! The commands of the Unix shell, which read like GNU's.
 
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 
 use terrarium::Kind;
 use terrarium::unix;
@@ -342,6 +342,12 @@ impl World {
                 }
             };
 
+            if self.is_same(&metadata, &from, &dest) {
+                io.error(&format!("cp: '{source}' and '{to}' are the same file"));
+                status = 1;
+                continue;
+            }
+
             if metadata.kind() == Kind::Dir {
                 if !recursive {
                     io.error(&format!(
@@ -382,10 +388,50 @@ impl World {
         status
     }
 
+    /// Whether copying what is at `from`, which has `metadata`, to `to` would
+    /// replace it with itself, or with a link to itself.
+    fn is_same(&self, metadata: &unix::Metadata, from: &[u8], to: &[u8]) -> bool {
+        let there = if metadata.kind() == Kind::Symlink {
+            self.fs.symlink_metadata(to)
+        } else {
+            self.fs.metadata(to)
+        };
+
+        let Ok(there) = there else {
+            return false;
+        };
+
+        there.id() == metadata.id()
+            || self
+                .fs
+                .metadata(from)
+                .is_ok_and(|target| target.id() == there.id())
+    }
+
+    /// Copy something, replacing a file that is at `to`: a link takes its
+    /// place, and anything else is written into it, so that it keeps its mode.
     fn copy_one(&self, kind: Kind, from: &[u8], to: &[u8]) -> io::Result<()> {
         match kind {
-            Kind::Symlink => self.fs.symlink(&self.fs.read_link(from)?, to),
+            Kind::Symlink => {
+                let target = self.fs.read_link(from)?;
+
+                match self.fs.symlink_metadata(to) {
+                    Ok(there) if there.kind() == Kind::Dir => {
+                        return Err(io::Error::from(ErrorKind::IsADirectory));
+                    }
+                    Ok(_) => self.fs.remove_file(to)?,
+                    Err(_) => {}
+                }
+
+                self.fs.symlink(&target, to)
+            }
             Kind::Dir => self.copy_tree(from, to),
+            _ if self.fs.metadata(to).is_ok() => {
+                let data = self.read(from)?;
+                let mut options = unix::OpenOptions::new();
+                options.write(true).truncate(true);
+                self.fs.open_with(to, &options)?.write_all(&data)
+            }
             _ => self.fs.copy(from, to),
         }
     }
@@ -409,7 +455,10 @@ impl World {
     pub(super) fn export(&mut self, args: &[String], io: &mut Io) -> u8 {
         if args.is_empty() {
             for (name, value) in &self.env {
-                io.line(&format!("declare -x {name}=\"{value}\""));
+                io.line(&match self.system {
+                    System::Linux => format!("declare -x {name}=\"{value}\""),
+                    System::Macos => format!("{name}={value}"),
+                });
             }
 
             return 0;
@@ -1078,14 +1127,16 @@ impl World {
         for arg in args {
             let path = self.path(arg);
 
-            if self.fs.metadata(&path).is_ok() {
-                continue;
-            }
+            let touched = if self.fs.metadata(&path).is_ok() {
+                let times = unix::FileTimes::new().set_modified(self.now());
+                self.fs.set_times(&path, times)
+            } else {
+                let mut options = unix::OpenOptions::new();
+                options.write(true).create(true);
+                self.fs.open_with(&path, &options).map(drop)
+            };
 
-            let mut options = unix::OpenOptions::new();
-            options.write(true).create(true);
-
-            if let Err(error) = self.fs.open_with(&path, &options) {
+            if let Err(error) = touched {
                 io.error(&format!(
                     "touch: cannot touch '{arg}': {}",
                     unix_error(&error)
