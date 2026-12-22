@@ -16,14 +16,14 @@
 //! are under a directory that is made for it. Paths in it are written with
 //! `/`, which every platform separates names with.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{FileTimes, Filesystem, Memory, OpenOptions, Real, Staged};
+use crate::{File, FileTimes, Filesystem, Lock, Memory, OpenOptions, Real, Staged};
 
 /// How the real filesystem behaves where it can be set up to behave
 /// differently, which is what is in memory is set up to do as well.
@@ -205,6 +205,110 @@ fn subjects() -> Vec<Subject> {
     });
 
     out
+}
+
+/// What is kept between the steps of a script that locks files, by the name
+/// that each was locked or opened by.
+#[derive(Default)]
+struct Kept {
+    locks: Vec<(String, Lock)>,
+    files: Vec<(String, File)>,
+}
+
+impl Kept {
+    /// Do a step that locks something or uses what is open, or any other.
+    fn step(&mut self, subject: &Subject, line: &str) -> String {
+        let words = line.split(' ').collect::<Vec<_>>();
+        let path = || subject.root.join(words[1]);
+
+        let result = (|| -> io::Result<String> {
+            Ok(match words[0] {
+                "lock" => match subject.fs.try_lock(path())? {
+                    Some(lock) => {
+                        self.locks.push((words[1].to_string(), lock));
+                        String::from("taken")
+                    }
+                    None => String::from("held"),
+                },
+                "unlock" => {
+                    self.locks.retain(|(name, _)| name != words[1]);
+                    String::new()
+                }
+                "reader" => {
+                    let file = subject.fs.open(path())?;
+                    self.files.push((words[1].to_string(), file));
+                    String::new()
+                }
+                "writer" => {
+                    let options = OpenOptions::new().read(true).write(true).clone();
+                    let file = subject.fs.open_with(path(), &options)?;
+                    self.files.push((words[1].to_string(), file));
+                    String::new()
+                }
+                "truncate" => {
+                    let options = OpenOptions::new().write(true).truncate(true).clone();
+                    subject.fs.open_with(path(), &options)?;
+                    String::new()
+                }
+                // As much as is said from the start.
+                "read" => {
+                    let mut buf = Vec::from([0; 16]);
+                    buf.truncate(words[2].parse().unwrap());
+                    let file = self.file(words[1]);
+                    file.seek(SeekFrom::Start(0))?;
+                    let count = file.read(&mut buf)?;
+                    String::from_utf8_lossy(&buf[..count]).into_owned()
+                }
+                "overwrite" => {
+                    let file = self.file(words[1]);
+                    file.seek(SeekFrom::Start(0))?;
+                    let data = words.get(2).unwrap_or(&"");
+                    file.write(data.as_bytes())?.to_string()
+                }
+                "resize" => {
+                    self.file(words[1]).set_len(words[2].parse().unwrap())?;
+                    String::new()
+                }
+                _ => return Ok(step(&subject.fs, &subject.root, line)),
+            })
+        })();
+
+        result.unwrap_or_else(|error| format!("{:?}", error.kind()))
+    }
+
+    fn file(&mut self, name: &str) -> &mut File {
+        let found = self.files.iter_mut().find(|(at, _)| at == name);
+        &mut found.unwrap().1
+    }
+}
+
+/// Run every script that locks files, only on what is real and in memory,
+/// since locks are not staged.
+fn check_locking(scripts: &[(&str, &[&str])]) {
+    let mut failures = Vec::new();
+
+    for (name, lines) in scripts {
+        let subjects = subjects();
+        let mut real = Kept::default();
+        let mut memory = Kept::default();
+        let mut transcript = Vec::new();
+
+        for (n, line) in lines.iter().enumerate() {
+            let expected = real.step(&subjects[0], line);
+            let got = memory.step(&subjects[1], line);
+
+            if got != expected {
+                failures.push(format!(
+                    "{name}, step {n} `{line}`: real did `{expected}`, memory did `{got}`\n  after: {transcript:?}"
+                ));
+                break;
+            }
+
+            transcript.push(format!("{line} => {expected}"));
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// Run every script, and fail with every one where something did not do
@@ -941,6 +1045,106 @@ fn copying() {
         (
             "what is not there",
             &["cp missing g", "write f", "cp f missing/g", "ls ."],
+        ),
+    ]);
+}
+
+/// Nothing is locked again after it has been unlocked, since tests that start a
+/// process have what is open in it for a moment, which keeps it locked on Unix.
+#[test]
+fn locking() {
+    check_locking(&[
+        (
+            "locked twice",
+            &["lock f", "lock f", "link f g", "lock g", "ls ."],
+        ),
+        (
+            "read",
+            &["write f hello", "lock f", "cat f", "unlock f", "cat f"],
+        ),
+        ("read with nothing in it", &["lock f", "cat f"]),
+        (
+            "read by another name",
+            &["write f hello", "link f g", "lock f", "cat g"],
+        ),
+        (
+            "read through what was open",
+            &[
+                "write f hello",
+                "reader f",
+                "lock f",
+                "read f 5",
+                "unlock f",
+                "read f 5",
+            ],
+        ),
+        (
+            "nothing read or written",
+            &[
+                "write f hello",
+                "writer f",
+                "lock f",
+                "read f 0",
+                "overwrite f",
+            ],
+        ),
+        (
+            "written",
+            &[
+                "write f hello",
+                "writer f",
+                "lock f",
+                "overwrite f HELLO",
+                "unlock f",
+                "cat f",
+            ],
+        ),
+        (
+            "appended",
+            &["write f hello", "lock f", "append f !", "unlock f", "cat f"],
+        ),
+        (
+            "opened to truncate",
+            &["write f hello", "lock f", "truncate f", "unlock f", "cat f"],
+        ),
+        (
+            "made shorter",
+            &[
+                "write f hello",
+                "writer f",
+                "lock f",
+                "resize f 2",
+                "unlock f",
+                "cat f",
+            ],
+        ),
+        (
+            "made longer",
+            &[
+                "write f hello",
+                "writer f",
+                "lock f",
+                "resize f 9",
+                "unlock f",
+                "size f",
+            ],
+        ),
+        (
+            "copied",
+            &["write f hello", "lock f", "cp f g", "unlock f", "ls ."],
+        ),
+        (
+            "copied with nothing in it",
+            &["lock f", "cp f g", "unlock f", "ls ."],
+        ),
+        (
+            "looked at",
+            &["write f hello", "lock f", "size f", "stat f"],
+        ),
+        ("removed", &["write f hello", "lock f", "rm f", "ls ."]),
+        (
+            "renamed",
+            &["write f hello", "lock f", "mv f g", "cat g", "lock g"],
         ),
     ]);
 }
