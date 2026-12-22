@@ -235,6 +235,14 @@ struct Kept {
     locks: Vec<(String, Lock)>,
     files: Vec<(String, File)>,
     dirs: Vec<(String, ReadDir)>,
+    /// When things were modified and changed.
+    marks: Vec<(String, (i64, i64))>,
+}
+
+/// When what is at a path was last modified and changed.
+fn times(fs: &Filesystem, path: &Path) -> io::Result<(i64, i64)> {
+    let metadata = fs.symlink_metadata(path)?.0;
+    Ok((metadata.modified(), metadata.changed()))
 }
 
 impl Kept {
@@ -288,6 +296,62 @@ impl Kept {
                     let options = OpenOptions::new().read(true).write(true).clone();
                     let file = subject.fs.open_with(path(), &options)?;
                     self.files.push((words[1].to_string(), file));
+                    String::new()
+                }
+                "appender" => {
+                    let options = OpenOptions::new().read(true).append(true).clone();
+                    let file = subject.fs.open_with(path(), &options)?;
+                    self.files.push((words[1].to_string(), file));
+                    String::new()
+                }
+                // Remember when something was changed, to tell whether it is
+                // later on, which has to be long enough for the time to move.
+                "mark" => {
+                    let mark = times(&subject.fs, &path())?;
+                    self.marks.push((words[1].to_string(), mark));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    String::new()
+                }
+                // Which times have moved since what is called this was marked,
+                // by what it is called now.
+                "since" => {
+                    let now = times(&subject.fs, &subject.root.join(words[2]))?;
+                    let mark = self.marks.iter().rfind(|(name, _)| name == words[1]);
+                    let (_, was) = mark.unwrap();
+                    let modified = if now.0 == was.0 { "" } else { "modified" };
+                    let changed = if now.1 == was.1 { "" } else { "changed" };
+                    format!("{modified} {changed}")
+                }
+                #[cfg(unix)]
+                "chmod" => {
+                    let mode = u32::from_str_radix(words[2], 8).unwrap();
+                    subject.fs.set_mode(path(), mode)?;
+                    String::new()
+                }
+                // Write nothing, which is not the same as not writing.
+                "nothing" => self.file(words[1]).write(&[])?.to_string(),
+                "seek" => {
+                    let to = SeekFrom::Start(words[2].parse().unwrap());
+                    self.file(words[1]).seek(to)?.to_string()
+                }
+                "tell" => self.file(words[1]).stream_position()?.to_string(),
+                "stamp" => {
+                    let time = crate::time::system_time(words[2].parse().unwrap());
+                    self.file(words[1]).set_modified(time)?;
+                    String::new()
+                }
+                "stamped" => {
+                    let metadata = self.file(words[1]).metadata()?;
+                    crate::time::nanos(metadata.modified()?)?.to_string()
+                }
+                #[cfg(unix)]
+                "names" => self.file(words[1]).metadata()?.nlink().to_string(),
+                // Have what is staged be below, if anything is.
+                "settle" => {
+                    if let Some(staged) = &subject.staged {
+                        staged.apply().unwrap();
+                    }
+
                     String::new()
                 }
                 "truncate" => {
@@ -1715,6 +1779,331 @@ fn open_below_what_is_staged() {
                     "rm f",
                     "apply",
                     "below ls .",
+                ],
+            ),
+        ],
+    );
+}
+
+/// Writing nothing is not a change.
+#[test]
+fn writing_nothing() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "to what is there",
+                &[
+                    "write f hello",
+                    "settle",
+                    "mark f",
+                    "writer f",
+                    "nothing f",
+                    "since f f",
+                    "read f 5",
+                ],
+            ),
+            (
+                "past the end",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "seek f 20",
+                    "nothing f",
+                    "tell f",
+                    "size f",
+                ],
+            ),
+            (
+                "past where anything can be",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "seek f 9223372036854775808",
+                    "seek f 18446744073709551615",
+                    "tell f",
+                    "close f",
+                    "reader f",
+                    "seek f 9223372036854775808",
+                    "tell f",
+                ],
+            ),
+        ],
+    );
+}
+
+/// Which is not at the end after writing nothing there.
+#[cfg(unix)]
+#[test]
+fn appending_nothing() {
+    check_kept(
+        |_| true,
+        &[(
+            "to what is there",
+            &[
+                "write f hello",
+                "settle",
+                "mark f",
+                "appender f",
+                "nothing f",
+                "tell f",
+                "since f f",
+            ],
+        )],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_modes() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "of a directory",
+                &["mkdir d", "mark d", "chmod d 700", "since d d"],
+            ),
+            (
+                "of a directory below",
+                &["mkdir d", "settle", "mark d", "chmod d 700", "since d d"],
+            ),
+            (
+                "of a file",
+                &["write f", "mark f", "chmod f 600", "since f f"],
+            ),
+            (
+                "of a file below",
+                &["write f", "settle", "mark f", "chmod f 600", "since f f"],
+            ),
+            (
+                "before something is made in a directory",
+                &[
+                    "mkdir d",
+                    "settle",
+                    "chmod d 700",
+                    "mark d",
+                    "write d/f",
+                    "since d d",
+                ],
+            ),
+        ],
+    );
+}
+
+/// Whether something is changed by getting or losing a name is up to the
+/// system, and it is on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn renaming_changes() {
+    let scripts: &[(&str, &[&str])] = &[
+        ("a file", &["write f", "mark f", "mv f g", "since f g"]),
+        ("a directory", &["mkdir d", "mark d", "mv d e", "since d e"]),
+        (
+            "a directory into another",
+            &["mkdir d", "mkdir e", "mark d", "mv d e/d", "since d e/d"],
+        ),
+        (
+            "a directory over another",
+            &["mkdir d", "mkdir e", "mark d", "mv d e", "since d e"],
+        ),
+        (
+            "a link",
+            &["symlink missing l", "mark l", "mv l m", "since l m"],
+        ),
+        (
+            "a link that gets and loses a name",
+            &[
+                "symlink missing l",
+                "mark l",
+                "link l m",
+                "since l l",
+                "mark l",
+                "rm m",
+                "since l l",
+            ],
+        ),
+        (
+            "a directory and a link that are exchanged",
+            &[
+                "mkdir d",
+                "symlink missing l",
+                "mark d",
+                "mark l",
+                "swap d l",
+                "since d l",
+                "since l d",
+            ],
+        ),
+    ];
+
+    check_kept(|_| true, scripts);
+
+    // The same where it is below what is staged.
+    for (name, lines) in scripts {
+        let marked = lines.iter().position(|line| line.starts_with("mark"));
+        let mut lines = lines.to_vec();
+        lines.insert(marked.unwrap(), "settle");
+        check_kept(|_| true, &[(name, &lines)]);
+    }
+}
+
+/// What is open is still what it was once it has no name.
+#[cfg(unix)]
+#[test]
+fn removed_while_open() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "to write",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "rm f",
+                    "stamp f 5000",
+                    "stamped f",
+                    "overwrite f J",
+                    "read f 5",
+                    "resize f 3",
+                    "read f 5",
+                    "names f",
+                    "ls .",
+                ],
+            ),
+            (
+                "to write below",
+                &[
+                    "write f hello",
+                    "settle",
+                    "writer f",
+                    "rm f",
+                    "read f 5",
+                    "stamp f 5000",
+                    "stamped f",
+                    "names f",
+                    "overwrite f J",
+                    "read f 5",
+                    "names f",
+                    "ls .",
+                ],
+            ),
+            (
+                "to read",
+                &[
+                    "write f hello",
+                    "reader f",
+                    "rm f",
+                    "stamp f 5000",
+                    "stamped f",
+                    "names f",
+                    "read f 5",
+                ],
+            ),
+            (
+                "to read below",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "rm f",
+                    "stamp f 5000",
+                    "stamped f",
+                    "names f",
+                    "read f 5",
+                ],
+            ),
+            (
+                "by both of its names",
+                &[
+                    "write f hello",
+                    "settle",
+                    "link f g",
+                    "writer f",
+                    "writer g",
+                    "rm f",
+                    "names g",
+                    "rm g",
+                    "overwrite f J",
+                    "read g 5",
+                    "names g",
+                    "close f",
+                    "read g 5",
+                ],
+            ),
+            (
+                "by being replaced",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "settle",
+                    "writer f",
+                    "mv g f",
+                    "overwrite f J",
+                    "read f 5",
+                    "cat f",
+                ],
+            ),
+            (
+                "and made again",
+                &[
+                    "write f hello",
+                    "settle",
+                    "writer f",
+                    "rm f",
+                    "write f x",
+                    "overwrite f J",
+                    "read f 5",
+                    "cat f",
+                    "settle",
+                    "cat f",
+                ],
+            ),
+            (
+                "and something else is removed",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "settle",
+                    "writer f",
+                    "rm f",
+                    "rm g",
+                    "overwrite f J",
+                    "read f 5",
+                ],
+            ),
+            (
+                "and written after it is applied",
+                &[
+                    "write f hello",
+                    "settle",
+                    "writer f",
+                    "rm f",
+                    "overwrite f J",
+                    "settle",
+                    "overwrite f C",
+                    "read f 5",
+                    "ls .",
+                ],
+            ),
+            (
+                "as a directory",
+                &[
+                    "mkdir d",
+                    "reader d",
+                    "rmdir d",
+                    "stamp d 5000",
+                    "stamped d",
+                ],
+            ),
+            (
+                "as a directory below",
+                &[
+                    "mkdir d",
+                    "settle",
+                    "reader d",
+                    "rmdir d",
+                    "stamp d 5000",
+                    "stamped d",
                 ],
             ),
         ],

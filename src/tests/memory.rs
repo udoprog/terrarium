@@ -14,6 +14,34 @@ fn waits_for_lock() {
     });
 }
 
+/// Which can't be compared with the real one, since that has one for every
+/// test.
+#[test]
+fn the_current_directory_is_renamed() {
+    let fs = crate::unix::Memory::new();
+    fs.create_dir_all(b"/a/b/c").unwrap();
+    fs.create_dir_all(b"/other").unwrap();
+    fs.put(b"/a/b/c/file", b"hello").unwrap();
+    fs.set_current_dir(b"/a/b/c").unwrap();
+
+    let check = |at: &str| {
+        assert_eq!(fs.current_dir(), crate::unix::Path::new(at));
+        assert_eq!(fs.metadata(b"file").unwrap().len(), 5);
+    };
+
+    fs.rename(b"/a/b/c", b"/a/b/d").unwrap();
+    check("/a/b/d");
+    fs.rename(b"../../../a", b"../../../e").unwrap();
+    check("/e/b/d");
+    fs.rename(b"/other", b"/another").unwrap();
+    check("/e/b/d");
+    fs.exchange(b"/e/b", b"/another").unwrap();
+    check("/another/d");
+    fs.case_sensitive(false);
+    fs.rename(b"/another", b"/Another").unwrap();
+    check("/Another/d");
+}
+
 #[test]
 fn basic() {
     let fs = Memory::new();

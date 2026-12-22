@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -114,10 +114,14 @@ where
     rooted: bool,
     /// The current directory, written from the root without links.
     current: Arc<Path>,
+    /// The same, which it still is once it is called something else.
+    current_id: NodeId,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
     names: HashMap<NodeId, u64>,
+    /// What is open, which stays for as long as it is, even without a name.
+    held: HashMap<NodeId, Held>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it, if that is kept, which it
     /// only is where it can be taken again.
@@ -131,6 +135,14 @@ where
     /// Where the time comes from, unless the lower layer has a clock.
     clock: Clock,
     lower: L,
+}
+
+#[derive(Default)]
+struct Held {
+    /// How many have it open.
+    count: usize,
+    /// Whether it has lost its last name.
+    removed: bool,
 }
 
 /// Something that has a name, where `O` is what something in the lower layer
@@ -166,6 +178,9 @@ pub(crate) struct Dir<O> {
     /// When it was set to have been last modified, unless something has been
     /// given or lost a name in it since.
     pub(crate) stamp: Option<i64>,
+    /// When something else about it was last changed, such as its name or
+    /// permission bits, unless `time` is later.
+    changed: Option<i64>,
     /// When it was made, unless it is in the lower layer.
     pub(crate) created: Option<i64>,
     /// When it was set to have been created.
@@ -241,6 +256,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> N
         owner: origin.is_none().then(Owner::process),
         time,
         stamp: None,
+        changed: None,
         created: time,
         birth: None,
         origin,
@@ -424,8 +440,10 @@ where
             root,
             rooted: false,
             current: Arc::from(Path::new("/")),
+            current_id: root,
             locks: HashMap::new(),
             names: HashMap::new(),
+            held: HashMap::new(),
             faults: Faults::default(),
             opened: None,
             looked: 0,
@@ -461,6 +479,7 @@ where
             Some(Node::Symlink(_, link)) => link.times.set(times, now),
             Some(Node::Dir(dir)) => {
                 dir.time = Some(now);
+                dir.changed = None;
                 dir.stamp = Some(times.modified.unwrap_or(modified));
                 dir.birth = times.created.or(dir.birth);
 
@@ -621,6 +640,7 @@ where
         let now = self.now();
         let dir = self.dir_mut(dir)?;
         dir.time = Some(now);
+        dir.changed = None;
         dir.stamp = None;
         Ok(())
     }
@@ -1126,21 +1146,23 @@ where
 
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
-        match self.find(id)? {
-            Node::File(file) => file::renamed(file, self.now()),
-            Node::Below(_, origin, _) => {
-                let origin = *origin;
-                self.lower.rely(Rely::Node(origin))?;
-                self.lower.rely(Rely::Touch(origin))?;
+        let now = self.now();
+
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::renamed(file, now),
+            Some(Node::Symlink(_, link)) => link.times.changed = now,
+            Some(Node::Below(_, origin, _)) => {
+                self.lower.rely(Rely::Node(*origin))?;
+                self.lower.rely(Rely::Touch(*origin))?;
             }
-            Node::Dir(Dir {
-                origin: Some(origin),
-                ..
-            }) => {
-                let origin = *origin;
-                self.lower.rely(Rely::Node(origin))?;
+            Some(Node::Dir(dir)) => {
+                if let Some(origin) = dir.origin {
+                    self.lower.rely(Rely::Node(origin))?;
+                }
+
+                dir.changed = Some(now);
             }
-            _ => {}
+            None => return error(ErrorKind::NotFound),
         }
 
         Ok(())
@@ -1182,11 +1204,79 @@ where
         live
     }
 
+    /// Forget everything that has no name, unless it is open. What nothing
+    /// relies on in the lower layer has not lost its name here but there,
+    /// where something else can have it by now.
     fn prune(&mut self) {
         let live = self.live();
-        self.nodes.retain(|id, _| live.contains(id));
+        let Self {
+            nodes, held, lower, ..
+        } = self;
+
+        nodes.retain(|id, node| {
+            if live.contains(id) {
+                return true;
+            }
+
+            let Some(held) = held.get_mut(id) else {
+                return false;
+            };
+
+            held.removed = true;
+            node.origin().is_none_or(|origin| lower.kept(origin))
+        });
+
         self.locks.retain(|id, _| live.contains(id));
-        self.names.retain(|id, _| live.contains(id));
+
+        let nodes = &self.nodes;
+        self.names.retain(|id, _| nodes.contains_key(id));
+    }
+
+    /// Keep something for as long as it is open, which is until it is
+    /// released as many times.
+    fn hold(&mut self, id: NodeId) {
+        let held = self.held.entry(id).or_default();
+        held.count = held.count.saturating_add(1);
+    }
+
+    fn release(&mut self, id: NodeId) {
+        // Which it is not if everything has started over since.
+        let Some(held) = self.held.get_mut(&id) else {
+            return;
+        };
+
+        held.count = held.count.saturating_sub(1);
+
+        if held.count > 0 {
+            return;
+        }
+
+        if held.removed {
+            self.nodes.remove(&id);
+            self.names.remove(&id);
+        }
+
+        self.held.remove(&id);
+    }
+
+    /// Has to come after a directory has been renamed, which the current one
+    /// goes along with if it is that one or in it.
+    fn follow_current(&mut self) {
+        let mut names = Vec::new();
+        let mut id = self.current_id;
+
+        while id != self.root {
+            // It has been removed.
+            let Ok(dir) = self.dir(id) else {
+                return;
+            };
+
+            names.push(&*dir.name);
+            id = dir.parent;
+        }
+
+        names.reverse();
+        self.current = PathBuf::from_names(&names).into();
     }
 
     /// Who a directory that is made here belongs to, which is who has the one
@@ -1247,6 +1337,10 @@ where
                         dir.created,
                     ),
                 };
+
+                if let Some(changed) = dir.changed {
+                    metadata.changed = changed;
+                }
 
                 if let Some(stamp) = dir.stamp {
                     metadata.modified = stamp;
@@ -1522,12 +1616,17 @@ where
         self.0.metadata(id)
     }
 
-    /// Every file that is in it.
+    /// Every file that is in it, which one that is only still open is not.
     pub(crate) fn files(self) -> impl Iterator<Item = &'a SharedFile<L::Origin>> + use<'a, L> {
-        self.0.nodes.values().filter_map(|node| match node {
-            Node::File(file) => Some(file),
-            _ => None,
-        })
+        let removed = |id| self.0.held.get(id).is_some_and(|held| held.removed);
+
+        self.0
+            .nodes
+            .iter()
+            .filter_map(move |(id, node)| match node {
+                Node::File(file) if !removed(id) => Some(file),
+                _ => None,
+            })
     }
 }
 
@@ -1598,15 +1697,13 @@ impl Upper {
     pub(crate) fn set_owner(&self, path: &Path, owner: Owner) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
-        let modified = state.metadata(id)?.modified;
         let now = state.now();
 
         match state.nodes.get_mut(&id) {
             Some(Node::File(file)) => file::set_owner(file, owner, now),
             Some(Node::Dir(dir)) => {
                 dir.owner = Some(owner);
-                dir.time = Some(now);
-                dir.stamp = Some(modified);
+                dir.changed = Some(now);
             }
             _ => return error(ErrorKind::NotFound),
         }
@@ -1695,7 +1792,8 @@ where
     }
 
     /// A file in the lower layer, which is known about as what it is here
-    /// while it is still here, and as what it is there once it is not.
+    /// while it is still here, and as what it is there once it is not, which is
+    /// when what is staged has been applied or it is gone there.
     fn below(&self, file: File, id: NodeId) -> File {
         let fs = self.clone();
 
@@ -1711,7 +1809,7 @@ where
 
     /// A directory that is open, which is known about as what it is here
     /// while it is still here, and as what it was when it was opened once it
-    /// is not.
+    /// is not, like in [`Self::below`].
     fn directory(&self, opened: Stat, id: NodeId) -> File {
         let fs = self.clone();
 
@@ -1740,6 +1838,7 @@ where
         }
 
         state.current = at.rooted().into();
+        state.current_id = id;
         Ok(())
     }
 
@@ -1827,23 +1926,24 @@ where
     pub(crate) fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
+        let state = &mut *state;
         let id = state.resolve(path, true)?;
 
         let now = state.now();
 
         match state.nodes.get_mut(&id) {
             Some(Node::File(file)) => file::set_mode(file, mode, now),
-            Some(
-                Node::Dir(Dir {
-                    origin: Some(origin),
-                    ..
-                })
-                | Node::Below(_, origin, _),
-            ) => {
-                let origin = *origin;
-                state.lower.set_mode(origin, mode & mode::BITS)?;
+            Some(Node::Dir(dir)) => {
+                match dir.origin {
+                    Some(origin) => state.lower.set_mode(origin, mode & mode::BITS)?,
+                    None => dir.mode = Some(mode & mode::BITS),
+                }
+
+                dir.changed = Some(now);
             }
-            Some(Node::Dir(dir)) => dir.mode = Some(mode & mode::BITS),
+            Some(Node::Below(_, origin, _)) => {
+                state.lower.set_mode(*origin, mode & mode::BITS)?;
+            }
             _ => return error(ErrorKind::NotFound),
         }
 
@@ -1875,15 +1975,11 @@ where
             opened.push(at.rooted());
         }
 
-        drop(state);
+        let opened = self.opening(state, id);
 
         // Which can be done to what is only open to read on Unix, since that
         // is up to who owns it.
-        let fs = self.clone();
-        let file = file.with_times(move |times| {
-            fs.change()?;
-            guard(&fs.state).set_times(id, times)
-        });
+        let file = file.with_times(move |times| file::Backing::set_times(&opened, times));
 
         Ok(self.checked(file))
     }
@@ -1891,17 +1987,18 @@ where
     /// Create a file with something in it, which can be written to after.
     pub(crate) fn create_with(&self, path: &Path, data: MemoryData<L::Origin>) -> io::Result<File> {
         self.change()?;
-        let file = guard(&self.state).made(path, data)?;
+        let mut state = guard(&self.state);
+        let file = state.made(path, data)?;
 
         guard(&file).mode = Some(mode::FILE);
 
-        let id = file::file_id(&file);
+        let backing = self.opening(state, file::file_id(&file));
         Ok(file::handle(
             Some(file),
             false,
             false,
             Platform::Unix,
-            self.backing(id),
+            backing,
         ))
     }
 
@@ -1945,8 +2042,7 @@ where
             Err(id) => (id, state.ready(id)?),
         };
 
-        drop(state);
-        let backing = self.backing(id);
+        let backing = self.opening(state, id);
         let file = file::handle(
             file,
             options.reads(),
@@ -1957,8 +2053,12 @@ where
         Ok(self.checked(file))
     }
 
-    /// What a file that is open to write to is in.
-    fn backing(&self, id: NodeId) -> Opened<L> {
+    /// Open something for as long as what is returned is kept. That locks the
+    /// filesystem when it is dropped, so it takes the lock that is held.
+    fn opening(&self, mut state: MutexGuard<'_, State<L>>, id: NodeId) -> Opened<L> {
+        state.hold(id);
+        drop(state);
+
         Opened {
             fs: self.clone(),
             id,
@@ -2108,6 +2208,7 @@ where
                 state.renamed(from_id)?;
                 state.unname(from_dir, &from_name)?;
                 state.name(from_dir, to_name, from_id)?;
+                state.follow_current();
             }
 
             return Ok(());
@@ -2151,6 +2252,7 @@ where
 
         state.name(to_dir, to_name, from_id)?;
         state.unname(from_dir, &from_name)?;
+        state.follow_current();
         state.prune();
         Ok(())
     }
@@ -2196,7 +2298,9 @@ where
         state.renamed(a_id)?;
         state.renamed(b_id)?;
         state.name(a_dir, a_name, b_id)?;
-        state.name(b_dir, b_name, a_id)
+        state.name(b_dir, b_name, a_id)?;
+        state.follow_current();
+        Ok(())
     }
 
     pub(crate) fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -2276,13 +2380,23 @@ where
     }
 }
 
-/// A file that is open to write to, by what it is in a filesystem.
+/// Something that is open, by what it is in a filesystem, which keeps it even
+/// if it loses its name, see [`State::hold`].
 struct Opened<L>
 where
     L: Lower<Unit = u8>,
 {
     fs: Upper<L>,
     id: NodeId,
+}
+
+impl<L> Drop for Opened<L>
+where
+    L: Lower<Unit = u8>,
+{
+    fn drop(&mut self) {
+        guard(&self.fs.state).release(self.id);
+    }
 }
 
 impl<L> file::Backing for Opened<L>

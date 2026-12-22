@@ -226,7 +226,7 @@ pub(crate) struct Staging {
     /// Everything that has been found. What was found is kept even if it has
     /// been found again since, since what relies on it still has to hold.
     seen: Vec<Seen>,
-    /// When files below were given another name or lost one.
+    /// When files and symbolic links below were last changed.
     touched: HashMap<Id, i64>,
     /// How many more names things below have than they had, or fewer.
     links: HashMap<Id, i64>,
@@ -415,7 +415,7 @@ impl Staging {
             (_, None) => self.look(found)?.ok_or(ErrorKind::NotFound)?,
         };
 
-        if metadata.kind() == Kind::File
+        if metadata.kind() != Kind::Dir
             && let Some(touched) = self.touched.get(&metadata.id())
         {
             metadata.changed = metadata.changed().max(*touched);
@@ -536,7 +536,7 @@ impl Lower for Staging {
         match rely {
             Rely::Node(found) => self.depend(found)?,
             Rely::Touch(found) => {
-                if self.seen(found).kind == Kind::File {
+                if self.seen(found).kind != Kind::Dir {
                     let id = self.current(found)?.id();
                     self.touched.insert(id, self.base.clock().now());
                 }
@@ -3514,6 +3514,8 @@ impl Staged {
     /// something holds it with [`Self::lock`]. Locks are not staged, so the directory
     /// that it is in has to be there below.
     ///
+    /// This needs permission to both read and write the file below.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -3538,6 +3540,8 @@ impl Staged {
     /// Share a lock on a file below, which is made if it is not there, waiting until
     /// nothing holds it with [`Self::lock`]. Locks are not staged, so the directory
     /// that it is in has to be there below.
+    ///
+    /// This needs permission to both read and write the file below.
     ///
     /// # Errors
     ///

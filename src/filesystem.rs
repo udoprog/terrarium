@@ -659,7 +659,10 @@ pub(crate) fn seek(
         io::SeekFrom::End(offset) => i128::from(len()?) + i128::from(offset),
     };
 
-    u64::try_from(position).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    // Where something is in a file is signed on both platforms.
+    i64::try_from(position)
+        .and_then(u64::try_from)
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -2653,6 +2656,8 @@ impl Filesystem {
     /// holds it with [`Self::lock`]. Any number can share it at once, and
     /// [`Self::lock`] waits for all of them.
     ///
+    /// On Unix this needs permission to both read and write the file.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -2677,6 +2682,8 @@ impl Filesystem {
     /// Share a lock on a file, which is made if it is not there, waiting until
     /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
     /// [`Self::lock`] waits for all of them.
+    ///
+    /// On Unix this needs permission to both read and write the file.
     ///
     /// # Errors
     ///

@@ -73,12 +73,13 @@ pub(crate) fn link_metadata(
     }
 }
 
-/// The times of a symbolic link, which only change when they are set.
+/// The times of a symbolic link, where when it was modified only changes when
+/// it is set.
 pub(crate) struct LinkTimes {
     /// When it was made.
     pub(crate) made: i64,
-    /// When it was last changed, which is when it was made or its times
-    /// were last set.
+    /// When it was last changed, which is when it was made, its times were
+    /// last set, or it last got or lost a name on Unix.
     pub(crate) changed: i64,
     /// The times that it was set to have.
     pub(crate) stamps: Times,

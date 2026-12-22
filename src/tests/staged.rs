@@ -3415,3 +3415,47 @@ fn what_is_opened_is_not_remembered() {
     upper.open(path).unwrap();
     assert!(upper.opened().is_empty());
 }
+
+/// Which would otherwise be copied to be what it already is.
+#[test]
+fn writing_nothing_stages_nothing() {
+    let base = Memory::new();
+    base.put("/file", b"hello").unwrap();
+    let staged = Staged::new(base);
+    let options = OpenOptions::new().write(true).clone();
+    let mut file = staged.open_with(Path::new("/file"), &options).unwrap();
+
+    assert_eq!(file.write(b"").unwrap(), 0);
+    assert!(staged.changes().unwrap().is_empty());
+    assert!(staged.operations().is_empty());
+}
+
+/// What is kept for as long as it is open is not any longer.
+#[test]
+fn what_is_removed_goes_once_it_is_closed() {
+    let fs = unix::Staged::new(unix::Memory::new());
+    let kept = Arc::new(());
+
+    for removed_first in [true, false] {
+        let data = kept.clone();
+        let read = move || {
+            let _ = &data;
+            Ok(b"hello".to_vec())
+        };
+        fs.create_from(b"/file", 5, Arc::new(read)).unwrap();
+        let one = fs.open(b"/file").unwrap();
+        let two = fs.open(b"/file").unwrap();
+        drop(one);
+
+        if removed_first {
+            fs.remove_file(b"/file").unwrap();
+            assert_eq!(Arc::strong_count(&kept), 2);
+            drop(two);
+        } else {
+            drop(two);
+            fs.remove_file(b"/file").unwrap();
+        }
+
+        assert_eq!(Arc::strong_count(&kept), 1);
+    }
+}

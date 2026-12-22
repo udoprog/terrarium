@@ -690,7 +690,7 @@ impl PathBuf {
     }
 
     /// The path from the root through `names`.
-    #[cfg(any(test, feature = "staged"))]
+    #[cfg(any(feature = "memory", feature = "staged"))]
     pub(crate) fn from_names<N: AsRef<[u8]>>(names: &[N]) -> Self {
         let mut out = Vec::from([SEPARATOR]);
 

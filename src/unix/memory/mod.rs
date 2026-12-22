@@ -874,7 +874,9 @@ mod public {
         ///
         /// Returns an error if the filesystem operation cannot be completed,
         /// and [`io::ErrorKind::Unsupported`] if it is to be set when it was
-        /// created, unless it behaves like [APFS](Self::new_apfs).
+        /// created, unless it behaves like [APFS](Self::new_apfs). Something
+        /// has to be there even if no times are set, which Linux does not look
+        /// at.
         ///
         /// # Examples
         ///

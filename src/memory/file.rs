@@ -648,22 +648,20 @@ impl<B: Backing> Io for Handle<B> {
     }
 
     fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        // Which changes nothing about the file, nor where the next write goes.
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
         let mut cursor = guard(&self.cursor);
         let append = self.append;
         let mut position = cursor.position;
 
-        if !buf.is_empty() {
-            self.backing.access(Access::Write)?;
-        }
+        self.backing.access(Access::Write)?;
 
         self.modify(|data| {
             if append {
                 position = data.len() as u64;
-            }
-
-            // Writing nothing does not extend the file.
-            if buf.is_empty() {
-                return Ok(());
             }
 
             let end = position.saturating_add(buf.len() as u64);
