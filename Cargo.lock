@@ -67,7 +67,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -444,9 +444,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "linux-raw-sys"
@@ -589,15 +589,15 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -692,9 +692,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sockel"
-version = "0.26.0"
+version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45136899621c3304e781b491dd558fbae8e768d996e9cc5212e05a5d3a43d3e2"
+checksum = "a12b90942dbcee762903f26ce1a431798a39e0a1edfddd2b9cf124350c7c5a25"
 dependencies = [
  "avt",
  "js-sys",
@@ -708,9 +708,9 @@ dependencies = [
 
 [[package]]
 name = "sockel-core"
-version = "0.26.0"
+version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24faab304306905e989621f1d4ca16d26ceadec87a8f8b0a213ae60b2bf4b3fa"
+checksum = "916852f624398bcff17a9312fc648d8258c1c01d1494768f675e48019fdecb91"
 dependencies = [
  "yew",
 ]
@@ -757,7 +757,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -766,7 +766,7 @@ version = "0.9.3"
 dependencies = [
  "libc",
  "tempfile",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -824,9 +824,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "pin-project-lite",
  "tokio-macros",
@@ -1012,12 +1012,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

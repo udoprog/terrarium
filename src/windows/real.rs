@@ -471,7 +471,7 @@ fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
     with_ended(target.as_wide(), |target| {
         with_path(path, |path| {
             // SAFETY: Both are ended.
-            if unsafe { CreateSymbolicLinkW(path, target, flags) } {
+            if unsafe { CreateSymbolicLinkW(path, target, flags) } != 0 {
                 return Ok(());
             }
 
@@ -486,7 +486,7 @@ fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
             flags &= !SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
 
             // SAFETY: Both are ended.
-            if unsafe { CreateSymbolicLinkW(path, target, flags) } {
+            if unsafe { CreateSymbolicLinkW(path, target, flags) } != 0 {
                 return Ok(());
             }
 
