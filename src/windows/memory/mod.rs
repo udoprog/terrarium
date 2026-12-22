@@ -1186,7 +1186,8 @@ mod public {
 
         /// Lock a file, which is made if it is not there, unless it is locked already.
         /// The lock is held until what is returned is dropped. Until then nothing can
-        /// read or write what is in the file, like on Windows.
+        /// read or write what is in the file, or replace it by moving something over
+        /// it, like on Windows.
         ///
         /// # Errors
         ///
@@ -1213,7 +1214,8 @@ mod public {
 
         /// Lock a file, which is made if it is not there, waiting until nothing else
         /// holds it. The lock is held until what is returned is dropped. Until then
-        /// nothing can read or write what is in the file, like on Windows.
+        /// nothing can read or write what is in the file, or replace it by moving
+        /// something over it, like on Windows.
         ///
         /// # Errors
         ///

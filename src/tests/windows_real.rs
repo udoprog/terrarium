@@ -1,6 +1,7 @@
 //! What only [`windows::Real`] does, which is compared with what std does.
 
 use std::ffi::OsString;
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -90,4 +91,49 @@ fn read_dir_of_nothing_is_not_found() {
     let std = std::fs::read_dir("").unwrap_err();
     assert_eq!(ours.kind(), std.kind());
     assert_eq!(ours.raw_os_error(), std.raw_os_error());
+}
+
+/// What is in memory fails with the very error that Windows has for reading or
+/// writing what is locked, which has no kind to compare.
+#[test]
+fn locked_errors_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = locked_errors(&windows::Real.into(), &units(dir.path()));
+
+    let fs = windows::Memory::new_ntfs();
+    let root = units(Path::new(r"C:\dir"));
+    fs.create_dir_all(&root).unwrap();
+    let memory = locked_errors(&fs.into(), &root);
+
+    assert_eq!(memory, real);
+    assert_eq!(real, [Some(33); 4]);
+}
+
+/// What reading, writing, appending to and copying a locked file fail with.
+fn locked_errors(fs: &windows::Filesystem, root: &[u16]) -> [Option<i32>; 4] {
+    let path = |name: &str| {
+        let mut path = root.to_vec();
+        path.push(u16::from(b'\\'));
+        path.extend(name.encode_utf16());
+        path
+    };
+
+    let raw = |result: io::Result<usize>| result.unwrap_err().raw_os_error();
+    let write = windows::OpenOptions::new().write(true).clone();
+    let append = windows::OpenOptions::new().append(true).clone();
+
+    let mut file = fs.create(path("file")).unwrap();
+    file.write_all(b"hello").unwrap();
+    drop(file);
+
+    let _lock = fs.lock(path("file")).unwrap();
+    let mut writer = fs.open_with(path("file"), &write).unwrap();
+    let mut appender = fs.open_with(path("file"), &append).unwrap();
+
+    [
+        raw(fs.open(path("file")).unwrap().read(&mut [0; 5])),
+        raw(writer.write(b"x")),
+        raw(appender.write(b"x")),
+        raw(fs.copy(path("file"), path("copy")).map(|()| 0)),
+    ]
 }

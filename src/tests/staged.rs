@@ -872,6 +872,49 @@ fn windows_temporary_names_take_a_prefix() {
     }
 }
 
+/// A lock is on what is below, so on Windows it keeps that from being read and
+/// replaced, but has nothing to do with what has been staged.
+#[test]
+fn locked_below_on_windows() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    fn read(fs: &windows::Filesystem) -> io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        fs.open(w(r"C:\file"))?.read_to_end(&mut data)?;
+        Ok(data)
+    }
+
+    let base = windows::Memory::new_ntfs();
+    base.put(w(r"C:\file"), b"hello").unwrap();
+    let staged = windows::Staged::new(base.clone());
+    let fs = windows::Filesystem::from(staged.clone());
+    let below = windows::Filesystem::from(base);
+    let append = windows::OpenOptions::new().append(true).clone();
+
+    let lock = staged.lock(w(r"C:\file")).unwrap();
+    assert_eq!(read(&fs).unwrap_err().raw_os_error(), Some(33));
+
+    // What is there has to be read to have something to write to.
+    let mut file = staged.open_with(w(r"C:\file"), &append).unwrap();
+    assert_eq!(file.write(b"!").unwrap_err().raw_os_error(), Some(33));
+    drop(lock);
+    file.write_all(b"!").unwrap();
+
+    let lock = staged.lock(w(r"C:\file")).unwrap();
+    assert_eq!(read(&fs).unwrap(), b"hello!");
+    file.write_all(b"!").unwrap();
+
+    let error = staged.apply().unwrap_err();
+    let Reason::Failed(error) = error.reason else {
+        panic!("nothing was changed in the meantime");
+    };
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    drop(lock);
+    assert_eq!(read(&below).unwrap(), b"hello");
+}
+
 #[test]
 fn writes_to_what_is_below() {
     let (base, fs) = with(&["/dir/a", "/dir/b"]);

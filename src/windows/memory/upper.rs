@@ -2261,6 +2261,14 @@ where
             return error(ErrorKind::PermissionDenied);
         }
 
+        // What is locked is open, which Windows does not replace.
+        if let Some((_, id)) = &existing
+            && *id != from_id
+            && state.lock_of(*id).is_held()
+        {
+            return error(ErrorKind::PermissionDenied);
+        }
+
         state.renamed(from_id)?;
 
         if let Some((name, there)) = &existing {

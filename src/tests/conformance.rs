@@ -23,7 +23,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{File, FileTimes, Filesystem, Lock, Memory, OpenOptions, Real, Staged};
+use crate::{File, FileTimes, Filesystem, Lock, Memory, OpenOptions, Real, Reason, Staged};
 
 /// How the real filesystem behaves where it can be set up to behave
 /// differently, which is what is in memory is set up to do as well.
@@ -142,6 +142,8 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
 struct Subject {
     name: &'static str,
     fs: Filesystem,
+    /// The same as `fs`, if that is what is staged.
+    staged: Option<Staged>,
     root: PathBuf,
     /// What is kept alive for as long as it is used.
     _keep: Option<tempfile::TempDir>,
@@ -176,6 +178,7 @@ fn subjects() -> Vec<Subject> {
     let mut out = Vec::from([Subject {
         name: "real",
         fs: Real.into(),
+        staged: None,
         root,
         _keep: Some(dir),
     }]);
@@ -184,22 +187,27 @@ fn subjects() -> Vec<Subject> {
     out.push(Subject {
         name: "memory",
         fs: fs.into(),
+        staged: None,
         root,
         _keep: None,
     });
 
     let (dir, root) = real_root();
+    let staged = Staged::new(Real);
     out.push(Subject {
         name: "staged on real",
-        fs: Staged::new(Real).into(),
+        fs: staged.clone().into(),
+        staged: Some(staged),
         root,
         _keep: Some(dir),
     });
 
     let (base, root) = memory(profile);
+    let staged = Staged::new(base);
     out.push(Subject {
         name: "staged on memory",
-        fs: Staged::new(base).into(),
+        fs: staged.clone().into(),
+        staged: Some(staged),
         root,
         _keep: None,
     });
@@ -218,6 +226,12 @@ struct Kept {
 impl Kept {
     /// Do a step that locks something or uses what is open, or any other.
     fn step(&mut self, subject: &Subject, line: &str) -> String {
+        // What is done to what is below what is staged.
+        if let Some(line) = line.strip_prefix("below ") {
+            let below = subject.staged.as_ref().unwrap().base();
+            return step(below, &subject.root, line);
+        }
+
         let words = line.split(' ').collect::<Vec<_>>();
         let path = || subject.root.join(words[1]);
 
@@ -265,6 +279,13 @@ impl Kept {
                     let data = words.get(2).unwrap_or(&"");
                     file.write(data.as_bytes())?.to_string()
                 }
+                "apply" => match subject.staged.as_ref().unwrap().apply() {
+                    Ok(()) => String::new(),
+                    Err(error) => match error.reason {
+                        Reason::Changed(..) => String::from("changed"),
+                        Reason::Failed(error) => return Err(error),
+                    },
+                },
                 "resize" => {
                     self.file(words[1]).set_len(words[2].parse().unwrap())?;
                     String::new()
@@ -282,13 +303,17 @@ impl Kept {
     }
 }
 
-/// Run every script that locks files, only on what is real and in memory,
-/// since locks are not staged.
-fn check_locking(scripts: &[(&str, &[&str])]) {
+/// Run every script that locks files on what is real and in memory, or on what
+/// is `staged` on each of them. What is staged is not compared with what is
+/// not, since a lock is on what is below.
+fn check_locking(staged: bool, scripts: &[(&str, &[&str])]) {
     let mut failures = Vec::new();
 
     for (name, lines) in scripts {
-        let subjects = subjects();
+        let subjects = subjects()
+            .into_iter()
+            .filter(|subject| subject.staged.is_some() == staged)
+            .collect::<Vec<_>>();
         let mut real = Kept::default();
         let mut memory = Kept::default();
         let mut transcript = Vec::new();
@@ -1053,100 +1078,185 @@ fn copying() {
 /// process have what is open in it for a moment, which keeps it locked on Unix.
 #[test]
 fn locking() {
-    check_locking(&[
-        (
-            "locked twice",
-            &["lock f", "lock f", "link f g", "lock g", "ls ."],
-        ),
-        (
-            "read",
-            &["write f hello", "lock f", "cat f", "unlock f", "cat f"],
-        ),
-        ("read with nothing in it", &["lock f", "cat f"]),
-        (
-            "read by another name",
-            &["write f hello", "link f g", "lock f", "cat g"],
-        ),
-        (
-            "read through what was open",
-            &[
-                "write f hello",
-                "reader f",
-                "lock f",
-                "read f 5",
-                "unlock f",
-                "read f 5",
-            ],
-        ),
-        (
-            "nothing read or written",
-            &[
-                "write f hello",
-                "writer f",
-                "lock f",
-                "read f 0",
-                "overwrite f",
-            ],
-        ),
-        (
-            "written",
-            &[
-                "write f hello",
-                "writer f",
-                "lock f",
-                "overwrite f HELLO",
-                "unlock f",
-                "cat f",
-            ],
-        ),
-        (
-            "appended",
-            &["write f hello", "lock f", "append f !", "unlock f", "cat f"],
-        ),
-        (
-            "opened to truncate",
-            &["write f hello", "lock f", "truncate f", "unlock f", "cat f"],
-        ),
-        (
-            "made shorter",
-            &[
-                "write f hello",
-                "writer f",
-                "lock f",
-                "resize f 2",
-                "unlock f",
-                "cat f",
-            ],
-        ),
-        (
-            "made longer",
-            &[
-                "write f hello",
-                "writer f",
-                "lock f",
-                "resize f 9",
-                "unlock f",
-                "size f",
-            ],
-        ),
-        (
-            "copied",
-            &["write f hello", "lock f", "cp f g", "unlock f", "ls ."],
-        ),
-        (
-            "copied with nothing in it",
-            &["lock f", "cp f g", "unlock f", "ls ."],
-        ),
-        (
-            "looked at",
-            &["write f hello", "lock f", "size f", "stat f"],
-        ),
-        ("removed", &["write f hello", "lock f", "rm f", "ls ."]),
-        (
-            "renamed",
-            &["write f hello", "lock f", "mv f g", "cat g", "lock g"],
-        ),
-    ]);
+    check_locking(
+        false,
+        &[
+            (
+                "locked twice",
+                &["lock f", "lock f", "link f g", "lock g", "ls ."],
+            ),
+            (
+                "read",
+                &["write f hello", "lock f", "cat f", "unlock f", "cat f"],
+            ),
+            ("read with nothing in it", &["lock f", "cat f"]),
+            (
+                "read by another name",
+                &["write f hello", "link f g", "lock f", "cat g"],
+            ),
+            (
+                "read through what was open",
+                &[
+                    "write f hello",
+                    "reader f",
+                    "lock f",
+                    "read f 5",
+                    "unlock f",
+                    "read f 5",
+                ],
+            ),
+            (
+                "nothing read or written",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "lock f",
+                    "read f 0",
+                    "overwrite f",
+                ],
+            ),
+            (
+                "written",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "lock f",
+                    "overwrite f HELLO",
+                    "unlock f",
+                    "cat f",
+                ],
+            ),
+            (
+                "appended",
+                &["write f hello", "lock f", "append f !", "unlock f", "cat f"],
+            ),
+            (
+                "opened to truncate",
+                &["write f hello", "lock f", "truncate f", "unlock f", "cat f"],
+            ),
+            (
+                "made shorter",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "lock f",
+                    "resize f 2",
+                    "unlock f",
+                    "cat f",
+                ],
+            ),
+            (
+                "made longer",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "lock f",
+                    "resize f 9",
+                    "unlock f",
+                    "size f",
+                ],
+            ),
+            (
+                "copied",
+                &["write f hello", "lock f", "cp f g", "unlock f", "ls ."],
+            ),
+            (
+                "copied with nothing in it",
+                &["lock f", "cp f g", "unlock f", "ls ."],
+            ),
+            (
+                "looked at",
+                &["write f hello", "lock f", "size f", "stat f"],
+            ),
+            ("removed", &["write f hello", "lock f", "rm f", "ls ."]),
+            (
+                "renamed",
+                &["write f hello", "lock f", "mv f g", "cat g", "lock g"],
+            ),
+            (
+                "renamed over",
+                &["write f hello", "write g x", "lock f", "mv g f", "ls ."],
+            ),
+        ],
+    );
+}
+
+/// What is staged locks what is below, which keeps what is there from being
+/// read and replaced, but not what is staged from being changed.
+#[test]
+fn locking_below_what_is_staged() {
+    check_locking(
+        true,
+        &[
+            (
+                "read",
+                &[
+                    "below write f hello",
+                    "lock f",
+                    "cat f",
+                    "unlock f",
+                    "cat f",
+                ],
+            ),
+            (
+                "read once it is staged",
+                &["below write f hello", "append f !", "lock f", "cat f"],
+            ),
+            (
+                "appended",
+                &["below write f hello", "lock f", "append f !", "cat f"],
+            ),
+            (
+                "truncated",
+                &["below write f hello", "lock f", "truncate f", "cat f"],
+            ),
+            (
+                "something else applied",
+                &["lock f", "write g hello", "apply", "below cat g"],
+            ),
+            (
+                "replaced",
+                &[
+                    "below write f hello",
+                    "append f !",
+                    "lock f",
+                    "apply",
+                    "unlock f",
+                    "below cat f",
+                ],
+            ),
+            (
+                "removed",
+                &[
+                    "below write f hello",
+                    "rm f",
+                    "lock f",
+                    "apply",
+                    "below ls .",
+                ],
+            ),
+            (
+                "renamed",
+                &[
+                    "below write f hello",
+                    "mv f g",
+                    "lock f",
+                    "apply",
+                    "below ls .",
+                ],
+            ),
+            (
+                "copied",
+                &[
+                    "below write f hello",
+                    "cp f g",
+                    "lock f",
+                    "apply",
+                    "below ls .",
+                ],
+            ),
+        ],
+    );
 }
 
 #[test]

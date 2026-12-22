@@ -3141,6 +3141,9 @@ impl Staged {
     /// already. Locks are not staged, so the directory that it is in has to be
     /// there below.
     ///
+    /// What is read from below fails while it is locked, and so does applying what
+    /// replaces it. What has been staged can still be read and written.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.
@@ -3165,6 +3168,9 @@ impl Staged {
     /// Lock a file below, which is made if it is not there, waiting until nothing
     /// else holds it. Locks are not staged, so the directory that it is in has to
     /// be there below.
+    ///
+    /// What is read from below fails while it is locked, and so does applying what
+    /// replaces it. What has been staged can still be read and written.
     ///
     /// # Errors
     ///

@@ -763,6 +763,12 @@ mod windows {
             check(read(&fs, r"C:\file").unwrap_err());
             check(fs.put(w(r"C:\file"), b"y").unwrap_err());
             check(fs.copy(w(r"C:\file"), w(r"C:\copy")).unwrap_err());
+
+            // It is not replaced either, since what has it locked has it open.
+            put(&fs, r"C:\other", b"y");
+            let error = fs.rename(w(r"C:\other"), w(r"C:\file")).unwrap_err();
+            assert_eq!(error.kind(), PermissionDenied);
+            assert_eq!(fs.metadata(w(r"C:\other")).unwrap().len(), 1);
             assert_eq!(open.read(&mut []).unwrap(), 0);
 
             fs.remove_file(w(r"C:\file")).unwrap();
