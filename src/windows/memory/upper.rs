@@ -69,8 +69,8 @@ where
     upper: Upper<L>,
     /// The directory, until everything in it has been read.
     dir: Option<NodeId>,
-    /// Kept for as long as there is more to read, see [`State::is_open`].
-    open: Option<Arc<Locked>>,
+    /// Kept for as long as there is more to read.
+    open: Option<Open>,
     /// The name that was read last.
     after: Option<Name>,
 }
@@ -127,6 +127,10 @@ impl Location {
     }
 }
 
+/// Kept by whatever has something open, by the name that it was opened by. The
+/// root of a volume has no name.
+type Open = Option<Arc<()>>;
+
 struct State<L>
 where
     L: Lower<Unit = u16>,
@@ -141,9 +145,10 @@ where
     current: Arc<Location>,
     /// The current directory of each other volume that has had one.
     elsewhere: BTreeMap<Volume, Arc<Location>>,
-    /// What each thing that has been opened is locked by, which everything that
-    /// has it open keeps, see [`State::is_open`].
     locks: HashMap<NodeId, Arc<Locked>>,
+    /// The names in directories that things have been opened by. Each is open
+    /// for as long as something else than this keeps it, see [`Open`].
+    names: HashMap<(NodeId, Name), Arc<()>>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it.
     opened: Vec<Location>,
@@ -523,6 +528,7 @@ where
             current: Arc::new(Location::root(Volume::Drive(b'C'))),
             elsewhere: BTreeMap::new(),
             locks: HashMap::new(),
+            names: HashMap::new(),
             faults: Faults::default(),
             opened: Vec::new(),
             looked: 0,
@@ -637,7 +643,9 @@ where
     /// written like this from now on.
     fn name(&mut self, dir: NodeId, name: Name, id: NodeId) -> io::Result<()> {
         let found = self.dir(dir)?;
-        let had = self.entry_of(found, &name).map(|(had, _)| had.clone());
+        let had = self
+            .entry_of(found, &name)
+            .map(|(had, slot)| (had.clone(), slot));
 
         if let Some(origin) = found.origin {
             self.lower.rely(Rely::Inside(origin))?;
@@ -648,9 +656,16 @@ where
             }
         }
 
+        // What something else has open by this name is not what it is now.
+        match &had {
+            Some((_, Slot::At(had))) if *had == id => {}
+            Some((had, _)) => _ = self.names.remove(&(dir, had.clone())),
+            None => _ = self.names.remove(&(dir, name.clone())),
+        }
+
         let entries = &mut self.dir_mut(dir)?.entries;
 
-        if let Some(had) = had {
+        if let Some((had, _)) = had {
             entries.remove(&had);
         }
 
@@ -1417,45 +1432,65 @@ where
 
         self.nodes.retain(|id, _| live.contains(id));
         self.locks.retain(|id, _| live.contains(id));
+
+        let nodes = &self.nodes;
+        self.names.retain(|(dir, name), _| match nodes.get(dir) {
+            Some(Node::Dir(dir)) => matches!(dir.entries.get(name), Some(Slot::At(..))),
+            _ => false,
+        });
     }
 
-    /// Whether something has a file or directory open, or has it locked, which
-    /// is when what it is locked by is kept by something else than this.
-    fn is_open(&self, id: NodeId) -> bool {
-        let locked = self.locks.get(&id);
-        locked.is_some_and(|locked| Arc::strong_count(locked) > 1)
+    /// Open what a path leads to by the name that it has there, which is open
+    /// until what is returned is dropped.
+    fn open_name(&mut self, path: &Path) -> io::Result<Open> {
+        let (at, _) = self.resolve_traced(path, true)?;
+        self.open_at(&at)
     }
 
-    /// Whether something that is in a directory, however deep, is open.
-    fn has_open(&self, dir: NodeId) -> bool {
-        // Which is most often nothing at all.
-        if !self.locks.keys().any(|id| self.is_open(*id)) {
-            return false;
-        }
+    fn open_at(&mut self, at: &Location) -> io::Result<Open> {
+        let Some((name, way)) = at.names.split_last() else {
+            return Ok(None);
+        };
 
-        let mut queue = Vec::from([dir]);
+        let mut dir = self.root(&at.volume)?;
 
-        while let Some(id) = queue.pop() {
-            let Ok(dir) = self.dir(id) else {
-                continue;
+        for name in way {
+            dir = match self.lookup(dir, name, false)? {
+                Some(id) => id,
+                None => return error(ErrorKind::NotFound),
             };
-
-            for slot in dir.entries.values() {
-                if let Slot::At(id) = slot {
-                    if self.is_open(*id) {
-                        return true;
-                    }
-
-                    queue.push(*id);
-                }
-            }
         }
 
-        false
+        let name = self.stored(dir, name)?;
+        Ok(Some(self.names.entry((dir, name)).or_default().clone()))
     }
 
-    /// What something is locked by, whichever of its names is used, which has
-    /// to be kept for as long as it is open.
+    /// Whether something has what is in a directory open by a name there. It
+    /// is not if it was opened by another name of it.
+    fn is_open(&self, dir: NodeId, name: &Name) -> bool {
+        let open = self.names.get(&(dir, name.clone()));
+        open.is_some_and(|open| Arc::strong_count(open) > 1)
+    }
+
+    /// Whether something that is in a directory, however deep, is open by its
+    /// name there.
+    fn has_open(&self, dir: NodeId) -> bool {
+        self.names.iter().any(|((parent, _), open)| {
+            Arc::strong_count(open) > 1 && self.within(*parent, dir).unwrap_or_default()
+        })
+    }
+
+    /// Has to come after something has got another name, which it is then open
+    /// by if it was by the one it had.
+    fn moved_open(&mut self, from: &(NodeId, Name), to: (NodeId, Name)) {
+        if let Some(open) = self.names.remove(from)
+            && Arc::strong_count(&open) > 1
+        {
+            self.names.insert(to, open);
+        }
+    }
+
+    /// What a file is locked by, whichever of its names is used.
     fn lock_of(&mut self, id: NodeId) -> Arc<Locked> {
         self.locks.entry(id).or_default().clone()
     }
@@ -1802,7 +1837,9 @@ impl Upper {
         Ok(())
     }
 
-    fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
+    /// What a file is locked by, which is open for as long as it is locked or
+    /// waited for.
+    fn locked(&self, path: &Path) -> io::Result<(Arc<Locked>, Open)> {
         let mut state = guard(&self.state);
 
         let id = match state.walk_creating(path)? {
@@ -1814,15 +1851,18 @@ impl Upper {
             }
         };
 
-        Ok(state.lock_of(id))
+        let open = state.open_name(path)?;
+        Ok((state.lock_of(id), open))
     }
 
     pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-        Ok(common::try_lock(self.locked(path)?))
+        let (locked, open) = self.locked(path)?;
+        Ok(common::try_lock(locked).map(|lock| Lock::new((lock, open))))
     }
 
     pub(crate) fn lock(&self, path: &Path) -> io::Result<Lock> {
-        Ok(common::lock(self.locked(path)?))
+        let (locked, open) = self.locked(path)?;
+        Ok(Lock::new((common::lock(locked), open)))
     }
 }
 
@@ -1908,10 +1948,12 @@ where
 
     /// Like [`Upper::checked`], for one that is only open to read it, which
     /// also fails while it is locked.
-    fn checked_unlocked(&self, file: File, locked: Arc<Locked>) -> File {
+    fn checked_unlocked(&self, file: File, locked: Arc<Locked>, open: Open) -> File {
         let fs = self.clone();
 
         file::checked(file, move |len| {
+            // Which is kept along with this.
+            let _ = &open;
             fs.read()?;
 
             if len == 0 {
@@ -2010,11 +2052,12 @@ where
         // What the lower layer has is made known once, like a directory that
         // is opened, rather than every time an entry is read.
         state.fill(id)?;
+        let open = state.open_name(path)?;
 
         Ok(ReadDir {
             upper: self.clone(),
             dir: Some(id),
-            open: Some(state.lock_of(id)),
+            open: Some(open),
             after: None,
         })
     }
@@ -2052,10 +2095,11 @@ where
             _ => return error(ErrorKind::PermissionDenied),
         };
 
+        let open = state.open_at(&at)?;
         state.opened.push(at);
         let locked = state.lock_of(id);
         drop(state);
-        Ok(self.checked_unlocked(file, locked))
+        Ok(self.checked_unlocked(file, locked, open))
     }
 
     /// Create a file with something in it, which can be written to after.
@@ -2070,13 +2114,14 @@ where
         let file = state.made(path, data)?;
         let id = file::file_id(&file);
         let locked = state.lock_of(id);
+        let open = state.open_name(path)?;
         drop(state);
         Ok(file::handle(
             Some(file),
             false,
             false,
             Platform::Windows,
-            self.backing(id, locked),
+            self.backing(id, locked, open),
         ))
     }
 
@@ -2126,8 +2171,9 @@ where
         };
 
         let locked = state.lock_of(id);
+        let open = state.open_name(path)?;
         drop(state);
-        let backing = self.backing(id, locked);
+        let backing = self.backing(id, locked, open);
         let file = file::handle(
             file,
             options.reads(),
@@ -2139,11 +2185,12 @@ where
     }
 
     /// What a file that is open to write to is in.
-    fn backing(&self, id: NodeId, locked: Arc<Locked>) -> Opened<L> {
+    fn backing(&self, id: NodeId, locked: Arc<Locked>, open: Open) -> Opened<L> {
         Opened {
             fs: self.clone(),
             id,
             locked,
+            _open: open,
         }
     }
 
@@ -2314,7 +2361,8 @@ where
             if to_name != from_name {
                 state.renamed(from_id)?;
                 state.unname(from_dir, &from_name)?;
-                state.name(from_dir, to_name, from_id)?;
+                state.name(from_dir, to_name.clone(), from_id)?;
+                state.moved_open(&(from_dir, from_name), (from_dir, to_name));
             }
 
             return Ok(());
@@ -2333,9 +2381,9 @@ where
 
         // Another name of the same file is not replaced by anything else.
         if state.rules.open
-            && let Some((_, id)) = &existing
+            && let Some((name, id)) = &existing
             && *id != from_id
-            && state.is_open(*id)
+            && state.is_open(to_dir, name)
         {
             return error(ErrorKind::PermissionDenied);
         }
@@ -2350,8 +2398,9 @@ where
             }
         }
 
-        state.name(to_dir, to_name, from_id)?;
+        state.name(to_dir, to_name.clone(), from_id)?;
         state.unname(from_dir, &from_name)?;
+        state.moved_open(&(from_dir, from_name), (to_dir, to_name));
         state.prune();
         Ok(())
     }
@@ -2409,6 +2458,7 @@ where
     id: NodeId,
     /// Kept since the file can be open for longer than it has a name.
     locked: Arc<Locked>,
+    _open: Open,
 }
 
 impl<L> file::Backing for Opened<L>

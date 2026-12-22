@@ -307,7 +307,8 @@ mod public {
         ///   deep, which goes for a directory that is being read as well.
         ///
         /// A file that is open can still be moved and removed itself. It is open
-        /// until every [`File`] or [`Lock`] of it is dropped.
+        /// until every [`File`] or [`Lock`] of it is dropped, and only by the name
+        /// that it was opened by: its other names are not in the way.
         ///
         /// It is to begin with, also without [`Memory::new_ntfs`].
         ///

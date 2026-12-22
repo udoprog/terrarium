@@ -1326,6 +1326,51 @@ fn open_files() {
                 &["write f hello", "link f g", "reader f", "mv g f", "cat f"],
             ),
             (
+                "replaced where it was opened through a link",
+                &[
+                    "write f hello",
+                    "symlink f l",
+                    "write g x",
+                    "reader l",
+                    "mv g f",
+                    "ls .",
+                ],
+            ),
+            (
+                "replaced after another has got its name",
+                &[
+                    "write f hello",
+                    "reader f",
+                    "rm f",
+                    "write f x",
+                    "write g y",
+                    "mv g f",
+                    "cat f",
+                ],
+            ),
+            (
+                "replaced where it has been moved to",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "reader f",
+                    "mv f h",
+                    "mv g h",
+                    "ls .",
+                ],
+            ),
+            (
+                "locked by another name",
+                &[
+                    "write f hello",
+                    "link f h",
+                    "write g x",
+                    "lock h",
+                    "mv g f",
+                    "ls .",
+                ],
+            ),
+            (
                 "replaces something",
                 &["write f hello", "write g x", "reader g", "mv g f", "cat f"],
             ),

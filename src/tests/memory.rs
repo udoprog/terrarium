@@ -780,6 +780,25 @@ mod windows {
             assert_eq!(entries.by_ref().count(), 1);
             assert_eq!(rename(r"C:\dir", r"C:\to"), Ok(()));
 
+            // Only the name that it was opened by is in the way, which can be
+            // through a link.
+            put(&fs, r"C:\one", b"x");
+            put(&fs, r"C:\new", b"n");
+            fs.create_dir_all(w(r"C:\in")).unwrap();
+            fs.hard_link(w(r"C:\one"), w(r"C:\two")).unwrap();
+            fs.hard_link(w(r"C:\one"), w(r"C:\in\three")).unwrap();
+            fs.symlink(w("one"), w(r"C:\link")).unwrap();
+            let open = fs.lock(w(r"C:\LINK")).unwrap();
+            assert_eq!(rename(r"C:\in", r"C:\out"), Ok(()));
+            assert_eq!(rename(r"C:\new", r"C:\two"), Ok(()));
+            assert_eq!(rename(r"C:\two", r"C:\one"), Err(PermissionDenied));
+
+            // Nor is it once something else has the name.
+            fs.remove_file(w(r"C:\one")).unwrap();
+            put(&fs, r"C:\one", b"y");
+            assert_eq!(rename(r"C:\two", r"C:\one"), Ok(()));
+            drop(open);
+
             fs.strict_open_files(false);
             let _a = fs.open(w(r"C:\a")).unwrap();
             let _file = fs.open(w(r"C:\to\other\file")).unwrap();
