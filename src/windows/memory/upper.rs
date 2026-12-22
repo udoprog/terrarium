@@ -2191,8 +2191,12 @@ where
             return error(ErrorKind::NotADirectory);
         }
 
-        let locked = state.lock_of(id);
-        state.unlocked(&locked)?;
+        // Nothing is read from one that is empty, so it can be copied while it is
+        // locked.
+        if state.len(id)? > 0 {
+            let locked = state.lock_of(id);
+            state.unlocked(&locked)?;
+        }
 
         // What it is a copy of is relied on, which goes for a copy of a copy
         // as well.

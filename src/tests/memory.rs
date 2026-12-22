@@ -764,6 +764,13 @@ mod windows {
             check(fs.put(w(r"C:\file"), b"y").unwrap_err());
             check(fs.copy(w(r"C:\file"), w(r"C:\copy")).unwrap_err());
 
+            // There is nothing to read to copy one that is empty.
+            put(&fs, r"C:\empty", b"");
+            let empty = fs.lock(w(r"C:\empty")).unwrap();
+            fs.copy(w(r"C:\empty"), w(r"C:\copy")).unwrap();
+            fs.remove_file(w(r"C:\copy")).unwrap();
+            drop(empty);
+
             // It is not replaced either, since what has it locked has it open.
             put(&fs, r"C:\other", b"y");
             let error = fs.rename(w(r"C:\other"), w(r"C:\file")).unwrap_err();
