@@ -52,11 +52,13 @@ mod public {
     /// What else Windows does differently is done the same on every platform to
     /// begin with, and can each be done like Windows does it, which
     /// [`Memory::new_ntfs`] does all of: what [`strict_trailing_separators`],
-    /// [`native_errors`] and [`nul_device`] say.
+    /// [`native_errors`] and [`nul_device`] say. What is open is in the way of
+    /// what moves it like on Windows to begin with, see [`strict_open_files`].
     ///
     /// [`strict_trailing_separators`]: Memory::strict_trailing_separators
     /// [`native_errors`]: Memory::native_errors
     /// [`nul_device`]: Memory::nul_device
+    /// [`strict_open_files`]: Memory::strict_open_files
     ///
     /// Clones refer to the same filesystem. Open files read the current
     /// contents of the shared underlying file. [`Memory`] is this one on
@@ -295,6 +297,41 @@ mod public {
         /// ```
         pub fn strict_trailing_separators(&self, yes: bool) {
             self.inner.rules(|rules| rules.trailing = yes);
+        }
+
+        /// Configure whether what is open is in the way like it is on Windows,
+        /// which fails with [`io::ErrorKind::PermissionDenied`]:
+        ///
+        /// * Moving something over a file that is open, or that is locked.
+        /// * Moving a directory that has something in it that is open, however
+        ///   deep, which goes for a directory that is being read as well.
+        ///
+        /// A file that is open can still be moved and removed itself. It is open
+        /// until every [`File`] or [`Lock`] of it is dropped.
+        ///
+        /// It is to begin with, also without [`Memory::new_ntfs`].
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\old"), b"old")?;
+        /// fs.put(&w(r"C:\new"), b"new")?;
+        ///
+        /// let open = fs.open(&w(r"C:\old"))?;
+        /// let error = fs.rename(&w(r"C:\new"), &w(r"C:\old")).unwrap_err();
+        /// assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        ///
+        /// fs.strict_open_files(false);
+        /// fs.rename(&w(r"C:\new"), &w(r"C:\old"))?;
+        /// # drop(open);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn strict_open_files(&self, yes: bool) {
+            self.inner.rules(|rules| rules.open = yes);
         }
 
         /// Configure whether errors are the ones that Windows gives, where it

@@ -69,6 +69,8 @@ where
     upper: Upper<L>,
     /// The directory, until everything in it has been read.
     dir: Option<NodeId>,
+    /// Kept for as long as there is more to read, see [`State::is_open`].
+    open: Option<Arc<Locked>>,
     /// The name that was read last.
     after: Option<Name>,
 }
@@ -85,6 +87,7 @@ where
 
         let Some((name, file_type)) = next else {
             self.dir = None;
+            self.open = None;
             return None;
         };
 
@@ -138,6 +141,8 @@ where
     current: Arc<Location>,
     /// The current directory of each other volume that has had one.
     elsewhere: BTreeMap<Volume, Arc<Location>>,
+    /// What each thing that has been opened is locked by, which everything that
+    /// has it open keeps, see [`State::is_open`].
     locks: HashMap<NodeId, Arc<Locked>>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it.
@@ -155,8 +160,8 @@ where
 }
 
 /// What can be done the way Windows does it, which is all done otherwise to
-/// begin with, see [`Rules::ntfs`].
-#[derive(Debug, Clone, Copy, Default)]
+/// begin with but for what is open, see [`Rules::ntfs`].
+#[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each is one thing done like Windows"
@@ -173,6 +178,20 @@ pub struct Rules {
     /// Whether a link that is the last name of a path is followed only to
     /// what it was made to lead to, a directory or not.
     pub(crate) typed: bool,
+    /// Whether what is open is not replaced, and what it is in not moved.
+    pub(crate) open: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            trailing: false,
+            errors: false,
+            nul: false,
+            typed: false,
+            open: true,
+        }
+    }
 }
 
 impl Rules {
@@ -183,6 +202,7 @@ impl Rules {
             errors: true,
             nul: true,
             typed: true,
+            open: true,
         }
     }
 }
@@ -1399,7 +1419,43 @@ where
         self.locks.retain(|id, _| live.contains(id));
     }
 
-    /// What a file is locked by, whichever of its names is used.
+    /// Whether something has a file or directory open, or has it locked, which
+    /// is when what it is locked by is kept by something else than this.
+    fn is_open(&self, id: NodeId) -> bool {
+        let locked = self.locks.get(&id);
+        locked.is_some_and(|locked| Arc::strong_count(locked) > 1)
+    }
+
+    /// Whether something that is in a directory, however deep, is open.
+    fn has_open(&self, dir: NodeId) -> bool {
+        // Which is most often nothing at all.
+        if !self.locks.keys().any(|id| self.is_open(*id)) {
+            return false;
+        }
+
+        let mut queue = Vec::from([dir]);
+
+        while let Some(id) = queue.pop() {
+            let Ok(dir) = self.dir(id) else {
+                continue;
+            };
+
+            for slot in dir.entries.values() {
+                if let Slot::At(id) = slot {
+                    if self.is_open(*id) {
+                        return true;
+                    }
+
+                    queue.push(*id);
+                }
+            }
+        }
+
+        false
+    }
+
+    /// What something is locked by, whichever of its names is used, which has
+    /// to be kept for as long as it is open.
     fn lock_of(&mut self, id: NodeId) -> Arc<Locked> {
         self.locks.entry(id).or_default().clone()
     }
@@ -1958,6 +2014,7 @@ where
         Ok(ReadDir {
             upper: self.clone(),
             dir: Some(id),
+            open: Some(state.lock_of(id)),
             after: None,
         })
     }
@@ -2240,6 +2297,15 @@ where
             None => None,
         };
 
+        // What something in it is open keeps where it is, also from being called
+        // by another case.
+        if state.rules.open
+            && (from_dir != to_dir || from_name != to_name)
+            && state.has_open(from_id)
+        {
+            return error(ErrorKind::PermissionDenied);
+        }
+
         // The same name, which can be written with another case.
         if let Some((name, _)) = &existing
             && from_dir == to_dir
@@ -2265,10 +2331,11 @@ where
             return error(ErrorKind::PermissionDenied);
         }
 
-        // What is locked is open, which Windows does not replace.
-        if let Some((_, id)) = &existing
+        // Another name of the same file is not replaced by anything else.
+        if state.rules.open
+            && let Some((_, id)) = &existing
             && *id != from_id
-            && state.lock_of(*id).is_held()
+            && state.is_open(*id)
         {
             return error(ErrorKind::PermissionDenied);
         }

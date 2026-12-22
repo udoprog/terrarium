@@ -740,6 +740,54 @@ mod windows {
         assert_eq!(fs.metadata(w(r"C:\new")).unwrap_err().kind(), NotFound);
     }
 
+    /// What is open is in the way of what replaces it or moves what it is in,
+    /// unless it is set not to be.
+    #[test]
+    fn open_files() {
+        for fs in [windows::Memory::new(), windows::Memory::new_ntfs()] {
+            fs.create_dir_all(w(r"C:\dir\sub")).unwrap();
+            put(&fs, r"C:\dir\sub\file", b"x");
+            put(&fs, r"C:\a", b"a");
+            put(&fs, r"C:\b", b"b");
+            let rename = |from: &str, to: &str| fs.rename(w(from), w(to)).map_err(|e| e.kind());
+            let write = OpenOptions::new().write(true).clone();
+
+            let reader = fs.open(w(r"C:\a")).unwrap();
+            let writer = fs.open_with(w(r"C:\a"), &write).unwrap();
+            assert_eq!(rename(r"C:\b", r"C:\a"), Err(PermissionDenied));
+            drop(reader);
+            assert_eq!(rename(r"C:\b", r"C:\a"), Err(PermissionDenied));
+
+            // It can be moved itself, and is in the way where it is then.
+            assert_eq!(rename(r"C:\a", r"C:\c"), Ok(()));
+            assert_eq!(rename(r"C:\b", r"C:\c"), Err(PermissionDenied));
+            drop(writer);
+            assert_eq!(rename(r"C:\b", r"C:\c"), Ok(()));
+
+            let made = fs.create(w(r"C:\a")).unwrap();
+            assert_eq!(rename(r"C:\c", r"C:\a"), Err(PermissionDenied));
+            drop(made);
+
+            let inside = fs.open(w(r"C:\dir\sub\file")).unwrap();
+            assert_eq!(rename(r"C:\dir", r"C:\to"), Err(PermissionDenied));
+            assert_eq!(rename(r"C:\dir", r"C:\DIR"), Err(PermissionDenied));
+            drop(inside);
+
+            let mut entries = fs.read_dir(w(r"C:\dir\sub")).unwrap();
+            assert_eq!(rename(r"C:\dir", r"C:\to"), Err(PermissionDenied));
+            assert_eq!(rename(r"C:\dir\sub", r"C:\dir\other"), Ok(()));
+            // It is closed once there is nothing more to read.
+            assert_eq!(entries.by_ref().count(), 1);
+            assert_eq!(rename(r"C:\dir", r"C:\to"), Ok(()));
+
+            fs.strict_open_files(false);
+            let _a = fs.open(w(r"C:\a")).unwrap();
+            let _file = fs.open(w(r"C:\to\other\file")).unwrap();
+            assert_eq!(rename(r"C:\c", r"C:\a"), Ok(()));
+            assert_eq!(rename(r"C:\to", r"C:\dir"), Ok(()));
+        }
+    }
+
     /// What a file that is locked fails with when it is read or written, also
     /// once it has no name.
     #[test]

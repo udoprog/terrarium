@@ -23,7 +23,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{File, FileTimes, Filesystem, Lock, Memory, OpenOptions, Real, Reason, Staged};
+use crate::{
+    File, FileTimes, Filesystem, Lock, Memory, OpenOptions, ReadDir, Real, Reason, Staged,
+};
 
 /// How the real filesystem behaves where it can be set up to behave
 /// differently, which is what is in memory is set up to do as well.
@@ -215,12 +217,13 @@ fn subjects() -> Vec<Subject> {
     out
 }
 
-/// What is kept between the steps of a script that locks files, by the name
-/// that each was locked or opened by.
+/// What is kept between the steps of a script that locks files or has them
+/// open, by the name that each was locked or opened by.
 #[derive(Default)]
 struct Kept {
     locks: Vec<(String, Lock)>,
     files: Vec<(String, File)>,
+    dirs: Vec<(String, ReadDir)>,
 }
 
 impl Kept {
@@ -246,6 +249,16 @@ impl Kept {
                 },
                 "unlock" => {
                     self.locks.retain(|(name, _)| name != words[1]);
+                    String::new()
+                }
+                "reading" => {
+                    let entries = subject.fs.read_dir(path())?;
+                    self.dirs.push((words[1].to_string(), entries));
+                    String::new()
+                }
+                "close" => {
+                    self.files.retain(|(name, _)| name != words[1]);
+                    self.dirs.retain(|(name, _)| name != words[1]);
                     String::new()
                 }
                 "reader" => {
@@ -307,26 +320,32 @@ impl Kept {
 /// is `staged` on each of them. What is staged is not compared with what is
 /// not, since a lock is on what is below.
 fn check_locking(staged: bool, scripts: &[(&str, &[&str])]) {
+    check_kept(|subject| subject.staged.is_some() == staged, scripts);
+}
+
+/// Run every script that keeps things between its steps on each of what is
+/// `compared`, with the first of them.
+fn check_kept(compared: impl Fn(&Subject) -> bool, scripts: &[(&str, &[&str])]) {
     let mut failures = Vec::new();
 
     for (name, lines) in scripts {
-        let subjects = subjects()
-            .into_iter()
-            .filter(|subject| subject.staged.is_some() == staged)
-            .collect::<Vec<_>>();
-        let mut real = Kept::default();
-        let mut memory = Kept::default();
+        let subjects = subjects().into_iter().filter(&compared).collect::<Vec<_>>();
+        let mut kept = subjects.iter().map(|_| Kept::default()).collect::<Vec<_>>();
         let mut transcript = Vec::new();
 
-        for (n, line) in lines.iter().enumerate() {
-            let expected = real.step(&subjects[0], line);
-            let got = memory.step(&subjects[1], line);
+        'lines: for (n, line) in lines.iter().enumerate() {
+            let expected = kept[0].step(&subjects[0], line);
 
-            if got != expected {
-                failures.push(format!(
-                    "{name}, step {n} `{line}`: real did `{expected}`, memory did `{got}`\n  after: {transcript:?}"
-                ));
-                break;
+            for (subject, kept) in subjects.iter().zip(&mut kept).skip(1) {
+                let got = kept.step(subject, line);
+
+                if got != expected {
+                    failures.push(format!(
+                        "{name}, step {n} `{line}`: {} did `{expected}`, {} did `{got}`\n  after: {transcript:?}",
+                        subjects[0].name, subject.name
+                    ));
+                    break 'lines;
+                }
             }
 
             transcript.push(format!("{line} => {expected}"));
@@ -1251,6 +1270,197 @@ fn locking_below_what_is_staged() {
                     "below write f hello",
                     "cp f g",
                     "lock f",
+                    "apply",
+                    "below ls .",
+                ],
+            ),
+        ],
+    );
+}
+
+/// What is open is in the way of some of what is done to it on Windows.
+#[test]
+fn open_files() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "replaced while it is read",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "reader f",
+                    "mv g f",
+                    "read f 5",
+                    "ls .",
+                ],
+            ),
+            (
+                "replaced while it is written",
+                &["write f hello", "write g x", "writer f", "mv g f", "ls ."],
+            ),
+            (
+                "replaced once it is closed",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "reader f",
+                    "close f",
+                    "mv g f",
+                    "cat f",
+                ],
+            ),
+            (
+                "replaced by another name that is not open",
+                &[
+                    "write f hello",
+                    "link f h",
+                    "write g x",
+                    "reader h",
+                    "mv g f",
+                    "ls .",
+                ],
+            ),
+            (
+                "replaced by another name of itself",
+                &["write f hello", "link f g", "reader f", "mv g f", "cat f"],
+            ),
+            (
+                "replaces something",
+                &["write f hello", "write g x", "reader g", "mv g f", "cat f"],
+            ),
+            (
+                "moved",
+                &["write f hello", "reader f", "mv f g", "read f 5", "ls ."],
+            ),
+            (
+                "moved into a directory",
+                &["write f hello", "mkdir d", "reader f", "mv f d/f", "ls d"],
+            ),
+            (
+                "in a directory that is moved",
+                &["mkdir d", "write d/f hello", "reader d/f", "mv d e", "ls ."],
+            ),
+            (
+                "deep in a directory that is moved",
+                &[
+                    "mkdir d/e",
+                    "write d/e/f hello",
+                    "writer d/e/f",
+                    "mv d g",
+                    "ls .",
+                ],
+            ),
+            (
+                "open by another name than in a directory that is moved",
+                &[
+                    "mkdir d",
+                    "write f hello",
+                    "link f d/f",
+                    "reader f",
+                    "mv d e",
+                    "ls .",
+                ],
+            ),
+            (
+                "removed from a directory that is moved",
+                &[
+                    "mkdir d",
+                    "write d/f hello",
+                    "reader d/f",
+                    "rm d/f",
+                    "mv d e",
+                    "ls .",
+                ],
+            ),
+            (
+                "removed",
+                &[
+                    "write f hello",
+                    "reader f",
+                    "rm f",
+                    "ls .",
+                    "read f 5",
+                    "write f x",
+                ],
+            ),
+            (
+                "removed along with what it is in",
+                &[
+                    "mkdir d",
+                    "write d/f hello",
+                    "reader d/f",
+                    "rmall d",
+                    "ls .",
+                ],
+            ),
+            (
+                "a directory that is read and moved",
+                &["mkdir d/e", "reading d", "mv d f", "ls ."],
+            ),
+            (
+                "a directory that is read in one that is moved",
+                &["mkdir d/e", "reading d/e", "mv d f", "ls ."],
+            ),
+            (
+                "a directory that is read and removed",
+                &["mkdir d", "reading d", "rmdir d", "ls ."],
+            ),
+            (
+                "truncated",
+                &["write f hello", "reader f", "truncate f", "read f 5"],
+            ),
+            (
+                "copied and linked",
+                &["write f hello", "writer f", "cp f g", "link f h", "ls ."],
+            ),
+        ],
+    );
+}
+
+/// What is below is open for as long as it is read through what is staged.
+#[test]
+fn open_below_what_is_staged() {
+    check_kept(
+        |subject| subject.staged.is_some(),
+        &[
+            (
+                "replaced",
+                &[
+                    "below write f hello",
+                    "reader f",
+                    "append f !",
+                    "apply",
+                    "below cat f",
+                ],
+            ),
+            (
+                "replaced once it is closed",
+                &[
+                    "below write f hello",
+                    "reader f",
+                    "append f !",
+                    "close f",
+                    "apply",
+                    "below cat f",
+                ],
+            ),
+            (
+                "in a directory that is moved",
+                &[
+                    "below mkdir d",
+                    "below write d/f hello",
+                    "mv d e",
+                    "reader e/f",
+                    "apply",
+                ],
+            ),
+            (
+                "removed",
+                &[
+                    "below write f hello",
+                    "reader f",
+                    "rm f",
                     "apply",
                     "below ls .",
                 ],
