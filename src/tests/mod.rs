@@ -1358,9 +1358,11 @@ fn locking_through_links(env: &Env) {
     assert!(held.is_some());
     assert_eq!(env.kind("link"), Ok(Kind::Symlink));
     assert_eq!(env.kind("a"), Ok(Kind::File));
-    assert_eq!(env.read("a").as_deref(), Ok(""));
     assert!(lock("a").unwrap().is_none());
     assert!(lock("link").unwrap().is_none());
+    // Windows doesn't let anything else read what is locked.
+    drop(held);
+    assert_eq!(env.read("a").as_deref(), Ok(""));
 
     // Through every link, from where each of them is.
     let held = env.fs.lock(env.path("second")).unwrap();
