@@ -74,8 +74,8 @@ pub use self::staged::Staged;
 #[cfg(target_vendor = "apple")]
 use std::time::SystemTime;
 
-/// What only Unix has about [`Metadata`](crate::Metadata), its permission
-/// bits and its device and inode number, like
+/// What only Unix has about [`Metadata`](crate::Metadata), such as its
+/// permission bits, its device and inode number, and how many names it has, like
 /// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
 /// this crate.
 ///
@@ -223,6 +223,49 @@ pub trait MetadataExt: ext::Sealed {
     #[must_use]
     fn ino(&self) -> u64;
 
+    /// How many names it has, like [`std::os::unix::fs::MetadataExt::nlink`], see
+    /// [`Metadata::nlink`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::nlink`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.nlink
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.nlink(), 2);
+    /// fs.remove_file(Path::new("/file"))?;
+    /// assert_eq!(fs.metadata(Path::new("/link"))?.nlink(), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn nlink(&self) -> u64;
+
+    /// How many blocks of 512 bytes it takes, like
+    /// [`std::os::unix::fs::MetadataExt::blocks`], see [`Metadata::blocks`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::blocks`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.blocks
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    /// use terrarium::unix::MetadataExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", &[0; 513])?;
+    /// assert_eq!(fs.metadata(Path::new("/file"))?.blocks(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn blocks(&self) -> u64;
+
     /// When anything about it was last changed, in whole seconds since the
     /// Unix epoch, like [`std::os::unix::fs::MetadataExt::ctime`]. This goes
     /// by the clock and not by what programs claim, so it can't be set to
@@ -303,6 +346,16 @@ impl MetadataExt for crate::Metadata {
     #[inline]
     fn ino(&self) -> u64 {
         self.0.ino()
+    }
+
+    #[inline]
+    fn nlink(&self) -> u64 {
+        self.0.nlink()
+    }
+
+    #[inline]
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
     }
 
     #[inline]

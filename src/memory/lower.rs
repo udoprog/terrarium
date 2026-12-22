@@ -113,6 +113,17 @@ pub(crate) trait Lower: Send + 'static {
         Ok(None)
     }
 
+    /// Be told how many more names what is relied on has than it had, or fewer.
+    fn linked(&mut self, node: Self::Origin, more: i64) {
+        _ = (node, more);
+    }
+
+    /// What is known about something in the lower layer that has been opened,
+    /// with the names that it has by now.
+    fn opened(&self, metadata: Stat) -> Stat {
+        metadata
+    }
+
     /// Where a symbolic link leads.
     ///
     /// # Errors

@@ -396,6 +396,36 @@ fn exchange() {
     }
 }
 
+/// How many names and blocks something has is what std says, whichever way it is
+/// looked at.
+#[test]
+fn names_and_blocks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (dir, root) = root();
+    let fs = unix::Real;
+    let path = join(&root, b"file");
+    let mut file = fs.create(&path).unwrap();
+    file.write_all(&[1; 10_000]).unwrap();
+    // Where it is on the disk can be decided first when it is written there.
+    file.sync_all().unwrap();
+    fs.hard_link(&path, join(&root, b"hard")).unwrap();
+    fs.symlink(b"file", join(&root, b"link")).unwrap();
+
+    for name in ["file", "hard", "link", ""] {
+        let expected = std::fs::symlink_metadata(dir.path().join(name)).unwrap();
+        let found = fs.symlink_metadata(join(&root, name.as_bytes())).unwrap();
+        assert_eq!(found.nlink(), expected.nlink(), "{name}");
+        assert_eq!(found.blocks(), expected.blocks(), "{name}");
+    }
+
+    let expected = std::fs::metadata(dir.path().join("file")).unwrap();
+    let found = file.stat().unwrap();
+    assert_eq!(found.nlink, Some(2));
+    assert_eq!(found.blocks, Some(expected.blocks()));
+    assert!(expected.blocks() > 0);
+}
+
 #[test]
 fn locks() {
     let (_dir, root) = root();

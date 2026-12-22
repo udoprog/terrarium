@@ -1647,6 +1647,7 @@ where
                 0,
                 Platform::Windows,
                 None,
+                None,
                 &link.times,
             ),
             Node::File(file) => file::file_metadata(file),

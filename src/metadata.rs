@@ -19,13 +19,15 @@ use crate::{FileId, Kind};
 
 /// What the memory and staged filesystems of either platform go by, which
 /// is never seen outside of them. Only those that behave like on Unix give it
-/// permission bits and an owner.
+/// permission bits, an owner, and how many names and blocks it has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
     pub(crate) mode: Option<u32>,
     pub(crate) owner: Option<Owner>,
+    pub(crate) nlink: Option<u64>,
+    pub(crate) blocks: Option<u64>,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
@@ -37,6 +39,12 @@ pub(crate) struct Stat {
 pub(crate) struct Owner {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
+}
+
+/// How many blocks something in memory takes, which are 512 bytes each.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) const fn blocks(len: u64) -> u64 {
+    len.div_ceil(512)
 }
 
 #[cfg(any(feature = "memory", feature = "staged"))]

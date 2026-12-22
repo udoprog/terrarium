@@ -228,6 +228,8 @@ pub(crate) struct Staging {
     seen: Vec<Seen>,
     /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
+    /// How many more names things below have than they had, or fewer.
+    links: HashMap<Id, i64>,
     /// The times that things below are set to have.
     stamps: HashMap<Id, Times>,
     /// The permission bits that things below are to have.
@@ -243,6 +245,7 @@ impl Staging {
             base,
             seen: Vec::new(),
             touched: HashMap::new(),
+            links: HashMap::new(),
             stamps: HashMap::new(),
             modes: HashMap::new(),
         }
@@ -427,7 +430,7 @@ impl Staging {
             metadata.mode = Some(*mode);
         }
 
-        Ok(metadata)
+        Ok(self.opened(metadata))
     }
 }
 
@@ -568,6 +571,22 @@ impl Lower for Staging {
 
     fn metadata(&self, node: Found) -> io::Result<Stat> {
         self.current(node)
+    }
+
+    fn linked(&mut self, node: Found, more: i64) {
+        if let Some(metadata) = self.seen(node).metadata {
+            let links = self.links.entry(metadata.id()).or_default();
+            *links = links.saturating_add(more);
+        }
+    }
+
+    fn opened(&self, mut metadata: Stat) -> Stat {
+        if let Some(more) = self.links.get(&metadata.id()) {
+            let nlink = metadata.nlink;
+            metadata.nlink = nlink.map(|nlink| nlink.saturating_add_signed(*more));
+        }
+
+        metadata
     }
 
     /// Which is what [`Planner::node`] does with a directory that is made where

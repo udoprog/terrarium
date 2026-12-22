@@ -27,6 +27,8 @@ pub struct Metadata {
     pub(crate) len: u64,
     pub(crate) mode: u32,
     pub(crate) owner: Owner,
+    pub(crate) nlink: u64,
+    pub(crate) blocks: u64,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
@@ -300,6 +302,56 @@ impl Metadata {
     pub const fn ino(&self) -> u64 {
         self.id.ino()
     }
+
+    /// How many names it has, like [`std::os::unix::fs::MetadataExt::nlink`],
+    /// which is none for a file that is open once the last one is gone. A
+    /// directory that is made in memory always says `1`, like on btrfs.
+    ///
+    /// What is staged says how many it has once it is applied, as far as is
+    /// known: a file below that is written to is replaced by a new one, which
+    /// has only the names that it was given by what is staged.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::nlink`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.nlink
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.hard_link(b"/file", b"/link")?;
+    /// assert_eq!(fs.metadata(b"/file")?.nlink(), 2);
+    /// fs.remove_file(b"/file")?;
+    /// assert_eq!(fs.metadata(b"/link")?.nlink(), 1);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn nlink(&self) -> u64 {
+        self.nlink
+    }
+
+    /// How many blocks of 512 bytes it takes, like
+    /// [`std::os::unix::fs::MetadataExt::blocks`]. What a real filesystem says is
+    /// up to how it keeps things. In memory it is what the length fills, and
+    /// none for a directory.
+    ///
+    /// [`std::os::unix::fs::MetadataExt::blocks`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.blocks
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", &[0; 513])?;
+    /// assert_eq!(fs.metadata(b"/file")?.blocks(), 2);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn blocks(&self) -> u64 {
+        self.blocks
+    }
 }
 
 impl From<Metadata> for Stat {
@@ -309,6 +361,8 @@ impl From<Metadata> for Stat {
             len: metadata.len,
             mode: Some(metadata.mode),
             owner: Some(metadata.owner),
+            nlink: Some(metadata.nlink),
+            blocks: Some(metadata.blocks),
             changed: metadata.changed,
             modified: metadata.modified,
             created: metadata.created,
@@ -319,13 +373,15 @@ impl From<Metadata> for Stat {
 
 impl From<Stat> for Metadata {
     /// Those that behave like on Unix always give what they go by permission
-    /// bits and an owner.
+    /// bits, an owner, and how many names and blocks it has.
     fn from(stat: Stat) -> Self {
         Self {
             kind: stat.kind,
             len: stat.len,
             mode: stat.mode.unwrap_or_default(),
             owner: stat.owner.unwrap_or_default(),
+            nlink: stat.nlink.unwrap_or_default(),
+            blocks: stat.blocks.unwrap_or_default(),
             changed: stat.changed,
             modified: stat.modified,
             created: stat.created,

@@ -381,6 +381,7 @@ tests!(
     changes,
     identity,
     inode_numbers,
+    counting_names,
     owners,
     copying,
     directories,
@@ -755,6 +756,54 @@ fn inode_numbers(env: &Env) {
     // Under its other name, once the first is gone.
     env.fs.remove_file(env.path("a")).unwrap();
     assert_eq!(look("b"), (dev, ino));
+}
+
+/// A file says how many names it has, by any of them and through what has it open,
+/// also once it has none.
+fn counting_names(env: &Env) {
+    let Some(unix) = env.unix() else {
+        return;
+    };
+
+    let look = |path: &str| {
+        let path = env.path(path);
+        let nlink = unix.metadata(paths::unix(&path).unwrap()).unwrap().nlink();
+        #[cfg(unix)]
+        assert_eq!(env.fs.metadata(&path).unwrap().nlink(), nlink);
+        nlink
+    };
+
+    let link = |from: &str, to: &str| env.fs.hard_link(env.path(from), env.path(to)).unwrap();
+
+    env.mkdir("dir").unwrap();
+    env.write("a", "one");
+    env.write("other", "two");
+    assert_eq!(look("a"), 1);
+    link("a", "b");
+    link("b", "dir/c");
+    assert_eq!(["a", "b", "dir/c"].map(look), [3; 3]);
+    assert_eq!(look("other"), 1);
+
+    env.fs.copy(env.path("a"), env.path("copy")).unwrap();
+    assert_eq!(["a", "copy"].map(look), [3, 1]);
+
+    // Which it keeps when it is moved, but not when it is replaced.
+    env.rename("b", "dir/b").unwrap();
+    assert_eq!(["a", "dir/b", "dir/c"].map(look), [3; 3]);
+    env.rename("a", "dir/b").unwrap();
+    assert_eq!(["a", "dir/b", "dir/c"].map(look), [3; 3]);
+    env.rename("other", "a").unwrap();
+    assert_eq!(["a", "dir/b", "dir/c"].map(look), [1, 2, 2]);
+
+    let open = env.fs.open(env.path("dir/c")).unwrap();
+    env.fs.remove_file(env.path("dir/b")).unwrap();
+    assert_eq!(look("dir/c"), 1);
+    #[cfg(unix)]
+    assert_eq!(open.metadata().unwrap().nlink(), 1);
+    env.fs.remove_dir_all(env.path("dir")).unwrap();
+    #[cfg(unix)]
+    assert_eq!(open.metadata().unwrap().nlink(), 0);
+    drop(open);
 }
 
 fn copying(env: &Env) {

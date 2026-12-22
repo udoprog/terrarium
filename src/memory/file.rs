@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::capabilities::Capabilities;
 use crate::filesystem::{Io, Source, read_slice, seek};
-use crate::metadata::{Owner, Stat};
+use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
@@ -43,6 +43,8 @@ pub(crate) struct MemoryFile<B> {
     /// Who it belongs to, which only Unix has. One that is copied from the
     /// lower layer is a new file, so it does not belong to who has that one.
     pub(crate) owner: Option<Owner>,
+    /// How many names it has, which is only counted on Unix.
+    nlink: Option<u64>,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
     pub(crate) capabilities: Capabilities,
@@ -81,6 +83,10 @@ impl<B> MemoryFile<B> {
             },
             owner: match platform {
                 Platform::Unix => Some(Owner::process()),
+                Platform::Windows => None,
+            },
+            nlink: match platform {
+                Platform::Unix => Some(0),
                 Platform::Windows => None,
             },
             capabilities: Capabilities::NONE,
@@ -148,6 +154,12 @@ pub(crate) fn renamed<O>(file: &SharedFile<O>, now: i64) {
     guard(file).changed = now;
 }
 
+/// Count how many more names a file has, or fewer.
+pub(crate) fn linked<O>(file: &SharedFile<O>, more: i64) {
+    let mut file = guard(file);
+    file.nlink = file.nlink.map(|nlink| nlink.saturating_add_signed(more));
+}
+
 pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
     let file = guard(file);
 
@@ -156,6 +168,8 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         len: file.len(),
         mode: file.mode,
         owner: file.owner,
+        nlink: file.nlink,
+        blocks: file.nlink.map(|_| blocks(file.len())),
         changed: file.changed,
         modified: file.modified,
         created: file.created,

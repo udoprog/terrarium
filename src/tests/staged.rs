@@ -157,6 +157,21 @@ fn mode(metadata: &Metadata) -> Option<u32> {
     None
 }
 
+/// Verify that every file in a directory says that it has as many names as it is
+/// found by there, which only Unix says.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn counts_names<S: Staging>(fs: &impl Dispatch, root: &Path) {
+    #[cfg(unix)]
+    if !S::WINDOWS {
+        for names in look(fs, root).1 {
+            for name in &names {
+                let nlink = fs.symlink_metadata(name).unwrap().nlink();
+                assert_eq!(nlink, names.len() as u64, "{names:?}");
+            }
+        }
+    }
+}
+
 fn entry(contents: &Contents) -> Entry {
     let metadata = contents.metadata();
     let mut data = Vec::new();
@@ -246,6 +261,7 @@ fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
     let fs = staged.fs();
     let before = look(base, root);
     let after = look(&fs, root);
+    counts_names::<S>(&fs, root);
     let changes = staged.changes().unwrap();
     let shown = self::changes(staged);
     let operations = staged.operations();
@@ -256,6 +272,8 @@ fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
     staged.apply().unwrap();
     assert_eq!(look(base, root), after);
     assert_eq!(look(&fs, root), after);
+    counts_names::<S>(base, root);
+    counts_names::<S>(&fs, root);
     assert!(staged.changes().unwrap().is_empty());
     assert!(staged.operations().is_empty());
 }
@@ -1942,6 +1960,8 @@ fn compare<S: Staging>(
                 if found != expected {
                     return Err(format!("{n}: shows {found:#?} rather than {expected:#?}"));
                 }
+
+                counts_names::<S>(&staged.fs(), root);
             }
             Do::Leads(path) => {
                 let (found, expected) = (leads(&env, path), leads(plain, path));
@@ -2364,6 +2384,61 @@ fn replaces_another_name_of_the_same_file() {
         stage(&fs);
         applies(&fs, &base, p("/"));
     }
+}
+
+/// How many names a file below has goes by what is staged, also when only some of
+/// them have been looked at, and it loses those that are written to, since that
+/// is another file once it is applied.
+#[test]
+fn counts_names_below() {
+    let base = unix::Memory::new();
+    base.put(b"/a", &[0; 600]).unwrap();
+    base.put(b"/other", b"other").unwrap();
+
+    for name in ["/b", "/c", "/dir/d"] {
+        base.create_dir_all(b"/dir").unwrap();
+        base.hard_link(b"/a", name.as_bytes()).unwrap();
+    }
+
+    let staged = unix::Staged::new(base.clone());
+    let append = unix::OpenOptions::new().append(true).clone();
+
+    fn look(fs: impl Into<unix::Filesystem>, names: &[&str]) -> Vec<(u64, u64)> {
+        let fs = fs.into();
+        let look = |name: &&str| {
+            let metadata = fs.metadata(name.as_bytes()).unwrap();
+            (metadata.nlink(), metadata.blocks())
+        };
+        names.iter().map(look).collect()
+    }
+
+    assert_eq!(look(staged.clone(), &["/a", "/dir/d"]), [(4, 2); 2]);
+    let open = staged.open(b"/a").unwrap();
+    staged.remove_file(b"/a").unwrap();
+    assert_eq!(look(staged.clone(), &["/b", "/c", "/dir/d"]), [(3, 2); 3]);
+    staged.hard_link(b"/b", b"/e").unwrap();
+    assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
+    assert_eq!(open.stat().unwrap().nlink, Some(4));
+
+    // Both of the names that lead to it here go along.
+    let mut file = staged.open_with(b"/e", &append).unwrap();
+    assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
+    file.write_all(&[0; 500]).unwrap();
+    assert_eq!(file.stat().unwrap().nlink, Some(2));
+    assert_eq!(look(staged.clone(), &["/b", "/e"]), [(2, 3); 2]);
+    assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(2, 2); 2]);
+
+    staged.rename(b"/other", b"/c").unwrap();
+    assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(1, 1), (1, 2)]);
+    staged.remove_dir_all(b"/dir").unwrap();
+    assert_eq!(open.stat().unwrap().nlink, Some(0));
+    assert_eq!(look(base.clone(), &["/a", "/other"]), [(4, 2), (1, 1)]);
+
+    staged.apply().unwrap();
+    let expected = [(2, 3), (1, 1), (2, 3)];
+    assert_eq!(look(staged, &["/b", "/c", "/e"]), expected);
+    assert_eq!(look(base, &["/b", "/c", "/e"]), expected);
+    assert_eq!(open.stat().unwrap().nlink, Some(0));
 }
 
 /// A symbolic link that is staged and given another name is one thing, and

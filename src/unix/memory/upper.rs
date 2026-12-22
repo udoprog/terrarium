@@ -113,6 +113,9 @@ where
     /// The current directory, written from the root without links.
     current: Arc<Path>,
     locks: HashMap<NodeId, Arc<Locked>>,
+    /// How many names here lead to a [`Node::Below`] that has been given or lost
+    /// any since it was found, which is by one.
+    names: HashMap<NodeId, u64>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it.
     opened: Vec<PathBuf>,
@@ -170,6 +173,8 @@ pub(crate) struct Link {
     /// What it leads to, which is what it reads as.
     pub(crate) target: Arc<Path>,
     owner: Owner,
+    /// How many names it has.
+    nlink: u64,
     /// When it was made, and when it was last changed.
     pub(crate) times: LinkTimes,
 }
@@ -417,6 +422,7 @@ where
             rooted: false,
             current: Arc::from(Path::new("/")),
             locks: HashMap::new(),
+            names: HashMap::new(),
             faults: Faults::default(),
             opened: Vec::new(),
             looked: 0,
@@ -531,7 +537,8 @@ where
     /// matter, so that it is written like this from now on.
     fn name(&mut self, dir: NodeId, name: Name, id: NodeId) -> io::Result<()> {
         let found = self.dir(dir)?;
-        let had = self.entry_of(found, &name).map(|(had, _)| had.clone());
+        let had = self.entry_of(found, &name);
+        let had = had.map(|(had, slot)| (had.clone(), slot));
 
         if let Some(origin) = found.origin {
             self.lower.rely(Rely::Inside(origin))?;
@@ -544,11 +551,17 @@ where
 
         let entries = &mut self.dir_mut(dir)?.entries;
 
-        if let Some(had) = had {
-            entries.remove(&had);
+        if let Some((had, _)) = &had {
+            entries.remove(had);
         }
 
         entries.insert(name.clone(), Slot::At(id));
+        self.linked(id, 1);
+
+        if let Some((_, Slot::At(replaced))) = had {
+            self.linked(replaced, -1);
+        }
+
         self.touched(dir)?;
 
         if let Some(Node::Dir(named)) = self.nodes.get_mut(&id) {
@@ -562,7 +575,11 @@ where
     /// Take away a name in a directory, which can be written with another case
     /// than it has there.
     fn unname(&mut self, dir: NodeId, name: &[u8]) -> io::Result<()> {
-        match self.dir(dir)?.origin {
+        let found = self.dir(dir)?;
+        let origin = found.origin;
+        let had = self.entry_of(found, name).map(|(_, slot)| slot);
+
+        match origin {
             Some(origin) => {
                 self.lower.rely(Rely::Inside(origin))?;
                 let name = self.stored(dir, name)?;
@@ -571,7 +588,28 @@ where
             None => self.forget(dir, name)?,
         }
 
+        if let Some(Slot::At(id)) = had {
+            self.linked(id, -1);
+        }
+
         self.touched(dir)
+    }
+
+    /// Count how many more names something has, or fewer. What is in the lower
+    /// layer has to be relied on by then.
+    fn linked(&mut self, id: NodeId, more: i64) {
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file)) => file::linked(file, more),
+            Some(Node::Symlink(_, link)) => {
+                link.nlink = link.nlink.saturating_add_signed(more);
+            }
+            Some(Node::Below(_, origin, _)) => {
+                let names = self.names.entry(id).or_insert(1);
+                *names = names.saturating_add_signed(more);
+                self.lower.linked(*origin, more);
+            }
+            Some(Node::Dir(..)) | None => {}
+        }
     }
 
     /// Has to come after something has been given or lost a name in a
@@ -1145,6 +1183,7 @@ where
         let live = self.live();
         self.nodes.retain(|id, _| live.contains(id));
         self.locks.retain(|id, _| live.contains(id));
+        self.names.retain(|id, _| live.contains(id));
     }
 
     /// Who a directory that is made here belongs to, which is who has the one
@@ -1221,6 +1260,7 @@ where
                 link.target.as_bytes().len() as u64,
                 Platform::Unix,
                 Some(link.owner),
+                Some(link.nlink),
                 &link.times,
             ),
             Node::File(file) => file::file_metadata(file),
@@ -1277,13 +1317,21 @@ where
             Node::Below(_, origin, Kind::File) => {
                 let origin = *origin;
                 self.lower.rely(Rely::Node(origin))?;
-                file::copy_up(
+                let file = file::copy_up(
                     self.lower.made(id),
                     origin,
                     &self.lower,
                     kept,
                     Platform::Unix,
-                )?
+                )?;
+
+                // It is another file from here on, which takes the names that
+                // lead to it here along.
+                let names = self.names.remove(&id).unwrap_or(1);
+                file::linked(&file, 0_i64.saturating_add_unsigned(names));
+                self.lower
+                    .linked(origin, 0_i64.saturating_sub_unsigned(names));
+                file
             }
             _ => return error(ErrorKind::IsADirectory),
         };
@@ -1647,9 +1695,13 @@ where
     fn below(&self, file: File, id: NodeId) -> File {
         let fs = self.clone();
 
-        file.with_metadata(move |file| match guard(&fs.state).metadata(id) {
-            Err(e) if e.kind() == ErrorKind::NotFound => file.stat(),
-            result => result,
+        file.with_metadata(move |file| {
+            let state = guard(&fs.state);
+
+            match state.metadata(id) {
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(state.lower.opened(file.stat()?)),
+                result => result,
+            }
         })
     }
 
@@ -1918,6 +1970,7 @@ where
         let link = Link {
             target: target.into(),
             owner: Owner::process(),
+            nlink: 0,
             times: LinkTimes::new(state.now()),
         };
 

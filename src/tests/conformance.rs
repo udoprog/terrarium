@@ -23,6 +23,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use crate::unix::MetadataExt;
 use crate::{
     File, FileTimes, Filesystem, Lock, Memory, OpenOptions, ReadDir, Real, Reason, Staged,
 };
@@ -96,6 +98,15 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
             "stat" => format!("{:?}", fs.metadata(path(1))?.kind()),
             "lstat" => format!("{:?}", fs.symlink_metadata(path(1))?.kind()),
             "size" => fs.metadata(path(1))?.len().to_string(),
+            "nlink" => {
+                let metadata = fs.metadata(path(1))?;
+                #[cfg(unix)]
+                let nlink = metadata.nlink().to_string();
+                // Which Windows does not say.
+                #[cfg(not(unix))]
+                let nlink = format!("{:?}", metadata.kind());
+                nlink
+            }
             "touch" => fs
                 .set_times(
                     path(1),
@@ -1096,6 +1107,66 @@ fn copying() {
         (
             "what is not there",
             &["cp missing g", "write f", "cp f missing/g", "ls ."],
+        ),
+    ]);
+}
+
+#[test]
+fn counting_names() {
+    check(&[
+        (
+            "linked and removed",
+            &[
+                "write f", "nlink f", "link f g", "nlink f", "nlink g", "rm f", "nlink g",
+            ],
+        ),
+        (
+            "replaced",
+            &[
+                "write f", "link f g", "write h", "mv h f", "nlink f", "nlink g",
+            ],
+        ),
+        (
+            "moved over another name",
+            &["write f", "link f g", "mv f g", "nlink f", "nlink g"],
+        ),
+        (
+            "replaced by another name",
+            &[
+                "write f", "link f g", "write h", "mv g h", "nlink f", "nlink h",
+            ],
+        ),
+        (
+            "moved in a directory",
+            &["mkdir d", "write f", "link f d/g", "mv d e", "nlink e/g"],
+        ),
+        (
+            "removed with a directory",
+            &[
+                "mkdir d/e",
+                "write f",
+                "link f d/g",
+                "link f d/e/h",
+                "nlink f",
+                "rmall d",
+                "nlink f",
+            ],
+        ),
+        (
+            "copied",
+            &["write f x", "link f g", "cp f h", "nlink g", "nlink h"],
+        ),
+        (
+            "written",
+            &["write f x", "link f g", "put f y", "append g z", "nlink f"],
+        ),
+        (
+            "through a symbolic link",
+            &["write f", "link f g", "symlink f l", "nlink l"],
+        ),
+        (
+            "written with another case",
+            &["write f", "link f g", "mv f F", "nlink F", "nlink g"],
         ),
     ]);
 }

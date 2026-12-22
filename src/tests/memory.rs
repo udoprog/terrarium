@@ -1157,6 +1157,58 @@ fn created_times() {
     assert_eq!(created(&staged, "/dir/new"), later + Duration::from_secs(1));
 }
 
+/// How many names something has follows from what is done to it, and how many
+/// blocks it takes from how long it is.
+#[test]
+fn names_and_blocks() {
+    let fs = crate::unix::Memory::new();
+    let look = |path: &[u8]| {
+        let metadata = fs.symlink_metadata(path).unwrap();
+        (metadata.nlink(), metadata.blocks())
+    };
+
+    fs.create_dir_all(b"/dir/deeper").unwrap();
+    assert_eq!(look(b"/"), (1, 0));
+    assert_eq!(look(b"/dir"), (1, 0));
+
+    for (len, blocks) in [(0, 0), (1, 1), (512, 1), (513, 2), (1024, 2)] {
+        fs.put(b"/file", &[0; 1024][..len]).unwrap();
+        assert_eq!(look(b"/file"), (1, blocks), "{len}");
+    }
+
+    let mut open = fs.create(b"/open").unwrap();
+    fs.hard_link(b"/open", b"/dir/hard").unwrap();
+    open.write_all(&[0; 513]).unwrap();
+    assert_eq!(look(b"/dir/hard"), (2, 2));
+    fs.exchange(b"/open", b"/file").unwrap();
+    assert_eq!(look(b"/open"), (1, 2));
+    assert_eq!(look(b"/file"), (2, 2));
+    fs.remove_dir_all(b"/dir").unwrap();
+    assert_eq!(look(b"/file"), (1, 2));
+
+    // What is open is still there once it has no name.
+    fs.rename(b"/open", b"/file").unwrap();
+    assert_eq!(look(b"/file"), (1, 2));
+    open.set_len(1).unwrap();
+    let metadata = open.stat().unwrap();
+    assert_eq!((metadata.nlink, metadata.blocks), (Some(0), Some(1)));
+
+    fs.symlink(b"file", b"/link").unwrap();
+    assert_eq!(look(b"/link"), (1, 1));
+    fs.hard_link(b"/link", b"/other").unwrap();
+    assert_eq!(look(b"/link"), (2, 1));
+    fs.remove_file(b"/link").unwrap();
+    assert_eq!(look(b"/other"), (1, 1));
+
+    // Neither is the other name taken for another when it differs by case.
+    fs.case_sensitive(false);
+    fs.hard_link(b"/file", b"/two").unwrap();
+    fs.rename(b"/FILE", b"/File").unwrap();
+    assert_eq!(look(b"/two"), (2, 2));
+    fs.rename(b"/file", b"/TWO").unwrap();
+    assert_eq!(look(b"/two"), (2, 2));
+}
+
 /// Something can be given to another user, which goes with it whatever it is
 /// called and whatever is written to it, but not with a copy of it.
 #[test]

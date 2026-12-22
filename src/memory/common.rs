@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::metadata::{Owner, Stat};
+use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::Times;
@@ -23,8 +23,8 @@ pub(crate) fn next_id() -> NodeId {
     NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// What is known about a directory, which has permission bits and an owner
-/// on Unix, and which was last changed at `time`.
+/// What is known about a directory, which has permission bits, an owner, one
+/// name and no blocks on Unix, and which was last changed at `time`.
 pub(crate) fn dir_metadata(
     id: FileId,
     mode: Option<u32>,
@@ -37,6 +37,8 @@ pub(crate) fn dir_metadata(
         len: 0,
         mode,
         owner,
+        nlink: mode.map(|_| 1),
+        blocks: mode.map(|_| 0),
         changed: time,
         modified: time,
         created,
@@ -44,13 +46,14 @@ pub(crate) fn dir_metadata(
     }
 }
 
-/// What is known about a symbolic link, which has every permission bit on
-/// Unix, and which was made at `time`.
+/// What is known about a symbolic link, which has every permission bit and
+/// `nlink` names on Unix.
 pub(crate) fn link_metadata(
     id: FileId,
     len: u64,
     platform: Platform,
     owner: Option<Owner>,
+    nlink: Option<u64>,
     times: &LinkTimes,
 ) -> Stat {
     Stat {
@@ -61,6 +64,8 @@ pub(crate) fn link_metadata(
             Platform::Windows => None,
         },
         owner,
+        nlink,
+        blocks: nlink.map(|_| blocks(len)),
         changed: times.changed,
         modified: times.stamps.modified.unwrap_or(times.made),
         created: Some(times.stamps.created.unwrap_or(times.made)),
