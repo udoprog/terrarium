@@ -16,7 +16,6 @@ use std::io;
 #[cfg(any(unix, windows))]
 use std::path::PathBuf;
 
-use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 #[cfg(any(unix, windows))]
 use core::fmt;
@@ -59,8 +58,16 @@ pub struct ReadDir {
 
 #[cfg(any(unix, windows))]
 impl ReadDir {
-    pub(crate) fn new(entries: NativeReadDir) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_native(entries: NativeReadDir) -> Self {
         Self { entries }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn into_native(self) -> NativeReadDir {
+        self.entries
     }
 }
 
@@ -260,17 +267,12 @@ impl<U, F> Drop for Entries<U, F> {
 unsafe impl<U, F> Send for Entries<U, F> {}
 unsafe impl<U, F> Sync for Entries<U, F> {}
 
-/// What is known about a name in a directory, without following it if it is a
-/// symbolic link.
-pub(crate) trait Lookup<P: ?Sized, M>: Send + Sync + 'static {
-    fn symlink_metadata(&self, path: &P) -> io::Result<M>;
-}
-
 /// The directory that entries were read from, which they share.
-pub(crate) struct Directory<P: ?Sized + ToOwned, M> {
+pub(crate) struct Directory<P, F> {
     /// The path that the directory was read with.
-    pub(crate) path: P::Owned,
-    pub(crate) lookup: Box<dyn Lookup<P, M>>,
+    pub(crate) path: P,
+    /// What it was read from, which entries are looked up in.
+    pub(crate) fs: F,
 }
 
 /// Define `ReadDir` and `DirEntry` for the platform module `$platform`, whose
@@ -298,27 +300,23 @@ macro_rules! read_dir {
         #[doc = "```"]
         pub struct ReadDir {
             entries: $crate::read_dir::Entries<$unit, $crate::$platform::FileType>,
-            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$crate::$platform::Path, $crate::$platform::Metadata>>,
+            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$crate::$platform::PathBuf, $crate::$platform::Filesystem>>,
         }
 
         impl ReadDir {
             /// Read the directory at `path` with `entries`, which ends for
             /// good once it has ended. What is known about each entry is
-            /// looked up with `lookup`.
-            #[cfg_attr(
-                not(any($platform, feature = "memory", feature = "staged")),
-                allow(dead_code, reason = "only the corresponding platform backends read directories")
-            )]
-            pub(crate) fn new<T, L>(path: &$crate::$platform::Path, entries: T, lookup: L) -> Self
+            /// looked up in `fs`.
+            #[doc(hidden)]
+            pub fn new<T>(path: &$crate::$platform::Path, entries: T, fs: $crate::$platform::Filesystem) -> Self
             where
-                T: ::core::iter::FusedIterator<Item = $crate::read_dir::Entry<$unit, $crate::$platform::FileType>> + Send + 'static,
-                L: $crate::read_dir::Lookup<$crate::$platform::Path, $crate::$platform::Metadata>,
+                T: ::core::iter::FusedIterator<Item = ::std::io::Result<(::alloc::boxed::Box<[$unit]>, $crate::$platform::FileType)>> + Send + 'static,
             {
                 Self {
                     entries: $crate::read_dir::Entries::new(entries),
                     dir: ::alloc::sync::Arc::new($crate::read_dir::Directory {
                         path: path.to_path_buf(),
-                        lookup: ::alloc::boxed::Box::new(lookup),
+                        fs,
                     }),
                 }
             }
@@ -368,7 +366,7 @@ macro_rules! read_dir {
         #[doc = "# Ok::<(), std::io::Error>(())"]
         #[doc = "```"]
         pub struct DirEntry {
-            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$crate::$platform::Path, $crate::$platform::Metadata>>,
+            dir: ::alloc::sync::Arc<$crate::read_dir::Directory<$crate::$platform::PathBuf, $crate::$platform::Filesystem>>,
             name: ::alloc::boxed::Box<[$unit]>,
             file_type: $crate::$platform::FileType,
         }
@@ -432,7 +430,7 @@ macro_rules! read_dir {
             #[doc = "# Ok::<(), std::io::Error>(())"]
             #[doc = "```"]
             pub fn metadata(&self) -> ::std::io::Result<$crate::$platform::Metadata> {
-                self.dir.lookup.symlink_metadata(&self.dir.path.join_name(&self.name))
+                self.dir.fs.symlink_metadata(self.path())
             }
 
             /// What type the entry is, without following it if it is a symbolic
@@ -460,11 +458,9 @@ macro_rules! read_dir {
             }
 
             /// The name and kind of the entry.
-            #[cfg_attr(
-                not(feature = "staged"),
-                allow(dead_code, reason = "what is staged reads what is below with it")
-            )]
-            pub(crate) fn into_parts(self) -> (::alloc::boxed::Box<[$unit]>, $crate::Kind) {
+            #[doc(hidden)]
+            #[must_use]
+            pub fn into_parts(self) -> (::alloc::boxed::Box<[$unit]>, $crate::Kind) {
                 (self.name, self.file_type.kind())
             }
         }

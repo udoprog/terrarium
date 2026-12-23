@@ -8,12 +8,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::filesystem::{Dispatch, Io};
+use crate::file::{FileExt, Io};
+use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
 use crate::time::Times;
 
-use crate::capabilities::Capabilities;
+use crate::Capabilities;
 use crate::unix;
 use crate::{
     ApplyError, Change, ChangeKind, Clock, Contents, File, FileTimes, Lock, Metadata, OpenOptions,
@@ -162,7 +163,7 @@ fn mode(metadata: &Metadata) -> Option<u32> {
 fn counts_names(fs: &impl Dispatch, root: &Path) {
     for names in look(fs, root).1 {
         for name in &names {
-            let nlink = Stat::from(fs.symlink_metadata(name).unwrap().0).nlink;
+            let nlink = Stat::from(fs.symlink_metadata(name).unwrap().into_native()).nlink;
             assert_eq!(nlink, Some(names.len() as u64), "{names:?}");
         }
     }
@@ -331,7 +332,7 @@ struct Stepwise<S> {
 
 impl<S: Staging> From<Stepwise<S>> for Filesystem {
     fn from(value: Stepwise<S>) -> Self {
-        Self::erase(value)
+        super::erased::erase(value)
     }
 }
 
@@ -458,7 +459,7 @@ impl<S: Staging> Dispatch for Stepwise<S> {
     fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
         let file = self.fs().open_with(path, options)?;
 
-        if !options.writes() {
+        if !options.native().writes() {
             return Ok(file);
         }
 
@@ -3071,7 +3072,7 @@ fn windows_short_names_below() {
     let base = windows::Memory::new_ntfs();
     base.create_dir_all(w(r"C:\Users\runneradmin\Temp"))
         .unwrap();
-    let short = windows::Filesystem::erase(ShortName {
+    let short = windows::filesystem::erase(ShortName {
         inner: base.clone(),
         short: w("RUNNER~1"),
         long: w("runneradmin"),
@@ -3818,7 +3819,7 @@ fn windows_staged_names_on_top_of_staged() {
             let metadata = below.metadata(w(name)).unwrap();
             assert_eq!(metadata.len(), found.len());
             assert_eq!(metadata.created(), created.or(was.created()));
-            assert_eq!(metadata.nlink, Some(2));
+            assert_eq!(metadata.stat().nlink(), Some(2));
         }
     }
 

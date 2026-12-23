@@ -21,7 +21,7 @@ mod public {
 
     use alloc::vec::Vec;
 
-    use crate::capabilities::Capabilities;
+    use crate::Capabilities;
     use crate::metadata::Owner;
     use crate::unix;
     use crate::unix::filesystem::Dispatch;
@@ -869,11 +869,7 @@ mod public {
         pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
             let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
-            Ok(unix::ReadDir::new(
-                path,
-                entries,
-                crate::unix::read_dir::By(self.clone()),
-            ))
+            Ok(unix::ReadDir::new(path, entries, self.clone().into()))
         }
 
         /// The capabilities that a file gives what runs it.
@@ -1013,7 +1009,7 @@ mod public {
         /// ```
         pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.0, true)
+            self.inner.set_times(path, times.into(), true)
         }
 
         /// Set the times of what is at a path, which is not followed if it
@@ -1043,7 +1039,7 @@ mod public {
             times: unix::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.0, false)
+            self.inner.set_times(path, times.into(), false)
         }
 
         /// Open a file to read it, which reads what is in it at the time. A

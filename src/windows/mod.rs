@@ -31,9 +31,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
-mod dir_builder;
-mod file_times;
-mod file_type;
+#[cfg(any(windows, feature = "memory", feature = "staged"))]
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 #[cfg_attr(
@@ -44,176 +42,25 @@ pub(crate) mod filesystem;
     )
 )]
 pub(crate) mod memory;
-mod metadata;
-mod open_options;
+#[cfg(any(windows, feature = "memory", feature = "staged"))]
 pub(crate) mod path;
-pub(crate) mod read_dir;
 #[cfg(windows)]
 pub(crate) mod real;
 #[cfg(feature = "staged")]
 pub(crate) mod staged;
 
-pub use self::dir_builder::DirBuilder;
-pub use self::file_times::FileTimes;
-pub use self::file_type::FileType;
-pub use self::filesystem::Filesystem;
 #[cfg(feature = "memory")]
 pub use self::memory::Memory;
-pub use self::metadata::Metadata;
-pub use self::open_options::OpenOptions;
-pub use self::path::{Path, PathBuf};
-pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(windows)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]
 pub use self::staged::Staged;
 
+#[doc(inline)]
+pub use terrarium_core::windows::{
+    DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path, PathBuf,
+    ReadDir,
+};
 #[cfg(windows)]
-use std::time::SystemTime;
-
-/// What only Windows can say about the type of something in a directory,
-/// for [`FileType`](crate::FileType), like
-/// `std::os::windows::fs::FileTypeExt`. It can't be implemented outside of
-/// this crate.
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use terrarium::{Filesystem, Memory};
-/// use terrarium::windows::FileTypeExt;
-///
-/// let fs = Memory::new();
-/// fs.create_dir_all(Path::new(r"C:\dir"))?;
-/// fs.symlink(Path::new(r"C:\dir"), Path::new(r"C:\link"))?;
-/// let link = fs
-///     .read_dir(Path::new(r"C:\"))?
-///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
-///     .unwrap()?;
-/// assert!(link.file_type()?.is_symlink_dir());
-/// assert!(!link.file_type()?.is_symlink_file());
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(windows)]
-pub trait FileTypeExt: ext::Sealed {
-    /// Whether it is a symbolic link that is made to be to a directory.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    /// use terrarium::windows::FileTypeExt;
-    ///
-    /// let fs = Memory::new();
-    /// fs.create_dir_all(Path::new(r"C:\dir"))?;
-    /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
-    /// let link = fs
-    ///     .read_dir(Path::new(r"C:\"))?
-    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
-    ///     .unwrap()?;
-    /// assert!(link.file_type()?.is_symlink_dir());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn is_symlink_dir(&self) -> bool;
-
-    /// Whether it is a symbolic link that is made to be to a file.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    /// use terrarium::windows::FileTypeExt;
-    ///
-    /// let fs = Memory::new();
-    /// fs.put(r"C:\file", b"hello")?;
-    /// fs.symlink(Path::new("file"), Path::new(r"C:\link"))?;
-    /// let link = fs
-    ///     .read_dir(Path::new(r"C:\"))?
-    ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "link"))
-    ///     .unwrap()?;
-    /// assert!(link.file_type()?.is_symlink_file());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    fn is_symlink_file(&self) -> bool;
-}
-
-#[cfg(windows)]
-impl FileTypeExt for crate::FileType {
-    #[inline]
-    fn is_symlink_dir(&self) -> bool {
-        self.0.is_symlink_dir()
-    }
-
-    #[inline]
-    fn is_symlink_file(&self) -> bool {
-        self.0.is_symlink_file()
-    }
-}
-
-/// What only Windows has for setting times, for
-/// [`FileTimes`](crate::FileTimes), like [`std::os::windows::fs::FileTimesExt`].
-/// It can't be implemented outside of this crate.
-///
-/// [`std::os::windows::fs::FileTimesExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use std::time::{Duration, UNIX_EPOCH};
-/// use terrarium::{FileTimes, Filesystem, Memory};
-/// use terrarium::windows::FileTimesExt;
-///
-/// let fs = Memory::new();
-/// fs.put(r"C:\file", b"hello")?;
-/// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-/// fs.set_times(Path::new(r"C:\file"), FileTimes::new().set_created(time))?;
-/// assert_eq!(fs.metadata(Path::new(r"C:\file"))?.created()?, time);
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(windows)]
-pub trait FileTimesExt: ext::Sealed {
-    /// Set when it was created, like
-    /// [`std::os::windows::fs::FileTimesExt::set_created`], which is kept in
-    /// steps of 100 nanoseconds.
-    ///
-    /// [`std::os::windows::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html#tymethod.set_created
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use std::time::{Duration, UNIX_EPOCH};
-    /// use terrarium::{FileTimes, Memory};
-    /// use terrarium::windows::FileTimesExt;
-    ///
-    /// let fs = Memory::new();
-    /// fs.put(r"C:\file", b"hello")?;
-    /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    /// fs.set_times(Path::new(r"C:\file"), FileTimes::new().set_created(time))?;
-    /// assert_eq!(fs.metadata(Path::new(r"C:\file"))?.created()?, time);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use = "it has to be given to `set_times` to do anything"]
-    fn set_created(self, time: SystemTime) -> Self;
-}
-
-#[cfg(windows)]
-impl FileTimesExt for crate::FileTimes {
-    #[inline]
-    fn set_created(self, time: SystemTime) -> Self {
-        self.created(time)
-    }
-}
-
-#[cfg(windows)]
-mod ext {
-    /// What only this crate can implement.
-    pub trait Sealed {}
-    impl Sealed for crate::FileType {}
-    impl Sealed for crate::FileTimes {}
-}
+#[doc(inline)]
+pub use terrarium_core::windows::{FileTimesExt, FileTypeExt};

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 
-use crate::capabilities::Capabilities;
+use crate::Capabilities;
 use crate::metadata::Stat;
 use crate::time::Times;
 use crate::{File, FileId, Kind};

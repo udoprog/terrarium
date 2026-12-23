@@ -22,11 +22,11 @@ use core::iter::FusedIterator;
 use core::ops::Bound;
 
 use crate::clock::Clock;
-use crate::filesystem::Io;
+use crate::file::{FileExt, Io};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard};
 use crate::time::Times;
-use crate::windows::path::{self, Anchor, At, Cursor, Volume};
+use crate::windows::path::{self, Anchor, At, Cursor, PathExt, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
 

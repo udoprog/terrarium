@@ -40,7 +40,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::capabilities::Capabilities;
+use crate::Capabilities;
 use crate::memory::NodeId;
 use crate::memory::file::{self as file, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
@@ -52,7 +52,7 @@ use crate::unix;
 use crate::unix::filesystem::Dispatch;
 use crate::unix::filesystem::sealed::Sealed as _;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
-use crate::unix::path;
+use crate::unix::path::{self, PathBufExt, PathExt};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
@@ -2611,7 +2611,7 @@ impl<'a> Apply<'a> {
             }
             (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
-                base.set_times_nofollow(path, unix::FileTimes(*times))
+                base.set_times_nofollow(path, (*times).into())
             }
             (Action::Symlink, OperationKind::Symlink { target, path }) => {
                 base.symlink(target, path)
@@ -3280,11 +3280,7 @@ impl Staged {
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         let path = path.as_ref();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
-        Ok(unix::ReadDir::new(
-            path,
-            entries,
-            crate::unix::read_dir::By(self.clone()),
-        ))
+        Ok(unix::ReadDir::new(path, entries, self.clone().into()))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already
@@ -3407,7 +3403,8 @@ impl Staged {
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.set_times(&self.absolute(path)?, times.0, true)
+        self.memory
+            .set_times(&self.absolute(path)?, times.into(), true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3439,7 +3436,8 @@ impl Staged {
         times: unix::FileTimes,
     ) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.set_times(&self.absolute(path)?, times.0, false)
+        self.memory
+            .set_times(&self.absolute(path)?, times.into(), false)
     }
 
     /// Open a file to read it, which is what is staged or what is below. A

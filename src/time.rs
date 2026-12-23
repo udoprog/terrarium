@@ -1,8 +1,13 @@
 //! Times as [`SystemTime`] and as what the filesystems of either platform
 //! keep, which is nanoseconds since the Unix epoch.
 
+#[cfg(any(feature = "memory", feature = "staged"))]
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use terrarium_core::backend;
+
+use crate::{unix, windows};
 
 /// When something was, from nanoseconds since the Unix epoch, which every one
 /// of them can be.
@@ -25,6 +30,7 @@ pub(crate) fn system_time(nanos: i64) -> SystemTime {
 ///
 /// With [`io::ErrorKind::InvalidInput`] if it is too far from the epoch to
 /// be counted that way, which is more than about 292 years.
+#[cfg(any(feature = "memory", feature = "staged"))]
 pub(crate) fn nanos(time: SystemTime) -> io::Result<i64> {
     let nanos = match time.duration_since(UNIX_EPOCH) {
         Ok(after) => i128::try_from(after.as_nanos()).ok(),
@@ -80,5 +86,46 @@ impl Times {
             modified: self.modified.map(round),
             created: self.created.map(round),
         }
+    }
+}
+
+impl From<backend::Times> for Times {
+    fn from(times: backend::Times) -> Self {
+        Self {
+            modified: times.modified(),
+            created: times.created(),
+        }
+    }
+}
+
+impl From<Times> for backend::Times {
+    fn from(times: Times) -> Self {
+        Self::new()
+            .with_modified(times.modified)
+            .with_created(times.created)
+    }
+}
+
+impl From<unix::FileTimes> for Times {
+    fn from(times: unix::FileTimes) -> Self {
+        Self::from(times.times())
+    }
+}
+
+impl From<Times> for unix::FileTimes {
+    fn from(times: Times) -> Self {
+        Self::from_times(times.into())
+    }
+}
+
+impl From<windows::FileTimes> for Times {
+    fn from(times: windows::FileTimes) -> Self {
+        Self::from(times.times())
+    }
+}
+
+impl From<Times> for windows::FileTimes {
+    fn from(times: Times) -> Self {
+        Self::from_times(times.into())
     }
 }

@@ -23,8 +23,8 @@ macro_rules! dir_builder {
         #[doc = "```"]
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct DirBuilder {
-            pub(crate) recursive: bool,
-            $(pub(crate) $field: $ty,)*
+            recursive: bool,
+            $($field: $ty,)*
         }
 
         impl Default for DirBuilder {
@@ -78,6 +78,12 @@ macro_rules! dir_builder {
             pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
                 self.recursive = recursive;
                 self
+            }
+
+            #[doc(hidden)]
+            #[must_use]
+            pub const fn is_recursive(&self) -> bool {
+                self.recursive
             }
         }
     };

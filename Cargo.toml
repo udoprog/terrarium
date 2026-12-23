@@ -11,18 +11,18 @@ repository = "https://github.com/udoprog/terrarium"
 license = "MIT OR Apache-2.0"
 keywords = ["filesystem", "fs", "in-memory", "real"]
 categories = ["filesystem"]
-exclude = ["/site"]
+exclude = ["/site", "/terrarium-core"]
 
 [package.metadata.docs.rs]
 all-features = true
 
 [workspace]
-members = [".", "site"]
+members = [".", "site", "terrarium-core"]
 
 [features]
 default = ["std", "alloc", "staged", "memory"]
-std = []
-alloc = []
+std = ["terrarium-core/std"]
+alloc = ["terrarium-core/alloc"]
 staged = ["std", "alloc"]
 memory = ["std", "alloc"]
 
@@ -40,3 +40,6 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_System_Environment",
     "Win32_System_IO",
 ] }
+
+[dependencies]
+terrarium-core = { version = "1.0.0", path = "terrarium-core", default-features = false }

@@ -124,6 +124,17 @@ moves when a test moves it. Where there is no clock to read, as on
 
 <br>
 
+## Libraries
+
+A library that takes a [`Filesystem`] can depend on [`terrarium-core`]
+instead, which is where it and the types that go with it are from. It has no
+dependencies and does not have to change when this crate does, and whoever
+uses the library makes the filesystem with what is here.
+
+[`terrarium-core`]: https://docs.rs/terrarium-core
+
+<br>
+
 ## Features
 
 All of these are enabled by default.

@@ -1,0 +1,25 @@
+[package]
+name = "terrarium-core"
+version = "1.0.0"
+authors = ["John-John Tedro <udoprog@tedro.se>"]
+edition = "2024"
+description = "The filesystem handle of terrarium, for libraries that work with any filesystem."
+documentation = "https://docs.rs/terrarium-core"
+readme = "README.md"
+homepage = "https://udoprog.github.io/terrarium/"
+repository = "https://github.com/udoprog/terrarium"
+license = "MIT OR Apache-2.0"
+keywords = ["abstraction", "filesystem", "fs"]
+categories = ["filesystem"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std", "alloc"]
+std = []
+alloc = []
+
+[dev-dependencies]
+tempfile = "3.27.0"
+terrarium = { path = ".." }

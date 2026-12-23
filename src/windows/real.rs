@@ -45,7 +45,10 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::file::FileExt;
+use crate::metadata::Stat;
 use crate::windows;
+use crate::windows::path::PathExt;
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
@@ -245,7 +248,8 @@ fn verbatim(whole: &[u16]) -> Vec<u16> {
 /// a symbolic link there is followed.
 fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<()> {
     let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
-    let (modified, created) = (time(times.0.modified)?, time(times.0.created)?);
+    let times = crate::time::Times::from(times);
+    let (modified, created) = (time(times.modified)?, time(times.created)?);
     let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
 
     // What is 0 is left as it is.
@@ -539,7 +543,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
     let size = u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow);
     let index = u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow);
 
-    let metadata = windows::Metadata {
+    let metadata = windows::Metadata::from(Stat {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
@@ -548,7 +552,10 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         modified: nanos(basic.LastWriteTime),
         created: Some(nanos(basic.CreationTime)),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
-    };
+        mode: None,
+        owner: None,
+        blocks: None,
+    });
 
     Ok((metadata, tag))
 }
@@ -575,7 +582,9 @@ fn metadata(path: &Path, follow: bool) -> io::Result<windows::Metadata> {
     // What is another name for something is what is looked at, while what is
     // there rather than something else, like a file that is only somewhere
     // else until it is needed, is what is followed.
-    if !follow && metadata.kind != Kind::Symlink && tag.is_some_and(|tag| tag & NAME_SURROGATE == 0)
+    if !follow
+        && metadata.kind() != Kind::Symlink
+        && tag.is_some_and(|tag| tag & NAME_SURROGATE == 0)
     {
         return Ok(metadata_of(&open_attributes(path, true)?)?.0);
     }
@@ -687,7 +696,7 @@ fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
 }
 
 fn is_dir(path: &Path) -> bool {
-    metadata(path, true).is_ok_and(|metadata| metadata.kind == Kind::Dir)
+    metadata(path, true).is_ok_and(|metadata| metadata.kind() == Kind::Dir)
 }
 
 fn create_dir(path: &Path) -> io::Result<()> {
@@ -1065,11 +1074,7 @@ impl crate::windows::filesystem::Dispatch for Real {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
-        Ok(windows::ReadDir::new(
-            path,
-            read_dir(path)?,
-            crate::windows::read_dir::By(Self),
-        ))
+        Ok(windows::ReadDir::new(path, read_dir(path)?, Self.into()))
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
@@ -1092,7 +1097,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         // Which is denied for a directory, since that needs a flag that std
         // does not give either.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
-        Ok(File::from_std(StdFile::from(handle)))
+        Ok(File::new(StdFile::from(handle)))
     }
 
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
@@ -1128,12 +1133,12 @@ impl crate::windows::filesystem::Dispatch for Real {
         };
 
         let handle = open(path, access, disposition, flags)?;
-        Ok(File::from_std(StdFile::from(handle)))
+        Ok(File::new(StdFile::from(handle)))
     }
 
     #[cfg(feature = "staged")]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
-        Ok(File::from_std(StdFile::from(overwrite(path)?)))
+        Ok(File::new(StdFile::from(overwrite(path)?)))
     }
 
     #[cfg(feature = "staged")]
@@ -1150,7 +1155,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         // A link is not followed, so that what is there is not written through.
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         let handle = open(path, GENERIC_WRITE, CREATE_NEW, flags)?;
-        Ok(File::from_std(StdFile::from(handle)))
+        Ok(File::new(StdFile::from(handle)))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -1177,7 +1182,7 @@ impl crate::windows::filesystem::Dispatch for Real {
             Err(e) => return Err(e),
         }
 
-        if metadata(from, true)?.kind == Kind::Dir {
+        if metadata(from, true)?.kind() == Kind::Dir {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 

@@ -7,14 +7,9 @@ use crate::Kind;
 
 /// What type something is on Unix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    not(unix),
-    allow(
-        dead_code,
-        reason = "only what is real on Unix has devices, pipes and sockets"
-    )
-)]
-pub(crate) enum RawKind {
+#[doc(hidden)]
+#[non_exhaustive]
+pub enum RawKind {
     File,
     Dir,
     Symlink,
@@ -48,16 +43,20 @@ pub(crate) enum RawKind {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileType(pub(crate) RawKind);
+pub struct FileType(RawKind);
 
 impl FileType {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(kind: RawKind) -> Self {
+        Self(kind)
+    }
+
     /// The type of something of `kind`, which is none of those that only
     /// Unix has if it is [`Kind::Other`].
-    #[cfg_attr(
-        not(any(feature = "memory", feature = "staged")),
-        allow(dead_code, reason = "only what is in memory has no more than a kind")
-    )]
-    pub(crate) const fn from_kind(kind: Kind) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_kind(kind: Kind) -> Self {
         Self(match kind {
             Kind::File => RawKind::File,
             Kind::Dir => RawKind::Dir,
@@ -68,7 +67,9 @@ impl FileType {
 
     /// What kind of thing it is, where everything that only Unix has is
     /// [`Kind::Other`].
-    pub(crate) const fn kind(self) -> Kind {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn kind(self) -> Kind {
         match self.0 {
             RawKind::File => Kind::File,
             RawKind::Dir => Kind::Dir,

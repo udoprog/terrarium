@@ -14,414 +14,15 @@
     )
 )]
 
-use core::borrow::Borrow;
 use core::cmp::Ordering;
-use core::fmt;
 use core::hash::{Hash, Hasher};
-use core::ops::Deref;
-use core::ptr;
 use std::io::{self, ErrorKind};
-#[cfg(windows)]
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-#[cfg(windows)]
-use std::path::PathBuf as StdPathBuf;
 
-use alloc::borrow::ToOwned;
 #[cfg(test)]
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-/// A path that behaves like on Windows, which is made of the units of
-/// UTF-16, which need not pair up.
-///
-/// This is what the filesystems that behave like on Windows take paths
-/// as, which anything made of such units can be borrowed as.
-///
-/// It has none of the operations of [`std::path::Path`] that work on what
-/// it is made of, since what a path means is up to the filesystem it is
-/// given to. It only says what is a path where something takes or gives one.
-///
-/// # Examples
-///
-/// ```
-/// use terrarium::windows;
-///
-/// let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-///
-/// let fs = windows::Memory::new();
-/// fs.create_dir_all(windows::Path::new(&w(r"C:\dir")))?;
-/// fs.create_dir_all(w(r"C:\other"))?;
-/// assert_eq!(fs.canonicalize(w(r"C:\DIR"))?, windows::Path::new(&w(r"\\?\C:\dir")));
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[repr(transparent)]
-#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Path {
-    inner: [u16],
-}
-
-impl Path {
-    /// Wrap what a path is made of, like [`Path::new`].
-    ///
-    /// [`Path::new`]: std::path::Path::new
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let units = w(r"C:\dir");
-    /// let path = windows::Path::new(&units);
-    /// assert_eq!(path.as_wide(), units);
-    /// ```
-    #[inline]
-    pub fn new<S>(units: &S) -> &Self
-    where
-        S: ?Sized + AsRef<[u16]>,
-    {
-        let units: &[u16] = units.as_ref();
-        // SAFETY: The path is a transparent wrapper of the slice, so a
-        // reference to one is a reference to the other.
-        unsafe { &*(ptr::from_ref(units) as *const Self) }
-    }
-
-    /// What the path is made of.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Memory::new();
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// fs.set_current_dir(&w(r"C:\dir"))?;
-    /// assert_eq!(fs.current_dir().as_wide(), w(r"C:\dir"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[inline]
-    #[must_use]
-    pub const fn as_wide(&self) -> &[u16] {
-        &self.inner
-    }
-
-    /// An owned copy of the path.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let units = w(r"C:\dir");
-    /// let owned: windows::PathBuf = windows::Path::new(&units).to_path_buf();
-    /// assert_eq!(owned.into_vec(), units);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn to_path_buf(&self) -> PathBuf {
-        PathBuf::from(self.inner.to_vec())
-    }
-}
-
-impl fmt::Debug for Path {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        debug(&self.inner, f)
-    }
-}
-
-impl ToOwned for Path {
-    type Owned = PathBuf;
-
-    #[inline]
-    fn to_owned(&self) -> PathBuf {
-        self.to_path_buf()
-    }
-}
-
-impl AsRef<Path> for Path {
-    #[inline]
-    fn as_ref(&self) -> &Path {
-        self
-    }
-}
-
-impl AsRef<[u16]> for Path {
-    #[inline]
-    fn as_ref(&self) -> &[u16] {
-        &self.inner
-    }
-}
-
-impl AsRef<Path> for [u16] {
-    #[inline]
-    fn as_ref(&self) -> &Path {
-        Path::new(self)
-    }
-}
-
-impl<const N: usize> AsRef<Path> for [u16; N] {
-    #[inline]
-    fn as_ref(&self) -> &Path {
-        Path::new(self)
-    }
-}
-
-impl AsRef<Path> for Vec<u16> {
-    #[inline]
-    fn as_ref(&self) -> &Path {
-        Path::new(self)
-    }
-}
-
-/// An owned [`Path`], which is what filesystems that behave like on
-/// Windows give paths as.
-///
-/// On Windows it is a [`PathBuf`](std::path::PathBuf), and back.
-///
-/// # Examples
-///
-/// ```
-/// use terrarium::windows;
-///
-/// let fs = windows::Memory::new();
-/// assert_eq!(String::from_utf16(&fs.current_dir().into_vec()).unwrap(), r"C:\");
-/// ```
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PathBuf {
-    inner: Vec<u16>,
-}
-
-impl PathBuf {
-    /// The path, borrowed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let units = w(r"C:\dir");
-    /// let owned = windows::PathBuf::from(units.clone());
-    /// assert_eq!(owned.as_path(), windows::Path::new(&units));
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn as_path(&self) -> &Path {
-        Path::new(&self.inner)
-    }
-
-    /// What the path is made of, like [`PathBuf::into_os_string`].
-    ///
-    /// [`PathBuf::into_os_string`]: std::path::PathBuf::into_os_string
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Memory::new();
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// fs.set_current_dir(&w(r"C:\dir"))?;
-    /// assert_eq!(fs.current_dir().into_vec(), w(r"C:\dir"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn into_vec(self) -> Vec<u16> {
-        self.inner
-    }
-}
-
-impl fmt::Debug for PathBuf {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        debug(&self.inner, f)
-    }
-}
-
-impl Deref for PathBuf {
-    type Target = Path;
-
-    #[inline]
-    fn deref(&self) -> &Path {
-        self.as_path()
-    }
-}
-
-impl Borrow<Path> for PathBuf {
-    #[inline]
-    fn borrow(&self) -> &Path {
-        self.as_path()
-    }
-}
-
-impl AsRef<Path> for PathBuf {
-    #[inline]
-    fn as_ref(&self) -> &Path {
-        self.as_path()
-    }
-}
-
-impl AsRef<[u16]> for PathBuf {
-    #[inline]
-    fn as_ref(&self) -> &[u16] {
-        &self.inner
-    }
-}
-
-impl From<Vec<u16>> for PathBuf {
-    #[inline]
-    fn from(inner: Vec<u16>) -> Self {
-        Self { inner }
-    }
-}
-
-impl From<&Path> for PathBuf {
-    #[inline]
-    fn from(path: &Path) -> Self {
-        path.to_path_buf()
-    }
-}
-
-impl FromIterator<u16> for PathBuf {
-    /// Collect what a path is made of into one, like a [`Vec`] is collected.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let units = w(r"C:\dir");
-    /// let path = units.clone().into_iter().collect::<windows::PathBuf>();
-    /// assert_eq!(path, windows::Path::new(&units));
-    /// ```
-    #[inline]
-    fn from_iter<I>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = u16>,
-    {
-        Self {
-            inner: iter.into_iter().collect(),
-        }
-    }
-}
-
-impl<'a> FromIterator<&'a u16> for PathBuf {
-    /// Collect what a path is made of into one, from references to it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let units = w(r"C:\dir");
-    /// let path = units.iter().collect::<windows::PathBuf>();
-    /// assert_eq!(path, windows::Path::new(&units));
-    /// ```
-    #[inline]
-    fn from_iter<I>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = &'a u16>,
-    {
-        Self {
-            inner: iter.into_iter().copied().collect(),
-        }
-    }
-}
-
-impl From<&Path> for Arc<Path> {
-    /// Copy the path into a shared one, like [`Arc<Path>`](std::path::Path)
-    /// can be.
-    #[inline]
-    fn from(path: &Path) -> Self {
-        let units: Arc<[u16]> = Arc::from(&path.inner);
-        // SAFETY: The path is a transparent wrapper of the slice, so a shared
-        // slice is a shared path, with the same layout and the same reference
-        // counts in front of it.
-        unsafe { Arc::from_raw(Arc::into_raw(units) as *const Path) }
-    }
-}
-
-impl From<PathBuf> for Arc<Path> {
-    #[inline]
-    fn from(path: PathBuf) -> Self {
-        Arc::from(path.as_path())
-    }
-}
-
-impl From<PathBuf> for Vec<u16> {
-    #[inline]
-    fn from(path: PathBuf) -> Self {
-        path.inner
-    }
-}
-
-impl PartialEq<Path> for PathBuf {
-    #[inline]
-    fn eq(&self, other: &Path) -> bool {
-        self.as_path() == other
-    }
-}
-
-impl PartialEq<&Path> for PathBuf {
-    #[inline]
-    fn eq(&self, other: &&Path) -> bool {
-        self.as_path() == *other
-    }
-}
-
-impl PartialEq<PathBuf> for Path {
-    #[inline]
-    fn eq(&self, other: &PathBuf) -> bool {
-        self == other.as_path()
-    }
-}
-
-impl PartialEq<PathBuf> for &Path {
-    #[inline]
-    fn eq(&self, other: &PathBuf) -> bool {
-        *self == other.as_path()
-    }
-}
-
-/// Like a string, with units that do not pair up escaped.
-fn debug(units: &[u16], f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str("\"")?;
-
-    for c in char::decode_utf16(units.iter().copied()) {
-        match c {
-            Ok(c) => fmt::Display::fmt(&c.escape_debug(), f)?,
-            Err(error) => write!(f, "\\u{{{:x}}}", error.unpaired_surrogate())?,
-        }
-    }
-
-    f.write_str("\"")
-}
-
-#[cfg(windows)]
-impl From<PathBuf> for StdPathBuf {
-    #[inline]
-    fn from(path: PathBuf) -> Self {
-        StdPathBuf::from(std::ffi::OsString::from_wide(&path.into_vec()))
-    }
-}
-
-#[cfg(windows)]
-impl From<StdPathBuf> for PathBuf {
-    #[inline]
-    fn from(path: StdPathBuf) -> Self {
-        PathBuf::from(
-            path.as_os_str()
-                .encode_wide()
-                .collect::<alloc::vec::Vec<_>>(),
-        )
-    }
-}
+use crate::windows::{Path, PathBuf};
 
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
@@ -774,14 +375,74 @@ impl Cursor {
     }
 }
 
-impl Path {
+/// How the filesystems here read a path.
+pub(crate) trait PathExt {
     /// Read where a path starts, and where its steps start after that, which is
     /// made whole first.
     ///
     /// # Errors
     ///
     /// If it is not a path at all, like an empty one.
-    pub(crate) fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+    fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)>;
+
+    /// Read what a symbolic link leads to. Only a backslash separates names in
+    /// one that is relative, and nothing else is changed in it but going up.
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)>;
+
+    /// Read a path, which is made whole first. See [`Self::read`].
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    #[cfg(test)]
+    fn parse(&self) -> io::Result<Parsed>;
+
+    /// Read what a symbolic link leads to. See [`Self::read_target`].
+    ///
+    /// # Errors
+    ///
+    /// If it is not a path at all, like an empty one.
+    #[cfg(test)]
+    fn parse_target(&self) -> io::Result<Parsed>;
+
+    /// Whether a path ends with a separator, which says that what it leads to is
+    /// a directory. Only a backslash is one after `\\?\`.
+    fn trailing(&self) -> bool;
+
+    /// What leads to the last part of the path, like
+    /// [`std::path::Path::parent`] on Windows: without separators that come
+    /// after it or are doubled, or `.` other than at the start unless the path
+    /// starts with `\\?\`. A drive, a share or a device that it starts from is
+    /// kept, and leads nowhere by itself, like the root and the empty path.
+    fn parent(&self) -> Option<&Self>;
+
+    /// Where a link at this path leads to, which is `target` unless that is
+    /// relative. A link at `C:link` is in the current directory of the drive,
+    /// and what it leads to is from there.
+    #[cfg(any(windows, test))]
+    fn resolve(&self, target: &Self) -> PathBuf;
+
+    /// Where a relative `target` leads from a link at this path, which starts
+    /// with `\\?\`. Windows would take `..` after that as a name, so it is gone
+    /// up from here, which stops at the root.
+    #[cfg(any(windows, test))]
+    fn resolve_verbatim(&self, target: &Self) -> Option<PathBuf>;
+
+    /// Whether a path starts with `\\?\`, after which it is taken as it is.
+    fn is_verbatim(&self) -> bool;
+
+    /// Whether a path is the null device, which `NUL` is in any directory and in
+    /// any case, unless the path starts with `\\?\` or ends with a separator.
+    /// `\\.\NUL` and `\\?\NUL` are it too.
+    fn is_nul(&self) -> bool;
+}
+
+impl PathExt for Path {
+    fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
         let path = self.as_wide();
 
         if path.is_empty() || path.contains(&0) {
@@ -806,13 +467,7 @@ impl Path {
         Ok((anchor, cursor(path, rest, form)))
     }
 
-    /// Read what a symbolic link leads to. Only a backslash separates names in
-    /// one that is relative, and nothing else is changed in it but going up.
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
-    pub(crate) fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+    fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
         let target = self.as_wide();
 
         if target.is_empty() || target.contains(&0) {
@@ -836,31 +491,19 @@ impl Path {
         Ok((anchor, cursor(target, rest, form)))
     }
 
-    /// Read a path, which is made whole first. See [`Self::read`].
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
     #[cfg(test)]
-    pub(crate) fn parse(&self) -> io::Result<Parsed> {
+    fn parse(&self) -> io::Result<Parsed> {
         let (anchor, cursor) = self.read()?;
         Ok(parsed(self, &anchor, cursor))
     }
 
-    /// Read what a symbolic link leads to. See [`Self::read_target`].
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
     #[cfg(test)]
-    pub(crate) fn parse_target(&self) -> io::Result<Parsed> {
+    fn parse_target(&self) -> io::Result<Parsed> {
         let (anchor, cursor) = self.read_target()?;
         Ok(parsed(self, &anchor, cursor))
     }
 
-    /// Whether a path ends with a separator, which says that what it leads to is
-    /// a directory. Only a backslash is one after `\\?\`.
-    pub(crate) fn trailing(&self) -> bool {
+    fn trailing(&self) -> bool {
         let verbatim = self.is_verbatim();
         let path = self.as_wide();
 
@@ -868,12 +511,7 @@ impl Path {
             .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
     }
 
-    /// What leads to the last part of the path, like
-    /// [`std::path::Path::parent`] on Windows: without separators that come
-    /// after it or are doubled, or `.` other than at the start unless the path
-    /// starts with `\\?\`. A drive, a share or a device that it starts from is
-    /// kept, and leads nowhere by itself, like the root and the empty path.
-    pub(crate) fn parent(&self) -> Option<&Self> {
+    fn parent(&self) -> Option<&Self> {
         let path = self.as_wide();
         let (prefix, verbatim, drive) = std_prefix(path).unwrap_or((0, false, false));
         let separator = move |unit| unit == BACKSLASH || (!verbatim && unit == SLASH);
@@ -893,11 +531,8 @@ impl Path {
         path.get(..len).map(Self::new)
     }
 
-    /// Where a link at this path leads to, which is `target` unless that is
-    /// relative. A link at `C:link` is in the current directory of the drive,
-    /// and what it leads to is from there.
     #[cfg(any(windows, test))]
-    pub(crate) fn resolve(&self, target: &Self) -> PathBuf {
+    fn resolve(&self, target: &Self) -> PathBuf {
         let units = target.as_wide();
         let absolute = units.first().copied().is_some_and(is_separator)
             || units.get(1).is_some_and(|unit| *unit == COLON);
@@ -916,9 +551,6 @@ impl Path {
             .map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
     }
 
-    /// Where a relative `target` leads from a link at this path, which starts
-    /// with `\\?\`. Windows would take `..` after that as a name, so it is gone
-    /// up from here, which stops at the root.
     #[cfg(any(windows, test))]
     fn resolve_verbatim(&self, target: &Self) -> Option<PathBuf> {
         let (Anchor::Absolute(volume), mut cursor) = self.read().ok()? else {
@@ -948,15 +580,11 @@ impl Path {
         Some(volume.canonical(&names))
     }
 
-    /// Whether a path starts with `\\?\`, after which it is taken as it is.
-    pub(crate) fn is_verbatim(&self) -> bool {
+    fn is_verbatim(&self) -> bool {
         strip(self.as_wide(), r"\\?\").is_some()
     }
 
-    /// Whether a path is the null device, which `NUL` is in any directory and in
-    /// any case, unless the path starts with `\\?\` or ends with a separator.
-    /// `\\.\NUL` and `\\?\NUL` are it too.
-    pub(crate) fn is_nul(&self) -> bool {
+    fn is_nul(&self) -> bool {
         let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
 
         let Ok((anchor, mut cursor)) = self.read() else {
@@ -976,25 +604,6 @@ impl Path {
             }
             _ => false,
         }
-    }
-
-    /// The path of a name in the directory at this path, which is written
-    /// like [`Path::join`] writes it, so `C:` and a name is `C:name`.
-    ///
-    /// [`Path::join`]: std::path::Path::join
-    pub(crate) fn join_name(&self, name: &[u16]) -> PathBuf {
-        let dir = self.as_wide();
-        let drive = matches!(dir, [letter, colon] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == COLON);
-
-        let mut path = Vec::with_capacity(dir.len().saturating_add(name.len()).saturating_add(1));
-        path.extend_from_slice(dir);
-
-        if !drive && dir.last().is_some_and(|&unit| !is_separator(unit)) {
-            path.push(BACKSLASH);
-        }
-
-        path.extend_from_slice(name);
-        PathBuf::from(path)
     }
 }
 

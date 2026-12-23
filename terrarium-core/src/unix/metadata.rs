@@ -1,7 +1,7 @@
 //! What is known about something in a filesystem that behaves like one on
 //! Unix.
 
-use crate::metadata::{Owner, Stat};
+use crate::metadata::Stat;
 use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
@@ -23,19 +23,52 @@ use crate::{FileId, Kind};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
-    pub(crate) kind: Kind,
-    pub(crate) len: u64,
-    pub(crate) mode: u32,
-    pub(crate) owner: Owner,
-    pub(crate) nlink: u64,
-    pub(crate) blocks: u64,
-    pub(crate) changed: i64,
-    pub(crate) modified: i64,
-    pub(crate) created: Option<i64>,
-    pub(crate) id: FileId,
+    kind: Kind,
+    len: u64,
+    mode: u32,
+    owner: (u32, u32),
+    nlink: u64,
+    blocks: u64,
+    changed: i64,
+    modified: i64,
+    created: Option<i64>,
+    id: FileId,
 }
 
 impl Metadata {
+    /// The permission bits, the owner, and how many names and blocks it has
+    /// are zero where they are not there.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_stat(stat: Stat) -> Self {
+        Self {
+            kind: stat.kind(),
+            len: stat.len(),
+            mode: stat.mode().unwrap_or_default(),
+            owner: stat.owner().unwrap_or_default(),
+            nlink: stat.nlink().unwrap_or_default(),
+            blocks: stat.blocks().unwrap_or_default(),
+            changed: stat.changed(),
+            modified: stat.modified(),
+            created: stat.created(),
+            id: stat.id(),
+        }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn stat(&self) -> Stat {
+        Stat::new(self.kind, self.id)
+            .with_len(self.len)
+            .with_mode(Some(self.mode))
+            .with_owner(Some(self.owner))
+            .with_nlink(Some(self.nlink))
+            .with_blocks(Some(self.blocks))
+            .with_changed(self.changed)
+            .with_modified(self.modified)
+            .with_created(self.created)
+    }
+
     /// What it is.
     ///
     /// # Examples
@@ -138,7 +171,7 @@ impl Metadata {
     /// ```
     #[must_use]
     pub const fn uid(&self) -> u32 {
-        self.owner.uid
+        self.owner.0
     }
 
     /// The group that it belongs to, like
@@ -161,7 +194,7 @@ impl Metadata {
     /// ```
     #[must_use]
     pub const fn gid(&self) -> u32 {
-        self.owner.gid
+        self.owner.1
     }
 
     /// When anything about a file was last changed, in nanoseconds since the
@@ -351,42 +384,5 @@ impl Metadata {
     #[must_use]
     pub const fn blocks(&self) -> u64 {
         self.blocks
-    }
-}
-
-impl From<Metadata> for Stat {
-    fn from(metadata: Metadata) -> Self {
-        Self {
-            kind: metadata.kind,
-            len: metadata.len,
-            mode: Some(metadata.mode),
-            owner: Some(metadata.owner),
-            nlink: Some(metadata.nlink),
-            blocks: Some(metadata.blocks),
-            only_read: false,
-            changed: metadata.changed,
-            modified: metadata.modified,
-            created: metadata.created,
-            id: metadata.id,
-        }
-    }
-}
-
-impl From<Stat> for Metadata {
-    /// Those that behave like on Unix always give what they go by permission
-    /// bits, an owner, and how many names and blocks it has.
-    fn from(stat: Stat) -> Self {
-        Self {
-            kind: stat.kind,
-            len: stat.len,
-            mode: stat.mode.unwrap_or_default(),
-            owner: stat.owner.unwrap_or_default(),
-            nlink: stat.nlink.unwrap_or_default(),
-            blocks: stat.blocks.unwrap_or_default(),
-            changed: stat.changed,
-            modified: stat.modified,
-            created: stat.created,
-            id: stat.id,
-        }
     }
 }

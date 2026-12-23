@@ -257,7 +257,7 @@ struct Kept {
 
 /// When what is at a path was last modified and changed.
 fn times(fs: &Filesystem, path: &Path) -> io::Result<(i64, i64)> {
-    let metadata = fs.symlink_metadata(path)?.0;
+    let metadata = fs.symlink_metadata(path)?.into_native();
     Ok((metadata.modified(), metadata.changed()))
 }
 

@@ -2345,7 +2345,7 @@ impl<'a> Apply<'a> {
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
-                base.set_times_nofollow(path, windows::FileTimes(*times))
+                base.set_times_nofollow(path, (*times).into())
             }
             _ => error(ErrorKind::InvalidInput),
         }
@@ -2985,11 +2985,7 @@ impl Staged {
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
         let path = path.as_ref();
         let entries = self.memory.read_dir(self.absolute(path)?)?;
-        Ok(windows::ReadDir::new(
-            path,
-            entries,
-            crate::windows::read_dir::By(self.clone()),
-        ))
+        Ok(windows::ReadDir::new(path, entries, self.clone().into()))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already
@@ -3082,7 +3078,8 @@ impl Staged {
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.set_times(self.absolute(path)?, times.0, true)
+        self.memory
+            .set_times(self.absolute(path)?, times.into(), true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3115,7 +3112,8 @@ impl Staged {
         times: windows::FileTimes,
     ) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.set_times(self.absolute(path)?, times.0, false)
+        self.memory
+            .set_times(self.absolute(path)?, times.into(), false)
     }
 
     /// Open a file to read it, which is what is staged or what is below.

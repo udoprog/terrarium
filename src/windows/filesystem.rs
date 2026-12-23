@@ -1,935 +1,23 @@
-//! The filesystem that behaves like one on Windows, and what implements it.
+//! What the filesystems that behave like on Windows do, and how one of them is
+//! erased as a [`Filesystem`].
 
 use std::io;
 
+#[cfg(feature = "staged")]
+use core::any::Any;
 use core::marker::PhantomData;
-#[cfg(windows)]
-use core::mem::ManuallyDrop;
-use core::ptr::NonNull;
 
 use alloc::vec::Vec;
 
+use terrarium_core::backend::windows::VTable;
+
 use crate::erased;
 use crate::windows;
-use crate::windows::{Path, PathBuf};
+#[cfg(feature = "staged")]
+use crate::windows::memory::Rules;
+use crate::windows::path::PathExt;
+use crate::windows::{Filesystem, Path, PathBuf};
 use crate::{File, Kind, Lock};
-
-/// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
-/// which do not have to be valid UTF-16.
-///
-/// Everything here blocks, so it is to be used from a thread where that is
-/// fine. Unless mentioned, symbolic links are followed everywhere except for
-/// in the last name of a path.
-///
-/// It owns whichever of `windows::Memory`, `windows::Staged` or
-/// `windows::Real` it was made from, which each turn into one with `From`, and
-/// clones of it are the same filesystem. `windows::Real` is only there on
-/// Windows.
-///
-/// # Examples
-///
-/// ```
-/// use terrarium::{Kind, windows};
-///
-/// # fn units(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// fn make(fs: &windows::Filesystem) -> std::io::Result<Kind> {
-///     fs.create_dir_all(units(r"C:\dir"))?;
-///     Ok(fs.metadata(units(r"C:\dir"))?.kind())
-/// }
-///
-/// let base = windows::Memory::new();
-/// assert_eq!(make(&windows::Staged::new(base.clone()).into())?, Kind::Dir);
-/// assert!(base.metadata(units(r"C:\dir")).is_err());
-/// assert_eq!(make(&base.into())?, Kind::Dir);
-/// # Ok::<(), std::io::Error>(())
-/// ```
-pub struct Filesystem {
-    pointer: NonNull<()>,
-    vtable: &'static VTable,
-}
-
-impl Filesystem {
-    /// The current directory, which relative paths are from.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// assert_eq!(fs.current_dir()?, windows::Path::new(&w(r"C:\")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn current_dir(&self) -> io::Result<PathBuf> {
-        Dispatch::current_dir(self)
-    }
-
-    /// Change the current directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.set_current_dir(&w(r"C:\dir"))?;
-    /// assert_eq!(fs.metadata(&w(r"file"))?.len(), 5);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::set_current_dir(self, path.as_ref())
-    }
-
-    /// What is known about what a path leads to, following symbolic links.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use terrarium::Kind;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-        Dispatch::metadata(self, path.as_ref())
-    }
-
-    /// What is known about what is at a path, which is not followed if it is a
-    /// symbolic link.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use terrarium::Kind;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
-        Dispatch::symlink_metadata(self, path.as_ref())
-    }
-
-    /// Whether a path leads to a regular file, following symbolic links, like
-    /// [`std::path::Path::is_file`].
-    ///
-    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
-    /// why.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w("file"), &w(r"C:\link"))?;
-    /// assert!(fs.is_file(&w(r"C:\link")));
-    /// assert!(!fs.is_file(&w(r"C:\missing")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
-    }
-
-    /// Whether a path leads to a directory, following symbolic links, like
-    /// [`std::path::Path::is_dir`].
-    ///
-    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
-    /// why.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// assert!(fs.is_dir(&w(r"C:\dir")));
-    /// assert!(!fs.is_dir(&w(r"C:\file")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
-    }
-
-    /// Whether what is at a path is a symbolic link, wherever it leads, like
-    /// [`std::path::Path::is_symlink`].
-    ///
-    /// This is `false` if it can't be looked up. Use [`Self::symlink_metadata`] to
-    /// find out why.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
-    /// assert!(fs.is_symlink(&w(r"C:\link")));
-    /// assert!(!fs.is_symlink(&w(r"C:\file")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
-        self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
-    }
-
-    /// Whether a path leads to anything, following symbolic links, like
-    /// [`std::path::Path::exists`].
-    ///
-    /// This is `false` if it can't be looked up. Use [`Self::try_exists`] to tell
-    /// that apart from there being nothing.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
-    /// assert!(fs.exists(&w(r"C:\file")));
-    /// assert!(!fs.exists(&w(r"C:\link")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path).is_ok()
-    }
-
-    /// Whether a path leads to anything, following symbolic links, like
-    /// [`std::path::Path::try_exists`]. It is `false` for a link that leads to
-    /// nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if it can't be found out whether there is anything.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// assert!(fs.try_exists(&w(r"C:\file"))?);
-    /// assert!(!fs.try_exists(&w(r"C:\missing"))?);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
-        crate::metadata::found(self.metadata(path))
-    }
-
-    /// What the last name of a path is called in the directory that it is
-    /// in, which can differ by case from how `path` writes it. It is not
-    /// followed if it is a symbolic link.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or if
-    /// `path` is the root of a volume.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\Dir\README.txt"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// assert_eq!(fs.file_name(&w(r"C:\dir\readme.TXT"))?, w("README.txt"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
-        Dispatch::file_name(self, path.as_ref())
-    }
-
-    /// Where a symbolic link leads.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.symlink(&w(r"target"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.read_link(&w(r"C:\link"))?, windows::Path::new(&w(r"target")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::read_link(self, path.as_ref())
-    }
-
-    /// Where a path leads, from the root and without symbolic links.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w(r"dir"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.canonicalize(&w(r"C:\link\file"))?, windows::Path::new(&w(r"\\?\C:\dir\file")));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        Dispatch::canonicalize(self, path.as_ref())
-    }
-
-    /// Iterate over the name and kind of everything in a directory.
-    ///
-    /// Reading individual entries can fail after the directory is opened.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.create_dir_all(&w(r"C:\dir\sub"))?;
-    /// let entries = fs.read_dir(&w(r"C:\dir"))?;
-    /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
-    /// assert_eq!(entries, [(w(r"file"), false), (w(r"sub"), true)]);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
-        Dispatch::read_dir(self, path.as_ref())
-    }
-
-    /// Create a directory along with those that lead to it, unless it is there
-    /// already.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use terrarium::Kind;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create_dir_all(&w(r"C:\a\b"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind(), Kind::Dir);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::create_dir_all(self, path.as_ref())
-    }
-
-    /// Create a directory as `builder` says, like
-    /// [`std::fs::DirBuilder::create`]. Only the directory is created unless
-    /// the builder is recursive, and it is an error if it is there already.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// let mut builder = windows::DirBuilder::new();
-    /// assert!(fs.create_dir_with(&w(r"C:\a\b"), &builder).is_err());
-    /// fs.create_dir_with(&w(r"C:\a\b"), builder.recursive(true))?;
-    /// assert!(fs.metadata(&w(r"C:\a\b")).is_ok());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create_dir_with(
-        &self,
-        path: impl AsRef<Path>,
-        builder: &windows::DirBuilder,
-    ) -> io::Result<()> {
-        Dispatch::create_dir_with(self, path.as_ref(), builder)
-    }
-
-    /// Set the times of what a path leads to, following symbolic links,
-    /// like [`std::fs::set_times`]. Those that `times` does not have are
-    /// left as they are, and when it was last accessed always is.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, and
-    /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// let times = windows::FileTimes::new()
-    ///     .set_modified(1_000_000_000)
-    ///     .set_created(1_000_000_099);
-    /// fs.set_times(&w(r"C:\file"), times)?;
-    /// let metadata = fs.metadata(&w(r"C:\file"))?;
-    /// assert_eq!(metadata.modified(), 1_000_000_000);
-    /// assert_eq!(metadata.created(), Some(1_000_000_000));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
-        Dispatch::set_times(self, path.as_ref(), times)
-    }
-
-    /// Set the times of what is at a path, which is not followed if it is a
-    /// symbolic link, like [`std::fs::set_times_nofollow`].
-    ///
-    /// # Errors
-    ///
-    /// Like [`Self::set_times`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w("file"), &w(r"C:\link"))?;
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
-    /// fs.set_times_nofollow(&w(r"C:\link"), times)?;
-    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
-    /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_times_nofollow(
-        &self,
-        path: impl AsRef<Path>,
-        times: windows::FileTimes,
-    ) -> io::Result<()> {
-        Dispatch::set_times_nofollow(self, path.as_ref(), times)
-    }
-
-    /// Open a file to read it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed, or
-    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use std::io::Read;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// let mut data = String::new();
-    /// fs.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
-    /// assert_eq!(data, "hello");
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::open(self, path.as_ref())
-    }
-
-    /// Open a file as `options` say, see [`windows::OpenOptions`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use std::io::Write;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\log"), b"one\n")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.open_with(&w(r"C:\log"), windows::OpenOptions::new().append(true))?.write_all(b"two\n")?;
-    /// assert_eq!(fs.metadata(&w(r"C:\log"))?.len(), 8);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn open_with(
-        &self,
-        path: impl AsRef<Path>,
-        options: &windows::OpenOptions,
-    ) -> io::Result<File> {
-        Dispatch::open_with(self, path.as_ref(), options)
-    }
-
-    /// Create a file to write to, which nothing can be at already.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    /// use std::io::Write;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
-    /// assert!(fs.create(&w(r"C:\file")).is_err());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref())
-    }
-
-    /// Make a symbolic link at `path` that leads to `target`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\link"))?.len(), 5);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::symlink(self, target.as_ref(), path.as_ref())
-    }
-
-    /// Give what is at `original` another name, which is `path`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\other"))?.id());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::hard_link(self, original.as_ref(), path.as_ref())
-    }
-
-    /// Copy a file to where nothing is.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
-    /// assert_ne!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\copy"))?.id());
-    /// assert_eq!(fs.metadata(&w(r"C:\copy"))?.len(), 5);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::copy(self, from.as_ref(), to.as_ref())
-    }
-
-    /// Move what is at `from` to `to`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\a"), b"one")?;
-    /// memory.put(&w(r"C:\b"), b"two")?;
-    /// let fs = windows::Filesystem::from(memory.clone());
-    /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
-    /// let mut entries = memory.read_dir(&w(r"C:\"))?;
-    /// assert_eq!(entries.next().unwrap()?.file_name(), w("b"));
-    /// assert!(entries.next().is_none());
-    /// assert_eq!(fs.metadata(&w(r"C:\b"))?.len(), 3);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::rename(self, from.as_ref(), to.as_ref())
-    }
-
-    /// Exchange what is at two paths at once, which only some filesystems can
-    /// do.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\a"), b"a")?;
-    /// memory.put(&w(r"C:\b"), b"bb")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// let error = fs.exchange(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
-    /// assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::exchange(self, a.as_ref(), b.as_ref())
-    }
-
-    /// Remove something that is not a directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// fs.remove_file(&w(r"C:\file"))?;
-    /// assert!(fs.metadata(&w(r"C:\file")).is_err());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_file(self, path.as_ref())
-    }
-
-    /// Remove a directory that is empty.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// fs.remove_dir(&w(r"C:\dir"))?;
-    /// assert!(fs.metadata(&w(r"C:\dir")).is_err());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir(self, path.as_ref())
-    }
-
-    /// Remove a directory along with everything in it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\dir\sub\file"), b"hello")?;
-    /// let fs = windows::Filesystem::from(memory.clone());
-    /// fs.remove_dir_all(&w(r"C:\dir"))?;
-    /// assert!(memory.read_dir(&w(r"C:\"))?.next().is_none());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::remove_dir_all(self, path.as_ref())
-    }
-
-    /// Lock a file, which is made if it is not there, unless something else
-    /// holds it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// let lock = fs.try_lock(&w(r"C:\lock"))?;
-    /// assert!(lock.is_some());
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
-    /// drop(lock);
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock(self, path.as_ref())
-    }
-
-    /// Lock a file, which is made if it is not there, waiting until nothing
-    /// else holds it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// let lock = fs.lock(&w(r"C:\lock"))?;
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
-    /// drop(lock);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        Dispatch::lock(self, path.as_ref())
-    }
-
-    /// Share a lock on a file, which is made if it is not there, unless something
-    /// holds it with [`Self::lock`]. Any number can share it at once, and
-    /// [`Self::lock`] waits for all of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// let one = fs.try_lock_shared(&w(r"C:\lock"))?;
-    /// let two = fs.try_lock_shared(&w(r"C:\lock"))?;
-    /// assert!(one.is_some() && two.is_some());
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        Dispatch::try_lock_shared(self, path.as_ref())
-    }
-
-    /// Share a lock on a file, which is made if it is not there, waiting until
-    /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
-    /// [`Self::lock`] waits for all of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// let one = fs.lock_shared(&w(r"C:\lock"))?;
-    /// let two = fs.lock_shared(&w(r"C:\lock"))?;
-    /// drop(one);
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
-    /// drop(two);
-    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        Dispatch::lock_shared(self, path.as_ref())
-    }
-
-    /// Whether something is a symbolic link to a directory, which is decided
-    /// when it is made, and which is removed like a directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// fs.symlink(&w("dir"), &w(r"C:\link"))?;
-    /// assert!(fs.is_symlink_dir(&w(r"C:\link"))?);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
-        Dispatch::is_symlink_dir(self, path.as_ref())
-    }
-
-    /// Make a symbolic link to a directory, whatever `target` is now.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.symlink_dir(&w("missing"), &w(r"C:\link"))?;
-    /// assert!(fs.is_symlink_dir(&w(r"C:\link"))?);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::symlink_dir(self, target.as_ref(), path.as_ref())
-    }
-
-    /// Make a symbolic link to a file, whatever `target` is now.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// fs.symlink_file(&w("dir"), &w(r"C:\link"))?;
-    /// assert!(!fs.is_symlink_dir(&w(r"C:\link"))?);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        Dispatch::symlink_file(self, target.as_ref(), path.as_ref())
-    }
-
-    /// Whether `this` and `other` are the same filesystem, like
-    /// [`Arc::ptr_eq`](alloc::sync::Arc::ptr_eq). This is only `true` for
-    /// clones of one, not for ones that are merely alike.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::windows;
-    ///
-    /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// assert!(windows::Filesystem::ptr_eq(&fs, &fs.clone()));
-    /// assert!(!windows::Filesystem::ptr_eq(&fs, &windows::Memory::new().into()));
-    /// ```
-    #[must_use]
-    pub fn ptr_eq(this: &Self, other: &Self) -> bool {
-        this.pointer == other.pointer
-    }
-}
 
 /// What every filesystem that behaves like on Windows does, which
 /// [`Filesystem`] erases behind a pointer and a vtable.
@@ -968,7 +56,7 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     /// Create a directory as `builder` says, which is along with those that
     /// lead to it if it is recursive.
     fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
-        if builder.recursive {
+        if builder.is_recursive() {
             create_dirs(self, path)
         } else {
             self.create_dir(path)
@@ -1121,376 +209,285 @@ where
     }
 }
 
-/// What a [`Filesystem`] does with what it has erased.
-#[allow(
-    clippy::type_complexity,
-    reason = "each entry is the method it stands for"
-)]
-struct VTable {
-    drop: unsafe fn(NonNull<()>),
-    clone: unsafe fn(NonNull<()>) -> NonNull<()>,
-    #[cfg(feature = "staged")]
-    rules: fn(NonNull<()>) -> crate::windows::memory::Rules,
-    #[cfg(feature = "staged")]
-    clock: fn(NonNull<()>) -> crate::Clock,
-    /// The vtable of the crate-level filesystem that this is, which turns
-    /// paths into what they are made of here and calls this one.
-    #[cfg(windows)]
-    paths: &'static crate::filesystem::FilesystemVTable,
-    current_dir: fn(NonNull<()>) -> io::Result<PathBuf>,
-    current_dir_of: fn(NonNull<()>, u8) -> io::Result<PathBuf>,
-    set_current_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
-    metadata: fn(NonNull<()>, &Path) -> io::Result<windows::Metadata>,
-    symlink_metadata: fn(NonNull<()>, &Path) -> io::Result<windows::Metadata>,
-    file_name: fn(NonNull<()>, &Path) -> io::Result<Vec<u16>>,
-    read_link: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
-    canonicalize: fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
-    read_dir: fn(NonNull<()>, &Path) -> io::Result<windows::ReadDir>,
-    create_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
-    set_times: fn(NonNull<()>, &Path, windows::FileTimes) -> io::Result<()>,
-    set_times_nofollow: fn(NonNull<()>, &Path, windows::FileTimes) -> io::Result<()>,
-    open: fn(NonNull<()>, &Path) -> io::Result<File>,
-    open_with: fn(NonNull<()>, &Path, &windows::OpenOptions) -> io::Result<File>,
-    #[cfg(feature = "staged")]
-    overwrite: fn(NonNull<()>, &Path) -> io::Result<File>,
-    #[cfg(feature = "staged")]
-    set_only_read: fn(NonNull<()>, &Path) -> io::Result<()>,
-    #[cfg(feature = "staged")]
-    replace: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    create: fn(NonNull<()>, &Path) -> io::Result<File>,
-    symlink: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    hard_link: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    copy: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    rename: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    exchange: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    remove_file: fn(NonNull<()>, &Path) -> io::Result<()>,
-    remove_dir: fn(NonNull<()>, &Path) -> io::Result<()>,
-    remove_dir_all: fn(NonNull<()>, &Path) -> io::Result<()>,
-    try_lock: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
-    lock: fn(NonNull<()>, &Path) -> io::Result<Lock>,
-    try_lock_shared: fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
-    lock_shared: fn(NonNull<()>, &Path) -> io::Result<Lock>,
-    is_symlink_dir: fn(NonNull<()>, &Path) -> io::Result<bool>,
-    symlink_dir: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    symlink_file: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-}
-
 /// The vtable of a `T`, of which there is only the one.
-#[cfg_attr(
-    not(any(windows, feature = "memory", feature = "staged")),
-    allow(
-        dead_code,
-        reason = "nothing here behaves like on Windows without being in memory"
-    )
-)]
 struct VTableOf<T>(PhantomData<T>);
 
 impl<T> VTableOf<T>
 where
     T: Dispatch,
 {
-    // SAFETY: Each entry is only called by a `Filesystem` with a pointer that
-    // came from erasing a `T`, which it keeps alive.
-    const VTABLE: &'static VTable = &VTable {
-        drop: erased::drop::<T>,
-        clone: erased::clone::<T>,
+    // SAFETY: Each entry is only called with a pointer that came from erasing
+    // a `T`, whose strong reference is kept until `drop` is called with it, and
+    // which can be used from any thread and several at once, as `Dispatch`
+    // says.
+    const VTABLE: &'static VTable = &unsafe {
+        let vtable = VTable::new(erased::clone::<T>, erased::drop::<T>)
+            .current_dir(|pointer| T::current_dir(erased::get(pointer)))
+            .current_dir_of(|pointer, drive| T::current_dir_of(erased::get(pointer), drive))
+            .set_current_dir(|pointer, path| T::set_current_dir(erased::get(pointer), path))
+            .metadata(|pointer, path| T::metadata(erased::get(pointer), path))
+            .symlink_metadata(|pointer, path| T::symlink_metadata(erased::get(pointer), path))
+            .file_name(|pointer, path| T::file_name(erased::get(pointer), path))
+            .read_link(|pointer, path| T::read_link(erased::get(pointer), path))
+            .canonicalize(|pointer, path| T::canonicalize(erased::get(pointer), path))
+            .read_dir(|pointer, path| T::read_dir(erased::get(pointer), path))
+            .create_dir_with(|pointer, path, builder| {
+                T::create_dir_with(erased::get(pointer), path, builder)
+            })
+            .set_times(|pointer, path, times| T::set_times(erased::get(pointer), path, times))
+            .set_times_nofollow(|pointer, path, times| {
+                T::set_times_nofollow(erased::get(pointer), path, times)
+            })
+            .open(|pointer, path| T::open(erased::get(pointer), path))
+            .open_with(|pointer, path, options| T::open_with(erased::get(pointer), path, options))
+            .create(|pointer, path| T::create(erased::get(pointer), path))
+            .symlink(|pointer, target, path| T::symlink(erased::get(pointer), target, path))
+            .hard_link(|pointer, original, path| T::hard_link(erased::get(pointer), original, path))
+            .copy(|pointer, from, to| T::copy(erased::get(pointer), from, to))
+            .rename(|pointer, from, to| T::rename(erased::get(pointer), from, to))
+            .exchange(|pointer, a, b| T::exchange(erased::get(pointer), a, b))
+            .remove_file(|pointer, path| T::remove_file(erased::get(pointer), path))
+            .remove_dir(|pointer, path| T::remove_dir(erased::get(pointer), path))
+            .remove_dir_all(|pointer, path| T::remove_dir_all(erased::get(pointer), path))
+            .try_lock(|pointer, path| T::try_lock(erased::get(pointer), path))
+            .lock(|pointer, path| T::lock(erased::get(pointer), path))
+            .try_lock_shared(|pointer, path| T::try_lock_shared(erased::get(pointer), path))
+            .lock_shared(|pointer, path| T::lock_shared(erased::get(pointer), path))
+            .is_symlink_dir(|pointer, path| T::is_symlink_dir(erased::get(pointer), path))
+            .symlink_dir(|pointer, target, path| T::symlink_dir(erased::get(pointer), target, path))
+            .symlink_file(|pointer, target, path| {
+                T::symlink_file(erased::get(pointer), target, path)
+            });
+
         #[cfg(feature = "staged")]
-        rules: |pointer| sealed::Sealed::rules(unsafe { erased::get::<T>(pointer) }),
-        #[cfg(windows)]
-        paths: crate::filesystem::VTable::<crate::native::Bridge<T>>::VTABLE,
-        #[cfg(feature = "staged")]
-        clock: |pointer| sealed::Sealed::clock(unsafe { erased::get::<T>(pointer) }),
-        current_dir: |pointer| T::current_dir(unsafe { erased::get::<T>(pointer) }),
-        current_dir_of: |pointer, drive| {
-            T::current_dir_of(unsafe { erased::get::<T>(pointer) }, drive)
-        },
-        set_current_dir: |pointer, path| {
-            T::set_current_dir(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        metadata: |pointer, path| T::metadata(unsafe { erased::get::<T>(pointer) }, path),
-        symlink_metadata: |pointer, path| {
-            T::symlink_metadata(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        file_name: |pointer, path| T::file_name(unsafe { erased::get::<T>(pointer) }, path),
-        read_link: |pointer, path| T::read_link(unsafe { erased::get::<T>(pointer) }, path),
-        canonicalize: |pointer, path| T::canonicalize(unsafe { erased::get::<T>(pointer) }, path),
-        read_dir: |pointer, path| T::read_dir(unsafe { erased::get::<T>(pointer) }, path),
-        create_dir: |pointer, path| T::create_dir(unsafe { erased::get::<T>(pointer) }, path),
-        set_times: |pointer, path, times| {
-            T::set_times(unsafe { erased::get::<T>(pointer) }, path, times)
-        },
-        set_times_nofollow: |pointer, path, times| {
-            T::set_times_nofollow(unsafe { erased::get::<T>(pointer) }, path, times)
-        },
-        open: |pointer, path| T::open(unsafe { erased::get::<T>(pointer) }, path),
-        open_with: |pointer, path, options| {
-            T::open_with(unsafe { erased::get::<T>(pointer) }, path, options)
-        },
-        #[cfg(feature = "staged")]
-        overwrite: |pointer, path| T::overwrite(unsafe { erased::get::<T>(pointer) }, path),
-        #[cfg(feature = "staged")]
-        set_only_read: |pointer, path| T::set_only_read(unsafe { erased::get::<T>(pointer) }, path),
-        #[cfg(feature = "staged")]
-        replace: |pointer, from, to| T::replace(unsafe { erased::get::<T>(pointer) }, from, to),
-        create: |pointer, path| T::create(unsafe { erased::get::<T>(pointer) }, path),
-        symlink: |pointer, target, path| {
-            T::symlink(unsafe { erased::get::<T>(pointer) }, target, path)
-        },
-        hard_link: |pointer, original, path| {
-            T::hard_link(unsafe { erased::get::<T>(pointer) }, original, path)
-        },
-        copy: |pointer, from, to| T::copy(unsafe { erased::get::<T>(pointer) }, from, to),
-        rename: |pointer, from, to| T::rename(unsafe { erased::get::<T>(pointer) }, from, to),
-        exchange: |pointer, a, b| T::exchange(unsafe { erased::get::<T>(pointer) }, a, b),
-        remove_file: |pointer, path| T::remove_file(unsafe { erased::get::<T>(pointer) }, path),
-        remove_dir: |pointer, path| T::remove_dir(unsafe { erased::get::<T>(pointer) }, path),
-        remove_dir_all: |pointer, path| {
-            T::remove_dir_all(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        try_lock: |pointer, path| T::try_lock(unsafe { erased::get::<T>(pointer) }, path),
-        lock: |pointer, path| T::lock(unsafe { erased::get::<T>(pointer) }, path),
-        try_lock_shared: |pointer, path| {
-            T::try_lock_shared(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        lock_shared: |pointer, path| T::lock_shared(unsafe { erased::get::<T>(pointer) }, path),
-        is_symlink_dir: |pointer, path| {
-            T::is_symlink_dir(unsafe { erased::get::<T>(pointer) }, path)
-        },
-        symlink_dir: |pointer, target, path| {
-            T::symlink_dir(unsafe { erased::get::<T>(pointer) }, target, path)
-        },
-        symlink_file: |pointer, target, path| {
-            T::symlink_file(unsafe { erased::get::<T>(pointer) }, target, path)
-        },
+        let vtable = vtable
+            .provide(|pointer, slot| provide::<T>(erased::get(pointer), slot))
+            .overwrite(|pointer, path| T::overwrite(erased::get(pointer), path))
+            .set_only_read(|pointer, path| T::set_only_read(erased::get(pointer), path))
+            .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to));
+
+        vtable
     };
 }
 
-impl Filesystem {
-    /// Erase `value` behind a pointer and the vtable for `T`.
-    #[cfg_attr(
-        not(any(windows, feature = "memory", feature = "staged")),
-        allow(
-            dead_code,
-            reason = "nothing here behaves like on Windows without being in memory"
-        )
-    )]
-    pub(crate) fn erase<T>(value: T) -> Self
-    where
-        T: Dispatch,
-    {
-        Self {
-            pointer: erased::into_raw(value),
-            vtable: VTableOf::<T>::VTABLE,
-        }
+/// Answer what something that is staged on top of `fs` asks it for.
+#[cfg(feature = "staged")]
+fn provide<T>(fs: &T, slot: &mut dyn Any)
+where
+    T: Dispatch,
+{
+    if let Some(slot) = slot.downcast_mut::<Option<Rules>>() {
+        *slot = Some(fs.rules());
+    } else if let Some(slot) = slot.downcast_mut::<Option<crate::Clock>>() {
+        *slot = Some(fs.clock());
     }
 }
 
-impl Clone for Filesystem {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            // SAFETY: This holds a strong reference to what it erased.
-            pointer: unsafe { (self.vtable.clone)(self.pointer) },
-            vtable: self.vtable,
-        }
-    }
+/// Erase `value` behind a pointer and the vtable for `T`.
+pub(crate) fn erase<T>(value: T) -> Filesystem
+where
+    T: Dispatch,
+{
+    // SAFETY: The vtable is the one for what is erased, whose strong reference
+    // is given up here.
+    unsafe { Filesystem::from_raw(erased::into_raw(value), VTableOf::<T>::VTABLE) }
 }
 
-impl Drop for Filesystem {
-    #[inline]
-    fn drop(&mut self) {
-        // SAFETY: This gives back the strong reference that it holds.
-        unsafe { (self.vtable.drop)(self.pointer) };
-    }
-}
-
-// SAFETY: What is erased is `Send` and `Sync`, as `Dispatch` says, and it is
-// only ever reached through a shared reference.
-unsafe impl Send for Filesystem {}
-// SAFETY: See above.
-unsafe impl Sync for Filesystem {}
-
+/// What is below something that is staged is only known by what it can be
+/// asked for. It has none of it if it is from another version of this crate,
+/// in which case it is taken to be like most are.
 impl sealed::Sealed for Filesystem {
     #[cfg(feature = "staged")]
     #[inline]
-    fn rules(&self) -> crate::windows::memory::Rules {
-        (self.vtable.rules)(self.pointer)
+    fn rules(&self) -> Rules {
+        self.provide::<Rules>()
+            .unwrap_or_else(crate::windows::memory::Rules::ntfs)
     }
 
     #[cfg(feature = "staged")]
     #[inline]
     fn clock(&self) -> crate::Clock {
-        (self.vtable.clock)(self.pointer)
+        self.provide().unwrap_or_else(crate::clock::process)
     }
 }
 
 impl Dispatch for Filesystem {
     #[inline]
     fn current_dir(&self) -> io::Result<PathBuf> {
-        (self.vtable.current_dir)(self.pointer)
+        Filesystem::current_dir(self)
     }
 
     #[inline]
     fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
-        (self.vtable.current_dir_of)(self.pointer, drive)
+        Filesystem::current_dir_of(self, drive)
     }
 
     #[inline]
     fn set_current_dir(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.set_current_dir)(self.pointer, path)
+        Filesystem::set_current_dir(self, path)
     }
 
     #[inline]
     fn metadata(&self, path: &Path) -> io::Result<windows::Metadata> {
-        (self.vtable.metadata)(self.pointer, path)
+        Filesystem::metadata(self, path)
     }
 
     #[inline]
     fn symlink_metadata(&self, path: &Path) -> io::Result<windows::Metadata> {
-        (self.vtable.symlink_metadata)(self.pointer, path)
+        Filesystem::symlink_metadata(self, path)
     }
 
     #[inline]
     fn file_name(&self, path: &Path) -> io::Result<Vec<u16>> {
-        (self.vtable.file_name)(self.pointer, path)
+        Filesystem::file_name(self, path)
     }
 
     #[inline]
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-        (self.vtable.read_link)(self.pointer, path)
+        Filesystem::read_link(self, path)
     }
 
     #[inline]
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        (self.vtable.canonicalize)(self.pointer, path)
+        Filesystem::canonicalize(self, path)
     }
 
     #[inline]
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
-        (self.vtable.read_dir)(self.pointer, path)
+        Filesystem::read_dir(self, path)
     }
 
     #[inline]
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.create_dir)(self.pointer, path)
+        self.create_dir_with(path, &windows::DirBuilder::new())
+    }
+
+    #[inline]
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        Filesystem::create_dir_all(self, path)
+    }
+
+    #[inline]
+    fn create_dir_with(&self, path: &Path, builder: &windows::DirBuilder) -> io::Result<()> {
+        Filesystem::create_dir_with(self, path, builder)
     }
 
     #[inline]
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
-        (self.vtable.set_times)(self.pointer, path, times)
+        Filesystem::set_times(self, path, times)
     }
 
     #[inline]
     fn set_times_nofollow(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
-        (self.vtable.set_times_nofollow)(self.pointer, path, times)
+        Filesystem::set_times_nofollow(self, path, times)
     }
 
     #[inline]
     fn open(&self, path: &Path) -> io::Result<File> {
-        (self.vtable.open)(self.pointer, path)
+        Filesystem::open(self, path)
     }
 
     #[inline]
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
-        (self.vtable.open_with)(self.pointer, path, options)
+        Filesystem::open_with(self, path, options)
     }
 
     #[cfg(feature = "staged")]
     #[inline]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
-        (self.vtable.overwrite)(self.pointer, path)
+        Filesystem::overwrite(self, path)
     }
 
     #[cfg(feature = "staged")]
     #[inline]
     fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.set_only_read)(self.pointer, path)
+        Filesystem::set_only_read(self, path)
     }
 
     #[cfg(feature = "staged")]
     #[inline]
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (self.vtable.replace)(self.pointer, from, to)
+        Filesystem::replace(self, from, to)
     }
 
     #[inline]
     fn create(&self, path: &Path) -> io::Result<File> {
-        (self.vtable.create)(self.pointer, path)
+        Filesystem::create(self, path)
     }
 
     #[inline]
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-        (self.vtable.symlink)(self.pointer, target, path)
+        Filesystem::symlink(self, target, path)
     }
 
     #[inline]
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
-        (self.vtable.hard_link)(self.pointer, original, path)
+        Filesystem::hard_link(self, original, path)
     }
 
     #[inline]
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (self.vtable.copy)(self.pointer, from, to)
+        Filesystem::copy(self, from, to)
     }
 
     #[inline]
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (self.vtable.rename)(self.pointer, from, to)
+        Filesystem::rename(self, from, to)
     }
 
     #[inline]
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
-        (self.vtable.exchange)(self.pointer, a, b)
+        Filesystem::exchange(self, a, b)
     }
 
     #[inline]
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.remove_file)(self.pointer, path)
+        Filesystem::remove_file(self, path)
     }
 
     #[inline]
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.remove_dir)(self.pointer, path)
+        Filesystem::remove_dir(self, path)
     }
 
     #[inline]
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-        (self.vtable.remove_dir_all)(self.pointer, path)
+        Filesystem::remove_dir_all(self, path)
     }
 
     #[inline]
     fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-        (self.vtable.try_lock)(self.pointer, path)
+        Filesystem::try_lock(self, path)
     }
 
     #[inline]
     fn lock(&self, path: &Path) -> io::Result<Lock> {
-        (self.vtable.lock)(self.pointer, path)
+        Filesystem::lock(self, path)
     }
 
     #[inline]
     fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
-        (self.vtable.try_lock_shared)(self.pointer, path)
+        Filesystem::try_lock_shared(self, path)
     }
 
     #[inline]
     fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
-        (self.vtable.lock_shared)(self.pointer, path)
+        Filesystem::lock_shared(self, path)
     }
 
     #[inline]
     fn is_symlink_dir(&self, path: &Path) -> io::Result<bool> {
-        (self.vtable.is_symlink_dir)(self.pointer, path)
+        Filesystem::is_symlink_dir(self, path)
     }
 
     #[inline]
     fn symlink_dir(&self, target: &Path, path: &Path) -> io::Result<()> {
-        (self.vtable.symlink_dir)(self.pointer, target, path)
+        Filesystem::symlink_dir(self, target, path)
     }
 
     #[inline]
     fn symlink_file(&self, target: &Path, path: &Path) -> io::Result<()> {
-        (self.vtable.symlink_file)(self.pointer, target, path)
+        Filesystem::symlink_file(self, target, path)
     }
 }
 
@@ -2474,7 +1471,7 @@ impl windows::Staged {
 impl From<windows::Memory> for Filesystem {
     #[inline]
     fn from(value: windows::Memory) -> Self {
-        Self::erase(value)
+        erase(value)
     }
 }
 
@@ -2482,7 +1479,7 @@ impl From<windows::Memory> for Filesystem {
 impl From<windows::Staged> for Filesystem {
     #[inline]
     fn from(value: windows::Staged) -> Self {
-        Self::erase(value)
+        erase(value)
     }
 }
 
@@ -2490,7 +1487,7 @@ impl From<windows::Staged> for Filesystem {
 impl From<windows::Real> for Filesystem {
     #[inline]
     fn from(value: windows::Real) -> Self {
-        Self::erase(value)
+        erase(value)
     }
 }
 
@@ -2782,66 +1779,5 @@ impl Dispatch for windows::Staged {
 
     fn symlink_file(&self, target: &Path, path: &Path) -> io::Result<()> {
         windows::Staged::symlink_as(self, target, path, false)
-    }
-}
-
-#[cfg(windows)]
-impl Filesystem {
-    /// The filesystem that `pointer` is, without a strong reference of its
-    /// own, so it is not to be dropped.
-    ///
-    /// # Safety
-    ///
-    /// `pointer` must have come from erasing a `T`, and be alive for as long
-    /// as what this gives is.
-    #[inline]
-    pub(crate) unsafe fn view<T>(pointer: NonNull<()>) -> ManuallyDrop<Self>
-    where
-        T: Dispatch,
-    {
-        ManuallyDrop::new(Self {
-            pointer,
-            vtable: VTableOf::<T>::VTABLE,
-        })
-    }
-
-    /// The filesystem that `pointer` is, which takes over the strong reference
-    /// that it is.
-    ///
-    /// # Safety
-    ///
-    /// `pointer` must have come from erasing a `T`, and its strong reference
-    /// must not be given back by anything else.
-    #[inline]
-    pub(crate) unsafe fn from_raw<T>(pointer: NonNull<()>) -> Self
-    where
-        T: Dispatch,
-    {
-        Self {
-            pointer,
-            vtable: VTableOf::<T>::VTABLE,
-        }
-    }
-}
-
-/// The same filesystem, given paths, which keeps what this has and calls it
-/// through a vtable that turns paths into what they are made of here.
-#[cfg(windows)]
-impl From<Filesystem> for crate::Filesystem {
-    #[inline]
-    fn from(value: Filesystem) -> Self {
-        let value = ManuallyDrop::new(value);
-        // SAFETY: The vtable is the bridge for what the pointer is, and the
-        // strong reference of `value`, which is not dropped, is taken over.
-        unsafe { crate::Filesystem::from_raw(value.pointer, value.vtable.paths) }
-    }
-}
-
-/// The filesystem that one given paths is.
-#[cfg(windows)]
-impl From<crate::Filesystem> for Filesystem {
-    #[inline]
-    fn from(value: crate::Filesystem) -> Self {
-        value.into_native()
     }
 }

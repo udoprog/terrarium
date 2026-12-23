@@ -37,6 +37,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
     - run: cargo build --lib
     - run: cargo build --lib --all-features
+    - run: cargo build --lib -p terrarium-core
     - run: cargo build --lib --no-default-features --features alloc,std
     - run: cargo build --lib --no-default-features --features alloc,std,memory
     - run: cargo build --lib --no-default-features --features alloc,std,staged
@@ -52,6 +53,7 @@ jobs:
     - run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features alloc,std,memory,staged
     - run: cargo build --lib --target wasm32-unknown-unknown --all-features
     - run: cargo clippy --lib --target wasm32-unknown-unknown --all-features
+    - run: cargo clippy --lib --target wasm32-unknown-unknown --all-features -p terrarium-core
 
   docs:
     runs-on: ubuntu-latest
@@ -68,6 +70,7 @@ jobs:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.100.1
     - run: cargo build --lib --all-features
+    - run: cargo build --lib --all-features -p terrarium-core
 
   clippy:
     strategy:
@@ -83,8 +86,8 @@ jobs:
     - run: cargo clippy --workspace --all-features --all-targets
 
   miri:
-    # Only what is unsafe, which is the vtables, the bridges between them and
-    # the paths of each platform, for each platform with a bridge of its own.
+    # Only what is unsafe, which is the vtables, what they are given, and the
+    # paths of each platform, on both of them.
     # Making a filesystem in memory reads the time, which needs isolation
     # disabled.
     strategy:
@@ -100,6 +103,7 @@ jobs:
       with:
         components: miri, rust-src
     - run: cargo miri test --lib --all-features --target ${{ matrix.target }} -- tests::vtable tests::platform_path
+    - run: cargo miri test -p terrarium-core --test vtable --all-features --target ${{ matrix.target }}
 
   rustfmt:
     runs-on: ubuntu-latest

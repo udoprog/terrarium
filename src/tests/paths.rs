@@ -10,12 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use alloc::borrow::Cow;
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
-use crate::native::NativeReadDir;
+use crate::time::Times;
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
@@ -26,35 +25,13 @@ pub(super) struct Windows(pub(super) windows::Filesystem);
 
 impl From<Unix> for Filesystem {
     fn from(value: Unix) -> Self {
-        Self::erase(value)
+        super::erased::erase(value)
     }
 }
 
 impl From<Windows> for Filesystem {
     fn from(value: Windows) -> Self {
-        Self::erase(value)
-    }
-}
-
-/// Looks up what is in a directory of a filesystem of the other platform, by
-/// how it is given paths here.
-#[cfg_attr(
-    unix,
-    allow(dead_code, reason = "only Windows-shaped ones are elsewhere")
-)]
-struct Across<F>(F);
-
-impl<F> crate::read_dir::Lookup<crate::native::NativePath, crate::native::NativeMetadata>
-    for Across<F>
-where
-    F: Dispatch,
-{
-    fn symlink_metadata(
-        &self,
-        path: &crate::native::NativePath,
-    ) -> io::Result<crate::native::NativeMetadata> {
-        let path = PathBuf::from(path.to_path_buf());
-        Ok(self.0.symlink_metadata(&path)?.0)
+        super::erased::erase(value)
     }
 }
 
@@ -160,33 +137,50 @@ where
 /// Unix.
 fn unix_options(options: &OpenOptions) -> crate::unix::OpenOptions {
     #[cfg(unix)]
-    return options.0.clone();
+    return options.native().clone();
     #[cfg(not(unix))]
-    return crate::unix::OpenOptions {
-        flags: options.0.flags,
-        ..crate::unix::OpenOptions::new()
-    };
+    {
+        let from = options.native();
+
+        crate::unix::OpenOptions::new()
+            .read(from.reads())
+            .write(from.writes())
+            .append(from.appends())
+            .truncate(from.truncates())
+            .create(from.creates())
+            .create_new(from.creates_new())
+            .clone()
+    }
 }
 
 /// The options for this platform as they are on Windows, exactly so if this
 /// is Windows.
 fn windows_options(options: &OpenOptions) -> crate::windows::OpenOptions {
     #[cfg(windows)]
-    return options.0.clone();
+    return options.native().clone();
     #[cfg(not(windows))]
-    return crate::windows::OpenOptions {
-        flags: options.0.flags,
-    };
+    {
+        let from = options.native();
+
+        crate::windows::OpenOptions::new()
+            .read(from.reads())
+            .write(from.writes())
+            .append(from.appends())
+            .truncate(from.truncates())
+            .create(from.creates())
+            .create_new(from.creates_new())
+            .clone()
+    }
 }
 
 /// The builder for this platform as it is on Unix, exactly so if this is
 /// Unix.
 fn unix_builder(builder: &crate::DirBuilder) -> crate::unix::DirBuilder {
     #[cfg(unix)]
-    return builder.0.clone();
+    return builder.native().clone();
     #[cfg(not(unix))]
     return crate::unix::DirBuilder::new()
-        .recursive(builder.0.recursive)
+        .recursive(builder.native().is_recursive())
         .clone();
 }
 
@@ -194,15 +188,15 @@ fn unix_builder(builder: &crate::DirBuilder) -> crate::unix::DirBuilder {
 /// Windows.
 fn windows_builder(builder: &crate::DirBuilder) -> crate::windows::DirBuilder {
     #[cfg(windows)]
-    return builder.0.clone();
+    return builder.native().clone();
     #[cfg(not(windows))]
     return crate::windows::DirBuilder::new()
-        .recursive(builder.0.recursive)
+        .recursive(builder.native().is_recursive())
         .clone();
 }
 
 macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, $times:path, {$($extra:tt)*}) => {
+    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, {$($extra:tt)*}) => {
         impl Dispatch for $ty {
             $($extra)*
 
@@ -239,11 +233,11 @@ macro_rules! paths {
             }
 
             fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.0.set_times(&$units(path)?, $times(times.times()?))
+                self.0.set_times(&$units(path)?, Times::from(times.native()?).into())
             }
 
             fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.0.set_times_nofollow(&$units(path)?, $times(times.times()?))
+                self.0.set_times_nofollow(&$units(path)?, Times::from(times.native()?).into())
             }
 
             fn open(&self, path: &Path) -> io::Result<File> {
@@ -309,59 +303,51 @@ macro_rules! paths {
     };
 }
 
-paths!(
-    Unix,
-    unix_units,
-    unix_path,
-    unix_options,
-    unix_builder,
-    crate::unix::FileTimes,
-    {
-        #[cfg(unix)]
-        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-            Ok(ReadDir::new(self.0.read_dir(&unix_units(path)?)?))
-        }
-
-        /// Names are turned into those of this platform as they are read, which
-        /// fails for those that are not text.
-        #[cfg(not(unix))]
-        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-            let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
-                let (name, kind) = entry?.into_parts();
-                let name = unix_path(name.into_vec())?;
-                let file_type = crate::native::NativeFileType::new(kind, false);
-                let name = crate::native::path(&name);
-                let units: &[crate::native::Unit] = (*name).as_ref();
-                Ok((Box::from(units), file_type))
-            });
-
-            let lookup = Across(Unix(self.0.clone()));
-            let entries = NativeReadDir::new(&crate::native::path(path), entries, lookup);
-            Ok(ReadDir::new(entries))
-        }
-
-        #[cfg(unix)]
-        fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
-            self.0.capabilities(&unix_units(path)?)
-        }
-
-        #[cfg(unix)]
-        fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-            self.0.set_mode(&unix_units(path)?, mode)
-        }
+paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
+    #[cfg(unix)]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        Ok(ReadDir::from_native(self.0.read_dir(&unix_units(path)?)?))
     }
-);
+
+    /// Names are turned into those of this platform as they are read, which
+    /// fails for those that are not text.
+    #[cfg(not(unix))]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        let entries = self.0.read_dir(&unix_units(path)?)?.map(|entry| {
+            let (name, kind) = entry?.into_parts();
+            let name = unix_path(name.into_vec())?;
+            let file_type = crate::windows::FileType::new(kind, false);
+            let name = crate::native::path(&name);
+            Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
+        });
+
+        let fs = Filesystem::from(Unix(self.0.clone())).into();
+        let entries = windows::ReadDir::new(&crate::native::path(path), entries, fs);
+        Ok(ReadDir::from_native(entries))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, path: &Path) -> io::Result<crate::Capabilities> {
+        self.0.capabilities(&unix_units(path)?)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.0.set_mode(&unix_units(path)?, mode)
+    }
+});
 paths!(
     Windows,
     windows_units,
     windows_path,
     windows_options,
     windows_builder,
-    crate::windows::FileTimes,
     {
         #[cfg(windows)]
         fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-            Ok(ReadDir::new(self.0.read_dir(&windows_units(path)?)?))
+            Ok(ReadDir::from_native(
+                self.0.read_dir(&windows_units(path)?)?,
+            ))
         }
 
         /// Names are turned into those of this platform as they are read, which
@@ -371,15 +357,14 @@ paths!(
             let entries = self.0.read_dir(&windows_units(path)?)?.map(|entry| {
                 let (name, kind) = entry?.into_parts();
                 let name = windows_path(name.into_vec())?;
-                let file_type = crate::native::NativeFileType::from_kind(kind);
+                let file_type = crate::unix::FileType::from_kind(kind);
                 let name = crate::native::path(&name);
-                let units: &[crate::native::Unit] = (*name).as_ref();
-                Ok((Box::from(units), file_type))
+                Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
             });
 
-            let lookup = Across(Windows(self.0.clone()));
-            let entries = NativeReadDir::new(&crate::native::path(path), entries, lookup);
-            Ok(ReadDir::new(entries))
+            let fs = Filesystem::from(Windows(self.0.clone())).into();
+            let entries = unix::ReadDir::new(&crate::native::path(path), entries, fs);
+            Ok(ReadDir::from_native(entries))
         }
 
         #[cfg(unix)]

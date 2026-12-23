@@ -25,9 +25,20 @@ use crate::time::Times;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[must_use = "it has to be given to `set_times` to do anything"]
-pub struct FileTimes(pub(crate) Times);
+pub struct FileTimes(Times);
 
 impl FileTimes {
+    #[doc(hidden)]
+    pub const fn from_times(times: Times) -> Self {
+        Self(times)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn times(&self) -> Times {
+        self.0
+    }
+
     /// Set none of the times, so that nothing is changed.
     ///
     /// # Examples
@@ -39,10 +50,7 @@ impl FileTimes {
     /// assert_eq!(times, unix::FileTimes::default());
     /// ```
     pub const fn new() -> Self {
-        Self(Times {
-            modified: None,
-            created: None,
-        })
+        Self(Times::new())
     }
 
     /// Set when the contents were last modified, which is what
@@ -59,7 +67,7 @@ impl FileTimes {
     /// assert_ne!(times, unix::FileTimes::new());
     /// ```
     pub const fn set_modified(mut self, modified: i64) -> Self {
-        self.0.modified = Some(modified);
+        self.0 = self.0.with_modified(Some(modified));
         self
     }
 
@@ -68,7 +76,7 @@ impl FileTimes {
     /// behaves like it. Elsewhere it is [`io::ErrorKind::Unsupported`].
     ///
     /// [`Metadata::created`]: crate::unix::Metadata::created
-    /// [`Memory::new_apfs`]: crate::unix::Memory::new_apfs
+    /// [`Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
     /// [`io::ErrorKind::Unsupported`]: std::io::ErrorKind::Unsupported
     ///
     /// # Examples
@@ -83,7 +91,7 @@ impl FileTimes {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn set_created(mut self, created: i64) -> Self {
-        self.0.created = Some(created);
+        self.0 = self.0.with_created(Some(created));
         self
     }
 }

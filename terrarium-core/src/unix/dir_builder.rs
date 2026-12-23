@@ -30,4 +30,10 @@ impl DirBuilder {
         self.mode = mode;
         self
     }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn given_mode(&self) -> u32 {
+        self.mode
+    }
 }

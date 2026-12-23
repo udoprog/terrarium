@@ -122,6 +122,17 @@
 //!
 //! <br>
 //!
+//! ## Libraries
+//!
+//! A library that takes a [`Filesystem`] can depend on [`terrarium-core`]
+//! instead, which is where it and the types that go with it are from. It has no
+//! dependencies and does not have to change when this crate does, and whoever
+//! uses the library makes the filesystem with what is here.
+//!
+//! [`terrarium-core`]: https://docs.rs/terrarium-core
+//!
+//! <br>
+//!
 //! ## Features
 //!
 //! All of these are enabled by default.
@@ -167,38 +178,38 @@ compile_error!("The std crate is required.");
 #[cfg(not(feature = "alloc"))]
 compile_error!("The alloc crate is required.");
 
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod capabilities;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod clock;
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod dir_builder;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
 mod erased;
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
+mod file;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-mod file_type;
-#[cfg(all(feature = "std", feature = "alloc"))]
-#[cfg_attr(
-    not(any(unix, windows, feature = "memory", feature = "staged")),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "without a filesystem for this platform nor in memory, nothing makes files"
-    )
-)]
 mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod open_options;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
 mod platform_path;
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod read_dir;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
@@ -207,16 +218,16 @@ mod shared;
 mod staged;
 #[cfg(test)]
 mod tests;
-#[cfg(all(feature = "std", feature = "alloc"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
 mod time;
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub mod unix;
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub mod windows;
-
-#[cfg(all(feature = "std", feature = "alloc"))]
-#[doc(inline)]
-pub use self::capabilities::Capabilities;
 
 #[cfg(any(feature = "memory", feature = "staged"))]
 #[doc(inline)]
@@ -234,13 +245,11 @@ pub use self::staged::Staged;
 #[doc(inline)]
 pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};
 
-#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-pub use self::file_type::FileType;
-#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-pub use self::filesystem::{DirBuilder, FileTimes, Filesystem, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{File, FileId, Kind, Lock};
+#[doc(inline)]
+pub use terrarium_core::{Capabilities, File, FileId, Kind, Lock};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-pub use self::metadata::Metadata;
-#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-pub use self::read_dir::{DirEntry, ReadDir};
+#[doc(inline)]
+pub use terrarium_core::{
+    DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, ReadDir,
+};

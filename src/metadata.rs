@@ -1,20 +1,15 @@
-//! What is known about something in a filesystem: [`Metadata`], which is the
-//! one for this platform, and [`Stat`], which is what the filesystems of either
-//! platform go by. Each platform has its own in its module,
-//! [`unix::Metadata`] and [`windows::Metadata`].
-//!
-//! [`unix::Metadata`]: crate::unix::Metadata
-//! [`windows::Metadata`]: crate::windows::Metadata
+//! What is known about something in a filesystem, the way that the filesystems
+//! here go by, which is [`Stat`].
 
 use std::io;
-#[cfg(any(unix, windows))]
-use std::time::SystemTime;
+
+use terrarium_core::backend;
 
 #[cfg(any(unix, windows))]
-use crate::native::NativeMetadata;
+use crate::Metadata;
 #[cfg(any(unix, windows))]
-use crate::time;
-use crate::{FileId, Kind};
+use crate::native::NativeMetadata;
+use crate::{FileId, Kind, unix, windows};
 
 /// Whether something was there when it was looked up, which is an error if that
 /// failed for any other reason than there being nothing.
@@ -107,164 +102,66 @@ impl Stat {
     }
 }
 
-/// What is known about something in a filesystem, which is what a
-/// [`Filesystem`] says. It is what a [`unix::Metadata`] or a
-/// [`windows::Metadata`] is, whichever this is built for. The permission bits
-/// and the owner that only Unix has are there through `unix::MetadataExt`,
-/// which is only there on Unix.
-///
-/// [`Filesystem`]: crate::Filesystem
-/// [`unix::Metadata`]: crate::unix::Metadata
-/// [`windows::Metadata`]: crate::windows::Metadata
-///
-/// # Examples
-///
-/// ```
-/// use std::path::Path;
-/// use terrarium::{Filesystem, Kind, Memory};
-///
-/// let fs = Memory::new();
-/// fs.put("/file", b"hello")?;
-/// let metadata = fs.metadata(Path::new("/file"))?;
-/// assert_eq!(metadata.kind(), Kind::File);
-/// assert_eq!(metadata.len(), 5);
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[cfg(any(unix, windows))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Metadata(pub(crate) NativeMetadata);
-
-#[cfg(any(unix, windows))]
-impl Metadata {
-    /// What it is.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.create_dir_all(Path::new("/dir"))?;
-    /// assert_eq!(fs.metadata(Path::new("/dir"))?.kind(), Kind::Dir);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.0.kind()
-    }
-
-    /// The size of a file in bytes, like [`std::fs::Metadata::len`], which
-    /// means nothing for anything else.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.len(), 5);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    #[allow(
-        clippy::len_without_is_empty,
-        reason = "like std::fs::Metadata, it is the length of what it is about"
-    )]
-    pub const fn len(&self) -> u64 {
-        self.0.len()
-    }
-
-    /// When the contents of a file were last changed, like
-    /// [`std::fs::Metadata::modified`]. Giving it another name or taking one
-    /// away does not count, but programs can set it to anything, such as with
-    /// [`Filesystem::set_times`]. A directory's moves forward whenever
-    /// something in it gets or loses a name.
-    ///
-    /// [`Filesystem::set_times`]: crate::Filesystem::set_times
-    ///
-    /// # Errors
-    ///
-    /// Like [`std::fs::Metadata::modified`], if it is not there on this
-    /// platform, which it always is on those this is built for today.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// let before = fs.metadata(Path::new("/file"))?.modified()?;
-    /// fs.rename(Path::new("/file"), Path::new("/other"))?;
-    /// assert_eq!(fs.metadata(Path::new("/other"))?.modified()?, before);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn modified(&self) -> io::Result<SystemTime> {
-        Ok(time::system_time(self.0.modified()))
-    }
-
-    /// When it was created, like [`std::fs::Metadata::created`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::Unsupported`] if the filesystem does not keep
-    /// that. Those in memory always do, as do the real ones on Windows, macOS
-    /// and the BSDs. On Linux it is there if `statx` gives it, which depends
-    /// on the kernel and the filesystem.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// let created = fs.metadata(Path::new("/file"))?.created()?;
-    /// fs.put("/file", b"there")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.created()?, created);
-    /// assert!(fs.metadata(Path::new("/file"))?.modified()? > created);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn created(&self) -> io::Result<SystemTime> {
-        match self.0.created() {
-            Some(created) => Ok(time::system_time(created)),
-            None => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "creation time is not available for the filesystem",
-            )),
+impl From<backend::Stat> for Stat {
+    fn from(stat: backend::Stat) -> Self {
+        Self {
+            kind: stat.kind(),
+            len: stat.len(),
+            mode: stat.mode(),
+            owner: stat.owner().map(|(uid, gid)| Owner { uid, gid }),
+            nlink: stat.nlink(),
+            blocks: stat.blocks(),
+            only_read: stat.only_read(),
+            changed: stat.changed(),
+            modified: stat.modified(),
+            created: stat.created(),
+            id: stat.id(),
         }
     }
+}
 
-    /// The same for every hard link to an entry while that entry is live.
-    /// This identity is scoped to the filesystem that produced the metadata,
-    /// see [`FileId`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// fs.hard_link(Path::new("/file"), Path::new("/link"))?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.id(), fs.metadata(Path::new("/link"))?.id());
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[must_use]
-    pub const fn id(&self) -> FileId {
-        self.0.id()
+impl From<Stat> for backend::Stat {
+    fn from(stat: Stat) -> Self {
+        Self::new(stat.kind, stat.id)
+            .with_len(stat.len)
+            .with_mode(stat.mode)
+            .with_owner(stat.owner.map(|Owner { uid, gid }| (uid, gid)))
+            .with_nlink(stat.nlink)
+            .with_blocks(stat.blocks)
+            .with_only_read(stat.only_read)
+            .with_changed(stat.changed)
+            .with_modified(stat.modified)
+            .with_created(stat.created)
+    }
+}
+
+impl From<unix::Metadata> for Stat {
+    fn from(metadata: unix::Metadata) -> Self {
+        Self::from(metadata.stat())
+    }
+}
+
+impl From<Stat> for unix::Metadata {
+    fn from(stat: Stat) -> Self {
+        Self::from_stat(stat.into())
+    }
+}
+
+impl From<windows::Metadata> for Stat {
+    fn from(metadata: windows::Metadata) -> Self {
+        Self::from(metadata.stat())
+    }
+}
+
+impl From<Stat> for windows::Metadata {
+    fn from(stat: Stat) -> Self {
+        Self::from_stat(stat.into())
     }
 }
 
 #[cfg(any(unix, windows))]
 impl From<Stat> for Metadata {
     fn from(stat: Stat) -> Self {
-        Self(NativeMetadata::from(stat))
+        Self::from_native(NativeMetadata::from(stat))
     }
 }

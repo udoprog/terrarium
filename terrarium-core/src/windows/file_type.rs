@@ -43,14 +43,9 @@ pub struct FileType {
 impl FileType {
     /// The type of something of `kind`, which is a link to a directory if
     /// `directory` is set.
-    #[cfg_attr(
-        not(any(windows, feature = "memory", feature = "staged")),
-        allow(
-            dead_code,
-            reason = "only the corresponding platform backends read directories"
-        )
-    )]
-    pub(crate) const fn new(kind: Kind, directory: bool) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(kind: Kind, directory: bool) -> Self {
         Self {
             kind,
             directory: directory || matches!(kind, Kind::Dir),
@@ -58,7 +53,9 @@ impl FileType {
     }
 
     /// What kind of thing it is.
-    pub(crate) const fn kind(self) -> Kind {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn kind(self) -> Kind {
         self.kind
     }
 

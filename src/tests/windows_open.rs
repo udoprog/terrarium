@@ -9,7 +9,6 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::windows::filesystem::Dispatch;
 use crate::{File, windows};
 
 /// What each step of a script does to `fs`. What is opened stays open by the
@@ -391,7 +390,7 @@ pub(super) fn replaces(
     staged.apply().unwrap();
     assert_eq!(read(&base, &a), expected);
     assert_eq!(base.metadata(&b).is_ok(), !moved);
-    base.metadata(&a).unwrap().only_read
+    base.metadata(&a).unwrap().stat().only_read()
 }
 
 /// What is written to can only be read if it could before, also where it is
@@ -441,5 +440,5 @@ fn only_read_is_copied() {
     staged.apply().unwrap();
 
     let metadata = base.metadata(path(r"C:\b")).unwrap();
-    assert_eq!((metadata.len(), metadata.only_read), (6, true));
+    assert_eq!((metadata.len(), metadata.stat().only_read()), (6, true));
 }

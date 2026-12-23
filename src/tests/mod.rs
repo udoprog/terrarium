@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 
 use super::{Clock, FileTimes, Filesystem, Kind, Lock, Memory, OpenOptions, Real, unix, windows};
 
-mod capabilities;
 mod conformance;
+mod erased;
 mod macos;
 mod memory;
 mod path;
@@ -615,7 +615,7 @@ fn files(env: &Env) {
 /// When anything about something was last changed, which only Unix says
 /// through paths, like std.
 fn changed(metadata: &crate::Metadata) -> std::time::SystemTime {
-    crate::time::system_time(metadata.0.changed())
+    crate::time::system_time(metadata.into_native().changed())
 }
 
 fn changes(env: &Env) {

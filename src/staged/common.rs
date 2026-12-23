@@ -7,6 +7,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::file::FileExt;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};

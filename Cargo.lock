@@ -766,7 +766,16 @@ version = "0.9.5"
 dependencies = [
  "libc",
  "tempfile",
+ "terrarium-core",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "terrarium-core"
+version = "1.0.0"
+dependencies = [
+ "tempfile",
+ "terrarium",
 ]
 
 [[package]]

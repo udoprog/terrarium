@@ -4,8 +4,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::unix::memory::CaseFolding;
-use crate::unix::path as unix;
-use crate::windows::path::{self as windows, Anchor, Volume};
+use crate::unix::path::{self as unix, PathBufExt as _, PathExt as _};
+use crate::windows::path::{self as windows, Anchor, PathExt as _, Volume};
 
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
@@ -16,7 +16,7 @@ fn text(units: &[u16]) -> String {
 }
 
 fn parse(path: &str) -> windows::Parsed {
-    windows::Path::new(&units(path)).parse().unwrap()
+    crate::windows::Path::new(&units(path)).parse().unwrap()
 }
 
 fn drive(letter: u8) -> Anchor {
@@ -48,31 +48,31 @@ fn steps(path: &str) -> Vec<String> {
 fn unix_paths() {
     use unix::Step::{Current, Name, Parent};
 
-    let steps = |path: &'static [u8]| unix::Path::new(path).steps().collect::<Vec<_>>();
+    let steps = |path: &'static [u8]| crate::unix::Path::new(path).steps().collect::<Vec<_>>();
 
     // Going up is done by what is there, not by what the path says.
     assert_eq!(
         steps(b"/a//b/./../c/"),
         [Name(b"a"), Name(b"b"), Current, Parent, Name(b"c")]
     );
-    assert!(unix::Path::new(b"/a").is_absolute());
-    assert!(!unix::Path::new(b"a/b").is_absolute());
+    assert!(crate::unix::Path::new(b"/a").is_absolute());
+    assert!(!crate::unix::Path::new(b"a/b").is_absolute());
     assert!(steps(b"/").is_empty());
 
     // A name is bytes, which do not have to be text.
     assert_eq!(steps(b"/\xff\xfe"), [Name(b"\xff\xfe")]);
 
     // Only a slash means anything.
-    assert!(!unix::Path::new(br"C:\a").is_absolute());
+    assert!(!crate::unix::Path::new(br"C:\a").is_absolute());
     assert_eq!(steps(br"C:\a").len(), 1);
 
-    assert!(unix::Path::new(b"").check().is_err());
-    assert!(unix::Path::new(b"/a\0b").check().is_err());
-    assert!(unix::Path::new(b"a").check().is_ok());
+    assert!(crate::unix::Path::new(b"").check().is_err());
+    assert!(crate::unix::Path::new(b"/a\0b").check().is_err());
+    assert!(crate::unix::Path::new(b"a").check().is_ok());
 
     // What leads to the last name, which is borrowed from the path.
     let split = |path: &'static [u8]| {
-        let split = unix::Path::new(path).split_last().ok();
+        let split = crate::unix::Path::new(path).split_last().ok();
         split.map(|(leading, name)| (leading.as_bytes(), name))
     };
     assert_eq!(split(b"/a/b"), Some((b"/a/".as_slice(), b"b".as_slice())));
@@ -91,12 +91,12 @@ fn unix_paths() {
 #[test]
 fn unix_writes_paths() {
     assert_eq!(
-        unix::PathBuf::from_names::<&[u8]>(&[]),
-        unix::Path::new(b"/")
+        crate::unix::PathBuf::from_names::<&[u8]>(&[]),
+        crate::unix::Path::new(b"/")
     );
     assert_eq!(
-        unix::PathBuf::from_names(&[b"a", b"b"]),
-        unix::Path::new(b"/a/b")
+        crate::unix::PathBuf::from_names(&[b"a", b"b"]),
+        crate::unix::Path::new(b"/a/b")
     );
 }
 
@@ -206,7 +206,7 @@ fn windows_anchors() {
 
     for invalid in ["", r"\\server", r"\\server\", r"\\?\", r"\\.\", "a\0"] {
         assert!(
-            windows::Path::new(&units(invalid)).parse().is_err(),
+            crate::windows::Path::new(&units(invalid)).parse().is_err(),
             "{invalid:?}"
         );
     }
@@ -239,7 +239,11 @@ fn windows_steps() {
 
 #[test]
 fn windows_links() {
-    let link = |target: &str| windows::Path::new(&units(target)).parse_target().unwrap();
+    let link = |target: &str| {
+        crate::windows::Path::new(&units(target))
+            .parse_target()
+            .unwrap()
+    };
 
     // Only a backslash separates names in a relative one.
     let parsed = link(r"a/b\..\c");
@@ -293,7 +297,8 @@ fn windows_links_are_from_where_they_are() {
         (r"\\?\C:\dir\link", "a/to", r"\\?\C:\dir\a/to"),
     ] {
         let (path_units, target_units) = (units(path), units(target));
-        let resolved = windows::Path::new(&path_units).resolve(windows::Path::new(&target_units));
+        let resolved = crate::windows::Path::new(&path_units)
+            .resolve(crate::windows::Path::new(&target_units));
         assert_eq!(text(resolved.as_wide()), expected, "{path} to {target}");
     }
 }
@@ -302,7 +307,7 @@ fn windows_links_are_from_where_they_are() {
 fn windows_names_are_not_text() {
     // An unpaired surrogate is a name like any other.
     let path = [u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0xd800];
-    let parsed = windows::Path::new(&path).parse().unwrap();
+    let parsed = crate::windows::Path::new(&path).parse().unwrap();
     assert_eq!(
         parsed.steps,
         [windows::Step::Name([0xd800].as_slice().into())]
@@ -459,7 +464,7 @@ const WINDOWS_PARENTS: &[(&str, Option<&str>)] = &[
 #[test]
 fn unix_parents() {
     for (path, expected) in UNIX_PARENTS {
-        let parent = unix::Path::new(path.as_bytes()).parent();
+        let parent = crate::unix::Path::new(path.as_bytes()).parent();
         let parent = parent.map(|parent| String::from_utf8_lossy(parent.as_bytes()));
         assert_eq!(parent.as_deref(), *expected, "{path:?}");
     }
@@ -469,7 +474,7 @@ fn unix_parents() {
 fn windows_parents() {
     for (path, expected) in WINDOWS_PARENTS {
         let path_units = units(path);
-        let parent = windows::Path::new(&path_units).parent();
+        let parent = crate::windows::Path::new(&path_units).parent();
         let parent = parent.map(|parent| text(parent.as_wide()));
         assert_eq!(parent.as_deref(), *expected, "{path:?}");
     }

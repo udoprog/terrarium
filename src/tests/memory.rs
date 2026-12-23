@@ -1,4 +1,5 @@
 use super::*;
+use crate::file::FileExt;
 
 #[test]
 fn waits_for_lock() {

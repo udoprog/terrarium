@@ -5,47 +5,19 @@
 //!
 //! [`OsStr`]: std::ffi::OsStr
 
-use std::ffi::OsString;
-use std::path::Path;
 #[cfg(feature = "staged")]
 use std::path::PathBuf;
 
-use core::marker::PhantomData;
-use core::ptr::NonNull;
-
-use alloc::boxed::Box;
-#[cfg(windows)]
-use alloc::vec::Vec;
-
 #[cfg(unix)]
-pub(crate) use crate::{
-    unix::DirBuilder as NativeDirBuilder, unix::DirEntry as NativeDirEntry,
-    unix::FileTimes as NativeFileTimes, unix::FileType as NativeFileType,
-    unix::Metadata as NativeMetadata, unix::OpenOptions as NativeOpenOptions,
-    unix::ReadDir as NativeReadDir, unix::Real as NativeReal,
-    unix::filesystem::Dispatch as NativeDispatch,
+pub(crate) use crate::unix::{
+    Filesystem as NativeFilesystem, Metadata as NativeMetadata, Real as NativeReal,
+    filesystem::Dispatch as NativeDispatch,
 };
 #[cfg(windows)]
-pub(crate) use crate::{
-    windows::DirBuilder as NativeDirBuilder, windows::DirEntry as NativeDirEntry,
-    windows::FileTimes as NativeFileTimes, windows::FileType as NativeFileType,
-    windows::Metadata as NativeMetadata, windows::OpenOptions as NativeOpenOptions,
-    windows::ReadDir as NativeReadDir, windows::Real as NativeReal,
-    windows::filesystem::Dispatch as NativeDispatch,
+pub(crate) use crate::windows::{
+    Filesystem as NativeFilesystem, Metadata as NativeMetadata, Real as NativeReal,
+    filesystem::Dispatch as NativeDispatch,
 };
-
-#[cfg(unix)]
-pub(crate) use crate::unix::Filesystem as NativeFilesystem;
-#[cfg(unix)]
-pub(crate) use crate::unix::Path as NativePath;
-#[cfg(all(unix, feature = "staged"))]
-pub(crate) use crate::unix::PathBuf as NativePathBuf;
-#[cfg(windows)]
-pub(crate) use crate::windows::Filesystem as NativeFilesystem;
-#[cfg(windows)]
-pub(crate) use crate::windows::Path as NativePath;
-#[cfg(all(windows, feature = "staged"))]
-pub(crate) use crate::windows::PathBuf as NativePathBuf;
 
 #[cfg(all(unix, feature = "memory"))]
 pub(crate) use crate::unix::Memory as NativeMemory;
@@ -53,102 +25,11 @@ pub(crate) use crate::unix::Memory as NativeMemory;
 pub(crate) use crate::windows::Memory as NativeMemory;
 
 #[cfg(all(unix, feature = "staged"))]
-pub(crate) use crate::unix::Staged as NativeStaged;
+pub(crate) use crate::unix::{PathBuf as NativePathBuf, Staged as NativeStaged};
 #[cfg(all(windows, feature = "staged"))]
-pub(crate) use crate::windows::Staged as NativeStaged;
+pub(crate) use crate::windows::{PathBuf as NativePathBuf, Staged as NativeStaged};
 
-/// What paths are made of on this platform.
-#[cfg(unix)]
-pub(crate) type Unit = u8;
-
-/// What paths are made of on this platform.
-#[cfg(windows)]
-pub(crate) type Unit = u16;
-
-/// A path as a path of this platform, which it is on Unix.
-#[cfg(unix)]
-pub(crate) fn path(path: &Path) -> impl core::ops::Deref<Target = NativePath> + '_ {
-    use std::os::unix::ffi::OsStrExt;
-    NativePath::new(path.as_os_str().as_bytes())
-}
-
-/// A path as a path of this platform, which is written out on Windows, on the
-/// stack unless it is long.
-#[cfg(windows)]
-pub(crate) fn path(path: &Path) -> Wide {
-    use std::os::windows::ffi::OsStrExt;
-
-    let mut out = Wide::Inline(0, [0; INLINE]);
-
-    for unit in path.as_os_str().encode_wide() {
-        out.push(unit);
-    }
-
-    out
-}
-
-/// How many units a path written out on Windows can have before it is put
-/// somewhere else than the stack.
-#[cfg(windows)]
-const INLINE: usize = 256;
-
-/// A path written out as 16-bit units.
-#[cfg(windows)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "it is on the stack, which is the point"
-)]
-pub(crate) enum Wide {
-    Inline(usize, [u16; INLINE]),
-    Heap(Vec<u16>),
-}
-
-#[cfg(windows)]
-impl Wide {
-    fn push(&mut self, unit: u16) {
-        match self {
-            Self::Inline(len, units) => {
-                if let Some(slot) = units.get_mut(*len) {
-                    *slot = unit;
-                    *len = len.saturating_add(1);
-                } else {
-                    let mut heap = Vec::with_capacity(INLINE * 2);
-                    heap.extend_from_slice(units);
-                    heap.push(unit);
-                    *self = Self::Heap(heap);
-                }
-            }
-            Self::Heap(heap) => heap.push(unit),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl core::ops::Deref for Wide {
-    type Target = NativePath;
-
-    fn deref(&self) -> &NativePath {
-        NativePath::new(match self {
-            Self::Inline(len, units) => units.get(..*len).unwrap_or_default(),
-            Self::Heap(heap) => heap,
-        })
-    }
-}
-
-/// A name made of units.
-#[cfg(unix)]
-pub(crate) fn name(units: Box<[Unit]>) -> OsString {
-    use std::os::unix::ffi::OsStringExt;
-    OsString::from_vec(units.into_vec())
-}
-
-/// A name made of units.
-#[cfg(windows)]
-#[allow(clippy::needless_pass_by_value, reason = "it is kept on Unix")]
-pub(crate) fn name(units: Box<[Unit]>) -> OsString {
-    use std::os::windows::ffi::OsStringExt;
-    OsString::from_wide(&units)
-}
+pub(crate) use terrarium_core::backend::path;
 
 /// A path of this platform, kept, which a path always is on the platform that
 /// this is built for.
@@ -177,12 +58,12 @@ macro_rules! impl_dispatch {
 
             fn metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
                 $crate::native::NativeDispatch::metadata($inner, &$crate::native::path(path))
-                    .map($crate::Metadata)
+                    .map($crate::Metadata::from_native)
             }
 
             fn symlink_metadata(&$this, path: &std::path::Path) -> std::io::Result<$crate::Metadata> {
                 $crate::native::NativeDispatch::symlink_metadata($inner, &$crate::native::path(path))
-                    .map($crate::Metadata)
+                    .map($crate::Metadata::from_native)
             }
 
             fn read_link(&$this, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
@@ -195,7 +76,7 @@ macro_rules! impl_dispatch {
 
             fn read_dir(&$this, path: &std::path::Path) -> std::io::Result<$crate::ReadDir> {
                 let entries = $crate::native::NativeDispatch::read_dir($inner, &$crate::native::path(path))?;
-                Ok($crate::ReadDir::new(entries))
+                Ok($crate::ReadDir::from_native(entries))
             }
 
             #[cfg(unix)]
@@ -215,7 +96,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::create_dir_with(
                     $inner,
                     &$crate::native::path(path),
-                    &builder.0,
+                    builder.native(),
                 )
             }
 
@@ -228,7 +109,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::set_times_nofollow(
                     $inner,
                     &$crate::native::path(path),
-                    $crate::native::NativeFileTimes(times.times()?),
+                    times.native()?,
                 )
             }
 
@@ -236,7 +117,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::set_times(
                     $inner,
                     &$crate::native::path(path),
-                    $crate::native::NativeFileTimes(times.times()?),
+                    times.native()?,
                 )
             }
 
@@ -249,7 +130,7 @@ macro_rules! impl_dispatch {
                 path: &std::path::Path,
                 options: &$crate::OpenOptions,
             ) -> std::io::Result<$crate::File> {
-                $crate::native::NativeDispatch::open_with($inner, &$crate::native::path(path), &options.0)
+                $crate::native::NativeDispatch::open_with($inner, &$crate::native::path(path), options.native())
             }
 
             fn create(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
@@ -331,43 +212,3 @@ macro_rules! impl_dispatch {
 }
 
 pub(crate) use impl_dispatch;
-
-impl_dispatch!(NativeFilesystem, |self| self);
-
-/// What the vtable of a [`Filesystem`] that is a bridge to a filesystem for
-/// this platform, made from a `T`, gets at: that filesystem, whose own vtable
-/// is the one for `T`.
-///
-/// [`Filesystem`]: crate::Filesystem
-pub(crate) struct Bridge<T>(PhantomData<T>);
-
-impl<T> crate::filesystem::Access for Bridge<T>
-where
-    T: NativeDispatch,
-{
-    type Value = NativeFilesystem;
-
-    #[inline]
-    unsafe fn drop(pointer: NonNull<()>) {
-        // SAFETY: Upheld by the caller.
-        unsafe { crate::erased::drop::<T>(pointer) }
-    }
-
-    #[inline]
-    unsafe fn clone(pointer: NonNull<()>) -> NonNull<()> {
-        // SAFETY: Upheld by the caller.
-        unsafe { crate::erased::clone::<T>(pointer) }
-    }
-
-    #[inline]
-    unsafe fn with<R>(pointer: NonNull<()>, f: impl FnOnce(&NativeFilesystem) -> R) -> R {
-        // SAFETY: Upheld by the caller.
-        f(&*unsafe { NativeFilesystem::view::<T>(pointer) })
-    }
-
-    #[inline]
-    unsafe fn into_native(pointer: NonNull<()>) -> NativeFilesystem {
-        // SAFETY: Upheld by the caller.
-        unsafe { NativeFilesystem::from_raw::<T>(pointer) }
-    }
-}

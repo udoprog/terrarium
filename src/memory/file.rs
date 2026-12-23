@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use alloc::vec::Vec;
 
-use crate::capabilities::Capabilities;
-use crate::filesystem::{Io, Source, read_slice, seek};
+use crate::Capabilities;
+use crate::file::{FileExt, Io, Source, read_slice, seek};
 use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};

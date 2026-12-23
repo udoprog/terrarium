@@ -1,0 +1,1062 @@
+//! The filesystem that behaves like one on Windows.
+
+use std::io;
+
+use core::ptr::NonNull;
+
+use alloc::vec::Vec;
+
+use crate::vtable::call;
+use crate::windows;
+use crate::windows::vtable::VTable;
+use crate::windows::{Path, PathBuf};
+use crate::{File, Kind, Lock};
+
+/// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
+/// which do not have to be valid UTF-16.
+///
+/// Everything here blocks, so it is to be used from a thread where that is
+/// fine. Unless mentioned, symbolic links are followed everywhere except for
+/// in the last name of a path.
+///
+/// It owns whichever of `windows::Memory`, `windows::Staged` or
+/// `windows::Real` it was made from, which each turn into one with `From`, and
+/// clones of it are the same filesystem. `windows::Real` is only there on
+/// Windows.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::{Kind, windows};
+///
+/// # fn units(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+/// fn make(fs: &windows::Filesystem) -> std::io::Result<Kind> {
+///     fs.create_dir_all(units(r"C:\dir"))?;
+///     Ok(fs.metadata(units(r"C:\dir"))?.kind())
+/// }
+///
+/// let base = windows::Memory::new();
+/// assert_eq!(make(&windows::Staged::new(base.clone()).into())?, Kind::Dir);
+/// assert!(base.metadata(units(r"C:\dir")).is_err());
+/// assert_eq!(make(&base.into())?, Kind::Dir);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub struct Filesystem {
+    pointer: NonNull<()>,
+    vtable: &'static VTable,
+}
+
+impl Filesystem {
+    /// The filesystem that `pointer` and `vtable` are, which takes over the
+    /// reference that `pointer` is.
+    ///
+    /// # Safety
+    ///
+    /// `vtable` must be for what `pointer` is to, see [`VTable::new`], and
+    /// its reference must not be given back by anything else.
+    #[doc(hidden)]
+    #[must_use]
+    pub const unsafe fn from_raw(pointer: NonNull<()>, vtable: &'static VTable) -> Self {
+        Self { pointer, vtable }
+    }
+
+    /// Ask what is erased for something that is only known to what made it,
+    /// which it does not have to have.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn provide<T>(&self) -> Option<T>
+    where
+        T: 'static,
+    {
+        let mut slot = None::<T>;
+
+        if let Some(provide) = self.vtable.provide {
+            // SAFETY: The vtable is for what the pointer is to, which is kept
+            // alive by this.
+            unsafe { provide(self.pointer, &mut slot) };
+        }
+
+        slot
+    }
+
+    /// The current directory, which relative paths are from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// assert_eq!(fs.current_dir()?, windows::Path::new(&w(r"C:\")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
+        call!(self.current_dir())
+    }
+
+    /// Change the current directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.set_current_dir(&w(r"C:\dir"))?;
+    /// assert_eq!(fs.metadata(&w(r"file"))?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.set_current_dir(path))
+    }
+
+    /// What is known about what a path leads to, following symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use terrarium::Kind;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
+        let path = path.as_ref();
+        call!(self.metadata(path))
+    }
+
+    /// What is known about what is at a path, which is not followed if it is a
+    /// symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use terrarium::Kind;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
+    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
+        let path = path.as_ref();
+        call!(self.symlink_metadata(path))
+    }
+
+    /// Whether a path leads to a regular file, following symbolic links, like
+    /// [`std::path::Path::is_file`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w("file"), &w(r"C:\link"))?;
+    /// assert!(fs.is_file(&w(r"C:\link")));
+    /// assert!(!fs.is_file(&w(r"C:\missing")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+    }
+
+    /// Whether a path leads to a directory, following symbolic links, like
+    /// [`std::path::Path::is_dir`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// assert!(fs.is_dir(&w(r"C:\dir")));
+    /// assert!(!fs.is_dir(&w(r"C:\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    }
+
+    /// Whether what is at a path is a symbolic link, wherever it leads, like
+    /// [`std::path::Path::is_symlink`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::symlink_metadata`] to
+    /// find out why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
+    /// assert!(fs.is_symlink(&w(r"C:\link")));
+    /// assert!(!fs.is_symlink(&w(r"C:\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+        self.symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::exists`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::try_exists`] to tell
+    /// that apart from there being nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
+    /// assert!(fs.exists(&w(r"C:\file")));
+    /// assert!(!fs.exists(&w(r"C:\link")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok()
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::try_exists`]. It is `false` for a link that leads to
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be found out whether there is anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// assert!(fs.try_exists(&w(r"C:\file"))?);
+    /// assert!(!fs.try_exists(&w(r"C:\missing"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        crate::metadata::found(self.metadata(path))
+    }
+
+    /// What the last name of a path is called in the directory that it is
+    /// in, which can differ by case from how `path` writes it. It is not
+    /// followed if it is a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or if
+    /// `path` is the root of a volume.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\Dir\README.txt"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// assert_eq!(fs.file_name(&w(r"C:\dir\readme.TXT"))?, w("README.txt"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
+        let path = path.as_ref();
+        call!(self.file_name(path))
+    }
+
+    /// Where a symbolic link leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.symlink(&w(r"target"), &w(r"C:\link"))?;
+    /// assert_eq!(fs.read_link(&w(r"C:\link"))?, windows::Path::new(&w(r"target")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        let path = path.as_ref();
+        call!(self.read_link(path))
+    }
+
+    /// Where a path leads, from the root and without symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w(r"dir"), &w(r"C:\link"))?;
+    /// assert_eq!(fs.canonicalize(&w(r"C:\link\file"))?, windows::Path::new(&w(r"\\?\C:\dir\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        let path = path.as_ref();
+        call!(self.canonicalize(path))
+    }
+
+    /// Iterate over the name and kind of everything in a directory.
+    ///
+    /// Reading individual entries can fail after the directory is opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\dir\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.create_dir_all(&w(r"C:\dir\sub"))?;
+    /// let entries = fs.read_dir(&w(r"C:\dir"))?;
+    /// let entries: Vec<_> = entries.map(|entry| entry.map(|entry| (entry.file_name().to_vec(), entry.file_type().unwrap().is_dir()))).collect::<std::io::Result<_>>()?;
+    /// assert_eq!(entries, [(w(r"file"), false), (w(r"sub"), true)]);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
+        let path = path.as_ref();
+        call!(self.read_dir(path))
+    }
+
+    /// Create a directory along with those that lead to it, unless it is there
+    /// already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use terrarium::Kind;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create_dir_all(&w(r"C:\a\b"))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind(), Kind::Dir);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.create_dir_with(path, windows::DirBuilder::new().recursive(true))
+    }
+
+    /// Create a directory as `builder` says, like
+    /// [`std::fs::DirBuilder::create`]. Only the directory is created unless
+    /// the builder is recursive, and it is an error if it is there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let mut builder = windows::DirBuilder::new();
+    /// assert!(fs.create_dir_with(&w(r"C:\a\b"), &builder).is_err());
+    /// fs.create_dir_with(&w(r"C:\a\b"), builder.recursive(true))?;
+    /// assert!(fs.metadata(&w(r"C:\a\b")).is_ok());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create_dir_with(
+        &self,
+        path: impl AsRef<Path>,
+        builder: &windows::DirBuilder,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.create_dir_with(path, builder))
+    }
+
+    /// Set the times of what a path leads to, following symbolic links,
+    /// like [`std::fs::set_times`]. Those that `times` does not have are
+    /// left as they are, and when it was last accessed always is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, and
+    /// [`io::ErrorKind::Unsupported`] if one of the times can't be set there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// let times = windows::FileTimes::new()
+    ///     .set_modified(1_000_000_000)
+    ///     .set_created(1_000_000_099);
+    /// fs.set_times(&w(r"C:\file"), times)?;
+    /// let metadata = fs.metadata(&w(r"C:\file"))?;
+    /// assert_eq!(metadata.modified(), 1_000_000_000);
+    /// assert_eq!(metadata.created(), Some(1_000_000_000));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.set_times(path, times))
+    }
+
+    /// Set the times of what is at a path, which is not followed if it is a
+    /// symbolic link, like [`std::fs::set_times_nofollow`].
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::set_times`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w("file"), &w(r"C:\link"))?;
+    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// fs.set_times_nofollow(&w(r"C:\link"), times)?;
+    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_times_nofollow(
+        &self,
+        path: impl AsRef<Path>,
+        times: windows::FileTimes,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.set_times_nofollow(path, times))
+    }
+
+    /// Open a file to read it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, or
+    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use std::io::Read;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// let mut data = String::new();
+    /// fs.open(&w(r"C:\file"))?.read_to_string(&mut data)?;
+    /// assert_eq!(data, "hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        let path = path.as_ref();
+        call!(self.open(path))
+    }
+
+    /// Open a file as `options` say, see [`windows::OpenOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use std::io::Write;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\log"), b"one\n")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.open_with(&w(r"C:\log"), windows::OpenOptions::new().append(true))?.write_all(b"two\n")?;
+    /// assert_eq!(fs.metadata(&w(r"C:\log"))?.len(), 8);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn open_with(
+        &self,
+        path: impl AsRef<Path>,
+        options: &windows::OpenOptions,
+    ) -> io::Result<File> {
+        let path = path.as_ref();
+        call!(self.open_with(path, options))
+    }
+
+    /// Create a file to write to, which nothing can be at already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    /// use std::io::Write;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
+    /// assert!(fs.create(&w(r"C:\file")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        let path = path.as_ref();
+        call!(self.create(path))
+    }
+
+    /// Make a symbolic link at `path` that leads to `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\link"))?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        let target = target.as_ref();
+        let path = path.as_ref();
+        call!(self.symlink(target, path))
+    }
+
+    /// Give what is at `original` another name, which is `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.hard_link(&w(r"C:\file"), &w(r"C:\other"))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\other"))?.id());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        let original = original.as_ref();
+        let path = path.as_ref();
+        call!(self.hard_link(original, path))
+    }
+
+    /// Copy a file to where nothing is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.copy(&w(r"C:\file"), &w(r"C:\copy"))?;
+    /// assert_ne!(fs.metadata(&w(r"C:\file"))?.id(), fs.metadata(&w(r"C:\copy"))?.id());
+    /// assert_eq!(fs.metadata(&w(r"C:\copy"))?.len(), 5);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
+        call!(self.copy(from, to))
+    }
+
+    /// Move what is at `from` to `to`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\a"), b"one")?;
+    /// memory.put(&w(r"C:\b"), b"two")?;
+    /// let fs = windows::Filesystem::from(memory.clone());
+    /// fs.rename(&w(r"C:\a"), &w(r"C:\b"))?;
+    /// let mut entries = memory.read_dir(&w(r"C:\"))?;
+    /// assert_eq!(entries.next().unwrap()?.file_name(), w("b"));
+    /// assert!(entries.next().is_none());
+    /// assert_eq!(fs.metadata(&w(r"C:\b"))?.len(), 3);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        let from = from.as_ref();
+        let to = to.as_ref();
+        call!(self.rename(from, to))
+    }
+
+    /// Exchange what is at two paths at once, which only some filesystems can
+    /// do.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\a"), b"a")?;
+    /// memory.put(&w(r"C:\b"), b"bb")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// let error = fs.exchange(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
+    /// assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
+        let a = a.as_ref();
+        let b = b.as_ref();
+        call!(self.exchange(a, b))
+    }
+
+    /// Remove something that is not a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// fs.remove_file(&w(r"C:\file"))?;
+    /// assert!(fs.metadata(&w(r"C:\file")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.remove_file(path))
+    }
+
+    /// Remove a directory that is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.remove_dir(&w(r"C:\dir"))?;
+    /// assert!(fs.metadata(&w(r"C:\dir")).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.remove_dir(path))
+    }
+
+    /// Remove a directory along with everything in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\dir\sub\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory.clone());
+    /// fs.remove_dir_all(&w(r"C:\dir"))?;
+    /// assert!(memory.read_dir(&w(r"C:\"))?.next().is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.remove_dir_all(path))
+    }
+
+    /// Lock a file, which is made if it is not there, unless something else
+    /// holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let lock = fs.try_lock(&w(r"C:\lock"))?;
+    /// assert!(lock.is_some());
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// drop(lock);
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        let path = path.as_ref();
+        call!(self.try_lock(path))
+    }
+
+    /// Lock a file, which is made if it is not there, waiting until nothing
+    /// else holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let lock = fs.lock(&w(r"C:\lock"))?;
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// drop(lock);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        let path = path.as_ref();
+        call!(self.lock(path))
+    }
+
+    /// Share a lock on a file, which is made if it is not there, unless something
+    /// holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let one = fs.try_lock_shared(&w(r"C:\lock"))?;
+    /// let two = fs.try_lock_shared(&w(r"C:\lock"))?;
+    /// assert!(one.is_some() && two.is_some());
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        let path = path.as_ref();
+        call!(self.try_lock_shared(path))
+    }
+
+    /// Share a lock on a file, which is made if it is not there, waiting until
+    /// nothing holds it with [`Self::lock`]. Any number can share it at once, and
+    /// [`Self::lock`] waits for all of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// let one = fs.lock_shared(&w(r"C:\lock"))?;
+    /// let two = fs.lock_shared(&w(r"C:\lock"))?;
+    /// drop(one);
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_none());
+    /// drop(two);
+    /// assert!(fs.try_lock(&w(r"C:\lock"))?.is_some());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        let path = path.as_ref();
+        call!(self.lock_shared(path))
+    }
+
+    /// Whether something is a symbolic link to a directory, which is decided
+    /// when it is made, and which is removed like a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.symlink(&w("dir"), &w(r"C:\link"))?;
+    /// assert!(fs.is_symlink_dir(&w(r"C:\link"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn is_symlink_dir(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        let path = path.as_ref();
+        call!(self.is_symlink_dir(path))
+    }
+
+    /// Make a symbolic link to a directory, whatever `target` is now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.symlink_dir(&w("missing"), &w(r"C:\link"))?;
+    /// assert!(fs.is_symlink_dir(&w(r"C:\link"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink_dir(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        let target = target.as_ref();
+        let path = path.as_ref();
+        call!(self.symlink_dir(target, path))
+    }
+
+    /// Make a symbolic link to a file, whatever `target` is now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.symlink_file(&w("dir"), &w(r"C:\link"))?;
+    /// assert!(!fs.is_symlink_dir(&w(r"C:\link"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn symlink_file(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        let target = target.as_ref();
+        let path = path.as_ref();
+        call!(self.symlink_file(target, path))
+    }
+
+    /// What the current directory of a drive is, given as a letter in upper
+    /// case, which is what a path like `C:file` is from.
+    #[doc(hidden)]
+    pub fn current_dir_of(&self, drive: u8) -> io::Result<PathBuf> {
+        call!(self.current_dir_of(drive))
+    }
+
+    /// Open a file that is there to write to it, without letting that it can
+    /// only be read stop it.
+    #[doc(hidden)]
+    pub fn overwrite(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        let path = path.as_ref();
+
+        if self.vtable.overwrite.is_none() {
+            return self.open_with(path, windows::OpenOptions::new().write(true));
+        }
+
+        call!(self.overwrite(path))
+    }
+
+    /// Give a file the attribute that it can only be read.
+    #[doc(hidden)]
+    pub fn set_only_read(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.set_only_read(path))
+    }
+
+    /// Like [`Self::rename`], but what is replaced can be a file that can
+    /// only be read.
+    #[doc(hidden)]
+    pub fn replace(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        let (from, to) = (from.as_ref(), to.as_ref());
+
+        if self.vtable.replace.is_none() {
+            return self.rename(from, to);
+        }
+
+        call!(self.replace(from, to))
+    }
+
+    /// Whether `this` and `other` are the same filesystem, like
+    /// [`Arc::ptr_eq`](alloc::sync::Arc::ptr_eq). This is only `true` for
+    /// clones of one, not for ones that are merely alike.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// assert!(windows::Filesystem::ptr_eq(&fs, &fs.clone()));
+    /// assert!(!windows::Filesystem::ptr_eq(&fs, &windows::Memory::new().into()));
+    /// ```
+    #[must_use]
+    pub fn ptr_eq(this: &Self, other: &Self) -> bool {
+        this.pointer == other.pointer
+    }
+}
+
+impl Clone for Filesystem {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            // SAFETY: This holds a strong reference to what it erased.
+            pointer: unsafe { (self.vtable.clone)(self.pointer) },
+            vtable: self.vtable,
+        }
+    }
+}
+
+impl Drop for Filesystem {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: This gives back the strong reference that it holds.
+        unsafe { (self.vtable.drop)(self.pointer) };
+    }
+}
+
+// SAFETY: What makes a vtable promises that it works from any thread, and from
+// several at once.
+unsafe impl Send for Filesystem {}
+// SAFETY: See above.
+unsafe impl Sync for Filesystem {}

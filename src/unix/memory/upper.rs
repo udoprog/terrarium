@@ -17,13 +17,14 @@ use alloc::vec::Vec;
 use core::iter::FusedIterator;
 use core::ops::Bound;
 
-use crate::capabilities::Capabilities;
+use crate::Capabilities;
 use crate::clock::Clock;
+use crate::file::FileExt;
 use crate::metadata::{Owner, Stat};
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
 use crate::time::Times;
-use crate::unix::path::{self, Last, Step};
+use crate::unix::path::{self, Last, PathBufExt, PathExt, Step};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, unix};
 
@@ -426,7 +427,7 @@ impl Trail for PathBuf {
     }
 
     fn clear(&mut self) {
-        PathBuf::clear(self);
+        PathBufExt::clear(self);
     }
 }
 
@@ -2212,7 +2213,7 @@ where
 
         let (id, file) = match made {
             Ok(file) => {
-                guard(&file).mode = Some(options.mode & mode::BITS & !mode::UMASK);
+                guard(&file).mode = Some(options.given_mode() & mode::BITS & !mode::UMASK);
                 (file::file_id(&file), Some(file))
             }
             Err(id) if options.truncates() => {

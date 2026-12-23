@@ -25,19 +25,46 @@ use crate::{FileId, Kind};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
-    pub(crate) kind: Kind,
-    pub(crate) len: u64,
+    kind: Kind,
+    len: u64,
     /// How many names it has, if that is known.
-    pub(crate) nlink: Option<u64>,
+    nlink: Option<u64>,
     /// Whether it is a file that can only be read.
-    pub(crate) only_read: bool,
-    pub(crate) changed: i64,
-    pub(crate) modified: i64,
-    pub(crate) created: Option<i64>,
-    pub(crate) id: FileId,
+    only_read: bool,
+    changed: i64,
+    modified: i64,
+    created: Option<i64>,
+    id: FileId,
 }
 
 impl Metadata {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_stat(stat: Stat) -> Self {
+        Self {
+            kind: stat.kind(),
+            len: stat.len(),
+            nlink: stat.nlink(),
+            only_read: stat.only_read(),
+            changed: stat.changed(),
+            modified: stat.modified(),
+            created: stat.created(),
+            id: stat.id(),
+        }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn stat(&self) -> Stat {
+        Stat::new(self.kind, self.id)
+            .with_len(self.len)
+            .with_nlink(self.nlink)
+            .with_only_read(self.only_read)
+            .with_changed(self.changed)
+            .with_modified(self.modified)
+            .with_created(self.created)
+    }
+
     /// What it is.
     ///
     /// # Examples
@@ -164,38 +191,5 @@ impl Metadata {
     #[must_use]
     pub const fn id(&self) -> FileId {
         self.id
-    }
-}
-
-impl From<Metadata> for Stat {
-    fn from(metadata: Metadata) -> Self {
-        Self {
-            kind: metadata.kind,
-            len: metadata.len,
-            mode: None,
-            owner: None,
-            nlink: metadata.nlink,
-            blocks: None,
-            only_read: metadata.only_read,
-            changed: metadata.changed,
-            modified: metadata.modified,
-            created: metadata.created,
-            id: metadata.id,
-        }
-    }
-}
-
-impl From<Stat> for Metadata {
-    fn from(stat: Stat) -> Self {
-        Self {
-            kind: stat.kind,
-            len: stat.len,
-            nlink: stat.nlink,
-            only_read: stat.only_read,
-            changed: stat.changed,
-            modified: stat.modified,
-            created: stat.created,
-            id: stat.id,
-        }
     }
 }

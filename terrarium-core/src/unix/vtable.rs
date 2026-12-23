@@ -1,0 +1,359 @@
+//! What a [`Filesystem`] does with what it has erased.
+//!
+//! [`Filesystem`]: crate::unix::Filesystem
+
+use std::io;
+
+use core::any::Any;
+use core::ptr::NonNull;
+
+use alloc::vec::Vec;
+
+use crate::unix::{DirBuilder, FileTimes, Metadata, OpenOptions, Path, PathBuf, ReadDir};
+use crate::{Capabilities, File, Lock};
+
+/// What can be done with a filesystem that behaves like on Unix, which is
+/// built with [`VTable::new`] and what sets each entry.
+///
+/// Every entry but `clone` and `drop` can be missing, in which case what it is
+/// for fails with [`io::ErrorKind::Unsupported`], unless something else can be
+/// used in its place. One that is added later is missing from those that were
+/// built before it was, which is why nothing can see which entries there are.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+pub struct VTable {
+    pub(crate) clone: unsafe fn(NonNull<()>) -> NonNull<()>,
+    pub(crate) drop: unsafe fn(NonNull<()>),
+    pub(crate) provide: Option<unsafe fn(NonNull<()>, &mut dyn Any)>,
+    pub(crate) current_dir: Option<unsafe fn(NonNull<()>) -> io::Result<PathBuf>>,
+    pub(crate) set_current_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    pub(crate) metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
+    pub(crate) symlink_metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
+    pub(crate) file_name: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Vec<u8>>>,
+    pub(crate) read_link: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    pub(crate) canonicalize: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    pub(crate) read_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>>,
+    pub(crate) capabilities: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Capabilities>>,
+    pub(crate) create_dir_with:
+        Option<unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>>,
+    pub(crate) set_mode: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<()>>,
+    pub(crate) set_times: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
+    pub(crate) set_times_nofollow:
+        Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
+    pub(crate) open: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    pub(crate) open_with: Option<unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>>,
+    pub(crate) create: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    pub(crate) symlink: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) hard_link: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) copy: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) rename: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) exchange: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) remove_file: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    pub(crate) remove_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    pub(crate) remove_dir_all: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    pub(crate) try_lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
+    pub(crate) lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
+    pub(crate) try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
+    pub(crate) lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
+}
+
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+impl VTable {
+    /// A vtable with nothing but how to take another reference to what is
+    /// erased, and how to give one back.
+    ///
+    /// # Safety
+    ///
+    /// These, and every entry that is set, must work with each pointer that
+    /// is given to [`Filesystem::from_raw`] along with this, from any thread
+    /// and from several at once. `clone` gives a pointer to the same thing,
+    /// which is alive until `drop` has been called once for each.
+    ///
+    /// [`Filesystem::from_raw`]: crate::unix::Filesystem::from_raw
+    #[must_use]
+    pub const unsafe fn new(
+        clone: unsafe fn(NonNull<()>) -> NonNull<()>,
+        drop: unsafe fn(NonNull<()>),
+    ) -> Self {
+        Self {
+            clone,
+            drop,
+            provide: None,
+            current_dir: None,
+            set_current_dir: None,
+            metadata: None,
+            symlink_metadata: None,
+            file_name: None,
+            read_link: None,
+            canonicalize: None,
+            read_dir: None,
+            capabilities: None,
+            create_dir_with: None,
+            set_mode: None,
+            set_times: None,
+            set_times_nofollow: None,
+            open: None,
+            open_with: None,
+            create: None,
+            symlink: None,
+            hard_link: None,
+            copy: None,
+            rename: None,
+            exchange: None,
+            remove_file: None,
+            remove_dir: None,
+            remove_dir_all: None,
+            try_lock: None,
+            lock: None,
+            try_lock_shared: None,
+            lock_shared: None,
+        }
+    }
+
+    /// Set what answers [`Filesystem::provide`], by filling in the `Option`
+    /// that it is given if it is of something that it has.
+    ///
+    /// [`Filesystem::provide`]: crate::unix::Filesystem::provide
+    #[must_use]
+    pub const fn provide(mut self, f: unsafe fn(NonNull<()>, &mut dyn Any)) -> Self {
+        self.provide = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn current_dir(mut self, f: unsafe fn(NonNull<()>) -> io::Result<PathBuf>) -> Self {
+        self.current_dir = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn set_current_dir(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.set_current_dir = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn metadata(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>,
+    ) -> Self {
+        self.metadata = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn symlink_metadata(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>,
+    ) -> Self {
+        self.symlink_metadata = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn file_name(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Vec<u8>>,
+    ) -> Self {
+        self.file_name = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn read_link(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    ) -> Self {
+        self.read_link = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn canonicalize(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    ) -> Self {
+        self.canonicalize = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn read_dir(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>,
+    ) -> Self {
+        self.read_dir = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn capabilities(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Capabilities>,
+    ) -> Self {
+        self.capabilities = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn create_dir_with(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>,
+    ) -> Self {
+        self.create_dir_with = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn set_mode(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, u32) -> io::Result<()>,
+    ) -> Self {
+        self.set_mode = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn set_times(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>,
+    ) -> Self {
+        self.set_times = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn set_times_nofollow(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>,
+    ) -> Self {
+        self.set_times_nofollow = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn open(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>) -> Self {
+        self.open = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn open_with(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>,
+    ) -> Self {
+        self.open_with = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn create(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>) -> Self {
+        self.create = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn symlink(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.symlink = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn hard_link(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.hard_link = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn copy(mut self, f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>) -> Self {
+        self.copy = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn rename(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.rename = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn exchange(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.exchange = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn remove_file(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<()>) -> Self {
+        self.remove_file = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn remove_dir(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<()>) -> Self {
+        self.remove_dir = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn remove_dir_all(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.remove_dir_all = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn try_lock(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    ) -> Self {
+        self.try_lock = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn lock(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>) -> Self {
+        self.lock = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn try_lock_shared(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    ) -> Self {
+        self.try_lock_shared = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn lock_shared(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    ) -> Self {
+        self.lock_shared = Some(f);
+        self
+    }
+}

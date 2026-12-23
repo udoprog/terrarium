@@ -18,7 +18,7 @@ mod public {
 
     use crate::windows;
     use crate::windows::filesystem::Dispatch;
-    use crate::windows::path::{Anchor, Volume};
+    use crate::windows::path::{Anchor, PathExt, Volume};
     use crate::windows::{Path, PathBuf};
     use crate::{Clock, File, Lock};
 
@@ -927,11 +927,7 @@ mod public {
         pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
             let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
-            Ok(windows::ReadDir::new(
-                path,
-                entries,
-                crate::windows::read_dir::By(self.clone()),
-            ))
+            Ok(windows::ReadDir::new(path, entries, self.clone().into()))
         }
 
         /// Create a directory along with those that lead to it, unless it is already
@@ -1031,7 +1027,7 @@ mod public {
             times: windows::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.0, true)
+            self.inner.set_times(path, times.into(), true)
         }
 
         /// Set the times of what is at a path, which is not followed if it
@@ -1062,7 +1058,7 @@ mod public {
             times: windows::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.0, false)
+            self.inner.set_times(path, times.into(), false)
         }
 
         /// Open a file to read it, which reads what is in it at the time.

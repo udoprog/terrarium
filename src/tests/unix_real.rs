@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use alloc::vec::Vec;
 
 use crate::Kind;
+use crate::file::FileExt;
 use crate::unix::{self};
 
 /// A directory to work in, and the bytes of its path.

@@ -27,8 +27,8 @@ macro_rules! options {
         #[doc = "```"]
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct OpenOptions {
-            pub(crate) flags: u8,
-            $(pub(crate) $field: $ty,)*
+            flags: u8,
+            $($field: $ty,)*
         }
 
         impl Default for OpenOptions {
@@ -38,10 +38,6 @@ macro_rules! options {
             }
         }
 
-        #[cfg_attr(
-            not(any($platform, feature = "memory", feature = "staged")),
-            allow(dead_code, reason = "only the corresponding platform backends inspect options")
-        )]
         impl OpenOptions {
             /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
             ///
@@ -185,33 +181,40 @@ macro_rules! options {
                 self
             }
 
-            pub(crate) const fn reads(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn reads(&self) -> bool {
                 self.flags & 1 != 0
             }
 
-            pub(crate) const fn appends(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn appends(&self) -> bool {
                 self.flags & (1 << 2) != 0
             }
 
-            pub(crate) const fn truncates(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn truncates(&self) -> bool {
                 self.flags & (1 << 3) != 0
             }
 
-            pub(crate) const fn creates(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn creates(&self) -> bool {
                 self.flags & (1 << 4) != 0
             }
 
-            pub(crate) const fn creates_new(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn creates_new(&self) -> bool {
                 self.flags & (1 << 5) != 0
             }
 
             /// Whether the file is opened to be written to, in any way.
-            pub(crate) const fn writes(&self) -> bool {
+            #[doc(hidden)]
+            pub const fn writes(&self) -> bool {
                 (self.flags & ((1 << 1) | (1 << 2))) != 0
             }
 
             /// Whether this asks for something that can be done, like std does.
-            pub(crate) fn check(&self) -> ::std::io::Result<()> {
+            #[doc(hidden)]
+            pub fn check(&self) -> ::std::io::Result<()> {
                 let valid = if self.writes() {
                     !self.appends() || !self.truncates() || self.creates_new()
                 } else {

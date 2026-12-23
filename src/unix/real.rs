@@ -17,12 +17,13 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::metadata::Owner;
+use crate::file::FileExt;
+use crate::metadata::{Owner, Stat};
 use crate::unix;
-use crate::unix::file_type::RawKind;
-use crate::unix::path::Last;
+use crate::unix::path::{Last, PathExt};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
+use terrarium_core::backend::unix::RawKind;
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -130,7 +131,7 @@ fn kind(mode: libc::mode_t) -> Kind {
 
 /// What type something is, by the bits of its mode that say so.
 fn file_type(mode: libc::mode_t) -> unix::FileType {
-    unix::FileType(match mode & libc::S_IFMT {
+    unix::FileType::new(match mode & libc::S_IFMT {
         libc::S_IFLNK => RawKind::Symlink,
         libc::S_IFDIR => RawKind::Dir,
         libc::S_IFREG => RawKind::File,
@@ -273,21 +274,22 @@ fn metadata(stat: &stat) -> unix::Metadata {
     )))]
     let created = None;
 
-    unix::Metadata {
+    unix::Metadata::from(Stat {
         kind: kind(stat.st_mode),
         len: stat.st_size as u64,
-        mode: (stat.st_mode & 0o7777) as u32,
-        owner: Owner {
+        mode: Some((stat.st_mode & 0o7777) as u32),
+        owner: Some(Owner {
             uid: stat.st_uid as u32,
             gid: stat.st_gid as u32,
-        },
-        nlink: stat.st_nlink as u64,
-        blocks: stat.st_blocks as u64,
+        }),
+        nlink: Some(stat.st_nlink as u64),
+        blocks: Some(stat.st_blocks as u64),
+        only_read: false,
         changed,
         modified,
         created,
         id: FileId::new(stat.st_dev as u64, stat.st_ino as u64),
-    }
+    })
 }
 
 /// What `statx` says, which is the only way that Linux says when something
@@ -302,7 +304,7 @@ mod statx {
     use std::io;
 
     use crate::FileId;
-    use crate::metadata::Owner;
+    use crate::metadata::{Owner, Stat};
     use crate::unix;
 
     use super::{cvt, kind, nanos};
@@ -383,21 +385,22 @@ mod statx {
         let mode = libc::mode_t::from(out.stx_mode);
         let dev = libc::makedev(out.stx_dev_major, out.stx_dev_minor);
 
-        unix::Metadata {
+        unix::Metadata::from(Stat {
             kind: kind(mode),
             len: out.stx_size,
-            mode: u32::from(out.stx_mode) & 0o7777,
-            owner: Owner {
+            mode: Some(u32::from(out.stx_mode) & 0o7777),
+            owner: Some(Owner {
                 uid: out.stx_uid,
                 gid: out.stx_gid,
-            },
-            nlink: u64::from(out.stx_nlink),
-            blocks: out.stx_blocks,
+            }),
+            nlink: Some(u64::from(out.stx_nlink)),
+            blocks: Some(out.stx_blocks),
+            only_read: false,
             changed: time(out.stx_ctime),
             modified: time(out.stx_mtime),
             created: (out.stx_mask & libc::STATX_BTIME != 0).then(|| time(out.stx_btime)),
             id: FileId::new(dev as u64, out.stx_ino),
-        }
+        })
     }
 }
 
@@ -477,7 +480,7 @@ fn open_path(path: &Path, flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
 
 fn create(path: &Path, mode: c_uint) -> io::Result<File> {
     let fd = open_path(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode)?;
-    Ok(File::from_std(StdFile::from(fd)))
+    Ok(File::new(StdFile::from(fd)))
 }
 
 fn try_lock(path: &Path, access: c_int, how: c_int) -> io::Result<Option<Lock>> {
@@ -703,7 +706,7 @@ fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<unix::FileType> {
         // The filesystem does not say, so it is looked up.
         libc::DT_UNKNOWN => {}
         ty => {
-            return Ok(unix::FileType(match ty {
+            return Ok(unix::FileType::new(match ty {
                 libc::DT_LNK => RawKind::Symlink,
                 libc::DT_DIR => RawKind::Dir,
                 libc::DT_REG => RawKind::File,
@@ -1070,11 +1073,7 @@ impl crate::unix::filesystem::Dispatch for Real {
 
     fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
         let entries = ReadDir(Some(Dir::open(path)?));
-        Ok(unix::ReadDir::new(
-            path,
-            entries,
-            crate::unix::read_dir::By(Self),
-        ))
+        Ok(unix::ReadDir::new(path, entries, Self.into()))
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
@@ -1096,16 +1095,16 @@ impl crate::unix::filesystem::Dispatch for Real {
     }
 
     fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
-        set_times(path, times.0, true)
+        set_times(path, times.into(), true)
     }
 
     fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
-        set_times(path, times.0, false)
+        set_times(path, times.into(), false)
     }
 
     fn open(&self, path: &Path) -> io::Result<File> {
         let fd = open_path(path, libc::O_RDONLY, 0)?;
-        Ok(File::from_std(StdFile::from(fd)))
+        Ok(File::new(StdFile::from(fd)))
     }
 
     fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
@@ -1137,8 +1136,8 @@ impl crate::unix::filesystem::Dispatch for Real {
             }
         }
 
-        let fd = open_path(path, flags, mode(permissions(options.mode)?))?;
-        Ok(File::from_std(StdFile::from(fd)))
+        let fd = open_path(path, flags, mode(permissions(options.given_mode())?))?;
+        Ok(File::new(StdFile::from(fd)))
     }
 
     fn create(&self, path: &Path) -> io::Result<File> {
