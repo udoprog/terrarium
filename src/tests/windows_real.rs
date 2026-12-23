@@ -557,3 +557,36 @@ fn staged_moves_over_only_read() {
     assert!(!staged_replaces_only_read(true, false));
     assert!(!staged_replaces_only_read(true, true));
 }
+
+/// A file that can only be read is not replaced while it is open, like any
+/// other file.
+#[test]
+fn staged_leaves_open_only_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::write(&a, "hello").unwrap();
+    std::fs::write(&b, "other").unwrap();
+
+    let set = |path: &Path, only_read| {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(only_read);
+        std::fs::set_permissions(path, permissions).unwrap();
+    };
+
+    set(&a, true);
+
+    let staged = windows::Staged::new(windows::Real);
+    staged.rename(units(&b), units(&a)).unwrap();
+
+    let open = std::fs::File::open(&a).unwrap();
+    let error = staged.apply().unwrap_err();
+    assert!(matches!(error.reason, crate::Reason::Failed(..)));
+    drop(open);
+
+    assert_eq!(std::fs::read(&a).unwrap(), b"hello");
+    assert_eq!(std::fs::read(&b).unwrap(), b"other");
+
+    // So that it can be removed.
+    set(&a, false);
+}
