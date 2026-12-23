@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -125,7 +125,7 @@ where
     /// by all of them or by none.
     shared: HashMap<FileId, HashSet<NodeId>>,
     /// What is open, which stays for as long as it is, even without a name.
-    held: HashMap<NodeId, Held>,
+    held: HashMap<NodeId, Held<L::Origin>>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it, if that is kept, which it
     /// only is where it can be taken again.
@@ -141,12 +141,27 @@ where
     lower: L,
 }
 
-#[derive(Default)]
-struct Held {
+struct Held<O> {
     /// How many have it open.
     count: usize,
     /// Whether it has lost its last name.
     removed: bool,
+    /// The file in memory that a [`Node::Below`] has become since it was opened,
+    /// which what has it open to read shares, so that it is not looked up for
+    /// each read, and is still known once everything has started over.
+    copied: Copied<O>,
+}
+
+type Copied<O> = Arc<OnceLock<SharedFile<O>>>;
+
+impl<O> Default for Held<O> {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            removed: false,
+            copied: Arc::default(),
+        }
+    }
 }
 
 /// Something that has a name, where `O` is what something in the lower layer
@@ -819,8 +834,18 @@ where
     ) -> io::Result<()> {
         self.lower.rely(Rely::Node(origin))?;
         self.names.remove(&id);
-        self.nodes.insert(id, Node::File(file, Some(origin)));
+        self.copied(id, file, Some(origin));
         Ok(())
+    }
+
+    /// Have something in the lower layer be a file in memory from here on, also
+    /// for what has it open.
+    fn copied(&mut self, id: NodeId, file: SharedFile<L::Origin>, origin: Option<L::Origin>) {
+        if let Some(held) = self.held.get(&id) {
+            _ = held.copied.set(file.clone());
+        }
+
+        self.nodes.insert(id, Node::File(file, origin));
     }
 
     /// Put a file that has more than one name in the lower layer, where it is
@@ -1542,7 +1567,7 @@ where
             _ => return error(ErrorKind::IsADirectory),
         };
 
-        self.nodes.insert(id, Node::File(file.clone(), None));
+        self.copied(id, file.clone(), None);
         Ok(file)
     }
 
@@ -1900,11 +1925,13 @@ where
         guard(&self.state).faults.read()
     }
 
-    /// A file in the lower layer, which is known about as what it is here
-    /// while it is still here, and as what it is there once it is not, which is
+    /// A file in the lower layer, until it is written to and is the one in memory
+    /// that it is `copied` to. It is known about as what it is here while it is
+    /// still here, and as what it was last read from once it is not, which is
     /// when what is staged has been applied or it is gone there.
-    fn below(&self, file: File, id: NodeId) -> File {
+    fn below(&self, file: File, id: NodeId, copied: Copied<L::Origin>) -> File {
         let fs = self.clone();
+        let file = file::following(file, Platform::Unix, move || copied.get().cloned());
 
         file.with_metadata(move |file| {
             let state = guard(&fs.state);
@@ -2075,7 +2102,11 @@ where
 
         let file = match state.find(id)? {
             Node::File(file, _) => file::open(file, &state.lower, Platform::Unix)?,
-            Node::Below(_, origin, Kind::File) => self.below(state.lower.open(*origin)?, id),
+            Node::Below(_, origin, Kind::File) => {
+                let file = state.lower.open(*origin)?;
+                let copied = state.held.entry(id).or_default().copied.clone();
+                self.below(file, id, copied)
+            }
             Node::Dir(..) => self.directory(state.metadata(id)?, id),
             _ => return error(ErrorKind::IsADirectory),
         };

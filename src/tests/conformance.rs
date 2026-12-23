@@ -368,6 +368,13 @@ impl Kept {
                     let count = file.read(&mut buf)?;
                     String::from_utf8_lossy(&buf[..count]).into_owned()
                 }
+                // As much as is said from where it is.
+                "next" => {
+                    let mut buf = Vec::from([0; 16]);
+                    buf.truncate(words[2].parse().unwrap());
+                    let count = self.file(words[1]).read(&mut buf)?;
+                    String::from_utf8_lossy(&buf[..count]).into_owned()
+                }
                 "overwrite" => {
                     let file = self.file(words[1]);
                     file.seek(SeekFrom::Start(0))?;
@@ -1961,6 +1968,187 @@ fn writing_to_linked() {
                     "cat e/f",
                     "cat g",
                     "same e/f g",
+                ],
+            ),
+        ],
+    );
+}
+
+/// What is open to read shows what is written to it, also where it was opened
+/// before it was put in memory to be written to.
+#[cfg(unix)]
+#[test]
+fn written_while_read() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "by path",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "append f !",
+                    "read f 6",
+                ],
+            ),
+            (
+                "from where it was",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "next f 2",
+                    "append f !",
+                    "tell f",
+                    "next f 2",
+                    "append f ?",
+                    "next f 9",
+                    "tell f",
+                    "next f 9",
+                    "seek f 1",
+                    "next f 3",
+                ],
+            ),
+            (
+                "through another handle",
+                &[
+                    "write f hello",
+                    "symlink f l",
+                    "settle",
+                    "reader f",
+                    "writer l",
+                    "read f 5",
+                    "overwrite l J",
+                    "read f 5",
+                    "resize l 3",
+                    "read f 5",
+                    "close l",
+                    "read f 5",
+                ],
+            ),
+            (
+                "truncated",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "next f 2",
+                    "truncate f",
+                    "next f 5",
+                    "tell f",
+                    "append f abc",
+                    "next f 5",
+                    "read f 5",
+                ],
+            ),
+            (
+                "written over",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "write f x",
+                    "read f 5",
+                ],
+            ),
+            (
+                "removed",
+                &[
+                    "write f hello",
+                    "symlink f l",
+                    "settle",
+                    "reader f",
+                    "writer l",
+                    "rm f",
+                    "read f 5",
+                    "overwrite l J",
+                    "read f 5",
+                    "names f",
+                ],
+            ),
+            (
+                "removed and made again",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "rm f",
+                    "write f x",
+                    "read f 5",
+                ],
+            ),
+            (
+                "moved",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "mv f g",
+                    "append g !",
+                    "read f 6",
+                ],
+            ),
+            (
+                "replaced",
+                &[
+                    "write f hello",
+                    "write g x",
+                    "settle",
+                    "reader f",
+                    "mv g f",
+                    "append f !",
+                    "read f 6",
+                ],
+            ),
+            (
+                "by another name",
+                &[
+                    "write f hello",
+                    "link f g",
+                    "settle",
+                    "reader g",
+                    "append f !",
+                    "read g 6",
+                ],
+            ),
+            (
+                "by another name that is removed",
+                &[
+                    "write f hello",
+                    "link f g",
+                    "settle",
+                    "reader g",
+                    "rm g",
+                    "append f !",
+                    "read g 6",
+                ],
+            ),
+            (
+                "and applied",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "append f !",
+                    "settle",
+                    "read f 6",
+                ],
+            ),
+            (
+                "a copy",
+                &[
+                    "write f hello",
+                    "settle",
+                    "cp f g",
+                    "reader g",
+                    "next g 2",
+                    "append g !",
+                    "next g 9",
+                    "truncate g",
+                    "read g 5",
+                    "append f ?",
+                    "read g 5",
                 ],
             ),
         ],

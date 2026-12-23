@@ -3610,3 +3610,59 @@ fn what_is_removed_goes_once_it_is_closed() {
         assert_eq!(Arc::strong_count(&kept), 1);
     }
 }
+
+/// What is open to read goes over to what is in memory once it is written to,
+/// wherever what is in it was, and is only opened once below.
+#[test]
+fn reading_follows_what_is_written() {
+    let base = unix::Memory::new();
+    base.put(b"/below", b"hello").unwrap();
+    base.put(b"/original", b"hello").unwrap();
+
+    let fs = unix::Staged::new(base.clone());
+    fs.copy(b"/original", b"/copy").unwrap();
+    let read: crate::Elsewhere = Arc::new(|| Ok(b"hello".to_vec()));
+    fs.create_from(b"/elsewhere", 5, read).unwrap();
+    let staged = fs.operations().len();
+
+    let paths: [&[u8]; 3] = [b"/below", b"/copy", b"/elsewhere"];
+    let mut files = paths.map(|path| (path, fs.open(path).unwrap()));
+    let opened = base.opened().len();
+    _ = base.looked();
+
+    for (_, file) in &mut files {
+        let mut buf = [0; 2];
+
+        for expected in [b"he", b"ll"] {
+            file.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, expected);
+        }
+
+        assert_eq!(file.read_at(&mut buf, 0).unwrap(), 2);
+        assert_eq!(&buf, b"he");
+    }
+
+    assert_eq!((opened, base.opened().len(), base.looked()), (2, 0, 0));
+    assert_eq!(fs.operations().len(), staged);
+
+    for (path, file) in &mut files {
+        let options = unix::OpenOptions::new().append(true).clone();
+        let mut writer = fs.open_with(*path, &options).unwrap();
+        writer.write_all(b" there").unwrap();
+
+        let mut rest = String::new();
+        file.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "o there");
+        assert_eq!(file.seek(SeekFrom::End(-5)).unwrap(), 6);
+        assert_eq!(file.metadata().unwrap().len(), 11);
+    }
+
+    fs.apply().unwrap();
+
+    for (_, file) in &mut files {
+        let mut rest = String::new();
+        file.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "there");
+        assert_eq!(file.metadata().unwrap().len(), 11);
+    }
+}

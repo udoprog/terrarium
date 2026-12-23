@@ -248,15 +248,16 @@ pub(crate) fn open<L: Lower>(
     match data {
         MemoryData::Memory(..) => Ok(reader(file.clone(), platform)),
         MemoryData::Base(origin, _) => {
-            let file = file.clone();
-            Ok(lower
-                .open(origin)?
+            let (file, shared) = (file.clone(), file.clone());
+            let below = lower.open(origin)?;
+            Ok(following(below, platform, move || ready(&shared))
                 .with_metadata(move |_| Ok(file_metadata(&file))))
         }
         MemoryData::Elsewhere(read, _) => {
-            let file = file.clone();
+            let (file, shared) = (file.clone(), file.clone());
             let metadata = move || Ok(file_metadata(&file));
-            Ok(File::from_reader(read()?, platform, metadata))
+            let elsewhere = File::from_reader(read()?, platform, metadata);
+            Ok(following(elsewhere, platform, move || ready(&shared)))
         }
     }
 }
@@ -338,6 +339,116 @@ where
     /// Which is not a read, like looking up a path is not.
     fn metadata(&self) -> io::Result<Stat> {
         self.file.stat()
+    }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.file.stamp(times)
+    }
+}
+
+/// A file that is open to read where it is, which goes on where it was in what
+/// `memory` returns once that is anything, which is when what is in the file has
+/// been put in memory to be written to.
+pub(crate) fn following<O, M>(file: File, platform: Platform, memory: M) -> File
+where
+    O: Send + 'static,
+    M: Fn() -> Option<SharedFile<O>> + Send + Sync + 'static,
+{
+    File::new(Following {
+        file,
+        position: Mutex::new(None),
+        platform,
+        memory,
+    })
+}
+
+struct Following<M> {
+    file: File,
+    /// Where the next read happens once it has been read or sought in memory,
+    /// and until then it is where it is in `file`.
+    position: Mutex<Option<u64>>,
+    platform: Platform,
+    memory: M,
+}
+
+impl<M> Following<M> {
+    fn position(&self, position: Option<u64>) -> io::Result<u64> {
+        match position {
+            Some(position) => Ok(position),
+            None => (&self.file).stream_position(),
+        }
+    }
+}
+
+impl<O, M> Io for Following<M>
+where
+    O: Send,
+    M: Fn() -> Option<SharedFile<O>> + Send + Sync,
+{
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut position = guard(&self.position);
+
+        let Some(memory) = (self.memory)() else {
+            return (&self.file).read(buf);
+        };
+
+        let at = self.position(*position)?;
+        let count = Shared(memory).read_at(buf, at)?;
+        *position = Some(at.saturating_add(count as u64));
+        Ok(count)
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let Some(memory) = (self.memory)() else {
+            return self.file.read_at(buf, offset);
+        };
+
+        let count = Shared(memory).read_at(buf, offset)?;
+
+        if let Platform::Windows = self.platform {
+            *guard(&self.position) = Some(offset.saturating_add(count as u64));
+        }
+
+        Ok(count)
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    fn seek(&self, from: SeekFrom) -> io::Result<u64> {
+        let mut position = guard(&self.position);
+
+        let Some(memory) = (self.memory)() else {
+            return (&self.file).seek(from);
+        };
+
+        let at = seek(self.position(*position)?, from, || Shared(memory).size())?;
+        *position = Some(at);
+        Ok(at)
+    }
+
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        match (self.memory)() {
+            Some(memory) => Ok(file_metadata(&memory)),
+            None => self.file.stat(),
+        }
     }
 
     fn set_times(&self, times: Times) -> io::Result<()> {

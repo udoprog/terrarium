@@ -2885,7 +2885,8 @@ impl Staged {
     /// This stops at the first thing that can't be done. If something that is
     /// depended on has been changed by something else, nothing is done at all
     /// unless that happens while this is running. Nothing is staged after this,
-    /// whether it fails or not, and files that still are open can't be written to.
+    /// whether it fails or not, and files that still are open can't be written to
+    /// and might not show what is written to them by path after.
     ///
     /// # Errors
     ///
