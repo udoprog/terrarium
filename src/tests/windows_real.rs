@@ -297,23 +297,37 @@ fn relative_paths_that_are_long_once_whole() {
     }
 }
 
-/// What a relative link leads to is from the directory that it is in, which
-/// for one at `C:link` is the current directory of the drive.
+/// A path that starts with `\\?\` is taken as it is, but going up in what a
+/// link there leads to still goes up.
 #[test]
-fn relative_links_are_from_where_they_are() {
-    for (path, expected) in [
-        ("link", "to"),
-        (r"dir\link", r"dir\to"),
-        (r"C:\link", r"C:\to"),
-        (r"C:\dir\link", r"C:\dir\to"),
-        ("C:link", "C:to"),
-        (r"C:dir\link", r"C:dir\to"),
-    ] {
-        let resolved = windows::real::resolve(
-            windows::Path::new(&units(Path::new("to"))),
-            windows::Path::new(&units(Path::new(path))),
-        );
-        assert_eq!(resolved.as_wide(), units(Path::new(expected)), "{path}");
+fn links_at_canonical_paths_have_the_type_of_what_they_lead_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert!(units(&root).starts_with(&units(Path::new(r"\\?\"))));
+
+    std::fs::create_dir_all(root.join(r"dir\sub")).unwrap();
+    std::fs::create_dir(root.join("links")).unwrap();
+    std::fs::write(root.join("file"), b"hello").unwrap();
+
+    let fs = windows::Real;
+
+    for (n, (target, is_dir)) in [
+        (r"..\dir", true),
+        (r"..\dir\sub", true),
+        ("..", true),
+        (r"..\file", false),
+        (r"..\missing", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let link = root.join("links").join(format!("link{n}"));
+        fs.symlink(units(Path::new(target)), units(&link)).unwrap();
+        assert_eq!(fs.is_symlink_dir(units(&link)).unwrap(), is_dir, "{target}");
+
+        if is_dir {
+            assert!(std::fs::read_dir(&link).is_ok(), "{target}");
+        }
     }
 }
 

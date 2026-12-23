@@ -891,6 +891,61 @@ impl Path {
         Some(Self::new(&path[..len]))
     }
 
+    /// Where a link at this path leads to, which is `target` unless that is
+    /// relative. A link at `C:link` is in the current directory of the drive,
+    /// and what it leads to is from there.
+    #[cfg(any(windows, test))]
+    pub(crate) fn resolve(&self, target: &Self) -> PathBuf {
+        let units = target.as_wide();
+        let absolute = units.first().copied().is_some_and(is_separator)
+            || units.get(1).is_some_and(|unit| *unit == COLON);
+
+        if absolute {
+            return target.to_path_buf();
+        }
+
+        if self.is_verbatim()
+            && let Some(path) = self.resolve_verbatim(target)
+        {
+            return path;
+        }
+
+        self.parent()
+            .map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
+    }
+
+    /// Where a relative `target` leads from a link at this path, which starts
+    /// with `\\?\`. Windows would take `..` after that as a name, so it is gone
+    /// up from here, which stops at the root.
+    #[cfg(any(windows, test))]
+    fn resolve_verbatim(&self, target: &Self) -> Option<PathBuf> {
+        let (Anchor::Absolute(volume), mut cursor) = self.read().ok()? else {
+            return None;
+        };
+
+        let mut names = Vec::new();
+
+        while let Some(at) = cursor.next(self) {
+            if let At::Name(start, end) = at {
+                names.push(self.as_wide().get(start..end)?);
+            }
+        }
+
+        // The link itself.
+        names.pop();
+
+        let (_, mut cursor) = target.read_target().ok()?;
+
+        while let Some(at) = cursor.next(target) {
+            match at {
+                At::Name(start, end) => names.push(target.as_wide().get(start..end)?),
+                At::Parent => drop(names.pop()),
+            }
+        }
+
+        Some(volume.canonical(&names))
+    }
+
     /// Whether a path starts with `\\?\`, after which it is taken as it is.
     pub(crate) fn is_verbatim(&self) -> bool {
         strip(self.as_wide(), r"\\?\").is_some()

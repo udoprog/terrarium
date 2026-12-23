@@ -479,22 +479,6 @@ fn link_target(data: &[u8]) -> io::Result<PathBuf> {
     Ok(PathBuf::from(target))
 }
 
-/// Where a link at `path` leads to, which is `target` unless that is relative.
-/// A link at `C:link` is in the current directory of the drive, and what it
-/// leads to is from there.
-pub(crate) fn resolve(target: &Path, path: &Path) -> PathBuf {
-    let units = target.as_wide();
-    let absolute =
-        units.first().copied().is_some_and(is_separator) || units.get(1) == Some(&u16::from(b':'));
-
-    if absolute {
-        return target.to_path_buf();
-    }
-
-    path.parent()
-        .map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
-}
-
 fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
     let mut flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
 
@@ -983,7 +967,7 @@ impl crate::windows::filesystem::Dispatch for Real {
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-        symlink(target, path, is_dir(&resolve(target, path)))
+        symlink(target, path, is_dir(&path.resolve(target)))
     }
 
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {

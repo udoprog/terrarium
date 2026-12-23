@@ -258,6 +258,46 @@ fn windows_links() {
     assert_eq!(link("C:/a/b").steps.len(), 2);
 }
 
+/// What a relative link leads to is from the directory that it is in, which
+/// for one at `C:link` is the current directory of the drive.
+#[test]
+fn windows_links_are_from_where_they_are() {
+    for (path, target, expected) in [
+        ("link", "to", "to"),
+        (r"dir\link", "to", r"dir\to"),
+        (r"C:\link", "to", r"C:\to"),
+        (r"C:\dir\link", "to", r"C:\dir\to"),
+        ("C:link", "to", "C:to"),
+        (r"C:dir\link", "to", r"C:dir\to"),
+        // Windows goes up in these when they are made whole.
+        (r"C:\dir\link", r"..\to", r"C:\dir\..\to"),
+        (r"C:\dir\link", r"D:\to", r"D:\to"),
+        (r"\\?\C:\dir\link", r"D:\a\..\to", r"D:\a\..\to"),
+        (r"\\?\C:\dir\link", r"\to", r"\to"),
+        // But not in what starts with `\\?\`.
+        (r"\\?\C:\dir\link", "to", r"\\?\C:\dir\to"),
+        (r"\\?\C:\dir\link", r"..\to", r"\\?\C:\to"),
+        (r"\\?\C:\a\b\link", r".\..\c\.\d\..\to", r"\\?\C:\a\c\to"),
+        (r"\\?\C:\a\b\link", r"..\..\..\to", r"\\?\C:\to"),
+        (r"\\?\C:\dir\link", "..", r"\\?\C:\"),
+        (r"\\?\C:\dir\link", ".", r"\\?\C:\dir"),
+        (
+            r"\\?\UNC\server\share\dir\link",
+            r"..\..\to",
+            r"\\?\UNC\server\share\to",
+        ),
+        (r"\\?\Volume{1}\dir\link", r"..\to", r"\\?\Volume{1}\to"),
+        // Which does not separate names in what a link leads to, so nothing
+        // is found there, like in memory.
+        (r"\\?\C:\dir\link", "../to", r"\\?\C:\dir\../to"),
+        (r"\\?\C:\dir\link", "a/to", r"\\?\C:\dir\a/to"),
+    ] {
+        let (path_units, target_units) = (units(path), units(target));
+        let resolved = windows::Path::new(&path_units).resolve(windows::Path::new(&target_units));
+        assert_eq!(text(resolved.as_wide()), expected, "{path} to {target}");
+    }
+}
+
 #[test]
 fn windows_names_are_not_text() {
     // An unpaired surrogate is a name like any other.
