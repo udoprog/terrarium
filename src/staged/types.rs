@@ -786,92 +786,162 @@ impl<P> Change<P> {
     }
 }
 
-/// What is shown for operations and failures, with paths written as `$ty`,
-/// which are shown with `$show`.
-macro_rules! display {
-    ($ty:ty, $show:expr) => {
-        impl fmt::Display for Operation<$ty> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match &self.kind {
-                    OperationKind::CreateDir { path, .. } | OperationKind::Create { path, .. } => {
-                        write!(f, "creating {}", ($show)(path))
-                    }
-                    OperationKind::CreateDirWithMode { path, mode }
-                    | OperationKind::CreateWithMode { path, mode } => {
-                        write!(f, "creating {} with mode {mode:o}", ($show)(path))
-                    }
-                    OperationKind::Write { path } => {
-                        write!(f, "writing to {}", ($show)(path))
-                    }
-                    OperationKind::SetMode { path, mode } => {
-                        write!(f, "setting the mode of {} to {mode:o}", ($show)(path))
-                    }
-                    OperationKind::SetTimes { path, times } => {
-                        write!(f, "setting the times of {}", ($show)(path))?;
-
-                        if let Some(modified) = times.modified {
-                            write!(f, ", modified to {}", crate::time::seconds(modified))?;
-                        }
-
-                        if let Some(created) = times.created {
-                            write!(f, ", created to {}", crate::time::seconds(created))?;
-                        }
-
-                        Ok(())
-                    }
-                    OperationKind::Symlink { target, path } => {
-                        write!(f, "linking {} to {}", ($show)(path), ($show)(target))
-                    }
-                    OperationKind::HardLink { original, path } => {
-                        write!(f, "linking {} to {}", ($show)(path), ($show)(original))
-                    }
-                    OperationKind::Copy { from, to } => {
-                        write!(f, "copying {} to {}", ($show)(from), ($show)(to))
-                    }
-                    OperationKind::Rename { from, to } => {
-                        write!(f, "moving {} to {}", ($show)(from), ($show)(to))
-                    }
-                    OperationKind::RemoveFile { path } | OperationKind::RemoveDir { path } => {
-                        write!(f, "removing {}", ($show)(path))
-                    }
-                }
-            }
+/// Show an operation, whose paths are shown with `show`.
+fn operation<P>(
+    kind: &OperationKind<P>,
+    f: &mut fmt::Formatter<'_>,
+    show: impl Fn(&P) -> String,
+) -> fmt::Result {
+    match kind {
+        OperationKind::CreateDir { path, .. } | OperationKind::Create { path, .. } => {
+            write!(f, "creating {}", show(path))
         }
-
-        impl fmt::Display for ApplyError<$ty> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.operation.fmt(f)
-            }
+        OperationKind::CreateDirWithMode { path, mode }
+        | OperationKind::CreateWithMode { path, mode } => {
+            write!(f, "creating {} with mode {mode:o}", show(path))
         }
-
-        impl std::error::Error for ApplyError<$ty> {
-            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-                match &self.reason {
-                    Reason::Failed(error) => Some(error),
-                    reason @ Reason::Changed(_) => Some(reason),
-                }
-            }
+        OperationKind::Write { path } => {
+            write!(f, "writing to {}", show(path))
         }
-
-        impl fmt::Display for Reason<$ty> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self {
-                    Self::Changed(path) => {
-                        write!(f, "{} was changed in the meantime", ($show)(path))
-                    }
-                    Self::Failed(error) => error.fmt(f),
-                }
-            }
+        OperationKind::SetMode { path, mode } => {
+            write!(f, "setting the mode of {} to {mode:o}", show(path))
         }
+        OperationKind::SetTimes { path, times } => {
+            write!(f, "setting the times of {}", show(path))?;
 
-        impl std::error::Error for Reason<$ty> {}
-    };
+            if let Some(modified) = times.modified {
+                write!(f, ", modified to {}", crate::time::seconds(modified))?;
+            }
+
+            if let Some(created) = times.created {
+                write!(f, ", created to {}", crate::time::seconds(created))?;
+            }
+
+            Ok(())
+        }
+        OperationKind::Symlink { target, path } => {
+            write!(f, "linking {} to {}", show(path), show(target))
+        }
+        OperationKind::HardLink { original, path } => {
+            write!(f, "linking {} to {}", show(path), show(original))
+        }
+        OperationKind::Copy { from, to } => {
+            write!(f, "copying {} to {}", show(from), show(to))
+        }
+        OperationKind::Rename { from, to } => {
+            write!(f, "moving {} to {}", show(from), show(to))
+        }
+        OperationKind::RemoveFile { path } | OperationKind::RemoveDir { path } => {
+            write!(f, "removing {}", show(path))
+        }
+    }
 }
 
-display!(PathBuf, |path: &PathBuf| path.display().to_string());
-display!(unix::PathBuf, |path: &unix::PathBuf| {
+/// Show why something failed, whose path is shown with `show`.
+fn reason<P>(
+    reason: &Reason<P>,
+    f: &mut fmt::Formatter<'_>,
+    show: impl Fn(&P) -> String,
+) -> fmt::Result {
+    match reason {
+        Reason::Changed(path) => write!(f, "{} was changed in the meantime", show(path)),
+        Reason::Failed(error) => fmt::Display::fmt(error, f),
+    }
+}
+
+/// A path that behaves like on Unix as it is shown.
+fn show_unix(path: &unix::PathBuf) -> String {
     String::from_utf8_lossy(path.as_bytes()).into_owned()
-});
-display!(windows::PathBuf, |path: &windows::PathBuf| {
+}
+
+/// A path that behaves like on Windows as it is shown.
+fn show_windows(path: &windows::PathBuf) -> String {
     String::from_utf16_lossy(path.as_wide())
-});
+}
+
+impl fmt::Display for Operation<PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        operation(&self.kind, f, |path| path.display().to_string())
+    }
+}
+
+impl fmt::Display for ApplyError<PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.operation.fmt(f)
+    }
+}
+
+impl std::error::Error for ApplyError<PathBuf> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.reason {
+            Reason::Failed(error) => Some(error),
+            reason @ Reason::Changed(_) => Some(reason),
+        }
+    }
+}
+
+impl fmt::Display for Reason<PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        reason(self, f, |path| path.display().to_string())
+    }
+}
+
+impl std::error::Error for Reason<PathBuf> {}
+
+impl fmt::Display for Operation<unix::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        operation(&self.kind, f, show_unix)
+    }
+}
+
+impl fmt::Display for ApplyError<unix::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.operation.fmt(f)
+    }
+}
+
+impl std::error::Error for ApplyError<unix::PathBuf> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.reason {
+            Reason::Failed(error) => Some(error),
+            reason @ Reason::Changed(_) => Some(reason),
+        }
+    }
+}
+
+impl fmt::Display for Reason<unix::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        reason(self, f, show_unix)
+    }
+}
+
+impl std::error::Error for Reason<unix::PathBuf> {}
+
+impl fmt::Display for Operation<windows::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        operation(&self.kind, f, show_windows)
+    }
+}
+
+impl fmt::Display for ApplyError<windows::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.operation.fmt(f)
+    }
+}
+
+impl std::error::Error for ApplyError<windows::PathBuf> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.reason {
+            Reason::Failed(error) => Some(error),
+            reason @ Reason::Changed(_) => Some(reason),
+        }
+    }
+}
+
+impl fmt::Display for Reason<windows::PathBuf> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        reason(self, f, show_windows)
+    }
+}
+
+impl std::error::Error for Reason<windows::PathBuf> {}

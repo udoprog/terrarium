@@ -1,9 +1,10 @@
 //! [`Memory`], which is the filesystem in memory for this platform with
 //! paths.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 #[cfg(unix)]
@@ -11,12 +12,11 @@ use terrarium_core::backend::unix::Sealed;
 
 #[cfg(unix)]
 use crate::Capabilities;
-use crate::Clock;
-#[cfg(unix)]
-use crate::filesystem::Dispatch;
+use crate::metadata::found;
 use crate::native::{self, NativeMemory};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
+use crate::{Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, ReadDir};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -418,9 +418,7 @@ impl Memory {
     }
 }
 
-crate::native::impl_dispatch!(Memory, |self| &self.inner);
-crate::filesystem::impl_dispatch_api! {
-    Memory;
+impl Memory {
     /// See [`Filesystem::current_dir`](crate::Filesystem::current_dir).
     ///
     /// # Errors
@@ -436,7 +434,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.current_dir()?.is_absolute());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    current_dir;
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
+        Ok(PathBuf::from(self.inner.current_dir()))
+    }
+
     /// See [`Filesystem::set_current_dir`](crate::Filesystem::set_current_dir).
     ///
     /// # Errors
@@ -472,7 +473,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.current_dir()?, Path::new(r"C:\work"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_current_dir;
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.set_current_dir(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::metadata`](crate::Filesystem::metadata).
     ///
     /// # Errors
@@ -490,7 +494,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    metadata;
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
+        self.inner
+            .metadata(&*native::path(path.as_ref()))
+            .map(Metadata::from_native)
+    }
+
     /// See [`Filesystem::symlink_metadata`](crate::Filesystem::symlink_metadata).
     ///
     /// # Errors
@@ -510,7 +519,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.symlink_metadata(Path::new("/link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    symlink_metadata;
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
+        self.inner
+            .symlink_metadata(&*native::path(path.as_ref()))
+            .map(Metadata::from_native)
+    }
+
     /// See [`Filesystem::is_file`](crate::Filesystem::is_file).
     ///
     /// # Examples
@@ -525,7 +539,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_file("/missing"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_file;
+    #[must_use]
+    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
     /// See [`Filesystem::is_dir`](crate::Filesystem::is_dir).
     ///
     /// # Examples
@@ -540,7 +558,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_dir("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_dir;
+    #[must_use]
+    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    }
+
     /// See [`Filesystem::is_symlink`](crate::Filesystem::is_symlink).
     ///
     /// # Examples
@@ -555,7 +577,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_symlink("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_symlink;
+    #[must_use]
+    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+        self.symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_symlink())
+    }
+
     /// See [`Filesystem::exists`](crate::Filesystem::exists).
     ///
     /// # Examples
@@ -570,7 +597,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.exists("/link"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    exists;
+    #[must_use]
+    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok()
+    }
+
     /// See [`Filesystem::try_exists`](crate::Filesystem::try_exists).
     ///
     /// # Errors
@@ -588,7 +619,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.try_exists("/missing")?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_exists;
+    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        found(self.metadata(path))
+    }
+
     /// See [`Filesystem::read_link`](crate::Filesystem::read_link).
     ///
     /// # Errors
@@ -606,7 +640,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_link;
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.inner
+            .read_link(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::canonicalize`](crate::Filesystem::canonicalize).
     ///
     /// # Errors
@@ -642,7 +681,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    canonicalize;
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.inner
+            .canonicalize(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::read_dir`](crate::Filesystem::read_dir).
     ///
     /// # Errors
@@ -661,7 +705,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(entries.next().unwrap()?.path(), Path::new("/file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_dir;
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<ReadDir> {
+        self.inner
+            .read_dir(&*native::path(path.as_ref()))
+            .map(ReadDir::from_native)
+    }
+
     /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
     ///
     /// # Errors
@@ -679,7 +728,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_dir_all;
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.create_dir_all(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::create_dir_with`](crate::Filesystem::create_dir_with).
     ///
     /// # Errors
@@ -698,7 +750,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/one")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_dir_with;
+    pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
+        self.inner
+            .create_dir_with(&*native::path(path.as_ref()), builder.native())
+    }
+
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -719,7 +775,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_times;
+    pub fn set_times(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
+        self.inner
+            .set_times(&*native::path(path.as_ref()), times.native())
+    }
+
     /// See [`Filesystem::set_times_nofollow`](crate::Filesystem::set_times_nofollow).
     ///
     /// # Errors
@@ -743,7 +803,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_ne!(fs.metadata(Path::new("/link"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_times_nofollow;
+    pub fn set_times_nofollow(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
+        self.inner
+            .set_times_nofollow(&*native::path(path.as_ref()), times.native())
+    }
+
     /// See [`Filesystem::open`](crate::Filesystem::open).
     ///
     /// # Errors
@@ -778,7 +842,10 @@ crate::filesystem::impl_dispatch_api! {
     /// fs.open(Path::new("/dir"))?.sync_all()?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    open;
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        self.inner.open(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::open_with`](crate::Filesystem::open_with).
     ///
     /// # Errors
@@ -804,7 +871,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(text, "hello there");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    open_with;
+    pub fn open_with(&self, path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
+        self.inner
+            .open_with(&*native::path(path.as_ref()), options.native())
+    }
+
     /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
     ///
     /// # Errors
@@ -825,7 +896,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_new;
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        self.inner.create_new(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
     ///
     /// # Errors
@@ -843,7 +917,13 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_link(Path::new("/link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    symlink;
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.symlink(
+            &*native::path(target.as_ref()),
+            &*native::path(path.as_ref()),
+        )
+    }
+
     /// See [`Filesystem::hard_link`](crate::Filesystem::hard_link).
     ///
     /// # Errors
@@ -862,7 +942,13 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(Path::new("/other"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    hard_link;
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.hard_link(
+            &*native::path(original.as_ref()),
+            &*native::path(path.as_ref()),
+        )
+    }
+
     /// See [`Filesystem::copy`](crate::Filesystem::copy).
     ///
     /// # Errors
@@ -881,7 +967,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(Path::new("/to"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    copy;
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        self.inner
+            .copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
     /// See [`Filesystem::rename`](crate::Filesystem::rename).
     ///
     /// # Errors
@@ -901,7 +991,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/from")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    rename;
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        self.inner
+            .rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
     /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
     ///
     /// # Errors
@@ -940,7 +1034,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    exchange;
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
+        self.inner
+            .exchange(&*native::path(a.as_ref()), &*native::path(b.as_ref()))
+    }
+
     /// See [`Filesystem::remove_file`](crate::Filesystem::remove_file).
     ///
     /// # Errors
@@ -959,7 +1057,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_file;
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.remove_file(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::remove_dir`](crate::Filesystem::remove_dir).
     ///
     /// # Errors
@@ -978,7 +1079,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/empty")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_dir;
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.remove_dir(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::remove_dir_all`](crate::Filesystem::remove_dir_all).
     ///
     /// # Errors
@@ -997,7 +1101,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(Path::new("/dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_dir_all;
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.remove_dir_all(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::try_lock`](crate::Filesystem::try_lock).
     ///
     /// # Errors
@@ -1017,7 +1124,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_lock;
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        self.inner.try_lock(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::lock`](crate::Filesystem::lock).
     ///
     /// # Errors
@@ -1036,7 +1146,10 @@ crate::filesystem::impl_dispatch_api! {
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    lock;
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        self.inner.lock(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::try_lock_shared`](crate::Filesystem::try_lock_shared).
     ///
     /// # Errors
@@ -1056,7 +1169,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_lock_shared;
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        self.inner.try_lock_shared(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::lock_shared`](crate::Filesystem::lock_shared).
     ///
     /// # Errors
@@ -1078,7 +1194,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(Path::new("/lock"))?.is_some());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    lock_shared;
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        self.inner.lock_shared(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::read`](crate::Filesystem::read).
     ///
     /// # Errors
@@ -1096,7 +1215,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read;
+    pub fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.open(path)?.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
     /// See [`Filesystem::read_to_string`](crate::Filesystem::read_to_string).
     ///
     /// # Errors
@@ -1114,7 +1238,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_to_string(Path::new("/file"))?, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_to_string;
+    pub fn read_to_string(&self, path: impl AsRef<Path>) -> io::Result<String> {
+        let mut out = String::new();
+        self.open(path)?.read_to_string(&mut out)?;
+        Ok(out)
+    }
+
     /// See [`Filesystem::write`](crate::Filesystem::write).
     ///
     /// # Errors
@@ -1132,7 +1261,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    write;
+    pub fn write(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        self.open_with(path, &options)?.write_all(contents.as_ref())
+    }
 }
 
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
@@ -1151,11 +1284,11 @@ impl Sealed for Memory {}
 impl FilesystemExt for Memory {
     #[inline]
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref())
+        self.inner.capabilities(&*native::path(path.as_ref()))
     }
 
     #[inline]
     fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref(), mode)
+        self.inner.set_mode(&*native::path(path.as_ref()), mode)
     }
 }

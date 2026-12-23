@@ -2,21 +2,26 @@
 //! which are given paths made of what they are made of there, and [`Real`],
 //! which is the one for this platform with paths.
 
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
 #[cfg(unix)]
 use terrarium_core::backend::unix::Sealed;
 
 #[cfg(unix)]
 use crate::Capabilities;
-#[cfg(unix)]
-use crate::filesystem::Dispatch;
-use crate::metadata::Stat;
-use crate::native::NativeReal;
+use crate::metadata::{Stat, found};
+use crate::native::{self, NativeReal};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
+use crate::{DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, ReadDir};
 
 /// What is known about a file of the operating system, the way that the
 /// filesystems go by, which is what [`NativeReal`] says about its path.
-pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
+pub(crate) fn file_metadata(file: &std::fs::File) -> io::Result<Stat> {
     #[cfg(unix)]
     return crate::unix::real::file_metadata(file).map(Stat::from);
     #[cfg(windows)]
@@ -24,7 +29,7 @@ pub(crate) fn file_metadata(file: &std::fs::File) -> std::io::Result<Stat> {
 }
 
 /// Read a file of the operating system from `offset`, as the platform does.
-pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     #[cfg(unix)]
     return std::os::unix::fs::FileExt::read_at(file, buf, offset);
     #[cfg(windows)]
@@ -52,9 +57,7 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Real;
 
-crate::native::impl_dispatch!(Real, |self| &NativeReal);
-crate::filesystem::impl_dispatch_api! {
-    Real;
+impl Real {
     /// See [`Filesystem::current_dir`](crate::Filesystem::current_dir).
     ///
     /// # Errors
@@ -70,7 +73,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.current_dir()?, std::env::current_dir()?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    current_dir;
+    pub fn current_dir(&self) -> io::Result<PathBuf> {
+        NativeReal.current_dir().map(PathBuf::from)
+    }
+
     /// See [`Filesystem::set_current_dir`](crate::Filesystem::set_current_dir).
     ///
     /// # Errors
@@ -93,7 +99,10 @@ crate::filesystem::impl_dispatch_api! {
     /// # fs.set_current_dir(previous)?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_current_dir;
+    pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.set_current_dir(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::metadata`](crate::Filesystem::metadata).
     ///
     /// # Errors
@@ -111,7 +120,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    metadata;
+    pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
+        NativeReal
+            .metadata(&*native::path(path.as_ref()))
+            .map(Metadata::from_native)
+    }
+
     /// See [`Filesystem::symlink_metadata`](crate::Filesystem::symlink_metadata).
     ///
     /// # Errors
@@ -131,7 +145,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.symlink_metadata(dir.path().join("link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    symlink_metadata;
+    pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
+        NativeReal
+            .symlink_metadata(&*native::path(path.as_ref()))
+            .map(Metadata::from_native)
+    }
+
     /// See [`Filesystem::is_file`](crate::Filesystem::is_file).
     ///
     /// # Examples
@@ -147,7 +166,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_file(dir.path().join("missing")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_file;
+    #[must_use]
+    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
     /// See [`Filesystem::is_dir`](crate::Filesystem::is_dir).
     ///
     /// # Examples
@@ -163,7 +186,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_dir(dir.path().join("file")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_dir;
+    #[must_use]
+    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    }
+
     /// See [`Filesystem::is_symlink`](crate::Filesystem::is_symlink).
     ///
     /// # Examples
@@ -179,7 +206,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.is_symlink(dir.path().join("file")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    is_symlink;
+    #[must_use]
+    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+        self.symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_symlink())
+    }
+
     /// See [`Filesystem::exists`](crate::Filesystem::exists).
     ///
     /// # Examples
@@ -195,7 +227,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.exists(dir.path().join("link")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    exists;
+    #[must_use]
+    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok()
+    }
+
     /// See [`Filesystem::try_exists`](crate::Filesystem::try_exists).
     ///
     /// # Errors
@@ -214,7 +250,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(!fs.try_exists(dir.path().join("missing"))?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_exists;
+    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        found(self.metadata(path))
+    }
+
     /// See [`Filesystem::read_link`](crate::Filesystem::read_link).
     ///
     /// # Errors
@@ -233,7 +272,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_link(dir.path().join("link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_link;
+    pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        NativeReal
+            .read_link(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::canonicalize`](crate::Filesystem::canonicalize).
     ///
     /// # Errors
@@ -256,7 +300,12 @@ crate::filesystem::impl_dispatch_api! {
     /// );
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    canonicalize;
+    pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        NativeReal
+            .canonicalize(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::read_dir`](crate::Filesystem::read_dir).
     ///
     /// # Errors
@@ -275,7 +324,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(entries.next().unwrap()?.path(), dir.path().join("file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_dir;
+    pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<ReadDir> {
+        NativeReal
+            .read_dir(&*native::path(path.as_ref()))
+            .map(ReadDir::from_native)
+    }
+
     /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
     ///
     /// # Errors
@@ -293,7 +347,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_dir_all;
+    pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.create_dir_all(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::create_dir_with`](crate::Filesystem::create_dir_with).
     ///
     /// # Errors
@@ -312,7 +369,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("one")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_dir_with;
+    pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
+        NativeReal.create_dir_with(&*native::path(path.as_ref()), builder.native())
+    }
+
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -333,7 +393,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.metadata(dir.path().join("file"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_times;
+    pub fn set_times(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
+        NativeReal.set_times(&*native::path(path.as_ref()), times.native())
+    }
+
     /// See [`Filesystem::set_times_nofollow`](crate::Filesystem::set_times_nofollow).
     ///
     /// # Errors
@@ -358,7 +421,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_ne!(fs.metadata(dir.path().join("link"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    set_times_nofollow;
+    pub fn set_times_nofollow(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
+        NativeReal.set_times_nofollow(&*native::path(path.as_ref()), times.native())
+    }
+
     /// See [`Filesystem::open`](crate::Filesystem::open).
     ///
     /// # Errors
@@ -393,7 +459,10 @@ crate::filesystem::impl_dispatch_api! {
     /// fs.open(dir.path())?.sync_all()?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    open;
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        NativeReal.open(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::open_with`](crate::Filesystem::open_with).
     ///
     /// # Errors
@@ -419,7 +488,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(text, "hello there");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    open_with;
+    pub fn open_with(&self, path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
+        NativeReal.open_with(&*native::path(path.as_ref()), options.native())
+    }
+
     /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
     ///
     /// # Errors
@@ -440,7 +512,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create_new;
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        NativeReal.create_new(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
     ///
     /// # Errors
@@ -459,7 +534,13 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_link(dir.path().join("link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    symlink;
+    pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.symlink(
+            &*native::path(target.as_ref()),
+            &*native::path(path.as_ref()),
+        )
+    }
+
     /// See [`Filesystem::hard_link`](crate::Filesystem::hard_link).
     ///
     /// # Errors
@@ -478,7 +559,13 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(dir.path().join("other"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    hard_link;
+    pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.hard_link(
+            &*native::path(original.as_ref()),
+            &*native::path(path.as_ref()),
+        )
+    }
+
     /// See [`Filesystem::copy`](crate::Filesystem::copy).
     ///
     /// # Errors
@@ -497,7 +584,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(dir.path().join("to"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    copy;
+    pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
     /// See [`Filesystem::rename`](crate::Filesystem::rename).
     ///
     /// # Errors
@@ -517,7 +607,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("from")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    rename;
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
     /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
     ///
     /// # Errors
@@ -556,7 +649,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    exchange;
+    pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.exchange(&*native::path(a.as_ref()), &*native::path(b.as_ref()))
+    }
+
     /// See [`Filesystem::remove_file`](crate::Filesystem::remove_file).
     ///
     /// # Errors
@@ -575,7 +671,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_file;
+    pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.remove_file(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::remove_dir`](crate::Filesystem::remove_dir).
     ///
     /// # Errors
@@ -594,7 +693,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("empty")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_dir;
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.remove_dir(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::remove_dir_all`](crate::Filesystem::remove_dir_all).
     ///
     /// # Errors
@@ -614,7 +716,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.metadata(dir.path().join("dir")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    remove_dir_all;
+    pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        NativeReal.remove_dir_all(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::try_lock`](crate::Filesystem::try_lock).
     ///
     /// # Errors
@@ -634,7 +739,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(dir.path().join("lock"))?.is_some());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_lock;
+    pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        NativeReal.try_lock(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::lock`](crate::Filesystem::lock).
     ///
     /// # Errors
@@ -653,7 +761,10 @@ crate::filesystem::impl_dispatch_api! {
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    lock;
+    pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        NativeReal.lock(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::try_lock_shared`](crate::Filesystem::try_lock_shared).
     ///
     /// # Errors
@@ -673,7 +784,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(dir.path().join("lock"))?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    try_lock_shared;
+    pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
+        NativeReal.try_lock_shared(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::lock_shared`](crate::Filesystem::lock_shared).
     ///
     /// # Errors
@@ -693,7 +807,10 @@ crate::filesystem::impl_dispatch_api! {
     /// assert!(fs.try_lock(dir.path().join("lock"))?.is_none());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    lock_shared;
+    pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
+        NativeReal.lock_shared(&*native::path(path.as_ref()))
+    }
+
     /// See [`Filesystem::read`](crate::Filesystem::read).
     ///
     /// # Errors
@@ -711,7 +828,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read;
+    pub fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.open(path)?.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
     /// See [`Filesystem::read_to_string`](crate::Filesystem::read_to_string).
     ///
     /// # Errors
@@ -729,7 +851,12 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(fs.read_to_string(dir.path().join("file"))?, "hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    read_to_string;
+    pub fn read_to_string(&self, path: impl AsRef<Path>) -> io::Result<String> {
+        let mut out = String::new();
+        self.open(path)?.read_to_string(&mut out)?;
+        Ok(out)
+    }
+
     /// See [`Filesystem::write`](crate::Filesystem::write).
     ///
     /// # Errors
@@ -747,7 +874,11 @@ crate::filesystem::impl_dispatch_api! {
     /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    write;
+    pub fn write(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        self.open_with(path, &options)?.write_all(contents.as_ref())
+    }
 }
 
 impl From<Real> for crate::Filesystem {
@@ -764,12 +895,12 @@ impl Sealed for Real {}
 #[cfg_attr(docsrs, doc(cfg(unix)))]
 impl FilesystemExt for Real {
     #[inline]
-    fn capabilities(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<Capabilities> {
-        Dispatch::capabilities(self, path.as_ref())
+    fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
+        NativeReal.capabilities(&*native::path(path.as_ref()))
     }
 
     #[inline]
-    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> std::io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref(), mode)
+    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+        NativeReal.set_mode(&*native::path(path.as_ref()), mode)
     }
 }

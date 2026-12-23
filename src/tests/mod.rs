@@ -322,41 +322,69 @@ fn native(path: &str) -> PathBuf {
     out
 }
 
-/// Define a function that reads where everything but directories is in a
-/// directory and what is in it, through the [`ReadDir`] of a filesystem, in
-/// the order that reading each directory gives them. Links are not followed.
+/// Where everything but directories is in a directory and what is in it,
+/// through the [`ReadDir`] of a filesystem, in the order that reading each
+/// directory gives them. Links are not followed.
 ///
 /// [`ReadDir`]: crate::ReadDir
-macro_rules! walked {
-    ($name:ident, $fs:ty, $path:ty, $buf:ty) => {
-        fn $name(fs: impl Into<$fs>, dir: impl AsRef<$path>) -> Vec<$buf> {
-            fn walk(fs: &$fs, dir: &$path, out: &mut Vec<$buf>) {
-                for entry in fs.read_dir(dir).unwrap() {
-                    let entry = entry.unwrap();
+fn walked_from(fs: impl Into<Filesystem>, dir: impl AsRef<Path>) -> Vec<PathBuf> {
+    fn walk(fs: &Filesystem, dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs.read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
 
-                    if entry.file_type().unwrap().is_dir() {
-                        walk(fs, &entry.path(), out);
-                    } else {
-                        out.push(entry.path());
-                    }
-                }
+            if entry.file_type().unwrap().is_dir() {
+                walk(fs, &entry.path(), out);
+            } else {
+                out.push(entry.path());
             }
-
-            let mut out = Vec::new();
-            walk(&fs.into(), dir.as_ref(), &mut out);
-            out
         }
-    };
+    }
+
+    let mut out = Vec::new();
+    walk(&fs.into(), dir.as_ref(), &mut out);
+    out
 }
 
-walked!(walked_from, Filesystem, Path, PathBuf);
-walked!(unix_walked, unix::Filesystem, unix::Path, unix::PathBuf);
-walked!(
-    windows_walked,
-    windows::Filesystem,
-    windows::Path,
-    windows::PathBuf
-);
+/// Like [`walked_from`], for a filesystem that behaves like on Unix.
+fn unix_walked(fs: impl Into<unix::Filesystem>, dir: impl AsRef<unix::Path>) -> Vec<unix::PathBuf> {
+    fn walk(fs: &unix::Filesystem, dir: &unix::Path, out: &mut Vec<unix::PathBuf>) {
+        for entry in fs.read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+
+            if entry.file_type().unwrap().is_dir() {
+                walk(fs, &entry.path(), out);
+            } else {
+                out.push(entry.path());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(&fs.into(), dir.as_ref(), &mut out);
+    out
+}
+
+/// Like [`walked_from`], for a filesystem that behaves like on Windows.
+fn windows_walked(
+    fs: impl Into<windows::Filesystem>,
+    dir: impl AsRef<windows::Path>,
+) -> Vec<windows::PathBuf> {
+    fn walk(fs: &windows::Filesystem, dir: &windows::Path, out: &mut Vec<windows::PathBuf>) {
+        for entry in fs.read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+
+            if entry.file_type().unwrap().is_dir() {
+                walk(fs, &entry.path(), out);
+            } else {
+                out.push(entry.path());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(&fs.into(), dir.as_ref(), &mut out);
+    out
+}
 
 /// What [`walked_from`] finds where a path written from the root the Unix way
 /// is in a [`Memory`], see [`native`].

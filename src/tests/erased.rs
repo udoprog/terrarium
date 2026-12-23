@@ -3,23 +3,23 @@
 //! on this platform, which is turned back into paths here.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use alloc::vec::Vec;
 
-use crate::filesystem::Dispatch;
-use crate::native::{NativeDispatch, NativeFilesystem};
 use crate::time::Times;
-use crate::{DirBuilder, File, FileTimes, Filesystem, Lock, OpenOptions};
+use crate::{DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, ReadDir};
 
 #[cfg(unix)]
 use crate::Capabilities;
 #[cfg(unix)]
-use crate::unix::filesystem::{erase as erase_native, sealed::Sealed};
+use crate::unix::filesystem::{Dispatch as NativeDispatch, erase as erase_native, sealed::Sealed};
 #[cfg(unix)]
 use crate::unix::{self as native, DirBuilderExt, OpenOptionsExt};
 #[cfg(windows)]
-use crate::windows::filesystem::{erase as erase_native, sealed::Sealed};
+use crate::windows::filesystem::{
+    Dispatch as NativeDispatch, erase as erase_native, sealed::Sealed,
+};
 #[cfg(windows)]
 use crate::windows::{self as native};
 
@@ -31,8 +31,67 @@ where
     erase_native(Paths { inner: value }).into()
 }
 
-// So that the tests can use one like what it was made from.
-crate::native::impl_dispatch!(Filesystem, |self| &NativeFilesystem::from(self.clone()));
+/// What a filesystem that is given paths does, for those that only the tests
+/// have.
+pub(super) trait Dispatch: Send + Sync + 'static {
+    fn current_dir(&self) -> io::Result<PathBuf>;
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()>;
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata>;
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata>;
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir>;
+
+    #[cfg(unix)]
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    fn create_dir_with(&self, path: &Path, builder: &DirBuilder) -> io::Result<()>;
+
+    #[cfg(unix)]
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
+
+    fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()>;
+
+    fn set_times_nofollow(&self, path: &Path, times: FileTimes) -> io::Result<()>;
+
+    fn open(&self, path: &Path) -> io::Result<File>;
+
+    fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File>;
+
+    fn create_new(&self, path: &Path) -> io::Result<File>;
+
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
+
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()>;
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
+
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>>;
+
+    fn lock(&self, path: &Path) -> io::Result<Lock>;
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>>;
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock>;
+}
 
 /// What is given paths, given what they are made of.
 struct Paths<T> {

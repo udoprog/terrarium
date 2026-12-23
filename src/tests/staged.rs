@@ -8,11 +8,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use super::erased::Dispatch;
 use crate::file::Io;
-use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
 use crate::time::Times;
+#[cfg(unix)]
+use crate::unix::FilesystemExt;
 
 use crate::Capabilities;
 use crate::unix;
@@ -87,11 +89,15 @@ fn link(target: PathBuf) -> Vec<u8> {
 }
 
 /// Everything in a directory, and the paths of those that are the same file.
-fn look(fs: &impl Dispatch, root: &Path) -> (Tree, Vec<Vec<PathBuf>>) {
+fn look(fs: &(impl Clone + Into<Filesystem>), root: &Path) -> (Tree, Vec<Vec<PathBuf>>) {
     try_look(fs, root).unwrap()
 }
 
-fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBuf>>)> {
+fn try_look(
+    fs: &(impl Clone + Into<Filesystem>),
+    root: &Path,
+) -> io::Result<(Tree, Vec<Vec<PathBuf>>)> {
+    let fs: Filesystem = fs.clone().into();
     let mut tree = Tree::new();
     let mut names = BTreeMap::<_, Vec<_>>::new();
     let mut queue = vec![root.to_owned()];
@@ -121,7 +127,7 @@ fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBu
                 }
                 Kind::Symlink => link(fs.read_link(&path)?),
                 _ => {
-                    let data = crate::filesystem::read(fs, &path)?;
+                    let data = fs.read(&path)?;
 
                     if metadata.len() != data.len() as u64 {
                         return Err(io::Error::other("not the size it should be"));
@@ -161,8 +167,10 @@ fn mode(metadata: &Metadata) -> Option<u32> {
 
 /// Verify that every file in a directory says that it has as many names as it is
 /// found by there.
-fn counts_names(fs: &impl Dispatch, root: &Path) {
-    for names in look(fs, root).1 {
+fn counts_names(fs: &(impl Clone + Into<Filesystem>), root: &Path) {
+    let fs: Filesystem = fs.clone().into();
+
+    for names in look(&fs, root).1 {
         for name in &names {
             let nlink = Stat::from(fs.symlink_metadata(name).unwrap().into_native()).nlink;
             assert_eq!(nlink, Some(names.len() as u64), "{names:?}");
@@ -260,7 +268,7 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
 }
 
 /// Apply what is staged, and verify that it turns out like it looked.
-fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
+fn applies<S: Staging, F: Clone + Into<Filesystem>>(staged: &S, base: &F, root: &Path) {
     let fs = staged.fs();
     let before = look(base, root);
     let after = look(&fs, root);
@@ -568,7 +576,8 @@ fn changes<S: Staging>(fs: &S) -> Vec<String> {
         .collect()
 }
 
-fn write(fs: &impl Dispatch, path: &str, data: &str) {
+fn write(fs: &(impl Clone + Into<Filesystem>), path: &str, data: &str) {
+    let fs: Filesystem = fs.clone().into();
     let mut file = fs.create_new(p(path)).unwrap();
     file.write_all(data.as_bytes()).unwrap();
     file.flush().unwrap();
@@ -722,8 +731,9 @@ fn reads_from_elsewhere() {
     assert_eq!(changes(&fs).len(), 2);
     assert_eq!(*reads.lock().unwrap(), 0);
 
-    fn read_contents(fs: &impl Dispatch, path: &str) -> Vec<u8> {
-        crate::filesystem::read(fs, p(path)).unwrap()
+    fn read_contents(fs: &(impl Clone + Into<Filesystem>), path: &str) -> Vec<u8> {
+        let fs: Filesystem = fs.clone().into();
+        fs.read(p(path)).unwrap()
     }
     assert_eq!(read_contents(&fs, "/b"), b"data");
     assert_eq!(*reads.lock().unwrap(), 1);
@@ -2353,40 +2363,69 @@ fn random_unix_by_case() {
 
 /// What is staged like on a platform, with paths given as described in
 /// [`paths`].
-macro_rules! staging {
-    ($ty:ty, $base:ty, $units:ident, $path:ident) => {
-        impl Staging for $ty {
-            type Base = $base;
+impl Staging for unix::Staged {
+    type Base = unix::Filesystem;
 
-            fn stage(base: $base) -> Self {
-                <$ty>::new(base)
-            }
+    fn stage(base: unix::Filesystem) -> Self {
+        unix::Staged::new(base)
+    }
 
-            fn view(&self) -> $base {
-                self.clone().into()
-            }
+    fn view(&self) -> unix::Filesystem {
+        self.clone().into()
+    }
 
-            fn changes(&self) -> io::Result<Vec<Change>> {
-                let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::$units(path)?.into());
-                Ok(map_changes(<$ty>::changes(self)?, paths::$path, back))
-            }
+    fn changes(&self) -> io::Result<Vec<Change>> {
+        let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::unix(path)?.into());
+        Ok(map_changes(
+            unix::Staged::changes(self)?,
+            paths::from_unix,
+            back,
+        ))
+    }
 
-            fn operations(&self) -> Vec<Operation> {
-                let operations = <$ty>::operations(self).into_iter();
-                operations
-                    .map(|operation| operation.map(paths::$path))
-                    .collect()
-            }
+    fn operations(&self) -> Vec<Operation> {
+        let operations = unix::Staged::operations(self).into_iter();
+        operations
+            .map(|operation| operation.map(paths::from_unix))
+            .collect()
+    }
 
-            fn apply(&self) -> Result<(), ApplyError> {
-                <$ty>::apply(self).map_err(|error| error.map(paths::$path))
-            }
-        }
-    };
+    fn apply(&self) -> Result<(), ApplyError> {
+        unix::Staged::apply(self).map_err(|error| error.map(paths::from_unix))
+    }
 }
 
-staging!(unix::Staged, unix::Filesystem, unix, from_unix);
-staging!(windows::Staged, windows::Filesystem, windows, from_windows);
+impl Staging for windows::Staged {
+    type Base = windows::Filesystem;
+
+    fn stage(base: windows::Filesystem) -> Self {
+        windows::Staged::new(base)
+    }
+
+    fn view(&self) -> windows::Filesystem {
+        self.clone().into()
+    }
+
+    fn changes(&self) -> io::Result<Vec<Change>> {
+        let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::windows(path)?.into());
+        Ok(map_changes(
+            windows::Staged::changes(self)?,
+            paths::from_windows,
+            back,
+        ))
+    }
+
+    fn operations(&self) -> Vec<Operation> {
+        let operations = windows::Staged::operations(self).into_iter();
+        operations
+            .map(|operation| operation.map(paths::from_windows))
+            .collect()
+    }
+
+    fn apply(&self) -> Result<(), ApplyError> {
+        windows::Staged::apply(self).map_err(|error| error.map(paths::from_windows))
+    }
+}
 
 #[test]
 fn random_real() {
@@ -2597,7 +2636,8 @@ fn links_staged_symbolic_links() {
     let (base, fs) = with(&[]);
     fs.symlink(p("c"), p("/a")).unwrap();
     fs.hard_link(p("/a"), p("/b")).unwrap();
-    fn id(fs: &impl Dispatch, path: &str) -> crate::FileId {
+    fn id(fs: &(impl Clone + Into<Filesystem>), path: &str) -> crate::FileId {
+        let fs: Filesystem = fs.clone().into();
         fs.symlink_metadata(p(path)).unwrap().id()
     }
 

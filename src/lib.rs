@@ -197,9 +197,6 @@ mod erased;
 ))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod file;
-#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
-#[cfg_attr(docsrs, doc(auto_cfg = false))]
-mod filesystem;
 #[cfg(all(
     feature = "std",
     feature = "alloc",

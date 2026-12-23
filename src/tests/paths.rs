@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use crate::filesystem::Dispatch;
+use super::erased::Dispatch;
 use crate::metadata::Stat;
 use crate::time::Times;
 use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
@@ -199,115 +199,7 @@ fn windows_builder(builder: &crate::DirBuilder) -> crate::windows::DirBuilder {
         .clone();
 }
 
-macro_rules! paths {
-    ($ty:ty, $units:ident, $path:ident, $options:ident, $builder:ident, {$($extra:tt)*}) => {
-        impl Dispatch for $ty {
-            $($extra)*
-
-            fn current_dir(&self) -> io::Result<PathBuf> {
-                $path(self.inner.current_dir()?.into_vec())
-            }
-
-            fn set_current_dir(&self, path: &Path) -> io::Result<()> {
-                self.inner.set_current_dir(&$units(path)?)
-            }
-
-            fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-                native(self.inner.metadata(&$units(path)?))
-            }
-
-            fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
-                native(self.inner.symlink_metadata(&$units(path)?))
-            }
-
-            fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-                $path(self.inner.read_link(&$units(path)?)?.into_vec())
-            }
-
-            fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-                $path(self.inner.canonicalize(&$units(path)?)?.into_vec())
-            }
-
-            fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-                self.inner.create_dir_all(&$units(path)?)
-            }
-
-            fn create_dir_with(&self, path: &Path, builder: &crate::DirBuilder) -> io::Result<()> {
-                self.inner.create_dir_with(&$units(path)?, &$builder(builder))
-            }
-
-            fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.inner.set_times(&$units(path)?, Times::try_from(times.native())?.into())
-            }
-
-            fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.inner.set_times_nofollow(&$units(path)?, Times::try_from(times.native())?.into())
-            }
-
-            fn open(&self, path: &Path) -> io::Result<File> {
-                self.inner.open(&$units(path)?)
-            }
-
-            fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
-                self.inner.open_with(&$units(path)?, &$options(options))
-            }
-
-            fn create_new(&self, path: &Path) -> io::Result<File> {
-                self.inner.create_new(&$units(path)?)
-            }
-
-            fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-                self.inner.symlink(&$units(target)?, &$units(path)?)
-            }
-
-            fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
-                self.inner.hard_link(&$units(original)?, &$units(path)?)
-            }
-
-            fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-                self.inner.copy(&$units(from)?, &$units(to)?)
-            }
-
-            fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-                self.inner.rename(&$units(from)?, &$units(to)?)
-            }
-
-            fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
-                self.inner.exchange(&$units(a)?, &$units(b)?)
-            }
-
-            fn remove_file(&self, path: &Path) -> io::Result<()> {
-                self.inner.remove_file(&$units(path)?)
-            }
-
-            fn remove_dir(&self, path: &Path) -> io::Result<()> {
-                self.inner.remove_dir(&$units(path)?)
-            }
-
-            fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
-                self.inner.remove_dir_all(&$units(path)?)
-            }
-
-            fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
-                self.inner.try_lock(&$units(path)?)
-            }
-
-            fn lock(&self, path: &Path) -> io::Result<Lock> {
-                self.inner.lock(&$units(path)?)
-            }
-
-            fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
-                self.inner.try_lock_shared(&$units(path)?)
-            }
-
-            fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
-                self.inner.lock_shared(&$units(path)?)
-            }
-        }
-    };
-}
-
-paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
+impl Dispatch for Unix {
     #[cfg(unix)]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         Ok(ReadDir::from_native(
@@ -345,50 +237,260 @@ paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.inner.set_mode(&unix_units(path)?, mode)
     }
-});
-paths!(
-    Windows,
-    windows_units,
-    windows_path,
-    windows_options,
-    windows_builder,
-    {
-        #[cfg(windows)]
-        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-            Ok(ReadDir::from_native(
-                self.inner.read_dir(&windows_units(path)?)?,
-            ))
-        }
 
-        /// Names are turned into those of this platform as they are read, which
-        /// fails for those that are not text.
-        #[cfg(not(windows))]
-        fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
-            let entries = self.inner.read_dir(&windows_units(path)?)?.map(|entry| {
-                let entry = entry?;
-                let kind = entry.file_type()?.kind();
-                let name = windows_path(entry.into_file_name().into_vec())?;
-                let file_type = crate::unix::FileType::from_kind(kind);
-                let name = crate::native::path(&name);
-                Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
-            });
-
-            let fs = Filesystem::from(Windows {
-                inner: self.inner.clone(),
-            })
-            .into();
-            let entries = crate::unix::read_dir::erase(&crate::native::path(path), entries, fs);
-            Ok(ReadDir::from_native(entries))
-        }
-
-        #[cfg(unix)]
-        fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
-            Ok(crate::Capabilities::NONE)
-        }
-
-        #[cfg(unix)]
-        fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        unix_path(self.inner.current_dir()?.into_vec())
     }
-);
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.set_current_dir(&unix_units(path)?)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        native(self.inner.metadata(&unix_units(path)?))
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        native(self.inner.symlink_metadata(&unix_units(path)?))
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        unix_path(self.inner.read_link(&unix_units(path)?)?.into_vec())
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        unix_path(self.inner.canonicalize(&unix_units(path)?)?.into_vec())
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(&unix_units(path)?)
+    }
+
+    fn create_dir_with(&self, path: &Path, builder: &crate::DirBuilder) -> io::Result<()> {
+        self.inner
+            .create_dir_with(&unix_units(path)?, &unix_builder(builder))
+    }
+
+    fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+        self.inner
+            .set_times(&unix_units(path)?, Times::try_from(times.native())?.into())
+    }
+
+    fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+        self.inner
+            .set_times_nofollow(&unix_units(path)?, Times::try_from(times.native())?.into())
+    }
+
+    fn open(&self, path: &Path) -> io::Result<File> {
+        self.inner.open(&unix_units(path)?)
+    }
+
+    fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        self.inner
+            .open_with(&unix_units(path)?, &unix_options(options))
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        self.inner.create_new(&unix_units(path)?)
+    }
+
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
+        self.inner.symlink(&unix_units(target)?, &unix_units(path)?)
+    }
+
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
+        self.inner
+            .hard_link(&unix_units(original)?, &unix_units(path)?)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.copy(&unix_units(from)?, &unix_units(to)?)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(&unix_units(from)?, &unix_units(to)?)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.inner.exchange(&unix_units(a)?, &unix_units(b)?)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(&unix_units(path)?)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_dir(&unix_units(path)?)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_dir_all(&unix_units(path)?)
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.inner.try_lock(&unix_units(path)?)
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
+        self.inner.lock(&unix_units(path)?)
+    }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.inner.try_lock_shared(&unix_units(path)?)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        self.inner.lock_shared(&unix_units(path)?)
+    }
+}
+
+impl Dispatch for Windows {
+    #[cfg(windows)]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        Ok(ReadDir::from_native(
+            self.inner.read_dir(&windows_units(path)?)?,
+        ))
+    }
+
+    /// Names are turned into those of this platform as they are read, which
+    /// fails for those that are not text.
+    #[cfg(not(windows))]
+    fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        let entries = self.inner.read_dir(&windows_units(path)?)?.map(|entry| {
+            let entry = entry?;
+            let kind = entry.file_type()?.kind();
+            let name = windows_path(entry.into_file_name().into_vec())?;
+            let file_type = crate::unix::FileType::from_kind(kind);
+            let name = crate::native::path(&name);
+            Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
+        });
+
+        let fs = Filesystem::from(Windows {
+            inner: self.inner.clone(),
+        })
+        .into();
+        let entries = crate::unix::read_dir::erase(&crate::native::path(path), entries, fs);
+        Ok(ReadDir::from_native(entries))
+    }
+
+    #[cfg(unix)]
+    fn capabilities(&self, _: &Path) -> io::Result<crate::Capabilities> {
+        Ok(crate::Capabilities::NONE)
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn current_dir(&self) -> io::Result<PathBuf> {
+        windows_path(self.inner.current_dir()?.into_vec())
+    }
+
+    fn set_current_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.set_current_dir(&windows_units(path)?)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        native(self.inner.metadata(&windows_units(path)?))
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        native(self.inner.symlink_metadata(&windows_units(path)?))
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        windows_path(self.inner.read_link(&windows_units(path)?)?.into_vec())
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        windows_path(self.inner.canonicalize(&windows_units(path)?)?.into_vec())
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(&windows_units(path)?)
+    }
+
+    fn create_dir_with(&self, path: &Path, builder: &crate::DirBuilder) -> io::Result<()> {
+        self.inner
+            .create_dir_with(&windows_units(path)?, &windows_builder(builder))
+    }
+
+    fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+        self.inner.set_times(
+            &windows_units(path)?,
+            Times::try_from(times.native())?.into(),
+        )
+    }
+
+    fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
+        self.inner.set_times_nofollow(
+            &windows_units(path)?,
+            Times::try_from(times.native())?.into(),
+        )
+    }
+
+    fn open(&self, path: &Path) -> io::Result<File> {
+        self.inner.open(&windows_units(path)?)
+    }
+
+    fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        self.inner
+            .open_with(&windows_units(path)?, &windows_options(options))
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        self.inner.create_new(&windows_units(path)?)
+    }
+
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
+        self.inner
+            .symlink(&windows_units(target)?, &windows_units(path)?)
+    }
+
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
+        self.inner
+            .hard_link(&windows_units(original)?, &windows_units(path)?)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.copy(&windows_units(from)?, &windows_units(to)?)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner
+            .rename(&windows_units(from)?, &windows_units(to)?)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.inner.exchange(&windows_units(a)?, &windows_units(b)?)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(&windows_units(path)?)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_dir(&windows_units(path)?)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_dir_all(&windows_units(path)?)
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.inner.try_lock(&windows_units(path)?)
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
+        self.inner.lock(&windows_units(path)?)
+    }
+
+    fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
+        self.inner.try_lock_shared(&windows_units(path)?)
+    }
+
+    fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
+        self.inner.lock_shared(&windows_units(path)?)
+    }
+}

@@ -1230,7 +1230,8 @@ fn created_times() {
     let clock = Clock::frozen();
     let fs = Memory::new();
     fs.set_clock(clock.clone());
-    fn created(fs: &impl crate::filesystem::Dispatch, path: &str) -> crate::SystemTime {
+    fn created(fs: &(impl Clone + Into<crate::Filesystem>), path: &str) -> crate::SystemTime {
+        let fs: crate::Filesystem = fs.clone().into();
         fs.symlink_metadata(Path::new(path))
             .unwrap()
             .created()
