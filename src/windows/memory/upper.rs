@@ -1604,6 +1604,22 @@ where
         Ok(self.children(id)?.is_empty())
     }
 
+    /// Whether two nodes are names of the same file, which each have one of
+    /// their own if they had them in the lower layer.
+    fn is_same_file(&self, a: NodeId, b: NodeId) -> io::Result<bool> {
+        if a == b {
+            return Ok(true);
+        }
+
+        Ok(match (self.find(a)?, self.find(b)?) {
+            (Node::Below(_, a, _), Node::Below(_, b, _)) => {
+                self.lower.metadata(*a)?.id() == self.lower.metadata(*b)?.id()
+            }
+            (Node::File(a, _), Node::File(b, _)) => Arc::ptr_eq(a, b),
+            _ => false,
+        })
+    }
+
     /// Has to come after something has got or lost a name.
     fn renamed(&mut self, id: NodeId) -> io::Result<()> {
         match self.find(id)? {
@@ -2741,8 +2757,8 @@ where
         // Another name of the same file is not replaced by anything else.
         if state.rules.open
             && let Some((name, id)) = &existing
-            && *id != from_id
             && state.is_open(to_dir, name)
+            && !state.is_same_file(from_id, *id)?
         {
             return error(ErrorKind::PermissionDenied);
         }

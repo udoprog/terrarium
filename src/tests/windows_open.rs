@@ -299,3 +299,51 @@ fn written_once_removed() {
         ),
     ]);
 }
+
+/// A name that is open can be replaced by another name of the same file.
+#[test]
+fn renamed_over_the_same_file() {
+    check(&[
+        (
+            "that nothing has written to",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "reader g",
+                "mv f g",
+                "cat f",
+                "cat g",
+                "settle",
+                "cat g",
+            ],
+        ),
+        (
+            "that has been written to",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "append f !",
+                "reader g",
+                "mv f g",
+                "cat f",
+                "cat g",
+                "settle",
+                "cat g",
+            ],
+        ),
+        (
+            "but not by another file",
+            &[
+                "write f hello",
+                "write g x",
+                "settle",
+                "reader g",
+                "mv f g",
+                "cat f",
+                "cat g",
+            ],
+        ),
+    ]);
+}
