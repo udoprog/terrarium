@@ -347,3 +347,54 @@ fn renamed_over_the_same_file() {
         ),
     ]);
 }
+
+/// Write to a file that has no other name, or move another over it, both of
+/// which replace it when what is staged is applied. `only_read` is done to the
+/// file before that.
+pub(super) fn replaces(
+    base: impl Into<windows::Filesystem>,
+    root: &str,
+    moved: bool,
+    only_read: impl FnOnce(),
+) {
+    fn read(fs: &windows::Filesystem, path: &[u16]) -> String {
+        let mut data = String::new();
+        let mut file = fs.open(path).unwrap();
+        file.read_to_string(&mut data).unwrap();
+        data
+    }
+
+    let base = base.into();
+    let path = |name: &str| format!("{root}\\{name}").encode_utf16().collect::<Vec<_>>();
+    let (a, b) = (path("a"), path("b"));
+
+    for (path, data) in [(&a, "hello"), (&b, "other")] {
+        let mut file = base.create(path).unwrap();
+        file.write_all(data.as_bytes()).unwrap();
+    }
+
+    only_read();
+
+    let staged = windows::Staged::new(base.clone());
+
+    let expected = if moved {
+        staged.rename(&b, &a).unwrap();
+        "other"
+    } else {
+        let append = windows::OpenOptions::new().append(true).clone();
+        let mut file = staged.open_with(&a, &append).unwrap();
+        file.write_all(b"!").unwrap();
+        "hello!"
+    };
+
+    staged.apply().unwrap();
+    assert_eq!(read(&base, &a), expected);
+    assert_eq!(base.metadata(&b).is_ok(), !moved);
+}
+
+#[test]
+fn replaces_in_memory() {
+    for moved in [false, true] {
+        replaces(windows::Memory::new_ntfs(), "C:", moved, || {});
+    }
+}

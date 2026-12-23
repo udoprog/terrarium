@@ -503,3 +503,37 @@ fn staged_writes_to_linked() {
     permissions.set_readonly(false);
     std::fs::set_permissions(&a, permissions).unwrap();
 }
+
+/// Replace a file that can only be read by what is staged, and give whether it
+/// still can only be read.
+fn staged_replaces_only_read(moved: bool) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let a = root.join("a");
+
+    let set = |only_read| {
+        let mut permissions = std::fs::metadata(&a).unwrap().permissions();
+        permissions.set_readonly(only_read);
+        std::fs::set_permissions(&a, permissions).unwrap();
+    };
+
+    super::windows_open::replaces(windows::Real, root.to_str().unwrap(), moved, || set(true));
+    let only_read = std::fs::metadata(&a).unwrap().permissions().readonly();
+
+    // So that it can be removed.
+    set(false);
+    only_read
+}
+
+/// A file with no other name that can only be read is replaced when it is
+/// written to.
+#[test]
+fn staged_writes_to_only_read() {
+    staged_replaces_only_read(false);
+}
+
+/// What is moved over a file that can only be read is still what it was.
+#[test]
+fn staged_moves_over_only_read() {
+    assert!(!staged_replaces_only_read(true));
+}
