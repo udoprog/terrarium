@@ -352,6 +352,89 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     symlink_metadata;
+    /// See [`Filesystem::is_file`](crate::Filesystem::is_file).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// fs.symlink("file", "/link")?;
+    /// assert!(fs.is_file("/link"));
+    /// assert!(!fs.is_file("/missing"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_file;
+    /// See [`Filesystem::is_dir`](crate::Filesystem::is_dir).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// fs.create_dir_all("/dir")?;
+    /// assert!(fs.is_dir("/dir"));
+    /// assert!(!fs.is_dir("/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_dir;
+    /// See [`Filesystem::is_symlink`](crate::Filesystem::is_symlink).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// fs.symlink("missing", "/link")?;
+    /// assert!(fs.is_symlink("/link"));
+    /// assert!(!fs.is_symlink("/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_symlink;
+    /// See [`Filesystem::exists`](crate::Filesystem::exists).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// fs.symlink("missing", "/link")?;
+    /// assert!(fs.exists("/file"));
+    /// assert!(!fs.exists("/link"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    exists;
+    /// See [`Filesystem::try_exists`](crate::Filesystem::try_exists).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be found out whether there is anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// assert!(fs.try_exists("/file")?);
+    /// assert!(!fs.try_exists("/missing")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    try_exists;
     /// See [`Filesystem::read_link`](crate::Filesystem::read_link).
     ///
     /// # Errors

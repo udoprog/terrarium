@@ -704,6 +704,129 @@ mod public {
                 .map(windows::Metadata::from)
         }
 
+        /// Whether a path leads to a regular file, following symbolic links, like
+        /// [`std::path::Path::is_file`].
+        ///
+        /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+        /// why.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.symlink(&w("file"), &w(r"C:\link"))?;
+        /// assert!(fs.is_file(&w(r"C:\link")));
+        /// assert!(!fs.is_file(&w(r"C:\missing")));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+            self.metadata(path)
+                .is_ok_and(|metadata| metadata.kind() == crate::Kind::File)
+        }
+
+        /// Whether a path leads to a directory, following symbolic links, like
+        /// [`std::path::Path::is_dir`].
+        ///
+        /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+        /// why.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.create_dir_all(&w(r"C:\dir"))?;
+        /// assert!(fs.is_dir(&w(r"C:\dir")));
+        /// assert!(!fs.is_dir(&w(r"C:\file")));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+            self.metadata(path)
+                .is_ok_and(|metadata| metadata.kind() == crate::Kind::Dir)
+        }
+
+        /// Whether what is at a path is a symbolic link, wherever it leads, like
+        /// [`std::path::Path::is_symlink`].
+        ///
+        /// This is `false` if it can't be looked up. Use [`Self::symlink_metadata`] to
+        /// find out why.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
+        /// assert!(fs.is_symlink(&w(r"C:\link")));
+        /// assert!(!fs.is_symlink(&w(r"C:\file")));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+            self.symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.kind() == crate::Kind::Symlink)
+        }
+
+        /// Whether a path leads to anything, following symbolic links, like
+        /// [`std::path::Path::exists`].
+        ///
+        /// This is `false` if it can't be looked up. Use [`Self::try_exists`] to tell
+        /// that apart from there being nothing.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.symlink(&w("missing"), &w(r"C:\link"))?;
+        /// assert!(fs.exists(&w(r"C:\file")));
+        /// assert!(!fs.exists(&w(r"C:\link")));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        #[must_use]
+        pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+            self.metadata(path).is_ok()
+        }
+
+        /// Whether a path leads to anything, following symbolic links, like
+        /// [`std::path::Path::try_exists`]. It is `false` for a link that leads to
+        /// nothing.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if it can't be found out whether there is anything.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// assert!(fs.try_exists(&w(r"C:\file"))?);
+        /// assert!(!fs.try_exists(&w(r"C:\missing"))?);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+            crate::metadata::found(self.metadata(path))
+        }
+
         /// What the last name of a path is called in the directory that it is
         /// in, which can differ by case from how `path` writes it. It is not
         /// followed if it is a symbolic link.

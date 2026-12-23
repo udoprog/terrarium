@@ -2034,6 +2034,129 @@ impl Filesystem {
         Dispatch::symlink_metadata(self, path.as_ref())
     }
 
+    /// Whether a path leads to a regular file, following symbolic links, like
+    /// [`std::path::Path::is_file`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
+    /// fs.symlink("file", "/link")?;
+    /// assert!(fs.is_file("/link"));
+    /// assert!(!fs.is_file("/missing"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+    }
+
+    /// Whether a path leads to a directory, following symbolic links, like
+    /// [`std::path::Path::is_dir`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
+    /// fs.create_dir_all("/dir")?;
+    /// assert!(fs.is_dir("/dir"));
+    /// assert!(!fs.is_dir("/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    }
+
+    /// Whether what is at a path is a symbolic link, wherever it leads, like
+    /// [`std::path::Path::is_symlink`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::symlink_metadata`] to
+    /// find out why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
+    /// fs.symlink("missing", "/link")?;
+    /// assert!(fs.is_symlink("/link"));
+    /// assert!(!fs.is_symlink("/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+        self.symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::exists`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::try_exists`] to tell
+    /// that apart from there being nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
+    /// fs.symlink("missing", "/link")?;
+    /// assert!(fs.exists("/file"));
+    /// assert!(!fs.exists("/link"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok()
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::try_exists`]. It is `false` for a link that leads to
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be found out whether there is anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Filesystem::from(memory);
+    /// assert!(fs.try_exists("/file")?);
+    /// assert!(!fs.try_exists("/missing")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        crate::metadata::found(self.metadata(path))
+    }
+
     /// Read where a symbolic link leads.
     ///
     /// # Errors
@@ -2816,6 +2939,11 @@ macro_rules! impl_dispatch_api {
         $(#[$set_current_dir:meta])* set_current_dir;
         $(#[$metadata:meta])* metadata;
         $(#[$symlink_metadata:meta])* symlink_metadata;
+        $(#[$is_file:meta])* is_file;
+        $(#[$is_dir:meta])* is_dir;
+        $(#[$is_symlink:meta])* is_symlink;
+        $(#[$exists:meta])* exists;
+        $(#[$try_exists:meta])* try_exists;
         $(#[$read_link:meta])* read_link;
         $(#[$canonicalize:meta])* canonicalize;
         $(#[$read_dir:meta])* read_dir;
@@ -2872,6 +3000,38 @@ macro_rules! impl_dispatch_api {
                 path: impl AsRef<std::path::Path>,
             ) -> std::io::Result<$crate::Metadata> {
                 $crate::filesystem::Dispatch::symlink_metadata(self, path.as_ref())
+            }
+
+            $(#[$is_file])*
+            #[must_use]
+            pub fn is_file(&self, path: impl AsRef<std::path::Path>) -> bool {
+                self.metadata(path)
+                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::File)
+            }
+
+            $(#[$is_dir])*
+            #[must_use]
+            pub fn is_dir(&self, path: impl AsRef<std::path::Path>) -> bool {
+                self.metadata(path)
+                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::Dir)
+            }
+
+            $(#[$is_symlink])*
+            #[must_use]
+            pub fn is_symlink(&self, path: impl AsRef<std::path::Path>) -> bool {
+                self.symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::Symlink)
+            }
+
+            $(#[$exists])*
+            #[must_use]
+            pub fn exists(&self, path: impl AsRef<std::path::Path>) -> bool {
+                self.metadata(path).is_ok()
+            }
+
+            $(#[$try_exists])*
+            pub fn try_exists(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<bool> {
+                $crate::metadata::found(self.metadata(path))
             }
 
             $(#[$read_link])*

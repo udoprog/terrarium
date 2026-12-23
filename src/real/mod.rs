@@ -123,6 +123,89 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     symlink_metadata;
+    /// See [`Filesystem::is_file`](crate::Filesystem::is_file).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink("file", dir.path().join("link"))?;
+    /// assert!(fs.is_file(dir.path().join("link")));
+    /// assert!(!fs.is_file(dir.path().join("missing")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_file;
+    /// See [`Filesystem::is_dir`](crate::Filesystem::is_dir).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.create_dir_all(dir.path().join("dir"))?;
+    /// assert!(fs.is_dir(dir.path().join("dir")));
+    /// assert!(!fs.is_dir(dir.path().join("file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_dir;
+    /// See [`Filesystem::is_symlink`](crate::Filesystem::is_symlink).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink("missing", dir.path().join("link"))?;
+    /// assert!(fs.is_symlink(dir.path().join("link")));
+    /// assert!(!fs.is_symlink(dir.path().join("file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    is_symlink;
+    /// See [`Filesystem::exists`](crate::Filesystem::exists).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// fs.symlink("missing", dir.path().join("link"))?;
+    /// assert!(fs.exists(dir.path().join("file")));
+    /// assert!(!fs.exists(dir.path().join("link")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    exists;
+    /// See [`Filesystem::try_exists`](crate::Filesystem::try_exists).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be found out whether there is anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// assert!(fs.try_exists(dir.path().join("file"))?);
+    /// assert!(!fs.try_exists(dir.path().join("missing"))?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    try_exists;
     /// See [`Filesystem::read_link`](crate::Filesystem::read_link).
     ///
     /// # Errors

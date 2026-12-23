@@ -379,6 +379,7 @@ fn plain<S: Subject>(subject: S, root: &Path, test: fn(&Env)) {
 tests!(
     files,
     metadata_follows_links,
+    asking_what_is_there,
     entries,
     changes,
     identity,
@@ -507,6 +508,71 @@ fn metadata_follows_links(env: &Env<'_>) {
             .kind(),
         Kind::Symlink
     );
+}
+
+fn asking_what_is_there(env: &Env<'_>) {
+    env.write("file", "hello");
+    env.mkdir("dir").unwrap();
+    env.symlink("file", "to-file");
+    env.symlink("dir", "to-dir");
+    env.symlink("missing", "dangling");
+    env.symlink("loop", "loop");
+
+    // Whether it is a file, a directory and a link, and whether it exists.
+    let ask = |path: &str| {
+        let path = env.path(path);
+        let asked = (
+            env.fs.is_file(&path),
+            env.fs.is_dir(&path),
+            env.fs.is_symlink(&path),
+            env.fs.exists(&path),
+        );
+
+        if let Some(fs) = env.unix() {
+            let path = paths::unix(&path).unwrap();
+            let unix = (
+                fs.is_file(&path),
+                fs.is_dir(&path),
+                fs.is_symlink(&path),
+                fs.exists(&path),
+            );
+            assert_eq!(unix, asked);
+        }
+
+        asked
+    };
+    let try_exists = |path: &str| {
+        let result = env.fs.try_exists(env.path(path));
+        result.map_err(|e| e.kind())
+    };
+
+    assert_eq!(ask("file"), (true, false, false, true));
+    assert_eq!(ask("dir"), (false, true, false, true));
+    assert_eq!(ask("to-file"), (true, false, true, true));
+    assert_eq!(ask("to-dir"), (false, true, true, true));
+    assert_eq!(ask("dangling"), (false, false, true, false));
+    assert_eq!(ask("loop"), (false, false, true, false));
+    assert_eq!(ask("missing"), (false, false, false, false));
+    assert_eq!(ask("file/under"), (false, false, false, false));
+
+    assert_eq!(try_exists("file"), Ok(true));
+    assert_eq!(try_exists("to-dir"), Ok(true));
+    assert_eq!(try_exists("dangling"), Ok(false));
+    assert_eq!(try_exists("missing"), Ok(false));
+    assert!(try_exists("loop").is_err());
+    // Going through a file is like going through what is not there on
+    // Windows.
+    assert_eq!(
+        try_exists("file/under"),
+        env.either(Err(NotADirectory), Ok(false))
+    );
+
+    // What is removed and replaced is seen as it is now.
+    env.fs.remove_file(env.path("file")).unwrap();
+    assert_eq!(ask("file"), (false, false, false, false));
+    assert_eq!(ask("to-file"), (false, false, true, false));
+    env.mkdir("file").unwrap();
+    assert_eq!(ask("file"), (false, true, false, true));
 }
 
 fn files(env: &Env) {

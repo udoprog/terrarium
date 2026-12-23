@@ -6,7 +6,6 @@
 //! [`unix::Metadata`]: crate::unix::Metadata
 //! [`windows::Metadata`]: crate::windows::Metadata
 
-#[cfg(any(unix, windows))]
 use std::io;
 #[cfg(any(unix, windows))]
 use std::time::SystemTime;
@@ -16,6 +15,16 @@ use crate::native::NativeMetadata;
 #[cfg(any(unix, windows))]
 use crate::time;
 use crate::{FileId, Kind};
+
+/// Whether something was there when it was looked up, which is an error if that
+/// failed for any other reason than there being nothing.
+pub(crate) fn found<T>(looked_up: io::Result<T>) -> io::Result<bool> {
+    match looked_up {
+        Ok(..) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// What the memory and staged filesystems of either platform go by, which
 /// is never seen outside of them. Only those that behave like on Unix give it

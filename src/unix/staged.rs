@@ -3060,6 +3060,129 @@ impl Staged {
             .map(unix::Metadata::from)
     }
 
+    /// Whether a path leads to a regular file, following symbolic links, like
+    /// [`std::path::Path::is_file`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Staged::new(memory);
+    /// fs.symlink(b"file", b"/link")?;
+    /// assert!(fs.is_file(b"/link"));
+    /// assert!(!fs.is_file(b"/missing"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+    }
+
+    /// Whether a path leads to a directory, following symbolic links, like
+    /// [`std::path::Path::is_dir`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::metadata`] to find out
+    /// why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Staged::new(memory);
+    /// fs.create_dir_all(b"/dir")?;
+    /// assert!(fs.is_dir(b"/dir"));
+    /// assert!(!fs.is_dir(b"/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    }
+
+    /// Whether what is at a path is a symbolic link, wherever it leads, like
+    /// [`std::path::Path::is_symlink`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::symlink_metadata`] to
+    /// find out why.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Staged::new(memory);
+    /// fs.symlink(b"missing", b"/link")?;
+    /// assert!(fs.is_symlink(b"/link"));
+    /// assert!(!fs.is_symlink(b"/file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
+        self.symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::exists`].
+    ///
+    /// This is `false` if it can't be looked up. Use [`Self::try_exists`] to tell
+    /// that apart from there being nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Staged::new(memory);
+    /// fs.symlink(b"missing", b"/link")?;
+    /// assert!(fs.exists(b"/file"));
+    /// assert!(!fs.exists(b"/link"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.metadata(path).is_ok()
+    }
+
+    /// Whether a path leads to anything, following symbolic links, like
+    /// [`std::path::Path::try_exists`]. It is `false` for a link that leads to
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it can't be found out whether there is anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let memory = unix::Memory::new();
+    /// memory.put(b"/file", b"hello")?;
+    /// let fs = unix::Staged::new(memory);
+    /// assert!(fs.try_exists(b"/file")?);
+    /// assert!(!fs.try_exists(b"/missing")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn try_exists(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        crate::metadata::found(self.metadata(path))
+    }
+
     /// What the last name of a path is called in the directory that it is in,
     /// which can differ by case from how `path` writes it where the base
     /// ignores case. It is not followed if it is a symbolic link.
