@@ -47,6 +47,12 @@ impl Profile {
     }
 }
 
+/// What a filesystem says that something is.
+fn asked(file: bool, dir: bool, symlink: bool, exists: bool, tried: io::Result<bool>) -> String {
+    let tried = tried.map_err(|error| error.kind());
+    format!("file={file} dir={dir} symlink={symlink} exists={exists} tried={tried:?}")
+}
+
 /// What a step did, written so that it can be compared.
 pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
     let words = line.split(' ').collect::<Vec<_>>();
@@ -97,6 +103,16 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
             "link" => fs.hard_link(path(1), path(2)).map(|()| String::new())?,
             "stat" => format!("{:?}", fs.metadata(path(1))?.kind()),
             "lstat" => format!("{:?}", fs.symlink_metadata(path(1))?.kind()),
+            "ask" => {
+                let path = path(1);
+                asked(
+                    fs.is_file(&path),
+                    fs.is_dir(&path),
+                    fs.is_symlink(&path),
+                    fs.exists(&path),
+                    fs.try_exists(&path),
+                )
+            }
             "size" => fs.metadata(path(1))?.len().to_string(),
             "nlink" => {
                 let metadata = fs.metadata(path(1))?;
@@ -483,6 +499,17 @@ fn std_step(root: &Path, line: &str) -> String {
     let result = match words[0] {
         "mkdir" => std::fs::create_dir_all(root.join(words[1])),
         "rmall" => std::fs::remove_dir_all(root.join(words[1])),
+        "ask" => {
+            let path = root.join(words[1]);
+            let asked = asked(
+                path.is_file(),
+                path.is_dir(),
+                path.is_symlink(),
+                path.exists(),
+                path.try_exists(),
+            );
+            return format!("ok {asked}");
+        }
         _ => return step(&Real.into(), root, line),
     };
 
@@ -1034,6 +1061,71 @@ fn symbolic_links() {
             &["symlink missing l", "cp l g", "ls ."],
         ),
     ]);
+}
+
+/// Asking what something is says the same as [`Path`] does.
+#[test]
+fn asking_what_is_there() {
+    const SCRIPTS: &[(&str, &[&str])] = &[
+        ("nothing", &["ask missing", "ask missing/f", "ask missing/"]),
+        (
+            "a file",
+            &["write f x", "ask f", "ask f/", "ask f/g", "ask f/.."],
+        ),
+        (
+            "a directory",
+            &["mkdir d", "ask d", "ask d/", "ask d/.", "ask d/..", "ask ."],
+        ),
+        (
+            "a link to a file",
+            &["write f x", "symlink f l", "ask l", "ask l/", "ask l/g"],
+        ),
+        (
+            "a link to a directory",
+            &[
+                "mkdir d",
+                "write d/f x",
+                "symlink d l",
+                "ask l",
+                "ask l/",
+                "ask l/f",
+                "ask l/missing",
+            ],
+        ),
+        (
+            "a dangling link",
+            &["symlink missing l", "ask l", "ask l/", "ask l/f"],
+        ),
+        (
+            "a link through a file",
+            &["write f x", "symlink f/g l", "ask l"],
+        ),
+        (
+            "links in a loop",
+            &["symlink a b", "symlink b a", "ask a", "ask a/f"],
+        ),
+        (
+            "what is changed",
+            &[
+                "write f x",
+                "symlink f l",
+                "rm f",
+                "ask f",
+                "ask l",
+                "mkdir f",
+                "ask f",
+                "ask l",
+                "mv f g",
+                "ask f",
+                "ask g",
+                "ask l",
+            ],
+        ),
+        ("what can't be a name", &["ask a\0b"]),
+    ];
+
+    check(SCRIPTS);
+    like_std(SCRIPTS);
 }
 
 /// A file is made where a link leads when it is opened to be made if it is not
