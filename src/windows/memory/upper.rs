@@ -390,8 +390,8 @@ impl Here<'_> {
     fn name(&self) -> &[u16] {
         match self {
             Self::Borrowed(name) => name,
-            Self::Shared(path, start, end) => &path.as_wide()[*start..*end],
-            Self::Names(location, n) => &location.names[*n],
+            Self::Shared(path, start, end) => path.as_wide().get(*start..*end).unwrap_or_default(),
+            Self::Names(location, n) => location.names.get(*n).map_or(&[], |name| name),
         }
     }
 }
@@ -430,7 +430,7 @@ impl<'p> Source<'p> {
 
                         match cursor.next(path)? {
                             At::Name(start, end) => {
-                                Next::Name(Here::Borrowed(&path.as_wide()[start..end]))
+                                Next::Name(Here::Borrowed(path.as_wide().get(start..end)?))
                             }
                             At::Parent => Next::Parent,
                         }
@@ -450,8 +450,9 @@ impl<'p> Source<'p> {
                     return None;
                 }
 
-                *at += 1;
-                Some(Next::Name(Here::Names(location.clone(), *at - 1)))
+                let n = *at;
+                *at = n.saturating_add(1);
+                Some(Next::Name(Here::Names(location.clone(), n)))
             }
         }
     }
@@ -495,14 +496,14 @@ impl<'p> Walking<'p> {
 
     /// How many names are left, up to `most`.
     fn names(&self, most: usize) -> usize {
-        let mut count = 0;
+        let mut count = 0usize;
 
         for source in self.sources() {
             let mut source = source.clone();
 
             while count < most {
                 match source.next() {
-                    Some(Next::Name(..)) => count += 1,
+                    Some(Next::Name(..)) => count = count.saturating_add(1),
                     Some(Next::Parent) => {}
                     None => break,
                 }
@@ -1379,7 +1380,7 @@ where
             }
 
             if self.is_link(next) && (follow || !last) {
-                followed += 1;
+                followed = followed.saturating_add(1);
 
                 if followed > MAX_FOLLOW {
                     return Err(filesystem_loop());

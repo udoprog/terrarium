@@ -694,9 +694,10 @@ impl Cursor {
     fn part(&mut self, path: &[u16]) -> Option<(usize, usize)> {
         let separator = |unit: &u16| *unit == BACKSLASH || (self.form.slash && *unit == SLASH);
         let rest = path.get(self.at..)?;
-        let start = self.at + rest.iter().position(|unit| !separator(unit))?;
-        let len = path[start..].iter().position(separator);
-        let end = len.map_or(path.len(), |len| start + len);
+        let before = rest.iter().position(|unit| !separator(unit))?;
+        let start = self.at.saturating_add(before);
+        let len = path.get(start..)?.iter().position(separator);
+        let end = len.map_or(path.len(), |len| start.saturating_add(len));
         self.at = end;
         Some((start, end))
     }
@@ -707,10 +708,10 @@ impl Cursor {
         let mut names = 0usize;
 
         while let Some((start, end)) = self.part(path) {
-            match &path[start..end] {
+            match path.get(start..end)? {
                 [dot] if *dot == DOT => {}
                 [a, b] if *a == DOT && *b == DOT => names = names.checked_sub(1)?,
-                _ => names += 1,
+                _ => names = names.saturating_add(1),
             }
         }
 
@@ -728,7 +729,7 @@ impl Cursor {
                 return Some(At::Name(start, end));
             }
 
-            match &path[start..end] {
+            match path.get(start..end)? {
                 [dot] if *dot == DOT => {}
                 [a, b] if *a == DOT && *b == DOT => {
                     if let Some(left) = self.skipped.checked_sub(1) {
@@ -738,7 +739,7 @@ impl Cursor {
                     }
                 }
                 name => match self.stays(path) {
-                    None => self.skipped += 1,
+                    None => self.skipped = self.skipped.saturating_add(1),
                     // The last name does not end with dots or spaces, which
                     // are taken away, and it is left out if it is nothing
                     // but those.
@@ -746,13 +747,13 @@ impl Cursor {
                         let kept = trimmed(name).map_or(name.len(), <[u16]>::len);
 
                         if kept > 0 {
-                            return Some(At::Name(start, start + kept));
+                            return Some(At::Name(start, start.saturating_add(kept)));
                         }
                     }
                     // Any other name that ends with one dot does not have it.
                     Some(..) => match name {
                         [.., a, b] if self.form.dot && *b == DOT && *a != DOT => {
-                            return Some(At::Name(start, end - 1));
+                            return Some(At::Name(start, end.saturating_sub(1)));
                         }
                         _ => return Some(At::Name(start, end)),
                     },
@@ -763,10 +764,10 @@ impl Cursor {
 
     /// How many times what is left of a path goes up before any name.
     pub(crate) fn parents(mut self, path: &Path) -> usize {
-        let mut count = 0;
+        let mut count = 0usize;
 
         while let Some(At::Parent) = self.next(path) {
-            count += 1;
+            count = count.saturating_add(1);
         }
 
         count
@@ -881,14 +882,15 @@ impl Path {
         // verbatim, and every prefix but a drive has one anyway.
         let root = path.get(prefix).is_some_and(|unit| is_separator(*unit));
         let rooted = root || (prefix > 0 && !drive);
-        let rest = &path[prefix + usize::from(root)..];
+        let start = prefix.saturating_add(usize::from(root));
+        let rest = path.get(start..)?;
         let dot = !rooted
             && matches!(rest, [DOT] | [DOT, ..] if rest.get(1).is_none_or(|unit| separator(*unit)));
 
-        let before = prefix + usize::from(root) + usize::from(dot);
+        let before = start.saturating_add(usize::from(dot));
         let current = (dot && prefix == 0).then_some(0);
         let len = crate::platform_path::parent(path, before, current, DOT, separator, verbatim)?;
-        Some(Self::new(&path[..len]))
+        path.get(..len).map(Self::new)
     }
 
     /// Where a link at this path leads to, which is `target` unless that is
@@ -984,7 +986,7 @@ impl Path {
         let dir = self.as_wide();
         let drive = matches!(dir, [letter, colon] if u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) && *colon == COLON);
 
-        let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
+        let mut path = Vec::with_capacity(dir.len().saturating_add(name.len()).saturating_add(1));
         path.extend_from_slice(dir);
 
         if !drive && dir.last().is_some_and(|&unit| !is_separator(unit)) {
@@ -999,7 +1001,7 @@ impl Path {
 /// Where the steps that are `rest` of a path start in it.
 fn cursor(path: &[u16], rest: &[u16], form: Form) -> Cursor {
     Cursor {
-        at: path.len() - rest.len(),
+        at: path.len().saturating_sub(rest.len()),
         form,
         skipped: 0,
     }
@@ -1045,7 +1047,7 @@ pub(crate) fn trimmed(name: &[u16]) -> Option<&[u16]> {
     let kept = name
         .iter()
         .rposition(|unit| !matches!(u8::try_from(*unit), Ok(b'.' | b' ')))
-        .map_or(0, |at| at + 1);
+        .map_or(0, |at| at.saturating_add(1));
 
     (kept < name.len()).then(|| name.get(..kept).unwrap_or_default())
 }
@@ -1134,7 +1136,7 @@ fn std_prefix(path: &[u16]) -> Option<(usize, bool, bool)> {
     let starts = |at: usize, text: &str| {
         ascii(text)
             .enumerate()
-            .all(|(n, expected)| unit(at + n) == Some(expected))
+            .all(|(n, expected)| unit(at.saturating_add(n)) == Some(expected))
     };
 
     let next = |path, verbatim: bool| {
@@ -1149,53 +1151,60 @@ fn std_prefix(path: &[u16]) -> Option<(usize, bool, bool)> {
         return is_drive(path).then_some((2, false, true));
     }
 
-    if starts(2, r"?\") && !path[..4].contains(&SLASH) {
+    if starts(2, r"?\") && !path.get(..4)?.contains(&SLASH) {
         if starts(4, r"UNC\") {
-            let (server, rest) = next(&path[8..], true);
+            let (server, rest) = next(path.get(8..)?, true);
             let (share, _) = next(rest, true);
-            let share = if share.is_empty() { 0 } else { 1 + share.len() };
-            return Some((8 + server.len() + share, true, false));
+            let mut len = server.len().saturating_add(8);
+
+            if !share.is_empty() {
+                len = len.saturating_add(share.len()).saturating_add(1);
+            }
+
+            return Some((len, true, false));
         }
 
-        let rest = &path[4..];
+        let rest = path.get(4..)?;
 
         if is_drive(rest) && rest.get(2).is_none_or(|unit| *unit == BACKSLASH) {
             return Some((6, true, false));
         }
 
         let (name, _) = next(rest, true);
-        return Some((4 + name.len(), true, false));
+        return Some((name.len().saturating_add(4), true, false));
     }
 
     if starts(2, r".\") {
-        let (name, _) = next(&path[4..], false);
-        return Some((4 + name.len(), false, false));
+        let (name, _) = next(path.get(4..)?, false);
+        return Some((name.len().saturating_add(4), false, false));
     }
 
-    let (server, rest) = next(&path[2..], false);
+    let (server, rest) = next(path.get(2..)?, false);
     let (share, _) = next(rest, false);
     let unc = !server.is_empty() && !share.is_empty();
-    unc.then_some((2 + server.len() + 1 + share.len(), false, false))
+    let len = server.len().saturating_add(share.len()).saturating_add(3);
+    unc.then_some((len, false, false))
 }
 
 /// What is after something that is written in ASCII, where case does not
 /// matter.
 fn strip<'a>(path: &'a [u16], prefix: &str) -> Option<&'a [u16]> {
-    let len = prefix.len();
-    let head = path.get(..len)?;
+    let (head, rest) = path.split_at_checked(prefix.len())?;
     let same = head
         .iter()
         .zip(ascii(prefix))
         .all(|(a, b)| fold(*a) == fold(b));
-    same.then(|| &path[len..])
+    same.then_some(rest)
 }
 
 /// The first name, and what is after the separator that follows it.
 fn first(path: &[u16], separator: impl Fn(u16) -> bool) -> (&[u16], &[u16]) {
-    match path.iter().position(|unit| separator(*unit)) {
-        Some(at) => (&path[..at], &path[at + 1..]),
-        None => (path, &[]),
-    }
+    let mut parts = path.splitn(2, |unit| separator(*unit));
+
+    (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    )
 }
 
 /// A drive letter, like `C:`, in upper case.

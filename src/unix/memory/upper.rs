@@ -315,7 +315,7 @@ impl Here<'_> {
     fn name(&self) -> &[u8] {
         match self {
             Self::Path(name) => name,
-            Self::Shared(path, start, end) => &path.as_bytes()[*start..*end],
+            Self::Shared(path, start, end) => path.as_bytes().get(*start..*end).unwrap_or_default(),
         }
     }
 
@@ -365,7 +365,7 @@ impl<'p> Walking<'p> {
 
     fn shared((path, at): &mut (Arc<Path>, usize)) -> Option<Next<'p>> {
         let (start, end) = path.tail(*at).part()?;
-        let (start, end) = (*at + start, *at + end);
+        let (start, end) = (at.saturating_add(start), at.saturating_add(end));
         *at = end;
 
         Some(match path.tail(start).step()?.0 {
@@ -1134,7 +1134,7 @@ where
             };
 
             if self.is_link(next) && (follow || !last) {
-                followed += 1;
+                followed = followed.saturating_add(1);
 
                 if followed > MAX_FOLLOW {
                     return Err(filesystem_loop());

@@ -9,11 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub(crate) fn system_time(nanos: i64) -> SystemTime {
     let duration = Duration::from_nanos(nanos.unsigned_abs());
 
-    if nanos < 0 {
-        UNIX_EPOCH - duration
+    let time = if nanos < 0 {
+        UNIX_EPOCH.checked_sub(duration)
     } else {
-        UNIX_EPOCH + duration
-    }
+        UNIX_EPOCH.checked_add(duration)
+    };
+
+    time.unwrap_or(UNIX_EPOCH)
 }
 
 /// How many nanoseconds since the Unix epoch something was, which is
@@ -28,7 +30,7 @@ pub(crate) fn nanos(time: SystemTime) -> io::Result<i64> {
         Ok(after) => i128::try_from(after.as_nanos()).ok(),
         Err(before) => i128::try_from(before.duration().as_nanos())
             .ok()
-            .map(|nanos| -nanos),
+            .and_then(i128::checked_neg),
     };
 
     nanos

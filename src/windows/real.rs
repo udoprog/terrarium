@@ -172,7 +172,7 @@ fn with_ended<T>(path: &[u16], f: impl FnOnce(*const u16) -> io::Result<T>) -> i
         return f(stack.as_ptr());
     }
 
-    let mut heap = Vec::with_capacity(path.len() + 1);
+    let mut heap = Vec::with_capacity(path.len().saturating_add(1));
     heap.extend_from_slice(path);
     heap.push(0);
     f(heap.as_ptr())
@@ -470,14 +470,14 @@ fn metadata(path: &Path, follow: bool) -> io::Result<windows::Metadata> {
 
 /// What a reparse point says, which is little-endian.
 fn read_u16(data: &[u8], at: usize) -> io::Result<u16> {
-    match data.get(at..at + 2) {
+    match data.get(at..).and_then(<[u8]>::first_chunk) {
         Some(&[a, b]) => Ok(u16::from_le_bytes([a, b])),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
 fn read_u32(data: &[u8], at: usize) -> io::Result<u32> {
-    match data.get(at..at + 4) {
+    match data.get(at..).and_then(<[u8]>::first_chunk) {
         Some(&[a, b, c, d]) => Ok(u32::from_le_bytes([a, b, c, d])),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
@@ -502,10 +502,10 @@ fn link_target(data: &[u8]) -> io::Result<PathBuf> {
 
     let name = |at: usize| -> io::Result<Vec<u16>> {
         let offset = usize::from(read_u16(data, at)?);
-        let len = usize::from(read_u16(data, at + 2)?);
-        let start = names + offset;
+        let len = usize::from(read_u16(data, at.saturating_add(2))?);
         let name = data
-            .get(start..start + len)
+            .get(names..)
+            .and_then(|names| names.get(offset..)?.get(..len))
             .ok_or(io::ErrorKind::InvalidData)?;
 
         Ok(name

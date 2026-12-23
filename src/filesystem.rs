@@ -655,8 +655,8 @@ pub(crate) fn seek(
 ) -> io::Result<u64> {
     let position = match from {
         io::SeekFrom::Start(position) => i128::from(position),
-        io::SeekFrom::Current(offset) => i128::from(position) + i128::from(offset),
-        io::SeekFrom::End(offset) => i128::from(len()?) + i128::from(offset),
+        io::SeekFrom::Current(offset) => i128::from(position).saturating_add(offset.into()),
+        io::SeekFrom::End(offset) => i128::from(len()?).saturating_add(offset.into()),
     };
 
     // Where something is in a file is signed on both platforms.

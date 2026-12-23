@@ -236,16 +236,16 @@ impl Failing {
 
     /// Whether one more can be done.
     fn check(&mut self) -> io::Result<()> {
-        if self.times == 0 {
+        let Some(times) = self.times.checked_sub(1) else {
+            return Ok(());
+        };
+
+        if let Some(after) = self.after.checked_sub(1) {
+            self.after = after;
             return Ok(());
         }
 
-        if self.after > 0 {
-            self.after -= 1;
-            return Ok(());
-        }
-
-        self.times -= 1;
+        self.times = times;
         self.failed = true;
         error(self.kind)
     }

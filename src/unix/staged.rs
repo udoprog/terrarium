@@ -224,6 +224,20 @@ struct Seen {
     vacant: BTreeSet<Units>,
 }
 
+impl Seen {
+    fn new(parent: Option<Found>, name: Units, kind: Kind, metadata: Option<Stat>) -> Self {
+        Self {
+            parent,
+            name,
+            kind,
+            metadata,
+            depended: false,
+            listing: None,
+            vacant: BTreeSet::new(),
+        }
+    }
+}
+
 /// The lower layer of what is staged, which is the filesystem below along with
 /// everything that has been found in it.
 pub(crate) struct Staging {
@@ -231,6 +245,8 @@ pub(crate) struct Staging {
     /// Everything that has been found. What was found is kept even if it has
     /// been found again since, since what relies on it still has to hold.
     seen: Vec<Seen>,
+    /// What anything that has not been found is, which nothing refers to.
+    nothing: Seen,
     /// When files and symbolic links below were last changed.
     touched: HashMap<Id, i64>,
     /// How many more names things below have than they had, or fewer.
@@ -249,6 +265,7 @@ impl Staging {
             rules: base.rules(),
             base,
             seen: Vec::new(),
+            nothing: Seen::new(None, Box::default(), Kind::File, None),
             touched: HashMap::new(),
             links: HashMap::new(),
             stamps: HashMap::new(),
@@ -257,7 +274,7 @@ impl Staging {
     }
 
     fn seen(&self, found: Found) -> &Seen {
-        &self.seen[found.0]
+        self.seen.get(found.0).unwrap_or(&self.nothing)
     }
 
     /// A name in where something is, which is the same as any that differs
@@ -315,7 +332,7 @@ impl Staging {
     }
 
     fn seen_mut(&mut self, found: Found) -> &mut Seen {
-        &mut self.seen[found.0]
+        self.seen.get_mut(found.0).unwrap_or(&mut self.nothing)
     }
 
     /// Remember something that was found.
@@ -326,17 +343,9 @@ impl Staging {
         kind: Kind,
         metadata: Option<Stat>,
     ) -> Found {
-        self.seen.push(Seen {
-            parent,
-            name,
-            kind,
-            metadata,
-            depended: false,
-            listing: None,
-            vacant: BTreeSet::new(),
-        });
-
-        Found(self.seen.len() - 1)
+        let found = Found(self.seen.len());
+        self.seen.push(Seen::new(parent, name, kind, metadata));
+        found
     }
 
     /// Where something that was found is below, which is where it was found.
@@ -356,11 +365,11 @@ impl Staging {
     /// Where something is below, written from the root, which is written
     /// directly rather than from its names, with nothing more allocated.
     fn written(&self, found: Found, name: Option<&[u8]>) -> PathBuf {
-        let mut len = name.map_or(0, |name| name.len() + 1);
+        let mut len = name.map_or(0, |name| name.len().saturating_add(1));
         let mut at = self.seen(found);
 
         while let Some(parent) = at.parent {
-            len += at.name.len() + 1;
+            len = len.saturating_add(at.name.len()).saturating_add(1);
             at = self.seen(parent);
         }
 
@@ -369,11 +378,21 @@ impl Staging {
         }
 
         let mut out = alloc::vec![b'/'; len];
-        let mut end = len;
+        let mut left = out.as_mut_slice();
+
+        // The last name first, each of which has a separator before it.
         let mut put = |name: &[u8]| {
-            let start = end - name.len();
-            out[start..end].copy_from_slice(name);
-            end = start - 1;
+            let all = core::mem::take(&mut left);
+            let start = all.len().saturating_sub(name.len());
+
+            if let Some((before, end)) = all.split_at_mut_checked(start)
+                && end.len() == name.len()
+            {
+                end.copy_from_slice(name);
+                left = before
+                    .split_last_mut()
+                    .map_or(&mut [], |(_, before)| before);
+            }
         };
 
         if let Some(name) = name {
@@ -728,7 +747,7 @@ impl<'a> State<'a> {
     }
 
     fn seen(&self, found: Found) -> &'a Seen {
-        &self.seen[found.0]
+        self.lower.seen(found)
     }
 
     fn base_path(&self, found: Found) -> Loc {

@@ -491,18 +491,22 @@ impl Path {
     pub(crate) fn part(&self) -> Option<(usize, usize)> {
         let bytes = self.as_bytes();
         let start = bytes.iter().position(|unit| *unit != SEPARATOR)?;
-        let len = bytes[start..]
+        let rest = bytes.get(start..)?;
+        let len = rest
             .iter()
             .position(|unit| *unit == SEPARATOR)
-            .unwrap_or(bytes.len() - start);
-        Some((start, start + len))
+            .unwrap_or(rest.len());
+        Some((start, start.saturating_add(len)))
     }
 
     /// The next step of the path, and what is left of it after that.
     pub(crate) fn step(&self) -> Option<(Step<'_>, &Self)> {
         let (start, end) = self.part()?;
         let bytes = self.as_bytes();
-        Some((Step::of(&bytes[start..end]), Self::new(&bytes[end..])))
+        Some((
+            Step::of(bytes.get(start..end)?),
+            Self::new(bytes.get(end..)?),
+        ))
     }
 
     /// The steps of the path, in order.
@@ -539,7 +543,7 @@ impl Path {
             false,
         )?;
 
-        Some(Self::new(&bytes[..len]))
+        bytes.get(..len).map(Self::new)
     }
 
     /// What leads to the last name of the path, and that name. What leads
@@ -567,11 +571,11 @@ impl Path {
         let start = rest
             .iter()
             .rposition(|unit| *unit == SEPARATOR)
-            .map_or(0, |n| n + 1);
+            .map_or(0, |n| n.saturating_add(1));
 
-        match &rest[start..] {
-            b".." => Err(ErrorKind::InvalidInput.into()),
-            name => Ok((Self::new(&rest[..start]), name)),
+        match rest.split_at_checked(start) {
+            None | Some((_, b"..")) => Err(ErrorKind::InvalidInput.into()),
+            Some((leading, name)) => Ok((Self::new(leading), name)),
         }
     }
 
@@ -589,25 +593,32 @@ impl Path {
         let end = bytes
             .iter()
             .rposition(|unit| *unit != SEPARATOR)
-            .map_or(0, |at| at + 1);
+            .map_or(0, |at| at.saturating_add(1));
 
         if end == 0 {
-            return Ok((Self::new(&bytes[..1]), Last::Root, false));
+            return Ok((
+                Self::new(bytes.get(..1).unwrap_or_default()),
+                Last::Root,
+                false,
+            ));
         }
 
         let slash = end < bytes.len();
-        let start = bytes[..end]
+        let named = bytes.get(..end).unwrap_or_default();
+        let start = named
             .iter()
             .rposition(|unit| *unit == SEPARATOR)
-            .map_or(0, |at| at + 1);
+            .map_or(0, |at| at.saturating_add(1));
 
-        let last = match &bytes[start..end] {
+        let (leading, last) = named.split_at_checked(start).unwrap_or_default();
+
+        let last = match last {
             b"." => Last::Current,
             b".." => Last::Parent,
             name => Last::Name(name),
         };
 
-        Ok((Self::new(&bytes[..start]), last, slash))
+        Ok((Self::new(leading), last, slash))
     }
 
     /// Whether the path ends with separators after a name, which says that it
@@ -621,13 +632,13 @@ impl Path {
     /// What is left of the path from `at` on, which is where a part of it
     /// starts or ends.
     pub(crate) fn tail(&self, at: usize) -> &Self {
-        Self::new(&self.as_bytes()[at..])
+        Self::new(self.as_bytes().get(at..).unwrap_or_default())
     }
 
     /// The path of a name in the directory at this path.
     pub(crate) fn join_name(&self, name: &[u8]) -> PathBuf {
         let dir = self.as_bytes();
-        let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
+        let mut path = Vec::with_capacity(dir.len().saturating_add(name.len()).saturating_add(1));
         path.extend_from_slice(dir);
 
         if dir.last().is_some_and(|&unit| unit != SEPARATOR) {
@@ -652,8 +663,8 @@ impl Path {
         let end = bytes
             .iter()
             .rposition(|unit| *unit != SEPARATOR)
-            .map_or(bytes.len().min(1), |at| at + 1);
-        Self::new(&bytes[..end])
+            .map_or(bytes.len().min(1), |at| at.saturating_add(1));
+        Self::new(bytes.get(..end).unwrap_or_default())
     }
 }
 

@@ -27,7 +27,7 @@ where
         let start = units
             .iter()
             .rposition(|unit| separator(*unit))
-            .map_or(0, |at| at + 1);
+            .map_or(0, |at| at.saturating_add(1));
         (start, start.saturating_sub(1))
     }
 
@@ -41,24 +41,25 @@ where
         while !units.is_empty() {
             let (start, rest) = split(units, separator);
 
-            match &units[start..] {
+            match units.get(start..).unwrap_or_default() {
                 [] => {}
                 [unit] if *unit == dot && !verbatim => {}
                 _ => break,
             }
 
-            units = &units[..rest];
+            units = units.get(..rest).unwrap_or_default();
         }
 
         units
     }
 
-    let body = trim(&units[before..], dot, separator, verbatim);
+    let body = trim(units.get(before..)?, dot, separator, verbatim);
 
     if body.is_empty() {
         return current;
     }
 
     let (_, rest) = split(body, separator);
-    Some(before + trim(&body[..rest], dot, separator, verbatim).len())
+    let kept = trim(body.get(..rest)?, dot, separator, verbatim);
+    Some(before.saturating_add(kept.len()))
 }

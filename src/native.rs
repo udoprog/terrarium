@@ -110,7 +110,7 @@ impl Wide {
             Self::Inline(len, units) => {
                 if let Some(slot) = units.get_mut(*len) {
                     *slot = unit;
-                    *len += 1;
+                    *len = len.saturating_add(1);
                 } else {
                     let mut heap = Vec::with_capacity(INLINE * 2);
                     heap.extend_from_slice(units);

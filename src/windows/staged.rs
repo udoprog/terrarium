@@ -228,6 +228,21 @@ struct Seen {
     vacant: BTreeSet<Units>,
 }
 
+impl Seen {
+    fn new(parent: Option<Found>, name: Units, kind: Kind, metadata: Option<Stat>) -> Self {
+        Self {
+            parent,
+            called: name.clone(),
+            name,
+            kind,
+            metadata,
+            depended: false,
+            listing: None,
+            vacant: BTreeSet::new(),
+        }
+    }
+}
+
 /// The lower layer of what is staged, which is the filesystem below along with
 /// everything that has been found in it.
 pub(crate) struct Staging {
@@ -235,6 +250,8 @@ pub(crate) struct Staging {
     /// Everything that has been found. What was found is kept even if it has
     /// been found again since, since what relies on it still has to hold.
     seen: Vec<Seen>,
+    /// What anything that has not been found is, which nothing refers to.
+    nothing: Seen,
     /// When files below were given another name or lost one.
     touched: HashMap<Id, i64>,
     /// How many more names files below have than they had, or fewer.
@@ -248,6 +265,7 @@ impl Staging {
         Self {
             base,
             seen: Vec::new(),
+            nothing: Seen::new(None, Box::default(), Kind::File, None),
             touched: HashMap::new(),
             links: HashMap::new(),
             stamps: HashMap::new(),
@@ -255,11 +273,11 @@ impl Staging {
     }
 
     fn seen(&self, found: Found) -> &Seen {
-        &self.seen[found.0]
+        self.seen.get(found.0).unwrap_or(&self.nothing)
     }
 
     fn seen_mut(&mut self, found: Found) -> &mut Seen {
-        &mut self.seen[found.0]
+        self.seen.get_mut(found.0).unwrap_or(&mut self.nothing)
     }
 
     /// Remember something that was found.
@@ -270,18 +288,9 @@ impl Staging {
         kind: Kind,
         metadata: Option<Stat>,
     ) -> Found {
-        self.seen.push(Seen {
-            parent,
-            called: name.clone(),
-            name,
-            kind,
-            metadata,
-            depended: false,
-            listing: None,
-            vacant: BTreeSet::new(),
-        });
-
-        Found(self.seen.len() - 1)
+        let found = Found(self.seen.len());
+        self.seen.push(Seen::new(parent, name, kind, metadata));
+        found
     }
 
     /// Where something that was found is below, which is where it was found,
@@ -614,7 +623,7 @@ impl<'a> State<'a> {
     }
 
     fn seen(&self, found: Found) -> &'a Seen {
-        &self.seen[found.0]
+        self.lower.seen(found)
     }
 
     fn base_path(&self, found: Found) -> Loc {

@@ -146,7 +146,12 @@
         clippy::panic,
         clippy::expect_used,
         clippy::unwrap_used,
-        clippy::unreachable
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::arithmetic_side_effects,
+        clippy::todo,
+        clippy::unimplemented
     )
 )]
 
