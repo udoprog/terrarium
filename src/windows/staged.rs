@@ -12,7 +12,7 @@ use std::io::{self, ErrorKind};
 
 use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
-use core::ops::Deref;
+use core::ops::{Bound, Deref};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1399,7 +1399,14 @@ impl Planner<'_> {
     /// from it is, which is when it, or something that it is in, is replaced
     /// by or with a directory. What is replaced otherwise is replaced after
     /// copies are made, and what is removed is removed last.
-    fn removed_early(&self, deletes: &BTreeSet<Loc>, loc: &[Name]) -> bool {
+    /// `replaced` is what in the base something is put in the place of, and
+    /// whether that is a directory.
+    fn removed_early(
+        &self,
+        deletes: &BTreeSet<Loc>,
+        replaced: &BTreeMap<&[Name], bool>,
+        loc: &[Name],
+    ) -> bool {
         for above in ancestors(loc) {
             if self.moves.contains_key(above) || self.inplace.contains(above) {
                 return false;
@@ -1407,12 +1414,7 @@ impl Planner<'_> {
 
             if deletes.contains(above) {
                 let in_dir = above.len() != loc.len();
-
-                return self.placements.iter().any(|placement| {
-                    placement.virt.as_deref() == Some(above)
-                        && (in_dir
-                            || matches!(placement.what, What::Dir | What::Base(_, Kind::Dir)))
-                });
+                return replaced.get(above).is_some_and(|dir| in_dir || *dir);
             }
         }
 
@@ -1429,19 +1431,46 @@ impl Planner<'_> {
         spare: &BTreeSet<Loc>,
         placed: &BTreeSet<Loc>,
     ) -> Vec<Loc> {
-        let related = |a: &[Name], b: &[Name]| a.starts_with(b) || b.starts_with(a);
         let mut evacuate = Vec::new();
 
+        // Where everything is moved to, and from where.
+        let targets = renames
+            .iter()
+            .map(|(from, to)| (to.as_slice(), from.as_slice()))
+            .collect::<BTreeSet<_>>();
+
+        // Whether anything else is moved from `loc`, from something that it is
+        // in, or from inside of it.
+        let moved_from = |loc: &[Name], from: &[Name]| {
+            ancestors(loc).any(|above| above != from && renames.contains_key(above))
+                || renames
+                    .range::<[Name], _>((Bound::Included(loc), Bound::Unbounded))
+                    .take_while(|(other, _)| other.starts_with(loc))
+                    .any(|(other, _)| other != from)
+        };
+
+        // The same for what anything else is moved to.
+        let moved_to = |loc: &[Name], from: &[Name]| {
+            let targets = |loc| targets.range((loc, <&[Name]>::default())..);
+
+            ancestors(loc).any(|above| {
+                targets(above)
+                    .take_while(|(to, _)| *to == above)
+                    .any(|(_, other)| *other != from)
+            }) || targets(loc)
+                .take_while(|(to, _)| to.starts_with(loc))
+                .any(|(_, other)| *other != from)
+        };
+
         for (from, to) in renames {
-            let conflict = renames.iter().any(|(other_from, other_to)| {
-                other_from != from
-                    && (related(other_from, from)
-                        || related(from, other_to)
-                        || related(other_from, to))
-            }) || deletes
-                .iter()
-                .any(|delete| from.starts_with(delete) && delete != from)
-                || spare.iter().any(|spare| spare.starts_with(from))
+            let conflict = moved_from(from, from)
+                || moved_to(from, from)
+                || moved_from(to, from)
+                || ancestors(from).skip(1).any(|above| deletes.contains(above))
+                || spare
+                    .range(from.clone()..)
+                    .next()
+                    .is_some_and(|spare| spare.starts_with(from))
                 // Something else is put where it is, or inside of it.
                 || ancestors(from).any(|above| above != to.as_slice() && placed.contains(above))
                 // Other than what is put in it when it is only given another
@@ -1493,6 +1522,15 @@ impl Planner<'_> {
                 .any(|above| all.contains(above))
         });
 
+        let mut replaced = BTreeMap::new();
+
+        for placement in &self.placements {
+            if let Some(virt) = &placement.virt {
+                *replaced.entry(virt.as_slice()).or_default() |=
+                    matches!(placement.what, What::Dir | What::Base(_, Kind::Dir));
+            }
+        }
+
         // What is copied from something that is removed before it is copied is
         // kept somewhere else until it has been. It can't be moved to where the
         // copy goes, since there could be other names for it in the base.
@@ -1503,7 +1541,7 @@ impl Planner<'_> {
                 What::Copy(origin) => Some(self.state.base_path(*origin)),
                 _ => None,
             })
-            .filter(|loc| self.removed_early(&deletes, loc))
+            .filter(|loc| self.removed_early(&deletes, &replaced, loc))
             .collect::<BTreeSet<_>>();
 
         let placed = self
