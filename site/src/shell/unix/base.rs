@@ -159,7 +159,7 @@ fn linux(clock: &Clock) -> io::Result<unix::Memory> {
         (b"/usr/bin/sudo", 0o4755),
         (b"/var/log/auth.log", 0o640),
     ] {
-        fs.set_mode(path, mode)?;
+        fs.set_permissions(path, unix::Permissions::from_mode(mode))?;
     }
 
     let raw = Capabilities::parse(["net_raw"]).map_err(io::Error::other)?;
@@ -302,7 +302,7 @@ fn macos(clock: &Clock) -> io::Result<unix::Memory> {
         (b"/bin/zsh", 0o755),
         (b"/usr/bin/sudo", 0o4755),
     ] {
-        fs.set_mode(path, mode)?;
+        fs.set_permissions(path, unix::Permissions::from_mode(mode))?;
     }
 
     for (target, link) in [

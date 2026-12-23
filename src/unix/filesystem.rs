@@ -61,7 +61,7 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
         }
     }
 
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
+    fn set_permissions(&self, path: &Path, permissions: unix::Permissions) -> io::Result<()>;
 
     fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()>;
 
@@ -216,7 +216,9 @@ where
             .create_dir_with(|pointer, path, builder| {
                 T::create_dir_with(erased::get(pointer), path, builder)
             })
-            .set_mode(|pointer, path, mode| T::set_mode(erased::get(pointer), path, mode))
+            .set_permissions(|pointer, path, permissions| {
+                T::set_permissions(erased::get(pointer), path, permissions)
+            })
             .set_times(|pointer, path, times| T::set_times(erased::get(pointer), path, times))
             .set_times_nofollow(|pointer, path, times| {
                 T::set_times_nofollow(erased::get(pointer), path, times)
@@ -333,8 +335,8 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        Filesystem::set_mode(self, path, mode)
+    fn set_permissions(&self, path: &Path, permissions: unix::Permissions) -> io::Result<()> {
+        Filesystem::set_permissions(self, path, permissions)
     }
 
     #[inline]
@@ -790,7 +792,7 @@ impl unix::Real {
         Dispatch::create_dir_with(self, path.as_ref(), builder)
     }
 
-    /// See [`Filesystem::set_mode`].
+    /// See [`Filesystem::set_permissions`].
     ///
     /// # Errors
     ///
@@ -805,12 +807,16 @@ impl unix::Real {
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
     /// let fs = unix::Real;
     /// fs.create_dir_all(path("dir"))?;
-    /// fs.set_mode(path("dir"), 0o700)?;
-    /// assert_eq!(fs.metadata(path("dir"))?.mode(), 0o700);
+    /// fs.set_permissions(path("dir"), unix::Permissions::from_mode(0o700))?;
+    /// assert_eq!(fs.metadata(path("dir"))?.permissions().mode(), 0o700);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        Dispatch::set_mode(self, path.as_ref(), mode)
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: unix::Permissions,
+    ) -> io::Result<()> {
+        Dispatch::set_permissions(self, path.as_ref(), permissions)
     }
 
     /// See [`Filesystem::set_times`].
@@ -1318,8 +1324,8 @@ impl Dispatch for unix::Memory {
         unix::Memory::create_dir(self, path, mode)
     }
 
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        unix::Memory::set_mode(self, path, mode)
+    fn set_permissions(&self, path: &Path, permissions: unix::Permissions) -> io::Result<()> {
+        unix::Memory::set_permissions(self, path, permissions)
     }
 
     fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
@@ -1429,8 +1435,8 @@ impl Dispatch for unix::Staged {
         unix::Staged::create_dir(self, path, mode)
     }
 
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        unix::Staged::set_mode(self, path, mode)
+    fn set_permissions(&self, path: &Path, permissions: unix::Permissions) -> io::Result<()> {
+        unix::Staged::set_permissions(self, path, permissions)
     }
 
     fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {

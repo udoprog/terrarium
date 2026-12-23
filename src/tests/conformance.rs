@@ -23,10 +23,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use crate::Permissions;
 use crate::metadata::Stat;
 use crate::time::Time;
 #[cfg(unix)]
-use crate::unix::{FilesystemExt, MetadataExt};
+use crate::unix::{MetadataExt, PermissionsExt};
 use crate::{
     File, FileTimes, Filesystem, Lock, Memory, OpenOptions, ReadDir, Real, Reason, Staged,
 };
@@ -115,6 +117,20 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
                     fs.try_exists(&path),
                 )
             }
+            "readonly" | "writable" => {
+                let mut permissions = fs.symlink_metadata(path(1))?.permissions();
+                permissions.set_readonly(words[0] == "readonly");
+                fs.set_permissions(path(1), permissions)?;
+                String::new()
+            }
+            "isreadonly" => fs.metadata(path(1))?.permissions().readonly().to_string(),
+            "lisreadonly" => fs
+                .symlink_metadata(path(1))?
+                .permissions()
+                .readonly()
+                .to_string(),
+            #[cfg(unix)]
+            "mode" => format!("{:o}", fs.metadata(path(1))?.mode()),
             "size" => fs.metadata(path(1))?.len().to_string(),
             "nlink" => {
                 let metadata = fs.metadata(path(1))?;
@@ -342,7 +358,8 @@ impl Kept {
                 #[cfg(unix)]
                 "chmod" => {
                     let mode = u32::from_str_radix(words[2], 8).unwrap();
-                    subject.fs.set_mode(path(), mode)?;
+                    let permissions = Permissions::from_mode(mode);
+                    subject.fs.set_permissions(path(), permissions)?;
                     String::new()
                 }
                 // Write nothing, which is not the same as not writing.
@@ -2318,12 +2335,346 @@ fn appending_nothing() {
     );
 }
 
+/// What can only be read, which is by its permission bits on Unix and by an
+/// attribute on Windows. What that keeps from being done is up to the platform
+/// and who is asking, so that is in [`denying_only_read`].
+#[test]
+fn only_read() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "a file",
+                &[
+                    "write f hello",
+                    "isreadonly f",
+                    "readonly f",
+                    "isreadonly f",
+                    "cat f",
+                    "writable f",
+                    "isreadonly f",
+                    "append f !",
+                    "cat f",
+                ],
+            ),
+            (
+                "a file below",
+                &[
+                    "write f hello",
+                    "settle",
+                    "readonly f",
+                    "isreadonly f",
+                    "settle",
+                    "isreadonly f",
+                    "writable f",
+                    "settle",
+                    "isreadonly f",
+                    "append f !",
+                    "cat f",
+                ],
+            ),
+            (
+                "a directory",
+                &[
+                    "mkdir d",
+                    "isreadonly d",
+                    "readonly d",
+                    "isreadonly d",
+                    "ls d",
+                    "settle",
+                    "isreadonly d",
+                    "writable d",
+                    "isreadonly d",
+                    "settle",
+                    "write d/f",
+                    "ls d",
+                ],
+            ),
+            (
+                "through a link or not",
+                &[
+                    "write f",
+                    "symlink f l",
+                    "readonly l",
+                    "lisreadonly l",
+                    "isreadonly l",
+                    "isreadonly f",
+                    "settle",
+                    "lisreadonly l",
+                    "isreadonly f",
+                    "writable l",
+                    "lisreadonly l",
+                    "isreadonly f",
+                    "settle",
+                    "isreadonly l",
+                ],
+            ),
+            (
+                "a link to nothing",
+                &["symlink missing l", "readonly l", "lisreadonly l"],
+            ),
+            ("nothing", &["readonly missing", "isreadonly missing"]),
+            (
+                "by another name",
+                &[
+                    "write f",
+                    "link f g",
+                    "readonly g",
+                    "isreadonly f",
+                    "settle",
+                    "isreadonly f",
+                    "writable f",
+                    "isreadonly g",
+                    "settle",
+                    "isreadonly g",
+                ],
+            ),
+            (
+                "a copy",
+                &[
+                    "write f hello",
+                    "readonly f",
+                    "cp f g",
+                    "isreadonly g",
+                    "settle",
+                    "isreadonly g",
+                    "cp f h",
+                    "writable h",
+                    "isreadonly h",
+                    "settle",
+                    "isreadonly h",
+                    "isreadonly f",
+                    "cat h",
+                ],
+            ),
+            (
+                "what is renamed",
+                &[
+                    "write f",
+                    "readonly f",
+                    "mv f g",
+                    "isreadonly g",
+                    "settle",
+                    "mv g h",
+                    "isreadonly h",
+                    "settle",
+                    "isreadonly h",
+                ],
+            ),
+            (
+                "what is removed",
+                &[
+                    "write f",
+                    "readonly f",
+                    "rm f",
+                    "ask f",
+                    "mkdir d",
+                    "readonly d",
+                    "rmdir d",
+                    "ask d",
+                    "mkdir e",
+                    "write e/f",
+                    "readonly e/f",
+                    "settle",
+                    "rmall e",
+                    "ask e",
+                ],
+            ),
+            (
+                "what is made where it was",
+                &[
+                    "mkdir d",
+                    "readonly d",
+                    "settle",
+                    "rmdir d",
+                    "mkdir d",
+                    "isreadonly d",
+                    "settle",
+                    "isreadonly d",
+                ],
+            ),
+            (
+                "its times",
+                &[
+                    "write f",
+                    "readonly f",
+                    "touch f 100",
+                    "mtime f",
+                    "settle",
+                    "isreadonly f",
+                    "mtime f",
+                    "touch f 200",
+                    "settle",
+                    "mtime f",
+                ],
+            ),
+            (
+                "when a file is changed",
+                &["write f", "mark f", "readonly f", "since f f"],
+            ),
+            (
+                "when a directory is changed",
+                &["mkdir d", "mark d", "readonly d", "since d d"],
+            ),
+            (
+                "when what is below is changed",
+                &[
+                    "write f",
+                    "mkdir d",
+                    "settle",
+                    "mark f",
+                    "mark d",
+                    "readonly f",
+                    "readonly d",
+                    "since f f",
+                    "since d d",
+                ],
+            ),
+            (
+                "what is open already",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "readonly f",
+                    "overwrite f HE",
+                    "read f 5",
+                    "close f",
+                    "isreadonly f",
+                    "cat f",
+                ],
+            ),
+        ],
+    );
+}
+
+/// What Windows does not do with a file that can only be read, which what is
+/// staged does anyway.
+#[cfg(windows)]
+#[test]
+fn denying_only_read() {
+    check_locking(
+        false,
+        &[
+            (
+                "writing",
+                &[
+                    "write f hello",
+                    "readonly f",
+                    "append f !",
+                    "put f other",
+                    "truncate f",
+                    "writer f",
+                    "appender f",
+                    "new f",
+                    "write f",
+                    "reader f",
+                    "cat f",
+                ],
+            ),
+            (
+                "locking",
+                &[
+                    "write f",
+                    "readonly f",
+                    "lock f",
+                    "share f",
+                    "writable f",
+                    "lock f",
+                ],
+            ),
+            (
+                "replacing",
+                &[
+                    "write f hello",
+                    "write g other",
+                    "readonly f",
+                    "mv g f",
+                    "cat f",
+                    "mv f g",
+                    "cat g",
+                    "isreadonly g",
+                ],
+            ),
+            (
+                "replacing by another name",
+                &["write f hello", "link f g", "readonly f", "mv f g", "ls ."],
+            ),
+            (
+                "replacing a link",
+                &[
+                    "write f",
+                    "symlink f l",
+                    "readonly l",
+                    "mv f l",
+                    "readlink l",
+                ],
+            ),
+            (
+                "writing through a link",
+                &[
+                    "write f",
+                    "symlink f l",
+                    "readonly l",
+                    "append l !",
+                    "cat f",
+                ],
+            ),
+            (
+                "linking",
+                &[
+                    "write f",
+                    "readonly f",
+                    "link f g",
+                    "append g !",
+                    "rm f",
+                    "isreadonly g",
+                ],
+            ),
+            (
+                "in a directory",
+                &[
+                    "mkdir d",
+                    "write d/a",
+                    "readonly d",
+                    "write d/f hello",
+                    "append d/f !",
+                    "mv d/f d/g",
+                    "rm d/a",
+                    "ls d",
+                    "mv d e",
+                    "isreadonly e",
+                    "rmall e",
+                    "ask e",
+                ],
+            ),
+        ],
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn changing_modes() {
     check_kept(
         |_| true,
         &[
+            (
+                "with what kind of thing it is",
+                &[
+                    "write f",
+                    "chmod f 640",
+                    "mode f",
+                    "mkdir d",
+                    "chmod d 1750",
+                    "mode d",
+                    "settle",
+                    "mode f",
+                    "mode d",
+                    "readonly f",
+                    "mode f",
+                    "writable f",
+                    "mode f",
+                ],
+            ),
             (
                 "of a directory",
                 &["mkdir d", "mark d", "chmod d 700", "since d d"],

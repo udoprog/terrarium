@@ -504,6 +504,73 @@ fn staged_writes_to_linked() {
     std::fs::set_permissions(&a, permissions).unwrap();
 }
 
+/// Whether something can only be read is what std says that it is, also for a
+/// directory and a link, which is not followed, and no other attribute is lost.
+#[test]
+fn permissions_like_std() {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, SetFileAttributesW,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (file, sub, link) = (
+        dir.path().join("file"),
+        dir.path().join("dir"),
+        dir.path().join("link"),
+    );
+    std::fs::write(&file, "hello").unwrap();
+    std::fs::create_dir(&sub).unwrap();
+    windows::Real.symlink(units(&file), units(&link)).unwrap();
+
+    let attributes = |path: &Path| std::fs::symlink_metadata(path).unwrap().file_attributes();
+    let ours = |path: &Path| {
+        let metadata = windows::Real.symlink_metadata(units(path)).unwrap();
+        metadata.permissions()
+    };
+
+    for path in [&file, &sub, &link] {
+        let mut ended = units(path);
+        ended.push(0);
+        // SAFETY: The path is ended.
+        assert_ne!(
+            unsafe { SetFileAttributesW(ended.as_ptr(), FILE_ATTRIBUTE_HIDDEN) },
+            0
+        );
+        let before = attributes(path);
+        assert_ne!(before & FILE_ATTRIBUTE_HIDDEN, 0);
+
+        let mut permissions = ours(path);
+        assert!(!permissions.readonly());
+        permissions.set_readonly(true);
+        windows::Real
+            .set_permissions(units(path), permissions)
+            .unwrap();
+        assert_eq!(attributes(path), before | FILE_ATTRIBUTE_READONLY);
+        assert!(ours(path).readonly());
+
+        permissions.set_readonly(false);
+        windows::Real
+            .set_permissions(units(path), permissions)
+            .unwrap();
+        assert_eq!(attributes(path), before);
+    }
+
+    // What has no other attribute is left with none.
+    let other = dir.path().join("other");
+    std::fs::write(&other, "").unwrap();
+    let mut permissions = std::fs::metadata(&other).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&other, permissions).unwrap();
+    let mut permissions = ours(&other);
+    assert!(permissions.readonly());
+    permissions.set_readonly(false);
+    windows::Real
+        .set_permissions(units(&other), permissions)
+        .unwrap();
+    assert!(!std::fs::metadata(&other).unwrap().permissions().readonly());
+}
+
 /// Replace a file that can only be read by what is staged, which has another
 /// name if it is `linked`, and give whether it still can only be read.
 fn staged_replaces_only_read(moved: bool, linked: bool) -> bool {

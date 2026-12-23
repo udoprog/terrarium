@@ -294,15 +294,19 @@ fn created_modes_are_less_the_umask() {
     fs.open_with(create_new, OpenOptions::new().write(true).create_new(true))
         .unwrap();
     fs.create_new(executable).unwrap();
-    fs.set_mode(executable, 0o755).unwrap();
+    fs.set_permissions(executable, unix::Permissions::from_mode(0o755))
+        .unwrap();
 
     let umask = umask();
 
     for path in [create, open_with, create_new] {
-        assert_eq!(fs.metadata(path).unwrap().mode(), 0o666 & !umask);
+        assert_eq!(
+            fs.metadata(path).unwrap().permissions().mode(),
+            0o666 & !umask
+        );
     }
 
-    assert_eq!(fs.metadata(executable).unwrap().mode(), 0o755);
+    assert_eq!(fs.metadata(executable).unwrap().permissions().mode(), 0o755);
 }
 
 /// Applying what is staged creates files with no more than the permission bits
@@ -318,18 +322,80 @@ fn staged_modes_are_not_widened() {
     let replaced = join(&root, b"replaced");
     let executable = join(&root, b"executable");
     base.create_new(&replaced).unwrap();
-    base.set_mode(&replaced, 0o644).unwrap();
+    base.set_permissions(&replaced, unix::Permissions::from_mode(0o644))
+        .unwrap();
 
     let staged = unix::Staged::new(base);
     staged.remove_file(&replaced).unwrap();
     staged.create_new(&replaced).unwrap();
     staged.create_new(&executable).unwrap();
-    staged.set_mode(&executable, 0o755).unwrap();
+    staged
+        .set_permissions(&executable, unix::Permissions::from_mode(0o755))
+        .unwrap();
     staged.apply().unwrap();
 
     let umask = umask();
-    assert_eq!(base.metadata(&replaced).unwrap().mode(), 0o644 & !umask);
-    assert_eq!(base.metadata(&executable).unwrap().mode(), 0o755);
+    assert_eq!(
+        base.metadata(&replaced).unwrap().permissions().mode(),
+        0o644 & !umask
+    );
+    assert_eq!(
+        base.metadata(&executable).unwrap().permissions().mode(),
+        0o755
+    );
+}
+
+/// What std says about a file is what is said about it here, which has what kind
+/// of thing it is in the bits, and what is set is what std has.
+#[test]
+fn permissions_like_std() {
+    use std::fs::Permissions as StdPermissions;
+    use std::os::unix::fs::MetadataExt;
+
+    let (_dir, root) = root();
+    let fs = unix::Real;
+    let (file, dir, link) = (
+        join(&root, b"file"),
+        join(&root, b"dir"),
+        join(&root, b"link"),
+    );
+
+    fs.create_new(&file).unwrap();
+    fs.create_dir_all(&dir).unwrap();
+    fs.symlink(b"file", &link).unwrap();
+
+    let std_path = |path: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path));
+
+    for path in [&file, &dir, &link] {
+        let ours = fs.symlink_metadata(path).unwrap();
+        let std = std::fs::symlink_metadata(std_path(path)).unwrap();
+        assert_eq!(ours.mode(), std.mode());
+        assert_eq!(ours.permissions().mode(), std.mode() & 0o7777);
+        assert_eq!(ours.permissions().readonly(), std.permissions().readonly());
+    }
+
+    for (path, mode) in [(&file, 0o440), (&dir, 0o1750), (&file, 0o4755)] {
+        // What kind of thing it is said to be is not among what is set.
+        let permissions = unix::Permissions::from_mode(0o100_000 | mode);
+        fs.set_permissions(path, permissions).unwrap();
+        let std = std::fs::metadata(std_path(path)).unwrap();
+        assert_eq!(std.mode() & 0o7777, mode);
+        assert_eq!(fs.metadata(path).unwrap().permissions(), permissions);
+    }
+
+    // A link is followed, as it is by std.
+    fs.set_permissions(&link, unix::Permissions::from_mode(0o600))
+        .unwrap();
+    assert_eq!(fs.metadata(&file).unwrap().permissions().mode(), 0o600);
+
+    let mut permissions = StdPermissions::from_mode(0o644);
+    let mut ours = unix::Permissions::from_mode(0o644);
+
+    for readonly in [true, false] {
+        permissions.set_readonly(readonly);
+        ours.set_readonly(readonly);
+        assert_eq!(ours.mode(), permissions.mode() & 0o7777);
+    }
 }
 
 #[test]
@@ -342,7 +408,8 @@ fn copy() {
         .unwrap()
         .write_all(&[7; 100_000])
         .unwrap();
-    fs.set_mode(&from, 0o755).unwrap();
+    fs.set_permissions(&from, unix::Permissions::from_mode(0o755))
+        .unwrap();
 
     let to = join(&root, b"to");
     fs.copy(&from, &to).unwrap();

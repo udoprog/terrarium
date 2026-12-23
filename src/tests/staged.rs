@@ -9,12 +9,13 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use super::erased::Dispatch;
+use crate::Permissions;
 use crate::file::Io;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
 use crate::time::Times;
 #[cfg(unix)]
-use crate::unix::FilesystemExt;
+use crate::unix::{FilesystemExt, PermissionsExt};
 
 use crate::Capabilities;
 use crate::unix;
@@ -156,13 +157,13 @@ fn try_look(
     Ok((tree, names))
 }
 
-/// The permission bits of a file or a directory, which only Unix says.
-#[cfg_attr(not(unix), allow(unused_variables))]
+/// The permission bits of a file or a directory, or whether it can only be read
+/// where that is all there is.
 fn mode(metadata: &Metadata) -> Option<u32> {
     #[cfg(unix)]
     return (metadata.is_file() || metadata.is_dir()).then_some(metadata.mode() & !0o022);
     #[cfg(not(unix))]
-    None
+    Some(u32::from(metadata.permissions().readonly()))
 }
 
 /// Verify that every file in a directory says that it has as many names as it is
@@ -453,9 +454,8 @@ impl<S: Staging> Dispatch for Stepwise<S> {
         self.fs().create_dir_with(path, builder)
     }
 
-    #[cfg(unix)]
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.fs().set_mode(path, mode)
+    fn set_permissions(&self, path: &Path, permissions: Permissions) -> io::Result<()> {
+        self.fs().set_permissions(path, permissions)
     }
 
     fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()> {
@@ -720,7 +720,8 @@ fn reads_from_elsewhere() {
     base.put("/archive", b"data").unwrap();
     fs.create_from(p("/a"), 4, read).unwrap();
     #[cfg(unix)]
-    fs.set_mode(p("/a"), 0o755).unwrap();
+    fs.set_permissions(p("/a"), Permissions::from_mode(0o755))
+        .unwrap();
     let metadata = fs.metadata(p("/a")).unwrap();
     #[cfg(unix)]
     assert!(metadata.executable());
@@ -1106,13 +1107,25 @@ fn detects_conflicts() {
 #[test]
 fn detects_mode_conflicts() {
     conflict(
-        |fs| fs.set_mode(p("/dir/a"), 0o600).unwrap(),
-        |fs| fs.set_mode(p("/dir/a"), 0o640).unwrap(),
+        |fs| {
+            fs.set_permissions(p("/dir/a"), Permissions::from_mode(0o600))
+                .unwrap()
+        },
+        |fs| {
+            fs.set_permissions(p("/dir/a"), Permissions::from_mode(0o640))
+                .unwrap()
+        },
         "/dir/a",
     );
     conflict(
-        |fs| fs.set_mode(p("/dir/sub"), 0o700).unwrap(),
-        |fs| fs.set_mode(p("/dir/sub"), 0o750).unwrap(),
+        |fs| {
+            fs.set_permissions(p("/dir/sub"), Permissions::from_mode(0o700))
+                .unwrap()
+        },
+        |fs| {
+            fs.set_permissions(p("/dir/sub"), Permissions::from_mode(0o750))
+                .unwrap()
+        },
         "/dir/sub",
     );
 }
@@ -1148,7 +1161,8 @@ fn stages_modified_times() {
     let fs = unix::Staged::new(base.clone());
     fs.set_times(b"/dir/a", unix::FileTimes::new().set_modified(T))
         .unwrap();
-    fs.set_mode(b"/dir/a", 0o600).unwrap();
+    fs.set_permissions(b"/dir/a", unix::Permissions::from_mode(0o600))
+        .unwrap();
     fs.create_new(b"/dir/new")
         .unwrap()
         .write_all(b"new")
@@ -1287,7 +1301,7 @@ fn stages_modified_times() {
         .map(|op| op.name())
         .collect::<Vec<_>>();
     let last_time = names.iter().rposition(|name| *name == "set_times");
-    let first_mode = names.iter().position(|name| *name == "set_mode");
+    let first_mode = names.iter().position(|name| *name == "set_permissions");
     assert!(last_time.is_some() && last_time < first_mode, "{names:?}");
 
     fs.apply().unwrap();
@@ -1305,7 +1319,10 @@ fn stages_modified_times() {
         assert_eq!(found, modified, "{}", path.escape_ascii());
     }
 
-    assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o600);
+    assert_eq!(
+        base.metadata(b"/dir/a").unwrap().permissions().mode(),
+        0o600
+    );
     assert_ne!(
         base.metadata(b"/sub").unwrap().modified(),
         unix::SystemTime::from_secs(6)
@@ -1426,7 +1443,11 @@ fn applies_private_things_privately() {
     type Seen = Arc<Mutex<Vec<(Option<u32>, Option<u32>, bool)>>>;
 
     fn watch(fs: &unix::Memory, seen: Seen) {
-        let mode = |path: &[u8]| fs.metadata(path).ok().map(|metadata| metadata.mode());
+        let mode = |path: &[u8]| {
+            fs.metadata(path)
+                .ok()
+                .map(|metadata| metadata.permissions().mode())
+        };
         let filled = fs.metadata(b"/private/file").is_ok();
         seen.lock()
             .unwrap()
@@ -1440,9 +1461,11 @@ fn applies_private_things_privately() {
         .unwrap()
         .write_all(b"hidden")
         .unwrap();
-    fs.set_mode(b"/secret", 0o600).unwrap();
+    fs.set_permissions(b"/secret", unix::Permissions::from_mode(0o600))
+        .unwrap();
     fs.create_dir_all(b"/private").unwrap();
-    fs.set_mode(b"/private", 0o700).unwrap();
+    fs.set_permissions(b"/private", unix::Permissions::from_mode(0o700))
+        .unwrap();
     fs.create_new(b"/private/file")
         .unwrap()
         .write_all(b"hidden")
@@ -1485,7 +1508,7 @@ fn stages_files_opened_with_a_mode() {
     fn watch(fs: &unix::Memory, seen: Seen) {
         for path in unix_walked(fs.clone(), b"/") {
             if let Ok(data) = read(fs, path.as_bytes()) {
-                let mode = fs.metadata(&path).unwrap().mode();
+                let mode = fs.metadata(&path).unwrap().permissions().mode();
                 seen.lock().unwrap().push((data, mode));
             }
         }
@@ -1496,7 +1519,8 @@ fn stages_files_opened_with_a_mode() {
     let base = unix::Memory::new();
     base.put(b"/replaced", b"old").unwrap();
     base.put(b"/kept", b"old").unwrap();
-    base.set_mode(b"/kept", 0o640).unwrap();
+    base.set_permissions(b"/kept", unix::Permissions::from_mode(0o640))
+        .unwrap();
 
     let fs = unix::Staged::new(base.clone());
     let open = |path: &[u8], mode: u32, new: bool| {
@@ -1519,7 +1543,10 @@ fn stages_files_opened_with_a_mode() {
     open(b"/wide", 0o777, false);
 
     fn mode(fs: &impl unix::filesystem::Dispatch, path: &[u8]) -> u32 {
-        fs.metadata(unix::Path::new(path)).unwrap().mode()
+        fs.metadata(unix::Path::new(path))
+            .unwrap()
+            .permissions()
+            .mode()
     }
 
     assert_eq!(mode(&fs, b"/replaced"), 0o600);
@@ -1568,24 +1595,36 @@ fn stages_modes() {
         base.put(path, path).unwrap();
     }
     let fs = unix::Staged::new(base.clone());
-    fs.set_mode(b"/dir/a", 0o600).unwrap();
-    fs.set_mode(b"/dir", 0o500).unwrap();
+    fs.set_permissions(b"/dir/a", unix::Permissions::from_mode(0o600))
+        .unwrap();
+    fs.set_permissions(b"/dir", unix::Permissions::from_mode(0o500))
+        .unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
-    fs.set_mode(b"/moved", 0o755).unwrap();
-    fs.set_mode(b"/c", 0o644).unwrap();
+    fs.set_permissions(b"/moved", unix::Permissions::from_mode(0o755))
+        .unwrap();
+    fs.set_permissions(b"/c", unix::Permissions::from_mode(0o644))
+        .unwrap();
     fs.copy(b"/c", b"/copy").unwrap();
-    fs.set_mode(b"/copy", 0o640).unwrap();
+    fs.set_permissions(b"/copy", unix::Permissions::from_mode(0o640))
+        .unwrap();
     fs.create_dir_all(b"/private/deeper").unwrap();
-    fs.set_mode(b"/private", 0o700).unwrap();
-    fs.set_mode(b"/private/deeper", 0o700).unwrap();
+    fs.set_permissions(b"/private", unix::Permissions::from_mode(0o700))
+        .unwrap();
+    fs.set_permissions(b"/private/deeper", unix::Permissions::from_mode(0o700))
+        .unwrap();
     fs.create_dir_all(b"/plain").unwrap();
     drop(fs.create_new(b"/secret").unwrap());
-    fs.set_mode(b"/secret", 0o600).unwrap();
+    fs.set_permissions(b"/secret", unix::Permissions::from_mode(0o600))
+        .unwrap();
     drop(fs.create_new(b"/other").unwrap());
-    fs.set_mode(b"/other", 0o604).unwrap();
+    fs.set_permissions(b"/other", unix::Permissions::from_mode(0o604))
+        .unwrap();
 
-    assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o644);
-    assert_eq!(base.metadata(b"/dir").unwrap().mode(), 0o755);
+    assert_eq!(
+        base.metadata(b"/dir/a").unwrap().permissions().mode(),
+        0o644
+    );
+    assert_eq!(base.metadata(b"/dir").unwrap().permissions().mode(), 0o755);
 
     assert_eq!(
         changes(&fs)
@@ -1612,7 +1651,7 @@ fn stages_modes() {
             .find(|change| change.path.as_bytes() == path.as_bytes())
             .unwrap();
         let mode = |contents: &Option<Contents<unix::PathBuf>>| {
-            contents.as_ref().map(|c| c.metadata().mode())
+            contents.as_ref().map(|c| c.metadata().permissions().mode())
         };
         (mode(&change.before), mode(&change.after))
     };
@@ -1625,7 +1664,9 @@ fn stages_modes() {
         .operations()
         .iter()
         .map(|op| {
-            let mode = op.mode().map_or(String::new(), |mode| format!(" {mode:o}"));
+            let mode = op.permissions().map_or(String::new(), |permissions| {
+                format!(" {:o}", permissions.mode())
+            });
             format!(
                 "{} {}{mode}",
                 op.name(),
@@ -1641,17 +1682,17 @@ fn stages_modes() {
             "create_with_mode /other 604",
             "create_dir /plain",
             "create_dir_with_mode /private 700",
-            "set_mode /private 700",
+            "set_permissions /private 700",
             "create_dir_with_mode /private/deeper 700",
-            "set_mode /private/deeper 700",
+            "set_permissions /private/deeper 700",
             "create_with_mode /secret 600",
             "copy /copy",
-            "set_mode /dir/a 600",
-            "set_mode /copy 640",
-            "set_mode /dir 500",
-            "set_mode /moved 755",
-            "set_mode /other 604",
-            "set_mode /secret 600",
+            "set_permissions /dir/a 600",
+            "set_permissions /copy 640",
+            "set_permissions /dir 500",
+            "set_permissions /moved 755",
+            "set_permissions /other 604",
+            "set_permissions /secret 600",
         ]
     );
 
@@ -1670,7 +1711,7 @@ fn stages_modes() {
         ("/other", 0o604),
     ] {
         assert_eq!(
-            base.metadata(path.as_bytes()).unwrap().mode(),
+            base.metadata(path.as_bytes()).unwrap().permissions().mode(),
             mode,
             "{path}"
         );
@@ -1909,6 +1950,26 @@ impl Random {
 fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
     let (fs, x, y) = (&env.fs, env.path(a), env.path(b));
 
+    let readonly = |path: &Path| {
+        let metadata = fs.symlink_metadata(path);
+        metadata.is_ok_and(|metadata| metadata.permissions().readonly())
+    };
+
+    // Which what is staged does anyway, see `windows::Staged::set_permissions`.
+    if env.windows {
+        let denied = match what {
+            9..=12 => readonly(&y),
+            19 => fs
+                .metadata(&x)
+                .is_ok_and(|metadata| metadata.permissions().readonly()),
+            _ => false,
+        };
+
+        if denied {
+            return Err(ErrorKind::PermissionDenied);
+        }
+    }
+
     let result = match what {
         0 | 1 => fs.create_dir_all(&x),
         2..=4 => (|| {
@@ -1927,6 +1988,11 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         15 => fs.remove_file(&x),
         16 => fs.remove_dir(&x),
         18 if !env.windows => env.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
+        18 => fs.symlink_metadata(&x).and_then(|metadata| {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(!permissions.readonly());
+            fs.set_permissions(&x, permissions)
+        }),
         19 => fs
             .open_with(&x, OpenOptions::new().append(true))
             .and_then(|mut file| file.write_all(b.as_bytes())),
@@ -2361,6 +2427,21 @@ fn random_unix_by_case() {
     }
 }
 
+/// Changes whose metadata is as this platform says it, see
+/// [`paths::native_stat`].
+fn as_native(mut changes: Vec<Change>) -> Vec<Change> {
+    for change in &mut changes {
+        for contents in [&mut change.before, &mut change.after]
+            .into_iter()
+            .flatten()
+        {
+            contents.metadata = paths::native_stat(contents.metadata);
+        }
+    }
+
+    changes
+}
+
 /// What is staged like on a platform, with paths given as described in
 /// [`paths`].
 impl Staging for unix::Staged {
@@ -2376,11 +2457,11 @@ impl Staging for unix::Staged {
 
     fn changes(&self) -> io::Result<Vec<Change>> {
         let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::unix(path)?.into());
-        Ok(map_changes(
+        Ok(as_native(map_changes(
             unix::Staged::changes(self)?,
             paths::from_unix,
             back,
-        ))
+        )))
     }
 
     fn operations(&self) -> Vec<Operation> {
@@ -2408,11 +2489,11 @@ impl Staging for windows::Staged {
 
     fn changes(&self) -> io::Result<Vec<Change>> {
         let back: fn(&PathBuf) -> io::Result<_> = |path| Ok(paths::windows(path)?.into());
-        Ok(map_changes(
+        Ok(as_native(map_changes(
             windows::Staged::changes(self)?,
             paths::from_windows,
             back,
-        ))
+        )))
     }
 
     fn operations(&self) -> Vec<Operation> {
@@ -2762,7 +2843,8 @@ fn open_files_are_known_as_staged() {
     base.put(b"/linked", b"linked").unwrap();
 
     let fs = unix::Staged::new(base.clone());
-    fs.set_mode(b"/moded", 0o600).unwrap();
+    fs.set_permissions(b"/moded", unix::Permissions::from_mode(0o600))
+        .unwrap();
     fs.hard_link(b"/linked", b"/link").unwrap();
     let read: crate::Elsewhere = Arc::new(|| Ok(b"data".to_vec()));
     fs.create_from(b"/elsewhere", 4, read).unwrap();
@@ -3040,8 +3122,12 @@ impl crate::windows::filesystem::sealed::Sealed for ShortName {
 }
 
 impl windows::filesystem::Dispatch for ShortName {
-    fn set_only_read(&self, path: &windows::Path) -> io::Result<()> {
-        self.inner.set_only_read(&self.long(path))
+    fn set_permissions(
+        &self,
+        path: &windows::Path,
+        permissions: windows::Permissions,
+    ) -> io::Result<()> {
+        self.inner.set_permissions(self.long(path), permissions)
     }
 
     fn current_dir(&self) -> io::Result<windows::PathBuf> {
@@ -3537,8 +3623,10 @@ fn staged_owners() {
         ),
         (
             |fs| {
-                fs.set_mode(b"/file", 0o600).unwrap();
-                fs.set_mode(b"/dir", 0o700).unwrap();
+                fs.set_permissions(b"/file", unix::Permissions::from_mode(0o600))
+                    .unwrap();
+                fs.set_permissions(b"/dir", unix::Permissions::from_mode(0o700))
+                    .unwrap();
             },
             &[(b"/file", true), (b"/dir", true)],
         ),
@@ -3977,6 +4065,182 @@ fn windows_link_types() {
     check(&staged.into());
     check(&base.clone().into());
     check(&windows::Staged::new(base).into());
+}
+
+/// Whether something can only be read is staged for whatever it is, and is done
+/// last when it is applied, only where it differs from what it would be.
+#[test]
+fn windows_permissions() {
+    fn w(path: &str) -> Vec<u16> {
+        format!(r"C:\{path}").encode_utf16().collect()
+    }
+
+    let base = windows::Memory::new_ntfs();
+    let set = |fs: &windows::Filesystem, path: &str, readonly: bool| {
+        let mut permissions = fs.symlink_metadata(w(path)).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        fs.set_permissions(w(path), permissions).unwrap();
+    };
+    let below = windows::Filesystem::from(base.clone());
+
+    for dir in ["dir", "cleared", "merged", "gone"] {
+        base.create_dir_all(w(dir)).unwrap();
+    }
+
+    for file in ["a", "b", "shut", "twice", "both", "same", "gone/file"] {
+        base.put(w(file), file.as_bytes()).unwrap();
+    }
+
+    base.hard_link(w("both"), w("other")).unwrap();
+    base.symlink(w("a"), w("link")).unwrap();
+
+    for path in ["cleared", "merged", "gone", "gone/file", "shut", "same"] {
+        set(&below, path, true);
+    }
+
+    let staged = windows::Staged::new(base.clone());
+    let fs = windows::Filesystem::from(staged.clone());
+
+    for path in ["dir", "a", "link", "both", "same", "twice"] {
+        set(&fs, path, true);
+    }
+
+    set(&fs, "twice", false);
+    set(&fs, "cleared", false);
+    set(&fs, "shut", false);
+    fs.rename(w("a"), w("moved")).unwrap();
+
+    // What is made in place of a directory that can only be read is not one.
+    fs.remove_dir(w("merged")).unwrap();
+    fs.create_dir_all(w("merged")).unwrap();
+    fs.remove_dir_all(w("gone")).unwrap();
+
+    // A copy is what it is a copy of, until it is set to be something else.
+    fs.copy(w("same"), w("copy")).unwrap();
+    fs.copy(w("same"), w("open")).unwrap();
+    set(&fs, "open", false);
+
+    fs.create_dir_all(w("new")).unwrap();
+    fs.create_new(w("new/file")).unwrap();
+    fs.symlink(w("b"), w("new/link")).unwrap();
+
+    for path in ["new", "new/file", "new/link"] {
+        set(&fs, path, true);
+    }
+
+    let expected = [
+        ("dir", true),
+        ("moved", true),
+        ("link", true),
+        ("both", true),
+        ("other", true),
+        ("same", true),
+        ("twice", false),
+        ("cleared", false),
+        ("shut", false),
+        ("merged", false),
+        ("copy", true),
+        ("open", false),
+        ("new", true),
+        ("new/file", true),
+        ("new/link", true),
+        ("b", false),
+    ];
+
+    let check = |fs: &windows::Filesystem| {
+        for (path, readonly) in expected {
+            let metadata = fs.symlink_metadata(w(path)).unwrap();
+            assert_eq!(metadata.permissions().readonly(), readonly, "{path}");
+        }
+    };
+
+    check(&fs);
+    assert!(!base.metadata(w("dir")).unwrap().permissions().readonly());
+
+    let changes = staged.changes().unwrap().into_iter();
+    let changed = changes
+        .filter(|change| matches!(change.change, ChangeKind::Changed))
+        .map(|change| {
+            let readonly = |contents: Option<Contents<windows::PathBuf>>| {
+                contents.unwrap().metadata().permissions().readonly()
+            };
+            let path = String::from_utf16(change.path.as_wide()).unwrap();
+            (path, readonly(change.before), readonly(change.after))
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        changed,
+        [
+            ("C:\\both", false, true),
+            ("C:\\cleared", true, false),
+            ("C:\\dir", false, true),
+            ("C:\\link", false, true),
+            ("C:\\merged", true, false),
+            ("C:\\other", false, true),
+            ("C:\\shut", true, false),
+        ]
+        .map(|(path, before, after)| (path.to_string(), before, after))
+    );
+
+    let operations = staged.operations();
+    let first = operations
+        .iter()
+        .position(|operation| operation.permissions().is_some())
+        .unwrap();
+    let mut last = operations[first..]
+        .iter()
+        .map(|operation| {
+            assert_eq!(operation.name(), "set_permissions");
+            operation.to_string()
+        })
+        .collect::<Vec<_>>();
+    last.sort();
+
+    assert_eq!(
+        last,
+        [
+            r"making C:\both read-only",
+            r"making C:\cleared writable",
+            r"making C:\dir read-only",
+            r"making C:\link read-only",
+            r"making C:\merged writable",
+            r"making C:\moved read-only",
+            r"making C:\new read-only",
+            r"making C:\new\file read-only",
+            r"making C:\new\link read-only",
+            r"making C:\open writable",
+            r"making C:\shut writable",
+        ]
+    );
+
+    staged.apply().unwrap();
+    check(&below);
+    check(&fs);
+    assert!(staged.operations().is_empty());
+}
+
+/// Whether something can only be read is relied on being what it was once it is
+/// set, also for a directory, where nothing else about it is.
+#[test]
+fn windows_permissions_changed_below() {
+    let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    let readonly = windows::Permissions::from_readonly(true);
+
+    for name in [r"C:\dir", r"C:\file", r"C:\link"] {
+        let base = windows::Memory::new_ntfs();
+        base.create_dir_all(path(r"C:\dir")).unwrap();
+        base.put(path(r"C:\file"), b"hello").unwrap();
+        base.symlink(path("file"), path(r"C:\link")).unwrap();
+
+        let staged = windows::Staged::new(base.clone());
+        staged.set_permissions(path(name), readonly).unwrap();
+        base.set_permissions(path(name), readonly).unwrap();
+
+        let error = staged.apply().unwrap_err();
+        assert!(matches!(error.reason, Reason::Changed(..)), "{name}");
+        assert_eq!(error.operation.name(), "set_permissions");
+    }
 }
 
 /// Everything on Windows says when it was created, even what nothing made.

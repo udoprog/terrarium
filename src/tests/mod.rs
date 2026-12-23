@@ -130,7 +130,10 @@ impl<'a> Env<'a> {
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> std::io::Result<()> {
-        self.unix().unwrap().set_mode(&paths::unix(path)?, mode)
+        let permissions = unix::Permissions::from_mode(mode);
+        self.unix()
+            .unwrap()
+            .set_permissions(&paths::unix(path)?, permissions)
     }
 
     /// Create a file which can be executed if [`Self::executables`].
@@ -1040,7 +1043,7 @@ fn building_directories(env: &Env) {
     };
 
     let path = |path: &str| paths::unix(&env.path(path)).unwrap();
-    let mode = |name: &str| fs.metadata(path(name)).unwrap().mode();
+    let mode = |name: &str| fs.metadata(path(name)).unwrap().permissions().mode();
 
     // Every directory that is created gets them, less the umask, which leaves
     // those of the owner, and those that are there keep their own.
@@ -1941,6 +1944,11 @@ fn open_metadata(env: &Env) {
     use std::io::SeekFrom;
 
     let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
+    // As this platform says it, like `look` does.
+    let known = |file: &crate::File| {
+        let stat = crate::file::stat(file).unwrap();
+        crate::Metadata::from(paths::native_stat(stat))
+    };
 
     let mut file = env.fs.create_new(env.path("a")).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 0);
@@ -1949,26 +1957,26 @@ fn open_metadata(env: &Env) {
     let metadata = file.metadata().unwrap();
     assert!(metadata.is_file());
     assert_eq!(metadata.len(), 5);
-    assert_eq!(metadata, look("a"));
+    assert_eq!(known(&file), look("a"));
     assert_eq!(file.stream_position().unwrap(), 1);
 
     file.set_len(3).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 3);
-    assert_eq!(file.metadata().unwrap(), look("a"));
+    assert_eq!(known(&file), look("a"));
     assert_eq!(file.stream_position().unwrap(), 1);
 
     // What is written through something else is seen at once, by what is
     // only open for reading too.
     let read = env.fs.open(env.path("a")).unwrap();
-    assert_eq!(read.metadata().unwrap(), look("a"));
+    assert_eq!(known(&read), look("a"));
     let append = OpenOptions::new().append(true).clone();
     let mut other = env.fs.open_with(env.path("a"), &append).unwrap();
     other.write_all(b"!!").unwrap();
     drop(other);
     assert_eq!(file.metadata().unwrap().len(), 5);
     assert_eq!(read.metadata().unwrap().len(), 5);
-    assert_eq!(file.metadata().unwrap(), look("a"));
-    assert_eq!(read.metadata().unwrap(), look("a"));
+    assert_eq!(known(&file), look("a"));
+    assert_eq!(known(&read), look("a"));
     assert_eq!(file.stream_position().unwrap(), 1);
 
     // Which Windows can't rename or remove while it is open.
@@ -1978,8 +1986,8 @@ fn open_metadata(env: &Env) {
 
     let id = look("a").id();
     env.rename("a", "b").unwrap();
-    assert_eq!(file.metadata().unwrap(), look("b"));
-    assert_eq!(read.metadata().unwrap(), look("b"));
+    assert_eq!(known(&file), look("b"));
+    assert_eq!(known(&read), look("b"));
 
     env.fs.remove_file(env.path("b")).unwrap();
 
@@ -2442,7 +2450,7 @@ fn modes(env: &Env) {
     };
     let path = |path: &str| paths::unix(&env.path(path)).unwrap();
     let look = |name: &str| fs.metadata(path(name)).unwrap();
-    let mode = |path: &str| look(path).mode();
+    let mode = |path: &str| look(path).permissions().mode();
     let set = |path: &str, mode: u32| env.set_mode(&env.path(path), mode);
 
     env.write("file", "hello");

@@ -11,6 +11,9 @@ use alloc::vec::Vec;
 
 use crate::{File, windows};
 
+/// What something that can only be read has.
+const READONLY: windows::Permissions = windows::Permissions::from_readonly(true);
+
 /// What each step of a script does to `fs`. What is opened stays open by the
 /// name that it was opened by, until it is closed or the script ends.
 fn run(fs: &windows::Filesystem, settle: &dyn Fn(), script: &[&'static str]) -> Vec<String> {
@@ -46,6 +49,15 @@ fn run(fs: &windows::Filesystem, settle: &dyn Fn(), script: &[&'static str]) -> 
                 open.insert(words[1], fs.open_with(path(1), &options)?);
             }
             "close" => _ = open.remove(words[1]),
+            "lock" => drop(fs.lock(path(1))?),
+            "readonly" | "writable" => {
+                let permissions = windows::Permissions::from_readonly(words[0] == "readonly");
+                fs.set_permissions(path(1), permissions)?;
+            }
+            "isreadonly" => {
+                let metadata = fs.metadata(path(1))?;
+                return Ok(metadata.permissions().readonly().to_string());
+            }
             "over" => {
                 let mut file = &open[words[1]];
                 file.seek(SeekFrom::Start(0))?;
@@ -390,7 +402,7 @@ pub(super) fn replaces(
     staged.apply().unwrap();
     assert_eq!(read(&base, &a), expected);
     assert_eq!(base.metadata(&b).is_ok(), !moved);
-    base.metadata(&a).unwrap().stat().only_read()
+    base.metadata(&a).unwrap().permissions().readonly()
 }
 
 /// What is written to can only be read if it could before, also where it is
@@ -407,7 +419,7 @@ fn only_read_is_kept() {
             for only_read in [false, true] {
                 let set = |fs: &windows::Filesystem, a: &windows::Path| {
                     if only_read {
-                        fs.set_only_read(a).unwrap();
+                        fs.set_permissions(a, READONLY).unwrap();
                     }
                 };
 
@@ -422,14 +434,122 @@ fn only_read_is_kept() {
     }
 }
 
+/// What each step did, without what it was.
+fn did(steps: &[String]) -> Vec<&str> {
+    let steps = steps.iter();
+    steps.map(|step| step.split_once(": ").unwrap().1).collect()
+}
+
+/// What a file that can only be read is kept from in memory, like on Windows,
+/// where what is staged is not.
+#[test]
+fn only_read_is_denied() {
+    let writes = &[
+        "write f hello",
+        "write g other",
+        "readonly f",
+        "append f !",
+        "truncate f",
+        "writer f",
+        "lock f",
+        "mv g f",
+        "cat f",
+        // What is done to a name of it rather than to it is fine, and so is what
+        // is done once it no longer can only be read.
+        "link f h",
+        "mv h i",
+        "mv f i",
+        "append i !",
+        "writable i",
+        "append i !",
+        "cat i",
+        "readonly i",
+        "rm i",
+        "cat f",
+    ];
+
+    let fs = windows::Memory::new_ntfs().into();
+    assert_eq!(
+        did(&run(&fs, &|| (), writes)),
+        [
+            "",
+            "",
+            "",
+            "PermissionDenied",
+            "PermissionDenied",
+            "PermissionDenied",
+            "PermissionDenied",
+            "PermissionDenied",
+            "hello",
+            "",
+            "",
+            "",
+            "PermissionDenied",
+            "",
+            "",
+            "hello!",
+            "",
+            "",
+            "NotFound",
+        ]
+    );
+
+    let staged = windows::Staged::new(windows::Memory::new_ntfs());
+    let fs = staged.clone().into();
+    let settle = || staged.apply().unwrap();
+
+    let script = [
+        "write f hello",
+        "write g other",
+        "readonly f",
+        "append f !",
+        "cat f",
+        "settle",
+        "append f !",
+        "settle",
+        "cat f",
+        "isreadonly f",
+        "mv g f",
+        "settle",
+        "cat f",
+        "isreadonly f",
+    ];
+
+    assert_eq!(
+        did(&run(&fs, &settle, &script)),
+        [
+            "", "", "", "", "hello!", "", "", "", "hello!!", "true", "", "", "other", "false"
+        ]
+    );
+}
+
+/// A directory that can only be read is like any other, and what has a file open
+/// that is made one that can only be read keeps writing to it.
+#[test]
+fn only_read_does_not_stop() {
+    let fs = windows::Memory::new_ntfs();
+    let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    fs.create_dir_all(path(r"C:\dir")).unwrap();
+    fs.set_permissions(path(r"C:\dir"), READONLY).unwrap();
+    let mut file = fs.create_new(path(r"C:\dir\file")).unwrap();
+    fs.set_permissions(path(r"C:\dir\file"), READONLY).unwrap();
+    file.write_all(b"hello").unwrap();
+    drop(file);
+    assert_eq!(fs.metadata(path(r"C:\dir\file")).unwrap().len(), 5);
+    fs.rename(path(r"C:\dir"), path(r"C:\moved")).unwrap();
+    let metadata = fs.metadata(path(r"C:\moved")).unwrap();
+    assert!(metadata.permissions().readonly());
+    fs.remove_dir_all(path(r"C:\moved")).unwrap();
+    assert!(!fs.exists(path(r"C:\moved")));
+}
+
 /// What it is a copy of can only be read, so a copy can as well.
 #[test]
 fn only_read_is_copied() {
     let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
     let base = windows::Memory::new_ntfs();
     base.put(path(r"C:\a"), b"hello").unwrap();
-    base.set_only_read(windows::Path::new(&path(r"C:\a")))
-        .unwrap();
+    base.set_permissions(path(r"C:\a"), READONLY).unwrap();
 
     let staged = windows::Staged::new(base.clone());
     staged.copy(path(r"C:\a"), path(r"C:\b")).unwrap();
@@ -440,5 +560,8 @@ fn only_read_is_copied() {
     staged.apply().unwrap();
 
     let metadata = base.metadata(path(r"C:\b")).unwrap();
-    assert_eq!((metadata.len(), metadata.stat().only_read()), (6, true));
+    assert_eq!(
+        (metadata.len(), metadata.permissions().readonly()),
+        (6, true)
+    );
 }

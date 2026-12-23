@@ -69,7 +69,7 @@ pub use self::staged::Staged;
 #[doc(inline)]
 pub use terrarium_core::windows::{
     DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path, PathBuf,
-    ReadDir, SystemTime,
+    Permissions, ReadDir, SystemTime,
 };
 #[cfg(windows)]
 #[doc(inline)]

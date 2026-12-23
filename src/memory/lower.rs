@@ -182,6 +182,23 @@ pub(crate) trait Lower: Send + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Set whether something can only be read, which only those that stage
+    /// changes on Windows can do.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be looked at, or can't be changed.
+    fn set_only_read(&mut self, node: Self::Origin, only_read: bool) -> io::Result<()> {
+        _ = (node, only_read);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Whether a file that can only be read can't be written to or replaced.
+    /// What is staged can be, since it is not done to the file itself.
+    fn denies_only_read(&self) -> bool {
+        true
+    }
+
     /// The time that a change gets, if it goes by the clock of the lower
     /// layer rather than by that of the filesystem in memory.
     fn now(&self) -> Option<Time> {

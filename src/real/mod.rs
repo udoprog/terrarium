@@ -17,7 +17,7 @@ use crate::metadata::{Stat, found};
 use crate::native::{self, NativeReal};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
-use crate::{DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, ReadDir};
+use crate::{DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Permissions, ReadDir};
 
 /// What is known about a file of the operating system, the way that the
 /// filesystems go by, which is what [`NativeReal`] says about its path.
@@ -371,6 +371,37 @@ impl Real {
     /// ```
     pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
         NativeReal.create_dir_with(&*native::path(path.as_ref()), builder.native())
+    }
+
+    /// See [`Filesystem::set_permissions`](crate::Filesystem::set_permissions).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let fs = Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// let mut permissions = fs.metadata(dir.path().join("file"))?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions(dir.path().join("file"), permissions)?;
+    /// assert!(fs.metadata(dir.path().join("file"))?.permissions().readonly());
+    /// # // So that it can be removed.
+    /// # permissions.set_readonly(false);
+    /// # fs.set_permissions(dir.path().join("file"), permissions)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        NativeReal.set_permissions(&*native::path(path.as_ref()), permissions.into_native())
     }
 
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
@@ -897,10 +928,5 @@ impl FilesystemExt for Real {
     #[inline]
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         NativeReal.capabilities(&*native::path(path.as_ref()))
-    }
-
-    #[inline]
-    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        NativeReal.set_mode(&*native::path(path.as_ref()), mode)
     }
 }

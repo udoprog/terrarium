@@ -98,7 +98,7 @@ fn unix_entries_that_are_missing() {
     unsupported(fs.capabilities("/a"));
     unsupported(fs.create_dir_all("/a"));
     unsupported(fs.create_dir_with("/a", &unix::DirBuilder::new()));
-    unsupported(fs.set_mode("/a", 0o644));
+    unsupported(fs.set_permissions("/a", unix::Permissions::from_mode(0o644)));
     unsupported(fs.set_times("/a", unix::FileTimes::new()));
     unsupported(fs.set_times_nofollow("/a", unix::FileTimes::new()));
     unsupported(fs.open("/a"));
@@ -158,7 +158,7 @@ fn windows_entries_that_are_missing() {
     unsupported(fs.symlink_dir(a, b));
     unsupported(fs.symlink_file(a, b));
     unsupported(fs.overwrite(a));
-    unsupported(fs.set_only_read(a));
+    unsupported(fs.set_permissions(a, windows::Permissions::from_readonly(true)));
     unsupported(fs.replace(a, b));
     assert_eq!((fs.rules(), fs.now()), (None, None));
 }

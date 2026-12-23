@@ -11,7 +11,9 @@ use alloc::vec::Vec;
 
 use crate::unix::SystemTime;
 use crate::unix::rules::Rules;
-use crate::unix::{DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, ReadDir};
+use crate::unix::{
+    DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions, ReadDir,
+};
 use crate::{Capabilities, File, Lock};
 
 /// What can be done with a filesystem that behaves like on Unix, which is
@@ -42,7 +44,8 @@ pub struct VTable {
     pub(crate) capabilities: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Capabilities>>,
     pub(crate) create_dir_with:
         Option<unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>>,
-    pub(crate) set_mode: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<()>>,
+    pub(crate) set_permissions:
+        Option<unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>>,
     pub(crate) set_times: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
     pub(crate) set_times_nofollow:
         Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
@@ -99,7 +102,7 @@ impl VTable {
             read_dir: None,
             capabilities: None,
             create_dir_with: None,
-            set_mode: None,
+            set_permissions: None,
             set_times: None,
             set_times_nofollow: None,
             open: None,
@@ -221,11 +224,11 @@ impl VTable {
     }
 
     #[must_use]
-    pub const fn set_mode(
+    pub const fn set_permissions(
         mut self,
-        f: unsafe fn(NonNull<()>, &Path, u32) -> io::Result<()>,
+        f: unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>,
     ) -> Self {
-        self.set_mode = Some(f);
+        self.set_permissions = Some(f);
         self
     }
 

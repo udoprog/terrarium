@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use super::erased::Dispatch;
 use crate::metadata::Stat;
 use crate::time::Times;
-use crate::{File, Filesystem, Lock, Metadata, OpenOptions, ReadDir, unix, windows};
+use crate::{File, Filesystem, Lock, Metadata, OpenOptions, Permissions, ReadDir, unix, windows};
 
 /// A [`unix::Filesystem`] given paths.
 pub(super) struct Unix {
@@ -127,14 +127,24 @@ pub(super) fn from_windows(path: windows::PathBuf) -> PathBuf {
     windows_path(path.into_vec()).unwrap()
 }
 
-/// What is known about something, as this platform says it. A filesystem
-/// that behaves like on Windows has no permission bits to give one on Unix,
-/// so it has none set there, which only these tests ever see.
+/// What is known about something, as this platform says it. Whether it can only
+/// be read is all that a filesystem that behaves like on Windows has of
+/// permission bits, so those that it is given on Unix are what says that, and
+/// the other way around.
+pub(super) fn native_stat(mut stat: Stat) -> Stat {
+    match stat.mode {
+        Some(mode) => stat.only_read = mode & 0o222 == 0,
+        None => stat.mode = Some(if stat.only_read { 0o444 } else { 0o644 }),
+    }
+
+    stat
+}
+
 fn native<T>(metadata: io::Result<T>) -> io::Result<Metadata>
 where
     Stat: From<T>,
 {
-    metadata.map(|metadata| Metadata::from(Stat::from(metadata)))
+    metadata.map(|metadata| Metadata::from(native_stat(Stat::from(metadata))))
 }
 
 /// The options for this platform as they are on Unix, exactly so if this is
@@ -233,9 +243,17 @@ impl Dispatch for Unix {
         self.inner.capabilities(&unix_units(path)?)
     }
 
-    #[cfg(unix)]
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&unix_units(path)?, mode)
+    fn set_permissions(&self, path: &Path, permissions: Permissions) -> io::Result<()> {
+        let path = unix_units(path)?;
+        #[cfg(unix)]
+        let permissions = permissions.into_native();
+        #[cfg(not(unix))]
+        let permissions = {
+            let mut own = self.inner.metadata(&path)?.permissions();
+            own.set_readonly(permissions.readonly());
+            own
+        };
+        self.inner.set_permissions(&path, permissions)
     }
 
     fn current_dir(&self) -> io::Result<PathBuf> {
@@ -378,9 +396,10 @@ impl Dispatch for Windows {
         Ok(crate::Capabilities::NONE)
     }
 
-    #[cfg(unix)]
-    fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    fn set_permissions(&self, path: &Path, permissions: Permissions) -> io::Result<()> {
+        let permissions = windows::Permissions::from_readonly(permissions.readonly());
+        self.inner
+            .set_permissions(&windows_units(path)?, permissions)
     }
 
     fn current_dir(&self) -> io::Result<PathBuf> {

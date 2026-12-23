@@ -20,7 +20,7 @@ use crate::time::SystemTime;
 use crate::time::Times;
 use crate::vtable::{FileVTable, LockVTable, call};
 #[cfg(any(unix, windows))]
-use crate::{Metadata, ReadDir};
+use crate::{Metadata, Permissions, ReadDir};
 
 /// What something is, no matter what it is called. Two names that have the
 /// same are names of the same file.
@@ -1347,6 +1347,37 @@ impl Filesystem {
     pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
         self.inner
             .create_dir_with(&*native::path(path.as_ref()), builder.native())
+    }
+
+    /// Set what may be done with what is at a path, like
+    /// [`std::fs::set_permissions`]. As with std, what a symbolic link leads
+    /// to is what gets them on Unix, and the link itself on Windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed, with
+    /// [`io::ErrorKind::NotFound`] if nothing is there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// fs.write("/file", "hello")?;
+    /// let mut permissions = fs.metadata("/file")?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions("/file", permissions)?;
+    /// assert!(fs.metadata("/file")?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        self.inner
+            .set_permissions(&*native::path(path.as_ref()), permissions.into_native())
     }
 
     /// Set the times of what a path leads to, following symbolic links, like

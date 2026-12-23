@@ -469,7 +469,7 @@ impl Filesystem {
     /// let mut builder = unix::DirBuilder::new();
     /// assert!(fs.create_dir_with(b"/a/b", builder.mode(0o700)).is_err());
     /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
-    /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
+    /// assert_eq!(fs.metadata(b"/a/b")?.permissions().mode(), 0o700);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_with(
@@ -481,8 +481,8 @@ impl Filesystem {
         call!(self.create_dir_with(path, builder))
     }
 
-    /// Set the permission bits of what a path leads to, following symbolic
-    /// links.
+    /// Set what may be done with what a path leads to, following symbolic
+    /// links, like [`std::fs::set_permissions`].
     ///
     /// # Errors
     ///
@@ -495,13 +495,17 @@ impl Filesystem {
     ///
     /// let fs = unix::Filesystem::from(unix::Memory::new());
     /// fs.create_dir_all(b"/dir")?;
-    /// fs.set_mode(b"/dir", 0o700)?;
-    /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
+    /// fs.set_permissions(b"/dir", unix::Permissions::from_mode(0o700))?;
+    /// assert_eq!(fs.metadata(b"/dir")?.permissions().mode(), 0o700);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: unix::Permissions,
+    ) -> io::Result<()> {
         let path = path.as_ref();
-        call!(self.set_mode(path, mode))
+        call!(self.set_permissions(path, permissions))
     }
 
     /// Set the times of what a path leads to, following symbolic links,

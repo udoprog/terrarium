@@ -17,7 +17,9 @@ use crate::metadata::found;
 use crate::native::{self, NativeFilesystem, NativeStaged};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
-use crate::{DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, ReadDir};
+use crate::{
+    DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, Permissions, ReadDir,
+};
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -607,6 +609,35 @@ impl Staged {
             .create_dir_with(&*native::path(path.as_ref()), builder.native())
     }
 
+    /// See [`Filesystem::set_permissions`](crate::Filesystem::set_permissions).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// let fs = Staged::new(memory);
+    /// let mut permissions = fs.metadata("/file")?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions("/file", permissions)?;
+    /// assert!(fs.metadata("/file")?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        self.inner
+            .set_permissions(&*native::path(path.as_ref()), permissions.into_native())
+    }
+
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -1154,10 +1185,5 @@ impl FilesystemExt for Staged {
     #[inline]
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         self.inner.capabilities(&*native::path(path.as_ref()))
-    }
-
-    #[inline]
-    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&*native::path(path.as_ref()), mode)
     }
 }

@@ -943,7 +943,7 @@ mod public {
         /// let mut builder = unix::DirBuilder::new();
         /// assert!(fs.create_dir_with(b"/a/b", builder.mode(0o700)).is_err());
         /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.mode(), 0o700);
+        /// assert_eq!(fs.metadata(b"/a/b")?.permissions().mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_with(
@@ -960,8 +960,8 @@ mod public {
             self.inner.create_dir(path, mode)
         }
 
-        /// Set the permission bits (`0o7777`) of what a path leads to, following
-        /// symbolic links. Nothing is denied by them.
+        /// Set what may be done with what a path leads to, following symbolic
+        /// links, like [`std::fs::set_permissions`]. Nothing is denied by it.
         ///
         /// # Errors
         ///
@@ -974,13 +974,17 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/dir")?;
-        /// fs.set_mode(b"/dir", 0o700)?;
-        /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o700);
+        /// fs.set_permissions(b"/dir", unix::Permissions::from_mode(0o700))?;
+        /// assert_eq!(fs.metadata(b"/dir")?.permissions().mode(), 0o700);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+        pub fn set_permissions(
+            &self,
+            path: impl AsRef<Path>,
+            permissions: unix::Permissions,
+        ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_mode(path, mode)
+            self.inner.set_mode(path, permissions.mode())
         }
 
         /// Set the times of what a path leads to, following symbolic links,

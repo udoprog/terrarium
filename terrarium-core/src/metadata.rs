@@ -9,13 +9,13 @@
 use std::io;
 
 #[cfg(any(unix, windows))]
-use crate::FileType;
-#[cfg(any(unix, windows))]
 use crate::SystemTime;
 use crate::kind::Kind;
 #[cfg(any(unix, windows))]
 use crate::native::NativeMetadata;
 use crate::{FileId, unix};
+#[cfg(any(unix, windows))]
+use crate::{FileType, Permissions};
 
 /// Whether something was there when it was looked up, which is an error if that
 /// failed for any other reason than there being nothing.
@@ -197,8 +197,8 @@ impl Stat {
 
 /// What is known about something in a filesystem, which is what a
 /// [`Filesystem`] says. It is what a [`unix::Metadata`] or a
-/// [`windows::Metadata`] is, whichever this is built for. The permission bits
-/// and the owner that only Unix has are there through `unix::MetadataExt`,
+/// [`windows::Metadata`] is, whichever this is built for. The mode and the
+/// owner that only Unix has are there through `unix::MetadataExt`,
 /// which is only there on Unix.
 ///
 /// [`Filesystem`]: crate::Filesystem
@@ -310,6 +310,23 @@ impl Metadata {
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
         self.inner.is_symlink()
+    }
+
+    /// What may be done with it, like [`std::fs::Metadata::permissions`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert!(!fs.metadata("/file")?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn permissions(&self) -> Permissions {
+        Permissions::from_native(self.inner.permissions())
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

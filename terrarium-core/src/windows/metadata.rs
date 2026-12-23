@@ -3,12 +3,13 @@
 
 use crate::FileId;
 use crate::metadata::Stat;
-use crate::windows::FileType;
 use crate::windows::SystemTime;
+use crate::windows::{FileType, Permissions};
 
 /// What is known about something in a filesystem that behaves like one on
 /// Windows, which is what a [`windows::Filesystem`] says. Windows has no
-/// permission bits, so there are none here.
+/// permission bits, only whether something can only be read, which is what
+/// [`Self::permissions`] has.
 ///
 /// [`windows::Filesystem`]: crate::windows::Filesystem
 ///
@@ -31,8 +32,7 @@ pub struct Metadata {
     len: u64,
     /// How many names it has, if that is known.
     nlink: Option<u64>,
-    /// Whether it is a file that can only be read.
-    only_read: bool,
+    permissions: Permissions,
     changed: SystemTime,
     modified: SystemTime,
     created: SystemTime,
@@ -47,7 +47,7 @@ impl Metadata {
             file_type: FileType::from_kind(stat.kind()).with_directory(stat.directory()),
             len: stat.len(),
             nlink: stat.nlink(),
-            only_read: stat.only_read(),
+            permissions: Permissions::from_readonly(stat.only_read()),
             changed: SystemTime::from_unix(stat.changed()),
             modified: SystemTime::from_unix(stat.modified()),
             created: stat
@@ -64,7 +64,7 @@ impl Metadata {
             .with_directory(self.file_type.directory())
             .with_len(self.len)
             .with_nlink(self.nlink)
-            .with_only_read(self.only_read)
+            .with_only_read(self.permissions.readonly())
             .with_changed(self.changed.to_unix())
             .with_modified(self.modified.to_unix())
             .with_created(Some(self.created.to_unix()))
@@ -146,6 +146,24 @@ impl Metadata {
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
         self.file_type.is_symlink()
+    }
+
+    /// What may be done with it, like [`std::fs::Metadata::permissions`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// assert!(!fs.metadata(&w(r"C:\file"))?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn permissions(&self) -> Permissions {
+        self.permissions
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

@@ -581,7 +581,7 @@ impl World {
         changes::entry(&Side {
             kind: Kind::from(metadata.file_type()),
             len: metadata.len(),
-            mode: Some(metadata.mode()),
+            mode: Some(metadata.permissions().mode()),
             open: &|| self.base.open(path),
             target: &|| self.base.read_link(path).map(|target| show(&target)),
         })
@@ -674,7 +674,7 @@ fn side(contents: &Contents<unix::PathBuf>) -> io::Result<(Entry, Option<Vec<u8>
     changes::entry(&Side {
         kind: Kind::from(metadata.file_type()),
         len: metadata.len(),
-        mode: Some(metadata.mode()),
+        mode: Some(metadata.permissions().mode()),
         open: &|| contents.open(),
         target: &|| contents.target().map(|target| show(&target)),
     })

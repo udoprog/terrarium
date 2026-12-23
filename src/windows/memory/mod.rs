@@ -37,7 +37,8 @@ mod public {
     /// is looked up, unless the path starts with `\\?\`. A symbolic link is
     /// made to a file or to a directory, and is removed like what it is to.
     /// Creating a file where a directory is fails as denied rather than as
-    /// already existing, and there are no permission bits.
+    /// already existing. Something can be made one that can only be read, with
+    /// [`Memory::set_permissions`], and there are no permission bits.
     ///
     /// Names are what NTFS allows: no longer than 255 units, without `<`, `>`,
     /// `"`, `|`, `?`, `*` or control characters, which fail with
@@ -993,6 +994,48 @@ mod public {
             self.inner.create_dir(path)
         }
 
+        /// Set whether what is at a path can only be read, like
+        /// [`std::fs::set_permissions`] on Windows. A symbolic link is not
+        /// followed, so this is about the link itself.
+        ///
+        /// A file that can only be read can't be opened to write to it, be
+        /// locked, or be replaced by renaming something over it. It can still
+        /// be renamed, linked and removed, and what has it open already can
+        /// still write to it. A directory that can only be read is like any
+        /// other.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.put(&w(r"C:\other"), b"other")?;
+        /// let mut permissions = fs.metadata(&w(r"C:\file"))?.permissions();
+        /// permissions.set_readonly(true);
+        /// fs.set_permissions(&w(r"C:\file"), permissions)?;
+        ///
+        /// let error = fs.rename(&w(r"C:\other"), &w(r"C:\file")).unwrap_err();
+        /// assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        /// fs.remove_file(&w(r"C:\file"))?;
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_permissions(
+            &self,
+            path: impl AsRef<Path>,
+            permissions: windows::Permissions,
+        ) -> io::Result<()> {
+            let path = path.as_ref();
+            self.inner.set_only_read(path, permissions.readonly())
+        }
+
         /// Set the times of what a path leads to, following symbolic links,
         /// like [`std::fs::set_times`], which Windows keeps in steps of 100
         /// nanoseconds. What is set to have been modified stays so until it is
@@ -1144,9 +1187,16 @@ mod public {
             self.inner.create_new(path)
         }
 
+        /// Open a file to write to it, also if it can only be read.
         #[cfg(feature = "staged")]
-        pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
-            self.inner.set_only_read(path)
+        pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
+            self.inner.overwrite(path)
+        }
+
+        /// Rename something over a file, also if that can only be read.
+        #[cfg(feature = "staged")]
+        pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.inner.replace(from, to)
         }
 
         /// Make a symbolic link at `path` that leads to `target`. Whether it is a link

@@ -1083,8 +1083,8 @@ impl crate::unix::filesystem::Dispatch for Real {
         mkdir(path, permissions(mode)?)
     }
 
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        let mode = permissions(mode)?;
+    fn set_permissions(&self, path: &Path, set: unix::Permissions) -> io::Result<()> {
+        let mode = permissions(set.mode())?;
 
         with_path(path, |path| {
             // SAFETY: The path is ended.

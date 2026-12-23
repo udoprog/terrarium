@@ -246,12 +246,16 @@ impl World {
                 }
             };
 
-            let Some(mode) = parse_mode(spec, metadata.mode(), metadata.is_dir()) else {
+            let Some(mode) = parse_mode(spec, metadata.permissions().mode(), metadata.is_dir())
+            else {
                 io.error(&format!("chmod: invalid mode: '{spec}'"));
                 return 1;
             };
 
-            if let Err(error) = self.fs.set_mode(&path, mode) {
+            if let Err(error) = self
+                .fs
+                .set_permissions(&path, unix::Permissions::from_mode(mode))
+            {
                 io.error(&format!(
                     "chmod: changing permissions of '{arg}': {}",
                     unix_error(&error)
@@ -438,7 +442,8 @@ impl World {
     fn copy_tree(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
         if !self.is_dir(to) {
             self.fs.create_dir_with(to, &unix::DirBuilder::new())?;
-            self.fs.set_mode(to, self.fs.metadata(from)?.mode())?;
+            self.fs
+                .set_permissions(to, self.fs.metadata(from)?.permissions())?;
         }
 
         for entry in self.fs.read_dir(from)? {
@@ -862,7 +867,10 @@ impl World {
 
             let mut line = format!(
                 "{} {owner:<5} {group:<5} {:>size$} {} {}",
-                mode_string(Kind::from(metadata.file_type()), metadata.mode()),
+                mode_string(
+                    Kind::from(metadata.file_type()),
+                    metadata.permissions().mode()
+                ),
                 metadata.len(),
                 short_date(metadata.modified()),
                 classify(name, Some(&metadata)),
@@ -1098,8 +1106,8 @@ impl World {
             ));
             io.line(&format!(
                 "Access: ({:04o}/{})",
-                metadata.mode(),
-                mode_string(kind, metadata.mode())
+                metadata.permissions().mode(),
+                mode_string(kind, metadata.permissions().mode())
             ));
             io.line(&format!("Modify: {}", long_date(metadata.modified())));
             io.line(&format!("Change: {}", long_date(metadata.changed())));

@@ -252,7 +252,7 @@ impl OpenOptions {
     /// let mut options = unix::OpenOptions::new();
     /// options.write(true).create_new(true).mode(0o600);
     /// fs.open_with(b"/secret", &options)?.write_all(b"hidden")?;
-    /// assert_eq!(fs.metadata(b"/secret")?.mode(), 0o600);
+    /// assert_eq!(fs.metadata(b"/secret")?.permissions().mode(), 0o600);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn mode(&mut self, mode: u32) -> &mut Self {

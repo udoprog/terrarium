@@ -9,6 +9,7 @@ mod filesystem;
 mod metadata;
 mod open_options;
 mod path;
+mod permissions;
 mod read_dir;
 pub(crate) mod rules;
 mod time;
@@ -21,6 +22,7 @@ pub use self::filesystem::Filesystem;
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
+pub use self::permissions::Permissions;
 pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::time::SystemTime;
 
@@ -33,20 +35,19 @@ use crate::backend::unix::Sealed;
 use crate::{Capabilities, native};
 
 /// What only Unix has of what a [`Filesystem`](crate::Filesystem) does, which
-/// is the permission bits and the capabilities of a file. Those in
+/// is the capabilities of a file. Those in
 /// [terrarium](https://docs.rs/terrarium) have it as well. It can't be
 /// implemented outside of these crates.
 ///
 /// # Examples
 ///
 /// ```
-/// use terrarium::unix::{FilesystemExt, MetadataExt};
-/// use terrarium::{Filesystem, Memory};
+/// use terrarium::unix::FilesystemExt;
+/// use terrarium::{Capabilities, Filesystem, Memory};
 ///
 /// let fs = Filesystem::from(Memory::new());
-/// fs.write("/secret", "hello")?;
-/// fs.set_mode("/secret", 0o600)?;
-/// assert_eq!(fs.metadata("/secret")?.mode(), 0o600);
+/// fs.write("/program", "binary")?;
+/// assert_eq!(fs.capabilities("/program")?, Capabilities::NONE);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
@@ -74,27 +75,6 @@ pub trait FilesystemExt: Sealed {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities>;
-
-    /// Set the permission bits (`0o7777`) of what a path leads to, following
-    /// symbolic links, like [`std::fs::set_permissions`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if they can't be set.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::Memory;
-    /// use terrarium::unix::{FilesystemExt, MetadataExt};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/program", b"binary")?;
-    /// fs.set_mode("/program", 0o755)?;
-    /// assert_eq!(fs.metadata("/program")?.mode(), 0o755);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> io::Result<()>;
 }
 
 #[cfg(unix)]
@@ -103,18 +83,13 @@ impl FilesystemExt for crate::Filesystem {
     fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities> {
         self.inner.capabilities(&*native::path(path.as_ref()))
     }
-
-    #[inline]
-    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&*native::path(path.as_ref()), mode)
-    }
 }
 
 #[cfg(unix)]
 impl Sealed for crate::Filesystem {}
 
 /// What only Unix has about [`Metadata`](crate::Metadata), such as its
-/// permission bits, its device and inode number, and how many names it has, like
+/// mode, its device and inode number, and how many names it has, like
 /// [`std::os::unix::fs::MetadataExt`]. It can't be implemented outside of
 /// this crate.
 ///
@@ -127,27 +102,26 @@ impl Sealed for crate::Filesystem {}
 ///
 /// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
-/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+/// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o100644);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
 pub trait MetadataExt: sealed::Sealed {
-    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
-    /// the kind. They are kept in memory, but nothing is denied by them
-    /// there.
-    ///
-    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    /// What type it is along with its permission bits, as `st_mode` has them,
+    /// like [`std::os::unix::fs::MetadataExt::mode`]. The permission bits alone
+    /// are those of [`Metadata::permissions`](crate::Metadata::permissions).
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
+    /// use terrarium::Memory;
     /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.mode(), 0o644);
+    /// fs.create_dir_all("/dir")?;
+    /// assert_eq!(fs.metadata("/file")?.mode(), 0o100644);
+    /// assert_eq!(fs.metadata("/dir")?.mode(), 0o040755);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -160,12 +134,12 @@ pub trait MetadataExt: sealed::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    /// use terrarium::unix::{FilesystemExt, MetadataExt};
+    /// use terrarium::{Filesystem, Memory, Permissions};
+    /// use terrarium::unix::{MetadataExt, PermissionsExt};
     ///
     /// let fs = Memory::new();
     /// drop(fs.create_new(Path::new("/program"))?);
-    /// fs.set_mode(Path::new("/program"), 0o755)?;
+    /// fs.set_permissions("/program", Permissions::from_mode(0o755))?;
     /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -319,8 +293,8 @@ pub trait MetadataExt: sealed::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::unix::{FilesystemExt, MetadataExt};
-    /// use terrarium::{Filesystem, Memory};
+    /// use terrarium::unix::{MetadataExt, PermissionsExt};
+    /// use terrarium::{Filesystem, Memory, Permissions};
     ///
     /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
@@ -329,7 +303,7 @@ pub trait MetadataExt: sealed::Sealed {
     ///     Ok((metadata.ctime(), metadata.ctime_nsec()))
     /// };
     /// let before = ctime(&fs)?;
-    /// fs.set_mode(Path::new("/file"), 0o600)?;
+    /// fs.set_permissions("/file", Permissions::from_mode(0o600))?;
     /// assert!(ctime(&fs)? > before);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -510,6 +484,95 @@ pub trait FileTypeExt: sealed::Sealed {
     fn is_socket(&self) -> bool;
 }
 
+/// What only Unix has about [`Permissions`](crate::Permissions), which is the
+/// permission bits, like [`std::os::unix::fs::PermissionsExt`]. It can't be
+/// implemented outside of this crate.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix::PermissionsExt;
+/// use terrarium::{Memory, Permissions};
+///
+/// let fs = Memory::new();
+/// fs.put("/program", b"binary")?;
+/// fs.set_permissions("/program", Permissions::from_mode(0o755))?;
+/// assert_eq!(fs.metadata("/program")?.permissions().mode(), 0o755);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait PermissionsExt: sealed::Sealed {
+    /// Those with the permission bits of `mode` (`0o7777`), like
+    /// [`std::os::unix::fs::PermissionsExt::from_mode`]. Anything else in it,
+    /// such as what type something is, is left out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Permissions;
+    /// use terrarium::unix::PermissionsExt;
+    ///
+    /// assert_eq!(Permissions::from_mode(0o640).mode(), 0o640);
+    /// assert_eq!(Permissions::from_mode(0o100640).mode(), 0o640);
+    /// ```
+    #[must_use]
+    fn from_mode(mode: u32) -> Self;
+
+    /// The permission bits (`0o7777`), like
+    /// [`std::os::unix::fs::PermissionsExt::mode`] without what type it is,
+    /// which [`MetadataExt::mode`] has.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    /// use terrarium::unix::PermissionsExt;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert_eq!(fs.metadata("/file")?.permissions().mode(), 0o644);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn mode(&self) -> u32;
+
+    /// Set the permission bits to those of `mode`, like
+    /// [`std::os::unix::fs::PermissionsExt::set_mode`]. This changes nothing
+    /// in a filesystem, which
+    /// [`Filesystem::set_permissions`](crate::Filesystem::set_permissions)
+    /// does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Permissions;
+    /// use terrarium::unix::PermissionsExt;
+    ///
+    /// let mut permissions = Permissions::from_mode(0o644);
+    /// permissions.set_mode(0o600);
+    /// assert_eq!(permissions.mode(), 0o600);
+    /// ```
+    fn set_mode(&mut self, mode: u32);
+}
+
+#[cfg(unix)]
+impl PermissionsExt for crate::Permissions {
+    #[inline]
+    fn from_mode(mode: u32) -> Self {
+        Self::from_native(Permissions::from_mode(mode))
+    }
+
+    #[inline]
+    fn mode(&self) -> u32 {
+        self.inner.mode()
+    }
+
+    #[inline]
+    fn set_mode(&mut self, mode: u32) {
+        self.inner.set_mode(mode);
+    }
+}
+
 #[cfg(unix)]
 impl FileTypeExt for crate::FileType {
     #[inline]
@@ -546,13 +609,13 @@ impl FileTypeExt for crate::FileType {
 /// use std::io::Write;
 /// use std::path::Path;
 /// use terrarium::{Filesystem, Memory, OpenOptions};
-/// use terrarium::unix::{MetadataExt, OpenOptionsExt};
+/// use terrarium::unix::{OpenOptionsExt, PermissionsExt};
 ///
 /// let fs = Memory::new();
 /// let mut options = OpenOptions::new();
 /// options.write(true).create_new(true).mode(0o600);
 /// fs.open_with(Path::new("/secret"), &options)?.write_all(b"hidden")?;
-/// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
+/// assert_eq!(fs.metadata(Path::new("/secret"))?.permissions().mode(), 0o600);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
@@ -566,13 +629,13 @@ pub trait OpenOptionsExt: sealed::Sealed {
     /// use std::io::Write;
     /// use std::path::Path;
     /// use terrarium::{Memory, OpenOptions};
-    /// use terrarium::unix::{MetadataExt, OpenOptionsExt};
+    /// use terrarium::unix::{OpenOptionsExt, PermissionsExt};
     ///
     /// let fs = Memory::new();
     /// let mut options = OpenOptions::new();
     /// options.write(true).create_new(true).mode(0o600);
     /// fs.open_with(Path::new("/secret"), &options)?.write_all(b"hidden")?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
+    /// assert_eq!(fs.metadata(Path::new("/secret"))?.permissions().mode(), 0o600);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn mode(&mut self, mode: u32) -> &mut Self;
@@ -599,11 +662,11 @@ impl OpenOptionsExt for crate::OpenOptions {
 /// ```
 /// use std::path::Path;
 /// use terrarium::{DirBuilder, Filesystem, Memory};
-/// use terrarium::unix::{DirBuilderExt, MetadataExt};
+/// use terrarium::unix::{DirBuilderExt, PermissionsExt};
 ///
 /// let fs = Memory::new();
 /// fs.create_dir_with(Path::new("/private"), DirBuilder::new().mode(0o700))?;
-/// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
+/// assert_eq!(fs.metadata(Path::new("/private"))?.permissions().mode(), 0o700);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
@@ -616,11 +679,11 @@ pub trait DirBuilderExt: sealed::Sealed {
     /// ```
     /// use std::path::Path;
     /// use terrarium::{DirBuilder, Memory};
-    /// use terrarium::unix::{DirBuilderExt, MetadataExt};
+    /// use terrarium::unix::{DirBuilderExt, PermissionsExt};
     ///
     /// let fs = Memory::new();
     /// fs.create_dir_with(Path::new("/private"), DirBuilder::new().mode(0o700))?;
-    /// assert_eq!(fs.metadata(Path::new("/private"))?.mode(), 0o700);
+    /// assert_eq!(fs.metadata(Path::new("/private"))?.permissions().mode(), 0o700);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn mode(&mut self, mode: u32) -> &mut Self;
@@ -699,6 +762,7 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for crate::Metadata {}
     impl Sealed for crate::FileType {}
+    impl Sealed for crate::Permissions {}
     impl Sealed for crate::OpenOptions {}
     impl Sealed for crate::DirBuilder {}
     #[cfg(target_vendor = "apple")]

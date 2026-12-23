@@ -2,9 +2,10 @@
 //! Unix.
 
 use crate::FileId;
+use crate::kind::Kind;
 use crate::metadata::Stat;
-use crate::unix::FileType;
 use crate::unix::SystemTime;
+use crate::unix::{FileType, Permissions};
 
 /// What is known about something in a filesystem that behaves like one on
 /// Unix, which is what a [`unix::Filesystem`] says.
@@ -27,7 +28,7 @@ use crate::unix::SystemTime;
 pub struct Metadata {
     file_type: FileType,
     len: u64,
-    mode: u32,
+    permissions: Permissions,
     owner: (u32, u32),
     nlink: u64,
     blocks: u64,
@@ -46,7 +47,7 @@ impl Metadata {
         Self {
             file_type: FileType::from_kind(stat.kind()),
             len: stat.len(),
-            mode: stat.mode().unwrap_or_default(),
+            permissions: Permissions::from_mode(stat.mode().unwrap_or_default()),
             owner: stat.owner().unwrap_or_default(),
             nlink: stat.nlink().unwrap_or_default(),
             blocks: stat.blocks().unwrap_or_default(),
@@ -62,7 +63,7 @@ impl Metadata {
     pub const fn stat(&self) -> Stat {
         Stat::new(self.file_type.kind(), self.id)
             .with_len(self.len)
-            .with_mode(Some(self.mode))
+            .with_mode(Some(self.permissions.mode()))
             .with_owner(Some(self.owner))
             .with_nlink(Some(self.nlink))
             .with_blocks(Some(self.blocks))
@@ -167,11 +168,8 @@ impl Metadata {
         self.len
     }
 
-    /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
-    /// the kind. They are kept in memory, but nothing is denied by them
-    /// there.
-    ///
-    /// [`PermissionsExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.PermissionsExt.html#tymethod.mode
+    /// What may be done with it, like [`std::fs::Metadata::permissions`]. They
+    /// are kept in memory, but nothing is denied by them there.
     ///
     /// # Examples
     ///
@@ -180,16 +178,52 @@ impl Metadata {
     ///
     /// let fs = unix::Memory::new();
     /// fs.put(b"/file", b"hello")?;
-    /// assert_eq!(fs.metadata(b"/file")?.mode(), 0o644);
+    /// let permissions = fs.metadata(b"/file")?.permissions();
+    /// assert_eq!(permissions, unix::Permissions::from_mode(0o644));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn permissions(&self) -> Permissions {
+        self.permissions
+    }
+
+    /// What type it is along with its permission bits, as `st_mode` has them,
+    /// like [`std::os::unix::fs::MetadataExt::mode`]. The permission bits alone
+    /// are those of [`Self::permissions`].
+    ///
+    /// [`std::os::unix::fs::MetadataExt::mode`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.mode
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.create_dir_all(b"/dir")?;
+    /// assert_eq!(fs.metadata(b"/file")?.mode(), 0o100644);
+    /// assert_eq!(fs.metadata(b"/dir")?.mode(), 0o040755);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn mode(&self) -> u32 {
-        self.mode
+        // Which are the same on every Unix.
+        let file_type = match self.file_type.kind() {
+            Kind::Fifo => 0o010_000,
+            Kind::CharDevice => 0o020_000,
+            Kind::Dir => 0o040_000,
+            Kind::BlockDevice => 0o060_000,
+            Kind::File => 0o100_000,
+            Kind::Symlink => 0o120_000,
+            Kind::Socket => 0o140_000,
+            Kind::Other => 0,
+        };
+
+        file_type | self.permissions.mode()
     }
 
     /// Whether the owner of a file is allowed to execute it, which is the
-    /// owner's execute bit of [`Self::mode`].
+    /// owner's execute bit of [`Self::permissions`].
     ///
     /// # Examples
     ///
@@ -203,7 +237,7 @@ impl Metadata {
     /// ```
     #[must_use]
     pub const fn executable(&self) -> bool {
-        self.mode & 0o100 != 0
+        self.permissions.mode() & 0o100 != 0
     }
 
     /// The user that it belongs to, like

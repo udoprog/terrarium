@@ -36,6 +36,8 @@ pub(crate) struct Stat {
     pub(crate) owner: Option<Owner>,
     pub(crate) nlink: Option<u64>,
     pub(crate) blocks: Option<u64>,
+    /// Whether it has the attribute for what can only be read, which only
+    /// Windows has.
     pub(crate) only_read: bool,
     pub(crate) changed: Time,
     pub(crate) modified: Time,

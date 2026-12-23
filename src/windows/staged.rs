@@ -262,6 +262,8 @@ pub(crate) struct Staging {
     links: HashMap<Id, i64>,
     /// The times that things below are set to have.
     stamps: HashMap<Id, Times>,
+    /// Whether things below are set to only be read, or not to.
+    only_reads: HashMap<Id, bool>,
 }
 
 impl Staging {
@@ -273,6 +275,7 @@ impl Staging {
             touched: HashMap::new(),
             links: HashMap::new(),
             stamps: HashMap::new(),
+            only_reads: HashMap::new(),
         }
     }
 
@@ -358,6 +361,10 @@ impl Staging {
         if let Some(stamp) = self.stamps.get(&metadata.id()) {
             metadata.modified = stamp.modified.unwrap_or(metadata.modified);
             metadata.created = stamp.created.or(metadata.created);
+        }
+
+        if let Some(only_read) = self.only_reads.get(&metadata.id()) {
+            metadata.only_read = *only_read;
         }
 
         if let Some(more) = self.links.get(&metadata.id()) {
@@ -573,6 +580,19 @@ impl Lower for Staging {
         *stamp = stamp.and(times);
         Ok(())
     }
+
+    /// Which relies on what it was as well.
+    fn set_only_read(&mut self, node: Found, only_read: bool) -> io::Result<()> {
+        self.depend(node)?;
+        let id = self.current(node)?.id();
+        self.touched.insert(id, Sealed::now(&self.base).to_unix());
+        self.only_reads.insert(id, only_read);
+        Ok(())
+    }
+
+    fn denies_only_read(&self) -> bool {
+        false
+    }
 }
 
 /// Something that is there.
@@ -707,6 +727,10 @@ impl<'a> State<'a> {
     /// to be different.
     fn is_same(&self, x: &Contents<PathBuf>, y: &Contents<PathBuf>) -> bool {
         let (a, b) = (&x.metadata, &y.metadata);
+
+        if a.kind() == b.kind() && a.only_read != b.only_read {
+            return false;
+        }
 
         match (a.kind(), b.kind()) {
             (Kind::Dir, Kind::Dir) => true,
@@ -930,7 +954,7 @@ impl<'a> State<'a> {
             let mut inside = origin.clone();
 
             if same && let (Some(after), Some(base)) = (after, &base) {
-                out.extend(self.time_change(&loc, base, after)?);
+                out.extend(self.own_change(&loc, base, None, after)?);
             }
 
             if !same {
@@ -961,7 +985,9 @@ impl<'a> State<'a> {
                         let none = BTreeMap::new();
                         merge_names(&mut names, entries.unwrap_or(&none), more);
 
-                        if !same_last(&base, &loc) {
+                        if same_last(&base, &loc) {
+                            out.extend(self.own_change(&loc, &base, Some(metadata), after)?);
+                        } else {
                             let contents = self.contents(after)?;
                             out.push((
                                 loc.clone(),
@@ -1049,21 +1075,34 @@ impl State<'_> {
     }
 
     /// That something which is where it is in the base has been set to have
-    /// been modified at another time than what is there.
-    fn time_change(&self, loc: &[Name], base: &[Name], after: Thing) -> io::Result<Option<Out>> {
+    /// other times than what is there, or to only be read where that is not,
+    /// or the other way around. What is there is `before` if it has been looked
+    /// at.
+    fn own_change(
+        &self,
+        loc: &[Name],
+        base: &[Name],
+        before: Option<Stat>,
+        after: Thing,
+    ) -> io::Result<Option<Out>> {
         let metadata = self.metadata(after)?;
 
-        if !self.is_stamped(after, &metadata) {
-            return Ok(None);
-        }
-
-        let Some(before) = absent(stat(self.base.symlink_metadata(write(base))))? else {
-            return Ok(None);
+        let before = match before {
+            Some(before) => Some(before),
+            // Only what has been given others can have them.
+            None if !self.lower.only_reads.contains_key(&metadata.id())
+                && !self.is_stamped(after, &metadata) =>
+            {
+                None
+            }
+            None => absent(stat(self.base.symlink_metadata(write(base))))?,
         };
 
-        if !self.restamped(after, &before, &metadata) {
+        let Some(before) = before.filter(|before| {
+            before.only_read != metadata.only_read || self.restamped(after, before, &metadata)
+        }) else {
             return Ok(None);
-        }
+        };
 
         let before = base_contents(base, before);
         let after = self.contents(after)?;
@@ -1127,6 +1166,7 @@ enum Action {
     RemoveFile,
     RemoveDir,
     SetTimes,
+    SetOnlyRead,
 }
 
 /// Something that is somewhere when everything is done.
@@ -1173,6 +1213,8 @@ fn plan(state: &State<'_>, temporary_prefix: &[u16]) -> Vec<Planned> {
         writes: Vec::new(),
         times: Vec::new(),
         timed: HashSet::new(),
+        only_reads: Vec::new(),
+        only_read: HashSet::new(),
     };
 
     for (index, seen) in state.seen.iter().enumerate() {
@@ -1231,9 +1273,39 @@ struct Planner<'a> {
     times: Vec<(Loc, Times, Option<Found>)>,
     /// What in the base is set to have other times.
     timed: HashSet<Id>,
+    /// What is set to only be read, or not to, once everything is in place,
+    /// and what it was found to be if it was in the base.
+    only_reads: Vec<(Loc, bool, Option<Found>)>,
+    /// What in the base that is done to.
+    only_read: HashSet<Id>,
 }
 
 impl Planner<'_> {
+    /// Set whether something in the base can only be read, once everything is
+    /// in place, if it is set to be otherwise than it is.
+    fn only_read(&mut self, at: &[Name], origin: Found) {
+        let Some(was) = self.state.seen(origin).metadata else {
+            return;
+        };
+
+        let Some(only_read) = self.state.lower.only_reads.get(&was.id()) else {
+            return;
+        };
+
+        if *only_read != was.only_read && self.only_read.insert(was.id()) {
+            self.only_reads
+                .push((at.to_vec(), *only_read, Some(origin)));
+        }
+    }
+
+    /// Set whether something that is made can only be read, once everything is
+    /// in place, unless it `was` made like that.
+    fn set_only_read(&mut self, at: &[Name], only_read: bool, was: bool) {
+        if only_read != was {
+            self.only_reads.push((at.to_vec(), only_read, None));
+        }
+    }
+
     /// Set the times of something in the base, once everything is in place,
     /// if it is set to other times than it has.
     fn time(&mut self, at: &[Name], origin: Found) {
@@ -1263,6 +1335,10 @@ impl Planner<'_> {
             };
 
             self.set_times(at, stamp, dir.origin);
+
+            if let Some(origin) = dir.origin {
+                self.only_read(at, origin);
+            }
         }
     }
 
@@ -1288,6 +1364,14 @@ impl Planner<'_> {
         let held = guard(file);
 
         self.set_times(at, file::stamps(&held), None);
+
+        // A copy can only be read if what it is a copy of can.
+        let was = match &held.data {
+            MemoryData::Base(origin, _) => self.state.seen(*origin).metadata,
+            _ => None,
+        };
+
+        self.set_only_read(at, held.only_read, was.is_some_and(|was| was.only_read));
 
         match &held.data {
             MemoryData::Base(origin, _) => What::Copy(*origin),
@@ -1316,6 +1400,7 @@ impl Planner<'_> {
             .created
             .filter(|created| was.is_some_and(|was| was.created() != Some(*created)));
         self.set_times(at, times, None);
+        self.set_only_read(at, held.only_read, was.is_some_and(|was| was.only_read));
 
         self.writes.push((at.to_vec(), file.clone(), origin));
     }
@@ -1421,6 +1506,8 @@ impl Planner<'_> {
 
                 if let Some(merge) = merge {
                     let merge = state.stored(merge.clone());
+                    let was = stat(self.base.symlink_metadata(write(&merge)));
+                    self.set_only_read(&at, dir.only_read, was.is_ok_and(|was| was.only_read));
 
                     // Which is given the name that it has here, if the base
                     // has it by another case.
@@ -1438,14 +1525,17 @@ impl Planner<'_> {
                 }
 
                 self.occupy(virt.as_ref());
+                self.set_only_read(&at, dir.only_read, false);
                 self.place(at.clone(), parent, What::Dir, virt);
                 self.dir(&at, key, None);
                 return;
             }
             Some(node @ (Node::Below(_, origin, _) | Node::File(_, Some(origin)))) => {
-                match node {
-                    Node::File(file, _) => self.write(&at, file, *origin),
-                    _ => self.time(&at, *origin),
+                if let Node::File(file, _) = node {
+                    self.write(&at, file, *origin);
+                } else {
+                    self.time(&at, *origin);
+                    self.only_read(&at, *origin);
                 }
 
                 let from = state.base_path(*origin);
@@ -1466,6 +1556,7 @@ impl Planner<'_> {
                 } else {
                     self.symlinks.insert(*id, at.clone());
                     self.set_times(&at, link.times.stamps, None);
+                    self.set_only_read(&at, link.only_read, false);
                     What::Symlink(link.target.to_path_buf(), link.dir)
                 }
             }
@@ -1658,6 +1749,7 @@ impl Planner<'_> {
             replace: Vec::new(),
             writes: self.writes,
             times: self.times,
+            only_reads: self.only_reads,
         };
 
         emit.evacuate(&evacuate);
@@ -1729,6 +1821,9 @@ struct Emit<'a> {
     /// What is set to have been modified at another time, which is done
     /// after everything that would change it.
     times: Vec<(Loc, Times, Option<Found>)>,
+    /// What is set to only be read, or not to, which is done last since a file
+    /// that can only be read can't be written to.
+    only_reads: Vec<(Loc, bool, Option<Found>)>,
 }
 
 impl Emit<'_> {
@@ -1920,6 +2015,18 @@ impl Emit<'_> {
             };
             let watch = found.map(|found| (loc, found)).into_iter().collect();
             self.push(operation, Action::SetTimes, watch);
+        }
+
+        let mut only_reads = core::mem::take(&mut self.only_reads);
+        only_reads.sort_by_key(|(loc, ..)| core::cmp::Reverse(loc.len()));
+
+        for (loc, only_read, found) in only_reads {
+            let operation = OperationKind::SetOnlyRead {
+                path: write(&loc),
+                only_read,
+            };
+            let watch = found.map(|found| (loc, found)).into_iter().collect();
+            self.push(operation, Action::SetOnlyRead, watch);
         }
 
         self.ops
@@ -2157,6 +2264,13 @@ impl<'a> Apply<'a> {
             return Err(Reason::Changed(path));
         }
 
+        // What is set to only be read relies on whether it could.
+        if self.state.lower.only_reads.contains_key(&was.id())
+            && now.is_some_and(|now| now.only_read != was.only_read)
+        {
+            return Err(Reason::Changed(path));
+        }
+
         Ok(())
     }
 
@@ -2238,7 +2352,7 @@ impl<'a> Apply<'a> {
                     return Err(Reason::Changed(path.clone()));
                 }
             }
-            Action::RemoveFile | Action::Write(..) | Action::SetTimes => {}
+            Action::RemoveFile | Action::Write(..) | Action::SetTimes | Action::SetOnlyRead => {}
             _ if step.replaces => {}
             _ => {
                 // Everything that was in the way has been taken care of.
@@ -2303,14 +2417,7 @@ impl<'a> Apply<'a> {
             (Action::CreateDir, OperationKind::CreateDir { path, .. }) => base.create_dir_all(path),
             (Action::Create(file), OperationKind::Create { path, .. }) => {
                 let mut out = base.create_new(path)?;
-                common::write_out(file, &mut out)?;
-                drop(out);
-
-                if guard(file).only_read {
-                    base.set_only_read(path)?;
-                }
-
-                Ok(())
+                common::write_out(file, &mut out)
             }
             (Action::Write(file), OperationKind::Write { path }) => {
                 let mut out = base.overwrite(path)?;
@@ -2359,6 +2466,9 @@ impl<'a> Apply<'a> {
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
                 base.set_times_nofollow(path, (*times).into())
+            }
+            (Action::SetOnlyRead, OperationKind::SetOnlyRead { path, only_read }) => {
+                base.set_permissions(path, windows::Permissions::from_readonly(*only_read))
             }
             _ => error(ErrorKind::InvalidInput),
         }
@@ -3064,6 +3174,45 @@ impl Staged {
         self.memory.create_dir(self.absolute(path)?)
     }
 
+    /// Stage whether what is at a path can only be read, like
+    /// [`std::fs::set_permissions`] on Windows. A symbolic link is not
+    /// followed, so this is about the link itself. It is done last when it is
+    /// applied.
+    ///
+    /// What can only be read can still be written to and replaced by what is
+    /// staged, which is applied to it anyway.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let base = windows::Memory::new();
+    /// base.put(&w(r"C:\file"), b"hello")?;
+    /// let staged = windows::Staged::new(base.clone());
+    /// let mut permissions = staged.metadata(&w(r"C:\file"))?.permissions();
+    /// permissions.set_readonly(true);
+    /// staged.set_permissions(&w(r"C:\file"), permissions)?;
+    /// assert!(!base.metadata(&w(r"C:\file"))?.permissions().readonly());
+    /// staged.apply()?;
+    /// assert!(base.metadata(&w(r"C:\file"))?.permissions().readonly());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: windows::Permissions,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
+        self.memory
+            .set_only_read(self.absolute(path)?, permissions.readonly())
+    }
+
     /// Stage the times of what a path leads to, following symbolic links,
     /// like [`std::fs::set_times`]. They are set once everything else is
     /// applied, and what they are set on relies on what it was.
@@ -3218,10 +3367,6 @@ impl Staged {
     pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
         self.memory.create_new(self.absolute(path)?)
-    }
-
-    pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        self.memory.set_only_read(self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`. Whether it is a link

@@ -464,6 +464,38 @@ impl Filesystem {
         call!(self.create_dir_with(path, builder))
     }
 
+    /// Set what may be done with what is at a path, like
+    /// [`std::fs::set_permissions`]. As with std, a symbolic link is not
+    /// followed on Windows, so this is about the link itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let memory = windows::Memory::new();
+    /// memory.put(&w(r"C:\file"), b"hello")?;
+    /// let fs = windows::Filesystem::from(memory);
+    /// let mut permissions = fs.metadata(&w(r"C:\file"))?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions(&w(r"C:\file"), permissions)?;
+    /// assert!(fs.metadata(&w(r"C:\file"))?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: windows::Permissions,
+    ) -> io::Result<()> {
+        let path = path.as_ref();
+        call!(self.set_permissions(path, permissions))
+    }
+
     /// Set the times of what a path leads to, following symbolic links,
     /// like [`std::fs::set_times`]. Those that `times` does not have are
     /// left as they are, and when it was last accessed always is.
@@ -1039,13 +1071,6 @@ impl Filesystem {
         }
 
         call!(self.overwrite(path))
-    }
-
-    /// Give a file the attribute that it can only be read.
-    #[doc(hidden)]
-    pub fn set_only_read(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = path.as_ref();
-        call!(self.set_only_read(path))
     }
 
     /// Like [`Self::rename`], but what is replaced can be a file that can

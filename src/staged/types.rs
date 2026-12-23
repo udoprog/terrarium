@@ -17,11 +17,11 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Deref;
 
-#[cfg(any(unix, windows))]
-use crate::Metadata;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error};
 use crate::{File, Kind, unix, windows};
+#[cfg(any(unix, windows))]
+use crate::{Metadata, Permissions};
 
 use super::common::{self, Diff, OperationKind, Source};
 
@@ -117,7 +117,7 @@ pub struct Change<P = PathBuf> {
 /// ```
 #[derive(Clone)]
 pub struct Contents<P = PathBuf> {
-    metadata: Stat,
+    pub(crate) metadata: Stat,
     source: Source<P>,
     below: Arc<Below<P>>,
 }
@@ -262,7 +262,7 @@ impl<P> Operation<P> {
             OperationKind::Create { .. } => "create",
             OperationKind::CreateWithMode { .. } => "create_with_mode",
             OperationKind::Write { .. } => "write",
-            OperationKind::SetMode { .. } => "set_mode",
+            OperationKind::SetMode { .. } | OperationKind::SetOnlyRead { .. } => "set_permissions",
             OperationKind::SetTimes { .. } => "set_times",
             OperationKind::Symlink { .. } => "symlink",
             OperationKind::HardLink { .. } => "hard_link",
@@ -297,6 +297,7 @@ impl<P> Operation<P> {
             | OperationKind::CreateWithMode { path, .. }
             | OperationKind::Write { path, .. }
             | OperationKind::SetMode { path, .. }
+            | OperationKind::SetOnlyRead { path, .. }
             | OperationKind::SetTimes { path, .. }
             | OperationKind::Symlink { path, .. }
             | OperationKind::HardLink { path, .. }
@@ -362,10 +363,61 @@ impl<P> Operation<P> {
         }
     }
 
+    /// The permission bits that something is created with or that are set.
+    fn mode(&self) -> Option<u32> {
+        match &self.kind {
+            OperationKind::CreateDirWithMode { mode, .. }
+            | OperationKind::CreateWithMode { mode, .. }
+            | OperationKind::SetMode { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// Whether something is set to only be read.
+    fn only_read(&self) -> Option<bool> {
+        match &self.kind {
+            OperationKind::SetOnlyRead { only_read, .. } => Some(*only_read),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Operation<PathBuf> {
+    /// The permissions that something is created with, which the umask can take
+    /// some of away on Unix, or that are set. Something that is created without
+    /// any gets what the filesystem gives it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let base = Memory::new();
+    /// base.put("/file", b"hello")?;
+    /// let staged = Staged::new(base);
+    /// let mut permissions = staged.metadata("/file")?.permissions();
+    /// permissions.set_readonly(true);
+    /// staged.set_permissions("/file", permissions)?;
+    /// let operations = staged.operations();
+    /// assert_eq!(operations[0].name(), "set_permissions");
+    /// assert_eq!(operations[0].permissions(), Some(permissions));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn permissions(&self) -> Option<Permissions> {
+        #[cfg(unix)]
+        let native = self.mode().map(unix::Permissions::from_mode);
+        #[cfg(windows)]
+        let native = self.only_read().map(windows::Permissions::from_readonly);
+        native.map(Permissions::from_native)
+    }
+}
+
+impl Operation<unix::PathBuf> {
     /// The permission bits that something is created with, which the umask
     /// can take some of away, or that are set. Something that is created
-    /// without any gets what the filesystem gives it. Only those on Unix have
-    /// this.
+    /// without any gets what the filesystem gives it.
     ///
     /// # Examples
     ///
@@ -375,20 +427,42 @@ impl<P> Operation<P> {
     /// let base = unix::Memory::new();
     /// base.put(b"/secret", b"hello")?;
     /// let staged = unix::Staged::new(base);
-    /// staged.set_mode(b"/secret", 0o600)?;
+    /// let private = unix::Permissions::from_mode(0o600);
+    /// staged.set_permissions(b"/secret", private)?;
     /// let operations = staged.operations();
-    /// assert_eq!(operations[0].name(), "set_mode");
-    /// assert_eq!(operations[0].mode(), Some(0o600));
+    /// assert_eq!(operations[0].name(), "set_permissions");
+    /// assert_eq!(operations[0].permissions(), Some(private));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn mode(&self) -> Option<u32> {
-        match &self.kind {
-            OperationKind::CreateDirWithMode { mode, .. }
-            | OperationKind::CreateWithMode { mode, .. }
-            | OperationKind::SetMode { mode, .. } => Some(*mode),
-            _ => None,
-        }
+    pub fn permissions(&self) -> Option<unix::Permissions> {
+        self.mode().map(unix::Permissions::from_mode)
+    }
+}
+
+impl Operation<windows::PathBuf> {
+    /// Whether something is set to only be read, or not to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let base = windows::Memory::new();
+    /// base.put(&w(r"C:\file"), b"hello")?;
+    /// let staged = windows::Staged::new(base);
+    /// let mut permissions = staged.metadata(&w(r"C:\file"))?.permissions();
+    /// permissions.set_readonly(true);
+    /// staged.set_permissions(&w(r"C:\file"), permissions)?;
+    /// let operations = staged.operations();
+    /// assert_eq!(operations[0].name(), "set_permissions");
+    /// assert_eq!(operations[0].permissions(), Some(permissions));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn permissions(&self) -> Option<windows::Permissions> {
+        self.only_read().map(windows::Permissions::from_readonly)
     }
 }
 
@@ -559,7 +633,7 @@ impl Contents<unix::PathBuf> {
     ///
     /// let staged = unix::Staged::new(unix::Memory::new());
     /// drop(staged.create_new(b"/program")?);
-    /// staged.set_mode(b"/program", 0o755)?;
+    /// staged.set_permissions(b"/program", unix::Permissions::from_mode(0o755))?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert!(metadata.is_file());
     /// assert!(metadata.executable());
@@ -806,6 +880,10 @@ fn operation<P>(
         OperationKind::SetMode { path, mode } => {
             write!(f, "setting the mode of {} to {mode:o}", show(path))
         }
+        OperationKind::SetOnlyRead { path, only_read } => match only_read {
+            true => write!(f, "making {} read-only", show(path)),
+            false => write!(f, "making {} writable", show(path)),
+        },
         OperationKind::SetTimes { path, times } => {
             write!(f, "setting the times of {}", show(path))?;
 

@@ -16,7 +16,9 @@ use crate::metadata::found;
 use crate::native::{self, NativeMemory};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
-use crate::{Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, ReadDir};
+use crate::{
+    Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Permissions, ReadDir,
+};
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -755,6 +757,34 @@ impl Memory {
             .create_dir_with(&*native::path(path.as_ref()), builder.native())
     }
 
+    /// See [`Filesystem::set_permissions`](crate::Filesystem::set_permissions).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// let mut permissions = fs.metadata("/file")?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions("/file", permissions)?;
+    /// assert!(fs.metadata("/file")?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: Permissions,
+    ) -> io::Result<()> {
+        self.inner
+            .set_permissions(&*native::path(path.as_ref()), permissions.into_native())
+    }
+
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -1285,10 +1315,5 @@ impl FilesystemExt for Memory {
     #[inline]
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         self.inner.capabilities(&*native::path(path.as_ref()))
-    }
-
-    #[inline]
-    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&*native::path(path.as_ref()), mode)
     }
 }

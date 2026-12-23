@@ -63,6 +63,8 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
         }
     }
 
+    fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()>;
+
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()>;
 
     fn set_times_nofollow(&self, path: &Path, times: windows::FileTimes) -> io::Result<()>;
@@ -77,10 +79,6 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         self.open_with(path, windows::OpenOptions::new().write(true))
     }
-
-    /// Have a file be one that can only be read, where there are such.
-    #[cfg(feature = "staged")]
-    fn set_only_read(&self, path: &Path) -> io::Result<()>;
 
     /// Rename something over a file, which has to work for one that can only be
     /// read as well.
@@ -237,6 +235,9 @@ where
             .create_dir_with(|pointer, path, builder| {
                 T::create_dir_with(erased::get(pointer), path, builder)
             })
+            .set_permissions(|pointer, path, permissions| {
+                T::set_permissions(erased::get(pointer), path, permissions)
+            })
             .set_times(|pointer, path, times| T::set_times(erased::get(pointer), path, times))
             .set_times_nofollow(|pointer, path, times| {
                 T::set_times_nofollow(erased::get(pointer), path, times)
@@ -267,7 +268,6 @@ where
             .rules(|pointer| erased::get::<T>(pointer).rules().into())
             .now(|pointer| erased::get::<T>(pointer).now())
             .overwrite(|pointer, path| T::overwrite(erased::get(pointer), path))
-            .set_only_read(|pointer, path| T::set_only_read(erased::get(pointer), path))
             .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to));
 
         vtable
@@ -361,6 +361,11 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
+    fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
+        Filesystem::set_permissions(self, path, permissions)
+    }
+
+    #[inline]
     fn set_times(&self, path: &Path, times: windows::FileTimes) -> io::Result<()> {
         Filesystem::set_times(self, path, times)
     }
@@ -384,12 +389,6 @@ impl Dispatch for Filesystem {
     #[inline]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         Filesystem::overwrite(self, path)
-    }
-
-    #[cfg(feature = "staged")]
-    #[inline]
-    fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        Filesystem::set_only_read(self, path)
     }
 
     #[cfg(feature = "staged")]
@@ -826,6 +825,35 @@ impl windows::Real {
         builder: &windows::DirBuilder,
     ) -> io::Result<()> {
         Dispatch::create_dir_with(self, path.as_ref(), builder)
+    }
+
+    /// See [`Filesystem::set_permissions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
+    /// let fs = windows::Real;
+    /// std::fs::write(dir.path().join("file"), b"hello")?;
+    /// let mut permissions = fs.metadata(path("file"))?.permissions();
+    /// permissions.set_readonly(true);
+    /// fs.set_permissions(path("file"), permissions)?;
+    /// assert!(std::fs::metadata(dir.path().join("file"))?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: windows::Permissions,
+    ) -> io::Result<()> {
+        Dispatch::set_permissions(self, path.as_ref(), permissions)
     }
 
     /// See [`Filesystem::set_times`].
@@ -1515,9 +1543,18 @@ impl sealed::Sealed for windows::Memory {
 
 #[cfg(feature = "memory")]
 impl Dispatch for windows::Memory {
+    fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
+        windows::Memory::set_permissions(self, path, permissions)
+    }
+
     #[cfg(feature = "staged")]
-    fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        self.set_only_read(path)
+    fn overwrite(&self, path: &Path) -> io::Result<File> {
+        windows::Memory::overwrite(self, path)
+    }
+
+    #[cfg(feature = "staged")]
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        windows::Memory::replace(self, from, to)
     }
 
     fn current_dir(&self) -> io::Result<PathBuf> {
@@ -1650,9 +1687,8 @@ impl sealed::Sealed for windows::Staged {
 
 #[cfg(feature = "staged")]
 impl Dispatch for windows::Staged {
-    #[cfg(feature = "staged")]
-    fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        self.set_only_read(path)
+    fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
+        windows::Staged::set_permissions(self, path, permissions)
     }
 
     fn current_dir(&self) -> io::Result<PathBuf> {

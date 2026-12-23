@@ -116,8 +116,8 @@ impl DirBuilder {
     ///
     /// let fs = unix::Memory::new();
     /// fs.create_dir_with(b"/private/deeper", unix::DirBuilder::new().recursive(true).mode(0o700))?;
-    /// assert_eq!(fs.metadata(b"/private")?.mode(), 0o700);
-    /// assert_eq!(fs.metadata(b"/private/deeper")?.mode(), 0o700);
+    /// assert_eq!(fs.metadata(b"/private")?.permissions().mode(), 0o700);
+    /// assert_eq!(fs.metadata(b"/private/deeper")?.permissions().mode(), 0o700);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn mode(&mut self, mode: u32) -> &mut Self {

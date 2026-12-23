@@ -296,7 +296,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
-#[cfg(feature = "staged")]
 fn set_attributes(handle: &impl AsRawHandle, attributes: u32) -> io::Result<()> {
     set_basic(
         handle,
@@ -310,12 +309,31 @@ fn set_attributes(handle: &impl AsRawHandle, attributes: u32) -> io::Result<()> 
     )
 }
 
-#[cfg(feature = "staged")]
-fn set_only_read(path: &Path) -> io::Result<()> {
+/// Set or take away the attribute for what can only be read, and leave every
+/// other as it is. A link is not followed, like std does not.
+fn set_permissions(path: &Path, permissions: windows::Permissions) -> io::Result<()> {
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
-    let handle = open(path, access, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT)?;
-    let basic = query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?;
-    set_attributes(&handle, basic.FileAttributes | FILE_ATTRIBUTE_READONLY)
+    // Which a directory is not opened without.
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let handle = open(path, access, OPEN_EXISTING, flags)?;
+    let attributes =
+        query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?.FileAttributes;
+
+    let attributes = if permissions.readonly() {
+        attributes | FILE_ATTRIBUTE_READONLY
+    } else {
+        attributes & !FILE_ATTRIBUTE_READONLY
+    };
+
+    set_attributes(&handle, or_normal(attributes))
+}
+
+/// Having no attributes at all is one as well, since setting 0 changes nothing.
+fn or_normal(attributes: u32) -> u32 {
+    match attributes {
+        0 => FILE_ATTRIBUTE_NORMAL,
+        attributes => attributes,
+    }
 }
 
 /// Flags of [`FileRenameInfoEx`], which are only among those for drivers.
@@ -424,11 +442,7 @@ fn overwrite(path: &Path) -> io::Result<OwnedHandle> {
 
     let set = |attributes| set_attributes(&handle, attributes);
 
-    // Having none at all is an attribute as well, since 0 changes nothing.
-    match attributes & !FILE_ATTRIBUTE_READONLY {
-        0 => set(FILE_ATTRIBUTE_NORMAL)?,
-        rest => set(rest)?,
-    }
+    set(or_normal(attributes & !FILE_ATTRIBUTE_READONLY))?;
 
     let opened = write();
     set(attributes)?;
@@ -503,13 +517,6 @@ fn kind(attributes: u32, tag: u32) -> Kind {
     }
 }
 
-/// Whether something is a file that can only be read, which the attribute does
-/// not say about anything else.
-fn only_read(attributes: u32) -> bool {
-    let other = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
-    attributes & (other | FILE_ATTRIBUTE_READONLY) == FILE_ATTRIBUTE_READONLY
-}
-
 /// A time from what Windows says it is, which is never negative.
 fn time(filetime: i64) -> Time {
     SystemTime::from_filetime(filetime.try_into().unwrap_or_default()).to_unix()
@@ -544,7 +551,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
-        only_read: only_read(information.dwFileAttributes),
+        only_read: information.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0,
         changed: time(basic.ChangeTime),
         modified: time(basic.LastWriteTime),
         created: Some(time(basic.CreationTime)),
@@ -1139,9 +1146,8 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(crate::file::erase(StdFile::from(overwrite(path)?)))
     }
 
-    #[cfg(feature = "staged")]
-    fn set_only_read(&self, path: &Path) -> io::Result<()> {
-        set_only_read(path)
+    fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
+        set_permissions(path, permissions)
     }
 
     #[cfg(feature = "staged")]

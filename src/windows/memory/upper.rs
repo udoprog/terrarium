@@ -312,6 +312,11 @@ pub(crate) struct Dir<O> {
     pub(crate) created: Option<Time>,
     /// When it was set to have been created.
     pub(crate) birth: Option<Time>,
+    /// Whether it can only be read, unless it is in the lower layer. That
+    /// keeps nothing from being done in it.
+    pub(crate) only_read: bool,
+    /// When something other than its times and what is in it was last changed.
+    changed: Option<Time>,
 }
 
 /// What a name in a directory is.
@@ -327,6 +332,8 @@ pub(crate) struct Link {
     pub(crate) target: Arc<Path>,
     /// Whether it is a link to a directory.
     pub(crate) dir: bool,
+    /// Whether the link itself can only be read.
+    pub(crate) only_read: bool,
     /// When it was made, and when it was last changed.
     pub(crate) times: LinkTimes,
 }
@@ -371,6 +378,8 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<Time>) -> 
         stamp: None,
         created: time,
         birth: None,
+        only_read: false,
+        changed: None,
         origin,
         entries: BTreeMap::new(),
     })
@@ -647,6 +656,51 @@ where
                 self.lower.set_times(origin, times)?;
             }
             _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
+    }
+
+    /// Set whether something that is there can only be read.
+    fn set_only_read(&mut self, id: NodeId, only_read: bool) -> io::Result<()> {
+        let now = self.now();
+
+        let below = match self.nodes.get_mut(&id) {
+            Some(Node::File(file, _)) => {
+                let mut file = guard(file);
+                file.only_read = only_read;
+                file.changed = now;
+                None
+            }
+            Some(Node::Symlink(_, link)) => {
+                link.only_read = only_read;
+                link.times.changed = now;
+                None
+            }
+            Some(Node::Dir(dir)) => {
+                dir.changed = Some(now);
+
+                if dir.origin.is_none() {
+                    dir.only_read = only_read;
+                }
+
+                dir.origin
+            }
+            Some(Node::Below(_, origin, _)) => Some(*origin),
+            None => return error(ErrorKind::NotFound),
+        };
+
+        match below {
+            Some(origin) => self.lower.set_only_read(origin, only_read),
+            None => Ok(()),
+        }
+    }
+
+    /// Fails if something can't be written to or replaced since it can only be
+    /// read.
+    fn not_only_read(&self, id: NodeId) -> io::Result<()> {
+        if self.lower.denies_only_read() && self.metadata(id)?.only_read {
+            return error(ErrorKind::PermissionDenied);
         }
 
         Ok(())
@@ -1977,14 +2031,21 @@ where
 
                         metadata
                     }
-                    (None, time) => common::dir_metadata(
-                        self.lower.made(dir.id),
-                        None,
-                        None,
-                        time.unwrap_or(Time::UNIX_EPOCH),
-                        dir.created,
-                    ),
+                    (None, time) => Stat {
+                        only_read: dir.only_read,
+                        ..common::dir_metadata(
+                            self.lower.made(dir.id),
+                            None,
+                            None,
+                            time.unwrap_or(Time::UNIX_EPOCH),
+                            dir.created,
+                        )
+                    },
                 };
+
+                if let Some(changed) = dir.changed {
+                    metadata.changed = metadata.changed.max(changed);
+                }
 
                 if let Some(stamp) = dir.stamp {
                     metadata.modified = stamp;
@@ -1998,6 +2059,7 @@ where
             }
             Node::Symlink(made, link) => Stat {
                 directory: self.is_dir_like(id),
+                only_read: link.only_read,
                 ..common::link_metadata(
                     self.lower.made(*made),
                     0,
@@ -2211,7 +2273,10 @@ impl Upper {
 
         let id = match state.walk_creating(path)? {
             Creating::At(id) if state.is_dir(id) => return error(ErrorKind::PermissionDenied),
-            Creating::At(id) => id,
+            Creating::At(id) => {
+                state.not_only_read(id)?;
+                id
+            }
             Creating::Missing(dir, name) => {
                 let file = state.made_at(dir, name.name(), file::memory(Vec::new()))?;
                 file::file_id(&file)
@@ -2535,6 +2600,23 @@ where
         path: &Path,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
+        self.open_as(path, options, false)
+    }
+
+    /// Open a file that is there to write to it, also if it can only be read.
+    #[cfg(feature = "staged")]
+    pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
+        self.open_as(path, windows::OpenOptions::new().write(true), true)
+    }
+
+    /// Open a file as `options` say, where `anyway` is whether one that can
+    /// only be read can be written to.
+    fn open_as(
+        &self,
+        path: &Path,
+        options: &windows::OpenOptions,
+        anyway: bool,
+    ) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
@@ -2562,6 +2644,13 @@ where
         } else {
             Err(state.resolve(path, true)?)
         };
+
+        if let Err(id) = made
+            && !anyway
+            && !state.is_dir(id)
+        {
+            state.not_only_read(id)?;
+        }
 
         let (id, file) = match made {
             Ok(file) => (file::file_id(&file), Some(file)),
@@ -2663,6 +2752,7 @@ where
         let link = Link {
             target,
             dir: is_dir,
+            only_read: false,
             times: LinkTimes::new(state.now()),
         };
 
@@ -2689,17 +2779,13 @@ where
         state.name(dir, name.name().into(), id)
     }
 
-    /// Have a file be one that can only be read, see [`MemoryFile::only_read`].
-    ///
-    /// [`MemoryFile::only_read`]: file::MemoryFile::only_read
-    #[cfg(feature = "staged")]
-    pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
+    /// Set whether what is at a path can only be read, which is the link itself
+    /// if it is one.
+    pub(crate) fn set_only_read(&self, path: &Path, only_read: bool) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;
-        let file = state.writable(id, true)?;
-        guard(&file).only_read = true;
-        Ok(())
+        state.set_only_read(id, only_read)
     }
 
     pub(crate) fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -2746,6 +2832,18 @@ where
 
     /// Which replaces anything but a directory, or a link to one.
     pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename_as(from, to, false)
+    }
+
+    /// Rename something over a file, also if that can only be read.
+    #[cfg(feature = "staged")]
+    pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename_as(from, to, true)
+    }
+
+    /// Rename something, where `anyway` is whether what can only be read can be
+    /// replaced.
+    fn rename_as(&self, from: &Path, to: &Path, anyway: bool) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let (from_dir, from_given) = state.parent(from)?;
@@ -2806,6 +2904,14 @@ where
             && state.is_dir_like(*id)
         {
             return error(ErrorKind::PermissionDenied);
+        }
+
+        // Which another name of the same file is not replaced by.
+        if !anyway
+            && let Some((_, id)) = &existing
+            && !state.is_same_file(from_id, *id)?
+        {
+            state.not_only_read(*id)?;
         }
 
         // Another name of the same file is not replaced by anything else.

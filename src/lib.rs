@@ -280,6 +280,6 @@ pub use terrarium_core::{
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use terrarium_core::{
-    DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, ReadDir,
-    SystemTime,
+    DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Permissions,
+    ReadDir, SystemTime,
 };

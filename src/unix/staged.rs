@@ -2613,7 +2613,9 @@ impl<'a> Apply<'a> {
                 common::write_out(file, &mut out)?;
                 out.set_len(guard(file).len())
             }
-            (Action::SetMode, OperationKind::SetMode { path, mode }) => base.set_mode(path, *mode),
+            (Action::SetMode, OperationKind::SetMode { path, mode }) => {
+                base.set_permissions(path, unix::Permissions::from_mode(*mode))
+            }
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
                 base.set_times_nofollow(path, (*times).into())
             }
@@ -3333,9 +3335,9 @@ impl Staged {
     /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
     /// staged.create_dir_with(b"/private", unix::DirBuilder::new().mode(0o700))?;
-    /// assert_eq!(staged.metadata(b"/private")?.mode(), 0o700);
+    /// assert_eq!(staged.metadata(b"/private")?.permissions().mode(), 0o700);
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/private")?.mode(), 0o700);
+    /// assert_eq!(base.metadata(b"/private")?.permissions().mode(), 0o700);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn create_dir_with(
@@ -3352,9 +3354,9 @@ impl Staged {
         self.memory.create_dir(&self.absolute(path)?, mode)
     }
 
-    /// Stage other permission bits (`0o7777`) for what a path leads to,
-    /// following symbolic links. When applied, they are only set if what was
-    /// there still has those that it had.
+    /// Stage what may be done with what a path leads to, following symbolic
+    /// links, like [`std::fs::set_permissions`]. When applied, they are only
+    /// set if what was there still has those that it had.
     ///
     /// # Errors
     ///
@@ -3368,16 +3370,22 @@ impl Staged {
     /// let base = unix::Memory::new();
     /// base.put(b"/secret", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
-    /// staged.set_mode(b"/secret", 0o600)?;
-    /// assert_eq!(staged.metadata(b"/secret")?.mode(), 0o600);
-    /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o644);
+    /// let private = unix::Permissions::from_mode(0o600);
+    /// staged.set_permissions(b"/secret", private)?;
+    /// assert_eq!(staged.metadata(b"/secret")?.permissions(), private);
+    /// assert_ne!(base.metadata(b"/secret")?.permissions(), private);
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/secret")?.mode(), 0o600);
+    /// assert_eq!(base.metadata(b"/secret")?.permissions(), private);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<Path>,
+        permissions: unix::Permissions,
+    ) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.set_mode(&self.absolute(path)?, mode)
+        self.memory
+            .set_mode(&self.absolute(path)?, permissions.mode())
     }
 
     /// Stage the times of what a path leads to, following symbolic links,

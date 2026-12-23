@@ -53,8 +53,9 @@ pub(crate) struct MemoryFile<B> {
     /// How many names it has, unless the lower layer it was copied from does
     /// not know.
     nlink: Option<u64>,
-    /// Whether it can only be read, which only Windows has. It does not keep it
-    /// from being written to here, and is what it is to be where it is applied.
+    /// Whether it can only be read, which only Windows has. What keeps it from
+    /// being opened to write to it is the filesystem that it is in, unless
+    /// that stages changes, see [`Lower::denies_only_read`].
     pub(crate) only_read: bool,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.

@@ -133,6 +133,8 @@ mod kind;
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+mod permissions;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod read_dir;
 #[cfg(test)]
@@ -156,6 +158,8 @@ pub use self::filesystem::{DirBuilder, FileTimes, Filesystem, OpenOptions};
 pub use self::filesystem::{File, FileId, Lock};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::metadata::Metadata;
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+pub use self::permissions::Permissions;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::read_dir::{DirEntry, ReadDir};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]

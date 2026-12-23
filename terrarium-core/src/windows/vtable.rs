@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use crate::windows::SystemTime;
 use crate::windows::rules::Rules;
 use crate::windows::{
-    DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, ReadDir,
+    DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions, ReadDir,
 };
 use crate::{File, Lock};
 
@@ -44,6 +44,8 @@ pub struct VTable {
     pub(crate) read_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>>,
     pub(crate) create_dir_with:
         Option<unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>>,
+    pub(crate) set_permissions:
+        Option<unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>>,
     pub(crate) set_times: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
     pub(crate) set_times_nofollow:
         Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
@@ -66,7 +68,6 @@ pub struct VTable {
     pub(crate) symlink_dir: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     pub(crate) symlink_file: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     pub(crate) overwrite: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
-    pub(crate) set_only_read: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
     pub(crate) replace: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
@@ -106,6 +107,7 @@ impl VTable {
             canonicalize: None,
             read_dir: None,
             create_dir_with: None,
+            set_permissions: None,
             set_times: None,
             set_times_nofollow: None,
             open: None,
@@ -127,7 +129,6 @@ impl VTable {
             symlink_dir: None,
             symlink_file: None,
             overwrite: None,
-            set_only_read: None,
             replace: None,
         }
     }
@@ -229,6 +230,15 @@ impl VTable {
         f: unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>,
     ) -> Self {
         self.create_dir_with = Some(f);
+        self
+    }
+
+    #[must_use]
+    pub const fn set_permissions(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>,
+    ) -> Self {
+        self.set_permissions = Some(f);
         self
     }
 
@@ -400,15 +410,6 @@ impl VTable {
     #[must_use]
     pub const fn overwrite(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>) -> Self {
         self.overwrite = Some(f);
-        self
-    }
-
-    #[must_use]
-    pub const fn set_only_read(
-        mut self,
-        f: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
-    ) -> Self {
-        self.set_only_read = Some(f);
         self
     }
 

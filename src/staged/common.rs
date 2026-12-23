@@ -47,6 +47,12 @@ pub(crate) enum OperationKind<P> {
         path: P,
         mode: u32,
     },
+    /// Whether what is at a path can only be read, not what it leads to if it
+    /// is a symbolic link, which only those on Windows have.
+    SetOnlyRead {
+        path: P,
+        only_read: bool,
+    },
     /// The times of what is at a path, not what it leads to if it is a
     /// symbolic link, which are set once everything else is done.
     SetTimes {
@@ -87,6 +93,7 @@ impl<P> OperationKind<P> {
             | Self::CreateWithMode { path, .. }
             | Self::Write { path, .. }
             | Self::SetMode { path, .. }
+            | Self::SetOnlyRead { path, .. }
             | Self::SetTimes { path, .. }
             | Self::Symlink { path, .. }
             | Self::HardLink { path, .. }
@@ -114,6 +121,10 @@ impl<P> OperationKind<P> {
             Self::SetMode { path, mode } => OperationKind::SetMode {
                 path: f(path),
                 mode,
+            },
+            Self::SetOnlyRead { path, only_read } => OperationKind::SetOnlyRead {
+                path: f(path),
+                only_read,
             },
             Self::SetTimes { path, times } => OperationKind::SetTimes {
                 path: f(path),

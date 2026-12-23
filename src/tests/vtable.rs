@@ -15,9 +15,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use crate::Permissions;
 use crate::native::{NativeFilesystem, NativeMemory};
 #[cfg(unix)]
-use crate::unix::FilesystemExt;
+use crate::unix::{FilesystemExt, PermissionsExt};
 use crate::{DirBuilder, FileTimes, Filesystem, Memory, OpenOptions, Real, Staged, unix, windows};
 
 use super::paths;
@@ -140,7 +142,8 @@ fn every_entry(fs: &Filesystem) {
 
     #[cfg(unix)]
     {
-        fs.set_mode(p("moved"), 0o600).unwrap();
+        fs.set_permissions(p("moved"), Permissions::from_mode(0o600))
+            .unwrap();
         assert!(fs.capabilities(p("moved")).unwrap().is_empty());
     }
 
@@ -211,7 +214,8 @@ fn every_unix_entry(fs: &unix::Filesystem) {
     let times = unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(1));
     fs.set_times(b"/moved", times).unwrap();
     fs.set_times_nofollow(b"/link", times).unwrap();
-    fs.set_mode(b"/moved", 0o600).unwrap();
+    fs.set_permissions(b"/moved", unix::Permissions::from_mode(0o600))
+        .unwrap();
     assert!(fs.capabilities(b"/moved").unwrap().is_empty());
 
     assert!(fs.try_lock(b"/lock").unwrap().is_some());

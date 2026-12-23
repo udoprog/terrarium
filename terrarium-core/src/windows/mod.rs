@@ -9,6 +9,7 @@ mod filesystem;
 mod metadata;
 mod open_options;
 mod path;
+mod permissions;
 mod read_dir;
 pub(crate) mod rules;
 mod time;
@@ -21,6 +22,7 @@ pub use self::filesystem::Filesystem;
 pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
+pub use self::permissions::Permissions;
 pub use self::read_dir::{DirEntry, ReadDir};
 pub use self::time::SystemTime;
 

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 use crate::time::Times;
-use crate::{DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, ReadDir};
+use crate::{
+    DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, Permissions, ReadDir,
+};
 
 #[cfg(unix)]
 use crate::Capabilities;
@@ -55,8 +57,7 @@ pub(super) trait Dispatch: Send + Sync + 'static {
 
     fn create_dir_with(&self, path: &Path, builder: &DirBuilder) -> io::Result<()>;
 
-    #[cfg(unix)]
-    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()>;
+    fn set_permissions(&self, path: &Path, permissions: Permissions) -> io::Result<()>;
 
     fn set_times(&self, path: &Path, times: FileTimes) -> io::Result<()>;
 
@@ -176,9 +177,13 @@ where
         self.inner.capabilities(&std(path))
     }
 
-    #[cfg(unix)]
-    fn set_mode(&self, path: &native::Path, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&std(path), mode)
+    fn set_permissions(
+        &self,
+        path: &native::Path,
+        permissions: native::Permissions,
+    ) -> io::Result<()> {
+        let permissions = Permissions::from_native(permissions);
+        self.inner.set_permissions(&std(path), permissions)
     }
 
     #[cfg(unix)]
@@ -203,11 +208,6 @@ where
 
     #[cfg(windows)]
     fn current_dir_of(&self, _: u8) -> io::Result<native::PathBuf> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    #[cfg(windows)]
-    fn set_only_read(&self, _: &native::Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
