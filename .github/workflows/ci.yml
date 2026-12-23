@@ -56,13 +56,64 @@ jobs:
     - run: cargo clippy --lib --target wasm32-unknown-unknown --all-features -p terrarium-core
 
   docs:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin]
     runs-on: ubuntu-latest
     env:
       RUSTDOCFLAGS: --cfg docsrs -D warnings
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@nightly
-    - run: cargo doc --workspace --all-features --no-deps
+      with:
+        targets: ${{ matrix.target }}
+    - run: cargo doc -p terrarium -p terrarium-core --all-features --no-deps --target ${{ matrix.target }}
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo package -p terrarium-core -p terrarium --all-features
+
+  compat:
+    # Any terrarium works with every terrarium-core that is later than the one
+    # it asks for. Neither is tested until what it is tested with is published.
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - name: The last terrarium with this terrarium-core
+      run: |
+        version=$(cargo info --registry crates-io terrarium | sed -n 's/^version: \([^ ]*\).*/\1/p')
+        curl -sSfL "https://static.crates.io/crates/terrarium/terrarium-$version.crate" | tar xz -C "$RUNNER_TEMP"
+        cd "$RUNNER_TEMP/terrarium-$version"
+
+        if ! grep -q '^\[dependencies.terrarium-core\]' Cargo.toml; then
+          echo "::notice::terrarium $version does not use terrarium-core"
+          exit 0
+        fi
+
+        patch="patch.crates-io.terrarium-core.path=\"$GITHUB_WORKSPACE/terrarium-core\""
+        cargo update --config "$patch" -p terrarium-core
+        cargo tree --config "$patch" -i terrarium-core | grep -F "$GITHUB_WORKSPACE/terrarium-core"
+        cargo test --config "$patch" --lib --all-features
+    - name: This terrarium with the first terrarium-core that it takes
+      run: |
+        first=$(sed -n 's/^terrarium-core = { version = "\([^"]*\)".*/\1/p' Cargo.toml)
+
+        if ! cargo info --registry crates-io "terrarium-core@$first"; then
+          echo "::notice::terrarium-core $first is not published"
+          exit 0
+        fi
+
+        cargo package -p terrarium-core -p terrarium --no-verify
+        mkdir "$RUNNER_TEMP/this"
+        tar xz -C "$RUNNER_TEMP/this" --strip-components 1 -f target/package/terrarium-[0-9]*.crate
+        cd "$RUNNER_TEMP/this"
+        cargo update -p terrarium-core --precise "$first"
+        cargo test --lib --all-features
 
   msrv:
     runs-on: ubuntu-latest
@@ -70,6 +121,13 @@ jobs:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.100.1
     - run: cargo build --lib --all-features
+
+  msrv-core:
+    # What uses only this can be built with an older version than terrarium.
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@1.100.1
     - run: cargo build --lib --all-features -p terrarium-core
 
   clippy:
@@ -102,7 +160,8 @@ jobs:
     - uses: dtolnay/rust-toolchain@nightly
       with:
         components: miri, rust-src
-    - run: cargo miri test --lib --all-features --target ${{ matrix.target }} -- tests::vtable tests::platform_path
+    - run: cargo miri test --lib --all-features --target ${{ matrix.target }} -- tests::vtable
+    - run: cargo miri test -p terrarium-core --lib --all-features --target ${{ matrix.target }} -- tests::platform_path
     - run: cargo miri test -p terrarium-core --test vtable --all-features --target ${{ matrix.target }}
 
   rustfmt:
