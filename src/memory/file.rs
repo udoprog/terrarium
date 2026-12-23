@@ -190,21 +190,10 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
 }
 
 /// Change what a file that is there is allowed to do when it runs.
-pub(crate) fn set_capabilities<O>(
-    file: &SharedFile<O>,
-    names: &[&str],
-    now: i64,
-) -> io::Result<()> {
-    let capabilities = match names {
-        [] => Capabilities::NONE,
-        names => Capabilities::parse(names.iter().copied())
-            .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?,
-    };
-
+pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, capabilities: Capabilities, now: i64) {
     let mut file = guard(file);
     file.capabilities = capabilities;
     file.changed = now;
-    Ok(())
 }
 
 /// Change the permission bits of a file that is there, which only those on

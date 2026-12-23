@@ -6,8 +6,17 @@ use std::path::{Path, PathBuf};
 
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use terrarium_core::backend::unix::SealedFilesystem;
+
+#[cfg(unix)]
+use crate::Capabilities;
 use crate::Clock;
+#[cfg(unix)]
+use crate::filesystem::Dispatch;
 use crate::native::{self, NativeMemory};
+#[cfg(unix)]
+use crate::unix::FilesystemExt;
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
 /// one on the platform that this is built for: on Windows there are drives,
@@ -167,6 +176,7 @@ impl Memory {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(windows)]
+    #[cfg_attr(docsrs, doc(cfg(windows)))]
     pub fn add_drive(&self, drive: u8) -> io::Result<()> {
         self.inner.add_drive(drive)
     }
@@ -198,6 +208,7 @@ impl Memory {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[cfg(windows)]
+    #[cfg_attr(docsrs, doc(cfg(windows)))]
     pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
         self.inner.add_root(&*native::path(path.as_ref()))
     }
@@ -244,62 +255,6 @@ impl Memory {
     /// ```
     pub fn put(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
         self.inner.put(&*native::path(path.as_ref()), data)
-    }
-
-    /// Give capabilities to a file by their names, like `setcap` does. There can
-    /// be none of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/program", b"binary")?;
-    /// fs.set_capabilities("/program", &["net_raw"])?;
-    /// assert_eq!(
-    ///     fs.capabilities(Path::new("/program"))?.argument(),
-    ///     "cap_net_raw",
-    /// );
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
-        self.inner
-            .set_capabilities(&*native::path(path.as_ref()), names)
-    }
-
-    /// Give something to another user and group, like `chown` does, which a symbolic
-    /// link is followed for. Nothing is denied by who something belongs to, so this
-    /// is for testing what looks at it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = Memory::new();
-    /// fs.create_dir_all(Path::new("/dir"))?;
-    /// fs.set_owner("/dir", 1000, 100)?;
-    /// let metadata = fs.metadata(Path::new("/dir"))?;
-    /// assert_eq!((metadata.uid(), metadata.gid()), (1000, 100));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn set_owner(&self, path: impl AsRef<Path>, uid: u32, gid: u32) -> io::Result<()> {
-        self.inner
-            .set_owner(&*native::path(path.as_ref()), uid, gid)
     }
 
     /// Whether making hard links and exchanging things fails, like on a
@@ -711,24 +666,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     read_dir;
-    /// See [`Filesystem::capabilities`](crate::Filesystem::capabilities).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Capabilities, Memory};
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/program", b"binary")?;
-    /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    capabilities;
     /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
     ///
     /// # Errors
@@ -766,26 +703,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     create_dir_with;
-    /// See [`Filesystem::set_mode`](crate::Filesystem::set_mode).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::Memory;
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let fs = Memory::new();
-    /// fs.put("/secret", b"hello")?;
-    /// fs.set_mode(Path::new("/secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    set_mode;
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -1225,9 +1142,27 @@ crate::filesystem::impl_dispatch_api! {
     write;
 }
 
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 impl From<Memory> for crate::Filesystem {
     #[inline]
     fn from(value: Memory) -> Self {
         crate::native::NativeFilesystem::from(value.inner).into()
+    }
+}
+
+#[cfg(unix)]
+impl SealedFilesystem for Memory {}
+
+#[cfg(unix)]
+#[cfg_attr(docsrs, doc(cfg(all(unix, feature = "memory"))))]
+impl FilesystemExt for Memory {
+    #[inline]
+    fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref())
+    }
+
+    #[inline]
+    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref(), mode)
     }
 }

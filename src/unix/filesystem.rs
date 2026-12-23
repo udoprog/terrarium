@@ -1239,6 +1239,7 @@ impl unix::Real {
 }
 
 #[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 impl From<unix::Memory> for Filesystem {
     #[inline]
     fn from(value: unix::Memory) -> Self {
@@ -1247,6 +1248,7 @@ impl From<unix::Memory> for Filesystem {
 }
 
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 impl From<unix::Staged> for Filesystem {
     #[inline]
     fn from(value: unix::Staged) -> Self {
@@ -1255,6 +1257,7 @@ impl From<unix::Staged> for Filesystem {
 }
 
 #[cfg(unix)]
+#[cfg_attr(docsrs, doc(cfg(unix)))]
 impl From<unix::Real> for Filesystem {
     #[inline]
     fn from(value: unix::Real) -> Self {

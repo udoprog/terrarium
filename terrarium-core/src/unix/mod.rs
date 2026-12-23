@@ -22,8 +22,96 @@ pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
 pub use self::read_dir::{DirEntry, ReadDir};
 
+#[cfg(unix)]
+use std::io;
 #[cfg(target_vendor = "apple")]
 use std::time::SystemTime;
+
+#[cfg(unix)]
+use crate::backend::unix::SealedFilesystem;
+#[cfg(unix)]
+use crate::{Capabilities, native};
+
+/// What only Unix has of what a [`Filesystem`](crate::Filesystem) does, which
+/// is the permission bits and the capabilities of a file. Those in
+/// [terrarium](https://docs.rs/terrarium) have it as well. It can't be
+/// implemented outside of these crates.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix::{FilesystemExt, MetadataExt};
+/// use terrarium::{Filesystem, Memory};
+///
+/// let fs = Filesystem::from(Memory::new());
+/// fs.write("/secret", "hello")?;
+/// fs.set_mode("/secret", 0o600)?;
+/// assert_eq!(fs.metadata("/secret")?.mode(), 0o600);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(unix)]
+pub trait FilesystemExt: SealedFilesystem {
+    /// The capabilities that a file gives what runs it, following symbolic
+    /// links. A filesystem that has no such thing gives
+    /// [`Capabilities::NONE`], and so does any platform but Linux.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they can't be looked up.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::FilesystemExt;
+    /// use terrarium::{Capabilities, Filesystem, unix};
+    ///
+    /// let memory = unix::Memory::new();
+    /// let raw = Capabilities::parse(["net_raw"]).unwrap();
+    /// memory.put("/program", b"binary")?;
+    /// memory.set_capabilities("/program", raw)?;
+    /// let fs = Filesystem::from(unix::Filesystem::from(memory));
+    /// assert_eq!(fs.capabilities("/program")?, raw);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities>;
+
+    /// Set the permission bits (`0o7777`) of what a path leads to, following
+    /// symbolic links, like [`std::fs::set_permissions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they can't be set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    /// use terrarium::unix::{FilesystemExt, MetadataExt};
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/program", b"binary")?;
+    /// fs.set_mode("/program", 0o755)?;
+    /// assert_eq!(fs.metadata("/program")?.mode(), 0o755);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> io::Result<()>;
+}
+
+#[cfg(unix)]
+impl FilesystemExt for crate::Filesystem {
+    #[inline]
+    fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities> {
+        self.inner.capabilities(&*native::path(path.as_ref()))
+    }
+
+    #[inline]
+    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> io::Result<()> {
+        self.inner.set_mode(&*native::path(path.as_ref()), mode)
+    }
+}
+
+#[cfg(unix)]
+impl SealedFilesystem for crate::Filesystem {}
 
 /// What only Unix has about [`Metadata`](crate::Metadata), such as its
 /// permission bits, its device and inode number, and how many names it has, like
@@ -73,7 +161,7 @@ pub trait MetadataExt: ext::Sealed {
     /// ```
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
-    /// use terrarium::unix::MetadataExt;
+    /// use terrarium::unix::{FilesystemExt, MetadataExt};
     ///
     /// let fs = Memory::new();
     /// drop(fs.create_new(Path::new("/program"))?);
@@ -93,12 +181,13 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, unix};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// fs.set_owner("/file", 1000, 100)?;
+    /// let memory = unix::Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// memory.set_owner("/file", 1000, 100)?;
+    /// let fs = Filesystem::from(unix::Filesystem::from(memory));
     /// assert_eq!(fs.metadata(Path::new("/file"))?.uid(), 1000);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -114,12 +203,13 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::Memory;
+    /// use terrarium::{Filesystem, unix};
     /// use terrarium::unix::MetadataExt;
     ///
-    /// let fs = Memory::new();
-    /// fs.put("/file", b"hello")?;
-    /// fs.set_owner("/file", 1000, 100)?;
+    /// let memory = unix::Memory::new();
+    /// memory.put("/file", b"hello")?;
+    /// memory.set_owner("/file", 1000, 100)?;
+    /// let fs = Filesystem::from(unix::Filesystem::from(memory));
     /// assert_eq!(fs.metadata(Path::new("/file"))?.gid(), 100);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -229,7 +319,7 @@ pub trait MetadataExt: ext::Sealed {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::unix::MetadataExt;
+    /// use terrarium::unix::{FilesystemExt, MetadataExt};
     /// use terrarium::{Filesystem, Memory};
     ///
     /// let fs = Memory::new();

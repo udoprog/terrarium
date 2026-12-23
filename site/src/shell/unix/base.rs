@@ -3,7 +3,7 @@
 
 use std::io;
 
-use terrarium::{Clock, unix};
+use terrarium::{Capabilities, Clock, unix};
 
 use super::System;
 
@@ -162,7 +162,8 @@ fn linux(clock: &Clock) -> io::Result<unix::Memory> {
         fs.set_mode(path, mode)?;
     }
 
-    fs.set_capabilities(b"/usr/bin/ping", &["net_raw"])?;
+    let raw = Capabilities::parse(["net_raw"]).map_err(io::Error::other)?;
+    fs.set_capabilities(b"/usr/bin/ping", raw)?;
     fs.symlink(b"usr/bin", b"/bin")?;
     fs.symlink(b"project/README.md", b"/home/guest/project.md")?;
     fs.set_current_dir(System::Linux.home())?;

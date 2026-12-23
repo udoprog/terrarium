@@ -2350,8 +2350,8 @@ fn capabilities_go_with_the_file() {
     let base = unix::Memory::new();
     let path = b"/a";
     base.put(path, b"a").unwrap();
-    base.set_capabilities(path, &["cap_net_raw"]).unwrap();
     let raw = Capabilities::named("cap_net_raw").unwrap();
+    base.set_capabilities(path, raw).unwrap();
 
     let fs = unix::Staged::new(base.clone());
     let (linked, copied) = (b"/b", b"/c");

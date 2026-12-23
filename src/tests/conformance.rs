@@ -24,7 +24,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[cfg(unix)]
-use crate::unix::MetadataExt;
+use crate::unix::{FilesystemExt, MetadataExt};
 use crate::{
     File, FileTimes, Filesystem, Lock, Memory, OpenOptions, ReadDir, Real, Reason, Staged,
 };

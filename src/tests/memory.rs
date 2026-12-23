@@ -95,7 +95,9 @@ fn resizing_drops_capabilities() {
     let fs = crate::unix::Memory::new();
     let path = b"/a";
     let file = fs.create_new(path).unwrap();
-    fs.set_capabilities(path, &["cap_net_raw"]).unwrap();
+    let raw = crate::Capabilities::named("cap_net_raw").unwrap();
+    fs.set_capabilities(path, raw).unwrap();
+    assert_eq!(fs.capabilities(path).unwrap(), raw);
     file.set_len(0).unwrap();
     assert_eq!(fs.capabilities(path).unwrap(), crate::Capabilities::NONE);
 }

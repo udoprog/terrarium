@@ -1860,10 +1860,16 @@ impl Upper {
         Ok(())
     }
 
-    pub(crate) fn set_capabilities(&self, path: &Path, names: &[&str]) -> io::Result<()> {
+    pub(crate) fn set_capabilities(
+        &self,
+        path: &Path,
+        capabilities: Capabilities,
+    ) -> io::Result<()> {
         let mut state = guard(&self.state);
         let id = state.resolve(path, true)?;
-        file::set_capabilities(state.file(id)?, names, state.now())
+        let now = state.now();
+        file::set_capabilities(state.file(id)?, capabilities, now);
+        Ok(())
     }
 
     pub(crate) fn set_owner(&self, path: &Path, owner: Owner) -> io::Result<()> {

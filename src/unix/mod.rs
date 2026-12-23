@@ -19,7 +19,7 @@
 //! only Unix has about what is in a filesystem with paths, like
 //! [`std::os::unix::fs::MetadataExt`] does, and `OpenOptionsExt` and
 //! `DirBuilderExt` give files and directories that are created their
-//! permission bits.
+//! permission bits. `FilesystemExt` sets those of what is there already.
 //!
 //! [`std::os::unix::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html
 //!
@@ -35,8 +35,10 @@
 //! ```
 
 #[cfg(any(unix, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 #[cfg_attr(
     not(all(feature = "staged", feature = "memory")),
     allow(
@@ -46,19 +48,25 @@ pub(crate) mod filesystem;
 )]
 pub(crate) mod memory;
 #[cfg(any(unix, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod path;
 #[cfg(any(unix, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod read_dir;
 #[cfg(unix)]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod real;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod staged;
 
 #[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
 #[cfg(unix)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 pub use self::staged::Staged;
 
 #[cfg(target_vendor = "apple")]
@@ -71,4 +79,6 @@ pub use terrarium_core::unix::{
 };
 #[cfg(unix)]
 #[doc(inline)]
-pub use terrarium_core::unix::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+pub use terrarium_core::unix::{
+    DirBuilderExt, FileTypeExt, FilesystemExt, MetadataExt, OpenOptionsExt,
+};

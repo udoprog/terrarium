@@ -12,8 +12,6 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ptr::NonNull;
 
-#[cfg(unix)]
-use crate::capabilities::Capabilities;
 use crate::metadata::Stat;
 #[cfg(any(unix, windows))]
 use crate::native::{
@@ -962,7 +960,7 @@ pub enum Kind {
 #[cfg(any(unix, windows))]
 #[derive(Clone)]
 pub struct Filesystem {
-    inner: NativeFilesystem,
+    pub(crate) inner: NativeFilesystem,
 }
 
 #[cfg(any(unix, windows))]
@@ -1328,32 +1326,6 @@ impl Filesystem {
             .map(ReadDir::from_native)
     }
 
-    /// Get the capabilities associated with running a file.
-    ///
-    /// Symbolic links are followed. Filesystems without capability support
-    /// return [`Capabilities::NONE`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Capabilities, Filesystem, Memory};
-    ///
-    /// let memory = Memory::new();
-    /// memory.put("/program", b"binary")?;
-    /// let fs = Filesystem::from(memory);
-    /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        self.inner.capabilities(&*native::path(path.as_ref()))
-    }
-
     /// Create a directory and all missing parent directories.
     ///
     /// What is created gets the permission bits that the filesystem gives it,
@@ -1409,32 +1381,6 @@ impl Filesystem {
     pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
         self.inner
             .create_dir_with(&*native::path(path.as_ref()), builder.native())
-    }
-
-    /// Set the permission bits (`0o7777`) of what a path leads to, following
-    /// symbolic links, like [`std::fs::set_permissions`]. Only Unix has this.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Memory};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let memory = Memory::new();
-    /// memory.put("/secret", b"hello")?;
-    /// let fs = Filesystem::from(memory);
-    /// fs.set_mode(Path::new("/secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    #[cfg(unix)]
-    pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        self.inner.set_mode(&*native::path(path.as_ref()), mode)
     }
 
     /// Set the times of what a path leads to, following symbolic links, like

@@ -23,11 +23,14 @@
 //! * A type here can get any method later, which is then what is called rather
 //!   than one of the same name in an extension trait. So nothing calls a
 //!   method on one of them that is not from here.
+//! * A method that is added to [`FilesystemExt`] has a body, which fails with
+//!   [`Unsupported`], since `terrarium` implements it as well.
 //!
 //! The signature of an entry never changes. One that needs another is a new
 //! entry, which the old one is used in place of where it is not there.
 //!
 //! [`DirBuilder`]: crate::unix::DirBuilder
+//! [`FilesystemExt`]: https://docs.rs/terrarium-core/latest/terrarium_core/unix/trait.FilesystemExt.html
 //! [`FileTimes`]: crate::unix::FileTimes
 //! [`OpenOptions`]: crate::unix::OpenOptions
 //! [`Unsupported`]: std::io::ErrorKind::Unsupported
@@ -43,6 +46,11 @@ pub mod unix {
     pub use crate::unix::file_type::RawKind;
     pub use crate::unix::rules::Rules;
     pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable};
+
+    /// What only the filesystems here and in `terrarium` implement, which is
+    /// what [`FilesystemExt`](crate::unix::FilesystemExt) needs.
+    #[cfg(unix)]
+    pub trait SealedFilesystem {}
 }
 
 /// What a filesystem that behaves like on Windows is made with.

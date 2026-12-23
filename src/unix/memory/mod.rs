@@ -386,28 +386,33 @@ mod public {
             self.inner.put(path, data)
         }
 
-        /// Give capabilities to a file by their names, like `setcap` does. There can be
-        /// none of them.
+        /// Give a file capabilities in place of those that it has, like
+        /// `setcap` does, for testing what looks at them.
         ///
         /// # Errors
         ///
-        /// Returns an error if the filesystem operation cannot be completed, or if a
-        /// name is not one of a capability.
+        /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+        /// other reasons as well.
         ///
         /// # Examples
         ///
         /// ```
-        /// use terrarium::unix;
+        /// use terrarium::{Capabilities, unix};
         ///
         /// let fs = unix::Memory::new();
+        /// let raw = Capabilities::parse(["net_raw"]).unwrap();
         /// fs.put(b"/program", b"binary")?;
-        /// fs.set_capabilities(b"/program", &["net_raw"])?;
-        /// assert_eq!(fs.capabilities(b"/program")?.argument(), "cap_net_raw");
+        /// fs.set_capabilities(b"/program", raw)?;
+        /// assert_eq!(fs.capabilities(b"/program")?, raw);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
+        pub fn set_capabilities(
+            &self,
+            path: impl AsRef<Path>,
+            capabilities: Capabilities,
+        ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_capabilities(path, names)
+            self.inner.set_capabilities(path, capabilities)
         }
 
         /// Give something to another user and group, like `chown` does, which a symbolic

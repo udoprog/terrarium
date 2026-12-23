@@ -1455,6 +1455,7 @@ impl windows::Staged {
 }
 
 #[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 impl From<windows::Memory> for Filesystem {
     #[inline]
     fn from(value: windows::Memory) -> Self {
@@ -1463,6 +1464,7 @@ impl From<windows::Memory> for Filesystem {
 }
 
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 impl From<windows::Staged> for Filesystem {
     #[inline]
     fn from(value: windows::Staged) -> Self {
@@ -1471,6 +1473,7 @@ impl From<windows::Staged> for Filesystem {
 }
 
 #[cfg(windows)]
+#[cfg_attr(docsrs, doc(cfg(windows)))]
 impl From<windows::Real> for Filesystem {
     #[inline]
     fn from(value: windows::Real) -> Self {

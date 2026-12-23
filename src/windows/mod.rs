@@ -32,8 +32,10 @@
 //! ```
 
 #[cfg(any(windows, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod filesystem;
 #[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 #[cfg_attr(
     not(all(feature = "staged", feature = "memory")),
     allow(
@@ -43,19 +45,25 @@ pub(crate) mod filesystem;
 )]
 pub(crate) mod memory;
 #[cfg(any(windows, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod path;
 #[cfg(any(windows, feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod read_dir;
 #[cfg(windows)]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod real;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod staged;
 
 #[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::memory::Memory;
 #[cfg(windows)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 pub use self::staged::Staged;
 
 #[doc(inline)]

@@ -112,10 +112,8 @@ macro_rules! impl_dispatch_api {
         $(#[$read_link:meta])* read_link;
         $(#[$canonicalize:meta])* canonicalize;
         $(#[$read_dir:meta])* read_dir;
-        $(#[$capabilities:meta])* capabilities;
         $(#[$create_dir_all:meta])* create_dir_all;
         $(#[$create_dir_with:meta])* create_dir_with;
-        $(#[$set_mode:meta])* set_mode;
         $(#[$set_times:meta])* set_times;
         $(#[$set_times_nofollow:meta])* set_times_nofollow;
         $(#[$open:meta])* open;
@@ -223,15 +221,6 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::read_dir(self, path.as_ref())
             }
 
-            $(#[$capabilities])*
-            #[cfg(unix)]
-            pub fn capabilities(
-                &self,
-                path: impl AsRef<std::path::Path>,
-            ) -> std::io::Result<$crate::Capabilities> {
-                $crate::filesystem::Dispatch::capabilities(self, path.as_ref())
-            }
-
             $(#[$create_dir_all])*
             pub fn create_dir_all(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::create_dir_all(self, path.as_ref())
@@ -244,16 +233,6 @@ macro_rules! impl_dispatch_api {
                 builder: &$crate::DirBuilder,
             ) -> std::io::Result<()> {
                 $crate::filesystem::Dispatch::create_dir_with(self, path.as_ref(), builder)
-            }
-
-            $(#[$set_mode])*
-            #[cfg(unix)]
-            pub fn set_mode(
-                &self,
-                path: impl AsRef<std::path::Path>,
-                mode: u32,
-            ) -> std::io::Result<()> {
-                $crate::filesystem::Dispatch::set_mode(self, path.as_ref(), mode)
             }
 
             $(#[$set_times])*

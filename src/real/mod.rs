@@ -2,8 +2,17 @@
 //! which are given paths made of what they are made of there, and [`Real`],
 //! which is the one for this platform with paths.
 
+#[cfg(unix)]
+use terrarium_core::backend::unix::SealedFilesystem;
+
+#[cfg(unix)]
+use crate::Capabilities;
+#[cfg(unix)]
+use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::native::NativeReal;
+#[cfg(unix)]
+use crate::unix::FilesystemExt;
 
 /// What is known about a file of the operating system, the way that the
 /// filesystems go by, which is what [`NativeReal`] says about its path.
@@ -267,24 +276,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     read_dir;
-    /// See [`Filesystem::capabilities`](crate::Filesystem::capabilities).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::{Capabilities, Real};
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
-    /// std::fs::write(dir.path().join("program"), b"binary")?;
-    /// assert_eq!(fs.capabilities(dir.path().join("program"))?, Capabilities::NONE);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    capabilities;
     /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
     ///
     /// # Errors
@@ -322,26 +313,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     create_dir_with;
-    /// See [`Filesystem::set_mode`](crate::Filesystem::set_mode).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::Real;
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
-    /// std::fs::write(dir.path().join("secret"), b"hello")?;
-    /// fs.set_mode(dir.path().join("secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(dir.path().join("secret"))?.mode(), 0o600);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    set_mode;
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -786,5 +757,22 @@ impl From<Real> for crate::Filesystem {
     #[inline]
     fn from(Real: Real) -> Self {
         crate::native::NativeFilesystem::from(NativeReal).into()
+    }
+}
+
+#[cfg(unix)]
+impl SealedFilesystem for Real {}
+
+#[cfg(unix)]
+#[cfg_attr(docsrs, doc(cfg(unix)))]
+impl FilesystemExt for Real {
+    #[inline]
+    fn capabilities(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref())
+    }
+
+    #[inline]
+    fn set_mode(&self, path: impl AsRef<std::path::Path>, mode: u32) -> std::io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref(), mode)
     }
 }

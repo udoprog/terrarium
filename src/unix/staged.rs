@@ -2999,13 +2999,14 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium::{Capabilities, unix};
     ///
     /// let base = unix::Memory::new();
+    /// let raw = Capabilities::parse(["net_raw"]).unwrap();
     /// base.put(b"/program", b"binary")?;
-    /// base.set_capabilities(b"/program", &["net_raw"])?;
+    /// base.set_capabilities(b"/program", raw)?;
     /// let staged = unix::Staged::new(base);
-    /// assert_eq!(staged.capabilities(b"/program")?.argument(), "cap_net_raw");
+    /// assert_eq!(staged.capabilities(b"/program")?, raw);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {

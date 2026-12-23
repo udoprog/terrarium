@@ -178,49 +178,63 @@ compile_error!("The std crate is required.");
 #[cfg(not(feature = "alloc"))]
 compile_error!("The alloc crate is required.");
 
+// What is in these is shown where it is re-exported, along with what it needs.
+// The modules that it is in need something else, which would be shown as well.
 #[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod clock;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod erased;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod file;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod filesystem;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod lock;
 #[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod memory;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod native;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod platform_path;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod real;
 #[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod shared;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod staged;
 #[cfg(test)]
 mod tests;
@@ -229,6 +243,7 @@ mod tests;
     feature = "alloc",
     any(unix, windows, feature = "memory", feature = "staged")
 ))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod time;
 #[cfg(all(feature = "std", feature = "alloc"))]
 pub mod unix;
@@ -239,15 +254,18 @@ pub mod windows;
 #[doc(inline)]
 pub use self::clock::Clock;
 #[cfg(all(feature = "memory", any(unix, windows)))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "memory", any(unix, windows)))))]
 #[doc(inline)]
 pub use self::memory::Memory;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use self::real::Real;
 #[cfg(all(feature = "staged", any(unix, windows)))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "staged", any(unix, windows)))))]
 #[doc(inline)]
 pub use self::staged::Staged;
 #[cfg(feature = "staged")]
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 #[doc(inline)]
 pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};
 

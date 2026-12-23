@@ -16,6 +16,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::native::{NativeFilesystem, NativeMemory};
+#[cfg(unix)]
+use crate::unix::FilesystemExt;
 use crate::{
     DirBuilder, FileTimes, Filesystem, Kind, Memory, OpenOptions, Real, Staged, unix, windows,
 };

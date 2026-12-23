@@ -7,8 +7,17 @@ use std::path::{Path, PathBuf};
 
 use alloc::vec::Vec;
 
+#[cfg(unix)]
+use terrarium_core::backend::unix::SealedFilesystem;
+
+#[cfg(unix)]
+use crate::Capabilities;
 use crate::Filesystem;
+#[cfg(unix)]
+use crate::filesystem::Dispatch;
 use crate::native::{self, NativeFilesystem, NativeStaged};
+#[cfg(unix)]
+use crate::unix::FilesystemExt;
 
 use super::Elsewhere;
 use super::types::{ApplyError, Change, Operation, map_changes};
@@ -511,25 +520,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     read_dir;
-    /// See [`Filesystem::capabilities`](crate::Filesystem::capabilities).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Capabilities, Memory, Staged};
-    ///
-    /// let memory = Memory::new();
-    /// memory.put("/program", b"binary")?;
-    /// let fs = Staged::new(memory);
-    /// assert_eq!(fs.capabilities(Path::new("/program"))?, Capabilities::NONE);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    capabilities;
     /// See [`Filesystem::create_dir_all`](crate::Filesystem::create_dir_all).
     ///
     /// # Errors
@@ -567,27 +557,6 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     create_dir_with;
-    /// See [`Filesystem::set_mode`](crate::Filesystem::set_mode).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Memory, Staged};
-    /// use terrarium::unix::MetadataExt;
-    ///
-    /// let memory = Memory::new();
-    /// memory.put("/secret", b"hello")?;
-    /// let fs = Staged::new(memory);
-    /// fs.set_mode(Path::new("/secret"), 0o600)?;
-    /// assert_eq!(fs.metadata(Path::new("/secret"))?.mode(), 0o600);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    set_mode;
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
     ///
     /// # Errors
@@ -1044,9 +1013,27 @@ crate::filesystem::impl_dispatch_api! {
     write;
 }
 
+#[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 impl From<Staged> for Filesystem {
     #[inline]
     fn from(value: Staged) -> Self {
         crate::native::NativeFilesystem::from(value.inner).into()
+    }
+}
+
+#[cfg(unix)]
+impl SealedFilesystem for Staged {}
+
+#[cfg(unix)]
+#[cfg_attr(docsrs, doc(cfg(all(unix, feature = "staged"))))]
+impl FilesystemExt for Staged {
+    #[inline]
+    fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
+        Dispatch::capabilities(self, path.as_ref())
+    }
+
+    #[inline]
+    fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
+        Dispatch::set_mode(self, path.as_ref(), mode)
     }
 }
