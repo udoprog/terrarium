@@ -523,8 +523,8 @@ fn only_read_is_denied() {
     );
 }
 
-/// A directory that can only be read is like any other, and what has a file open
-/// that is made one that can only be read keeps writing to it.
+/// What is in a directory that can only be read can be changed, and what has a
+/// file open that is made one that can only be read keeps writing to it.
 #[test]
 fn only_read_does_not_stop() {
     let fs = windows::Memory::new_ntfs();
@@ -541,6 +541,47 @@ fn only_read_does_not_stop() {
     assert!(metadata.permissions().readonly());
     fs.remove_dir_all(path(r"C:\moved")).unwrap();
     assert!(!fs.exists(path(r"C:\moved")));
+}
+
+/// A directory that can only be read, or a link to one, is not removed by itself
+/// in memory, like on Windows, but is along with what is in it, and by what is
+/// staged.
+#[test]
+fn only_read_directories() {
+    let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    let base = windows::Memory::new_ntfs();
+
+    let make = || {
+        base.create_dir_all(path(r"C:\dir\sub")).unwrap();
+        base.create_dir_all(path(r"C:\empty")).unwrap();
+        base.symlink_dir(path("dir"), path(r"C:\link")).unwrap();
+
+        for name in [r"C:\dir\sub", r"C:\dir", r"C:\empty", r"C:\link"] {
+            base.set_permissions(path(name), READONLY).unwrap();
+        }
+    };
+
+    make();
+
+    for name in [r"C:\dir", r"C:\empty", r"C:\link"] {
+        let error = base.remove_dir(path(name)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+    }
+
+    for name in [r"C:\link", r"C:\dir", r"C:\empty"] {
+        base.remove_dir_all(path(name)).unwrap();
+        assert!(base.symlink_metadata(path(name)).is_err(), "{name}");
+    }
+
+    make();
+    let staged = windows::Staged::new(base.clone());
+
+    for name in [r"C:\link", r"C:\dir\sub", r"C:\dir", r"C:\empty"] {
+        staged.remove_dir(path(name)).unwrap();
+    }
+
+    staged.apply().unwrap();
+    assert!(base.read_dir(path(r"C:\")).unwrap().next().is_none());
 }
 
 /// What it is a copy of can only be read, so a copy can as well.

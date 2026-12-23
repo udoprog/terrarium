@@ -1001,8 +1001,9 @@ mod public {
         /// A file that can only be read can't be opened to write to it, be
         /// locked, or be replaced by renaming something over it. It can still
         /// be renamed, linked and removed, and what has it open already can
-        /// still write to it. A directory that can only be read is like any
-        /// other.
+        /// still write to it. A directory that can only be read, or a link to
+        /// one, can't be removed by [`Self::remove_dir`], but is by
+        /// [`Self::remove_dir_all`], and is otherwise like any other.
         ///
         /// # Errors
         ///

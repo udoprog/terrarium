@@ -193,8 +193,9 @@ pub(crate) trait Lower: Send + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Whether a file that can only be read can't be written to or replaced.
-    /// What is staged can be, since it is not done to the file itself.
+    /// Whether a file that can only be read can't be written to or replaced, and
+    /// a directory can't be removed. What is staged can be, since it is not done
+    /// to what is there itself.
     fn denies_only_read(&self) -> bool {
         true
     }

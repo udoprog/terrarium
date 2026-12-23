@@ -27,8 +27,8 @@ use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
 use crate::time::{Time, Times};
 use crate::windows;
-use crate::windows::filesystem::Dispatch;
 use crate::windows::filesystem::sealed::Sealed;
+use crate::windows::filesystem::{Dispatch, remove_only_read_dir};
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
 use crate::windows::{Path, PathBuf};
@@ -2481,7 +2481,7 @@ impl<'a> Apply<'a> {
                     // once the other name is gone. Nothing is lost in between,
                     // since what is moved is another name of it.
                     if is_dir_like(base, to, &over) {
-                        base.remove_dir(to)?;
+                        remove_only_read_dir(base, to)?;
                     } else {
                         base.remove_file(to)?;
                     }
@@ -2494,7 +2494,9 @@ impl<'a> Apply<'a> {
                 }
             }
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
-            (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
+            (Action::RemoveDir, OperationKind::RemoveDir { path }) => {
+                remove_only_read_dir(base, path)
+            }
             (Action::SetTimes, OperationKind::SetTimes { path, times }) => {
                 base.set_times_nofollow(path, (*times).into())
             }
@@ -3210,8 +3212,8 @@ impl Staged {
     /// followed, so this is about the link itself. It is done last when it is
     /// applied.
     ///
-    /// What can only be read can still be written to and replaced by what is
-    /// staged, which is applied to it anyway.
+    /// What can only be read can still be written to, replaced and removed by
+    /// what is staged, which is applied to it anyway.
     ///
     /// # Errors
     ///

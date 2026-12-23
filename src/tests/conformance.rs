@@ -2470,11 +2470,12 @@ fn only_read() {
                     "ask f",
                     "mkdir d",
                     "readonly d",
-                    "rmdir d",
+                    "rmall d",
                     "ask d",
-                    "mkdir e",
+                    "mkdir e/d",
                     "write e/f",
                     "readonly e/f",
+                    "readonly e/d",
                     "settle",
                     "rmall e",
                     "ask e",
@@ -2486,7 +2487,7 @@ fn only_read() {
                     "mkdir d",
                     "readonly d",
                     "settle",
-                    "rmdir d",
+                    "rmall d",
                     "mkdir d",
                     "isreadonly d",
                     "settle",
@@ -2547,8 +2548,8 @@ fn only_read() {
     );
 }
 
-/// What Windows does not do with a file that can only be read, which what is
-/// staged does anyway.
+/// What Windows does not do with what can only be read, which what is staged
+/// does anyway.
 #[cfg(windows)]
 #[test]
 fn denying_only_read() {
@@ -2607,6 +2608,46 @@ fn denying_only_read() {
                     "readonly l",
                     "mv f l",
                     "readlink l",
+                ],
+            ),
+            (
+                "removing a directory",
+                &[
+                    "mkdir d",
+                    "readonly d",
+                    "rmdir d",
+                    "isreadonly d",
+                    "writable d",
+                    "rmdir d",
+                    "ls .",
+                ],
+            ),
+            (
+                "removing a directory with something in it",
+                &["mkdir d", "write d/f", "readonly d", "rmdir d", "ls d"],
+            ),
+            (
+                "removing a directory with everything in it",
+                &[
+                    "mkdir d/e",
+                    "write d/f",
+                    "readonly d/f",
+                    "readonly d/e",
+                    "readonly d",
+                    "rmall d",
+                    "ls .",
+                ],
+            ),
+            (
+                "removing a link to a directory",
+                &[
+                    "mkdir d",
+                    "symlink d l",
+                    "readonly l",
+                    "rmdir l",
+                    "ls .",
+                    "rmall l",
+                    "ls .",
                 ],
             ),
             (
@@ -2920,6 +2961,55 @@ fn removed_while_open() {
                     "rmdir d",
                     "stamp d 5000",
                     "stamped d",
+                ],
+            ),
+        ],
+    );
+}
+
+/// A directory below that can only be read, or a link to one, is removed by what
+/// is staged once it is applied.
+#[cfg(windows)]
+#[test]
+fn staged_removes_only_read() {
+    check_locking(
+        true,
+        &[
+            (
+                "a directory",
+                &[
+                    "mkdir d",
+                    "readonly d",
+                    "settle",
+                    "rmdir d",
+                    "settle",
+                    "ls .",
+                ],
+            ),
+            (
+                "a directory with everything in it",
+                &[
+                    "mkdir d/e",
+                    "write d/f",
+                    "readonly d/f",
+                    "readonly d/e",
+                    "readonly d",
+                    "settle",
+                    "rmall d",
+                    "settle",
+                    "ls .",
+                ],
+            ),
+            (
+                "a link to a directory",
+                &[
+                    "mkdir d",
+                    "symlink d l",
+                    "readonly l",
+                    "settle",
+                    "rmdir l",
+                    "settle",
+                    "ls .",
                 ],
             ),
         ],

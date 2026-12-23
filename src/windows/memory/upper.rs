@@ -694,8 +694,8 @@ where
         }
     }
 
-    /// Fails if something can't be written to or replaced since it can only be
-    /// read.
+    /// Fails if something can't be written to or replaced, or if a directory
+    /// can't be removed, since it can only be read.
     fn not_only_read(&self, id: NodeId) -> io::Result<()> {
         if self.lower.denies_only_read() && self.metadata(id)?.only_read {
             return error(ErrorKind::PermissionDenied);
@@ -2950,6 +2950,9 @@ where
         if !state.is_dir_like(id) {
             return error(ErrorKind::NotADirectory);
         }
+
+        // Unlike a file, which std removes anyway.
+        state.not_only_read(id)?;
 
         if state.is_dir(id) && !state.is_empty(id)? {
             return error(ErrorKind::DirectoryNotEmpty);

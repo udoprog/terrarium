@@ -164,7 +164,7 @@ where
     if file_type.is_dir() {
         remove_contents(fs, path)
     } else if file_type.is_symlink_dir() {
-        fs.remove_dir(path)
+        remove_only_read_dir(fs, path)
     } else {
         Err(io::ErrorKind::NotADirectory.into())
     }
@@ -181,7 +181,7 @@ where
 
         let result = match entry.file_type() {
             Ok(file_type) if file_type.is_dir() => remove_contents(fs, &child),
-            Ok(file_type) if file_type.is_symlink_dir() => fs.remove_dir(&child),
+            Ok(file_type) if file_type.is_symlink_dir() => remove_only_read_dir(fs, &child),
             Ok(..) => fs.remove_file(&child),
             Err(e) => Err(e),
         };
@@ -192,10 +192,46 @@ where
         }
     }
 
-    match fs.remove_dir(path) {
+    match remove_only_read_dir(fs, path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// Remove an empty directory, or a link to one, also if it can only be read,
+/// which Windows denies until it no longer is. It is again if it could not be
+/// removed.
+pub(crate) fn remove_only_read_dir<F>(fs: &F, path: &Path) -> io::Result<()>
+where
+    F: ?Sized + Dispatch,
+{
+    let denied = match fs.remove_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e,
+        result => return result,
+    };
+
+    let Ok(metadata) = fs.symlink_metadata(path) else {
+        return Err(denied);
+    };
+
+    let only_read = metadata.permissions();
+
+    if !only_read.readonly() {
+        return Err(denied);
+    }
+
+    let mut writable = only_read;
+    writable.set_readonly(false);
+    fs.set_permissions(path, writable)?;
+
+    let removed = fs.remove_dir(path);
+
+    if removed.is_err() {
+        // What is reported is why it was not removed.
+        _ = fs.set_permissions(path, only_read);
+    }
+
+    removed
 }
 
 /// The vtable of a `T`, of which there is only the one.

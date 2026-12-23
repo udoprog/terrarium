@@ -1959,6 +1959,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
     if env.windows {
         let denied = match what {
             9..=12 => readonly(&y),
+            16 => readonly(&x),
             19 => fs
                 .metadata(&x)
                 .is_ok_and(|metadata| metadata.permissions().readonly()),
