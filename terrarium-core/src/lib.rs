@@ -104,8 +104,6 @@ compile_error!("The alloc crate is required.");
 pub mod backend;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod capabilities;
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod dir_builder;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod file_type;
 #[cfg(all(feature = "std", feature = "alloc"))]
@@ -114,8 +112,6 @@ mod filesystem;
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
-#[cfg(all(feature = "std", feature = "alloc"))]
-mod open_options;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod read_dir;
 #[cfg(test)]
