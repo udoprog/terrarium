@@ -168,13 +168,13 @@ impl DirEntry {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, Memory};
+    /// use terrarium::{Filesystem, Memory};
     ///
     /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// let entry = fs.read_dir(Path::new("/"))?.next().unwrap()?;
     /// let metadata = entry.metadata()?;
-    /// assert_eq!(metadata.kind(), Kind::File);
+    /// assert!(metadata.is_file());
     /// assert_eq!(metadata.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -203,7 +203,7 @@ impl DirEntry {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_type(&self) -> io::Result<FileType> {
-        self.inner.file_type().map(|inner| FileType { inner })
+        self.inner.file_type().map(FileType::from_native)
     }
 }
 

@@ -14,7 +14,7 @@ use crate::unix::rules::Rules;
 use crate::unix::vtable::VTable;
 use crate::unix::{Path, PathBuf};
 use crate::vtable::call;
-use crate::{File, Kind, Lock};
+use crate::{File, Lock};
 
 /// A filesystem that behaves like one on Unix, whose paths are bytes.
 ///
@@ -33,17 +33,17 @@ use crate::{File, Kind, Lock};
 /// # Examples
 ///
 /// ```
-/// use terrarium::{Kind, unix};
+/// use terrarium::unix;
 ///
-/// fn make(fs: &unix::Filesystem) -> std::io::Result<Kind> {
+/// fn make(fs: &unix::Filesystem) -> std::io::Result<bool> {
 ///     fs.create_dir_all("/dir")?;
-///     Ok(fs.metadata("/dir")?.kind())
+///     Ok(fs.metadata("/dir")?.is_dir())
 /// }
 ///
 /// let base = unix::Memory::new();
-/// assert_eq!(make(&unix::Staged::new(base.clone()).into())?, Kind::Dir);
+/// assert!(make(&unix::Staged::new(base.clone()).into())?);
 /// assert!(base.metadata("/dir").is_err());
-/// assert_eq!(make(&base.into())?, Kind::Dir);
+/// assert!(make(&base.into())?);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct Filesystem {
@@ -140,13 +140,12 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::unix;
-    /// use terrarium::Kind;
     ///
     /// let memory = unix::Memory::new();
     /// memory.put(b"/file", b"hello")?;
     /// let fs = unix::Filesystem::from(memory);
     /// fs.symlink(b"file", b"/link")?;
-    /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
+    /// assert!(fs.metadata(b"/link")?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
@@ -166,13 +165,12 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::unix;
-    /// use terrarium::Kind;
     ///
     /// let memory = unix::Memory::new();
     /// memory.put(b"/file", b"hello")?;
     /// let fs = unix::Filesystem::from(memory);
     /// fs.symlink(b"file", b"/link")?;
-    /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
+    /// assert!(fs.symlink_metadata(b"/link")?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
@@ -201,8 +199,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
     /// Whether a path leads to a directory, following symbolic links, like
@@ -226,8 +223,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// Whether what is at a path is a symbolic link, wherever it leads, like
@@ -252,7 +248,7 @@ impl Filesystem {
     #[must_use]
     pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
         self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+            .is_ok_and(|metadata| metadata.is_symlink())
     }
 
     /// Whether a path leads to anything, following symbolic links, like
@@ -446,11 +442,10 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::unix;
-    /// use terrarium::Kind;
     ///
     /// let fs = unix::Filesystem::from(unix::Memory::new());
     /// fs.create_dir_all(b"/a/b")?;
-    /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
+    /// assert!(fs.metadata(b"/a/b")?.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

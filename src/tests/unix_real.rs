@@ -63,7 +63,7 @@ fn long_paths() {
 
     assert!(path.len() > 512);
     fs.create_dir_all(&path).unwrap();
-    assert_eq!(fs.metadata(&path).unwrap().kind(), Kind::Dir);
+    assert!(fs.metadata(&path).unwrap().is_dir());
 
     let file = join(&path, b"file");
     fs.create_new(&file).unwrap().write_all(b"hello").unwrap();
@@ -100,7 +100,7 @@ fn nul_in_path() {
     let file = join(&root, b"file");
     fs.create_new(&file).unwrap();
     assert_eq!(fs.rename(&file, &short).unwrap_err().kind(), InvalidInput);
-    assert_eq!(fs.metadata(&file).unwrap().kind(), Kind::File);
+    assert!(fs.metadata(&file).unwrap().is_file());
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn create_dir_all() {
     }
 
     for path in [&b"a/b/c"[..], b"d", b"e", b"f"] {
-        assert_eq!(fs.metadata(join(&root, path)).unwrap().kind(), Kind::Dir);
+        assert!(fs.metadata(join(&root, path)).unwrap().is_dir());
     }
 
     // Like std, which takes what leads to `g/.` to be what leads to `g`.
@@ -141,7 +141,7 @@ fn read_link_grows() {
         let link = join(&root, alloc::format!("link{len}").as_bytes());
         fs.symlink(&target, &link).unwrap();
         assert_eq!(fs.read_link(&link).unwrap().as_bytes(), target);
-        assert_eq!(fs.symlink_metadata(&link).unwrap().kind(), Kind::Symlink);
+        assert!(fs.symlink_metadata(&link).unwrap().is_symlink());
     }
 }
 
@@ -258,10 +258,7 @@ fn remove_dir_all_does_not_follow_links() {
 
     fs.remove_dir_all(&tree).unwrap();
     assert_eq!(fs.symlink_metadata(&tree).unwrap_err().kind(), NotFound);
-    assert_eq!(
-        fs.metadata(join(&outside, b"keep")).unwrap().kind(),
-        Kind::File
-    );
+    assert!(fs.metadata(join(&outside, b"keep")).unwrap().is_file());
 
     let file = join(&outside, b"keep");
     assert_eq!(fs.remove_dir_all(&file).unwrap_err().kind(), NotADirectory);
@@ -392,8 +389,8 @@ fn exchange() {
 
     match fs.exchange(&a, &b) {
         Ok(()) => {
-            assert_eq!(fs.metadata(&a).unwrap().kind(), Kind::File);
-            assert_eq!(fs.metadata(&b).unwrap().kind(), Kind::Dir);
+            assert!(fs.metadata(&a).unwrap().is_file());
+            assert!(fs.metadata(&b).unwrap().is_dir());
         }
         Err(e) => assert_eq!(e.kind(), Unsupported),
     }
@@ -519,6 +516,22 @@ fn special_file_types() {
     assert!(fifo.is_fifo() && !fifo.is_file() && !fifo.is_socket());
     assert!(socket.is_socket() && !socket.is_file() && !socket.is_fifo());
     assert!(![file, fifo, socket].iter().any(|t| t.is_block_device()));
+
+    // Metadata says the same, also of what is staged on top.
+    let staged = unix::Staged::new(fs);
+    let staged = unix::Filesystem::from(staged);
+
+    for (name, file_type) in &types {
+        let path = join(&root, name);
+        assert_eq!(fs.metadata(&path).unwrap().file_type(), *file_type);
+        assert_eq!(staged.metadata(&path).unwrap().file_type(), *file_type);
+    }
+
+    for entry in staged.read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        let looked = entry.metadata().unwrap().file_type();
+        assert_eq!(entry.file_type().unwrap(), looked);
+    }
 
     // The same is said through what is native, by what std has.
     let file_type = |name: &str| {

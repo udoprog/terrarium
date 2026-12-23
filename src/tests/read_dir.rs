@@ -40,7 +40,7 @@ macro_rules! check {
         assert_eq!(first.file_name(), name("a"));
         assert_eq!(first.path().into_vec(), $units("/dir/a"));
         assert!(first.file_type().unwrap().is_file());
-        assert_eq!(first.metadata().unwrap().kind(), Kind::File);
+        assert!(first.metadata().unwrap().is_file());
 
         // What is removed before it is reached is not read, and what is
         // added after where it is up to is.

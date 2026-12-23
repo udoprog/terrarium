@@ -2701,7 +2701,6 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Kind;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
@@ -2709,7 +2708,7 @@ impl Staged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base);
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\link"))?.kind(), Kind::File);
+    /// assert!(staged.metadata(&w(r"C:\link"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
@@ -2729,13 +2728,12 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Kind;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(staged.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
+    /// assert!(staged.symlink_metadata(&w(r"C:\link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
@@ -2767,8 +2765,7 @@ impl Staged {
     /// ```
     #[must_use]
     pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
     /// Whether a path leads to a directory, following symbolic links, like
@@ -2793,8 +2790,7 @@ impl Staged {
     /// ```
     #[must_use]
     pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// Whether what is at a path is a symbolic link, wherever it leads, like
@@ -2820,7 +2816,7 @@ impl Staged {
     #[must_use]
     pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
         self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+            .is_ok_and(|metadata| metadata.is_symlink())
     }
 
     /// Whether a path leads to anything, following symbolic links, like

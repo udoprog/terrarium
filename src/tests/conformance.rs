@@ -103,8 +103,8 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
                 .symlink(Path::new(words[1]), path(2))
                 .map(|()| String::new())?,
             "link" => fs.hard_link(path(1), path(2)).map(|()| String::new())?,
-            "stat" => format!("{:?}", fs.metadata(path(1))?.kind()),
-            "lstat" => format!("{:?}", fs.symlink_metadata(path(1))?.kind()),
+            "stat" => format!("{:?}", super::kind(fs.metadata(path(1))?)),
+            "lstat" => format!("{:?}", super::kind(fs.symlink_metadata(path(1))?)),
             "ask" => {
                 let path = path(1);
                 asked(
@@ -122,7 +122,7 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
                 let nlink = metadata.nlink().to_string();
                 // Which Windows does not say.
                 #[cfg(not(unix))]
-                let nlink = format!("{:?}", metadata.kind());
+                let nlink = format!("{:?}", super::kind(metadata));
                 nlink
             }
             "touch" => fs

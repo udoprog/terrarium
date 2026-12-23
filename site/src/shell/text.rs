@@ -2,8 +2,8 @@
 
 use std::io;
 
-use terrarium::Kind;
 use terrarium::unix::SystemTime;
+use terrarium::{unix, windows};
 
 /// What a Unix tool says an error is, like `strerror`.
 pub(crate) fn unix_error(error: &io::Error) -> String {
@@ -242,6 +242,43 @@ pub(crate) fn long_date(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
+/// What something is, as far as the shells tell things apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+impl From<unix::FileType> for Kind {
+    fn from(file_type: unix::FileType) -> Self {
+        if file_type.is_dir() {
+            Self::Dir
+        } else if file_type.is_symlink() {
+            Self::Symlink
+        } else if file_type.is_file() {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl From<windows::FileType> for Kind {
+    fn from(file_type: windows::FileType) -> Self {
+        if file_type.is_dir() {
+            Self::Dir
+        } else if file_type.is_symlink() {
+            Self::Symlink
+        } else if file_type.is_file() {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// What something is and its permission bits, like `ls -l` shows them.
 pub(crate) fn mode_string(kind: Kind, mode: u32) -> String {
     let mut out = String::with_capacity(10);
@@ -290,8 +327,7 @@ pub(crate) fn lines(text: &[u8]) -> Vec<&[u8]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns, date, mode_string, wildcard};
-    use terrarium::Kind;
+    use super::{Kind, columns, date, mode_string, wildcard};
 
     #[test]
     fn wildcards() {

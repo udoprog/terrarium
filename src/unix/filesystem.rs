@@ -16,7 +16,7 @@ use crate::unix;
 use crate::unix::memory::Rules;
 use crate::unix::path;
 use crate::unix::{Filesystem, Path, PathBuf};
-use crate::{File, Kind, Lock};
+use crate::{File, Lock};
 
 /// What every filesystem that behaves like on Unix does, which
 /// [`Filesystem`] erases behind a pointer and a vtable.
@@ -117,10 +117,7 @@ where
         return Ok(());
     }
 
-    let is_dir = || {
-        fs.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
-    };
+    let is_dir = || fs.metadata(path).is_ok_and(|metadata| metadata.is_dir());
 
     match fs.create_dir(path, mode) {
         Ok(()) => return Ok(()),
@@ -150,7 +147,7 @@ fn remove_all<F>(fs: &F, path: &Path) -> io::Result<()>
 where
     F: ?Sized + Dispatch,
 {
-    if fs.symlink_metadata(path)?.kind() == Kind::Symlink {
+    if fs.symlink_metadata(path)?.is_symlink() {
         return fs.remove_file(path);
     }
 
@@ -484,7 +481,6 @@ impl unix::Real {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -492,7 +488,7 @@ impl unix::Real {
     /// let fs = unix::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
-    /// assert_eq!(fs.metadata(path("link"))?.kind(), Kind::File);
+    /// assert!(fs.metadata(path("link"))?.is_file());
     /// assert_eq!(fs.metadata(path("link"))?.len(), 5);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -509,7 +505,6 @@ impl unix::Real {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -517,7 +512,7 @@ impl unix::Real {
     /// let fs = unix::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
-    /// assert_eq!(fs.symlink_metadata(path("link"))?.kind(), Kind::Symlink);
+    /// assert!(fs.symlink_metadata(path("link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
@@ -542,8 +537,7 @@ impl unix::Real {
     /// ```
     #[must_use]
     pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
     /// See [`Filesystem::is_dir`].
@@ -564,8 +558,7 @@ impl unix::Real {
     /// ```
     #[must_use]
     pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// See [`Filesystem::is_symlink`].
@@ -587,7 +580,7 @@ impl unix::Real {
     #[must_use]
     pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
         self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+            .is_ok_and(|metadata| metadata.is_symlink())
     }
 
     /// See [`Filesystem::exists`].
@@ -756,7 +749,6 @@ impl unix::Real {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Kind;
     /// use terrarium::unix;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -764,7 +756,7 @@ impl unix::Real {
     /// let fs = unix::Real;
     /// let nested = unix::PathBuf::from(dir.path().join("one").join("two"));
     /// fs.create_dir_all(&nested)?;
-    /// assert_eq!(fs.metadata(&nested)?.kind(), Kind::Dir);
+    /// assert!(fs.metadata(&nested)?.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

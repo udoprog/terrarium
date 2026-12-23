@@ -1996,14 +1996,17 @@ where
 
                 metadata
             }
-            Node::Symlink(id, link) => common::link_metadata(
-                self.lower.made(*id),
-                0,
-                Platform::Windows,
-                None,
-                None,
-                &link.times,
-            ),
+            Node::Symlink(made, link) => Stat {
+                directory: self.is_dir_like(id),
+                ..common::link_metadata(
+                    self.lower.made(*made),
+                    0,
+                    Platform::Windows,
+                    None,
+                    None,
+                    &link.times,
+                )
+            },
             Node::File(file, _) => file::file_metadata(file),
             Node::Below(_, origin, _) => self.lower.metadata(*origin)?,
         })

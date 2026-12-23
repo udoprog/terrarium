@@ -38,6 +38,7 @@ pub(crate) fn dir_metadata(
 ) -> Stat {
     Stat {
         kind: Kind::Dir,
+        directory: false,
         len: 0,
         mode,
         owner,
@@ -63,6 +64,7 @@ pub(crate) fn link_metadata(
 ) -> Stat {
     Stat {
         kind: Kind::Symlink,
+        directory: false,
         len,
         mode: match platform {
             Platform::Unix => Some(mode::LINK),

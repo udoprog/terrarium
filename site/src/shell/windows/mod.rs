@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 
 use terrarium::windows;
-use terrarium::{ChangeKind as Staged, Clock, Contents, Kind};
+use terrarium::{ChangeKind as Staged, Clock, Contents};
 
 use super::changes::{self, Change, ChangeKind, Entry, Side};
 use super::parse::{self, Dialect, TokenKind};
-use super::text::windows_error;
+use super::text::{Kind, windows_error};
 use super::{Completions, Io};
 
 /// The commands there are, in order.
@@ -529,7 +529,7 @@ impl World {
     fn original(&self, path: &[u16]) -> io::Result<(Entry, Option<Vec<u8>>)> {
         let metadata = self.base.symlink_metadata(path)?;
         changes::entry(&Side {
-            kind: metadata.kind(),
+            kind: Kind::from(metadata.file_type()),
             len: metadata.len(),
             mode: None,
             open: &|| self.base.open(path),
@@ -611,14 +611,14 @@ impl World {
     fn is_dir(&self, path: &[u16]) -> bool {
         self.fs
             .metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+            .is_ok_and(|metadata| metadata.is_dir())
     }
 }
 
 fn side(contents: &Contents<windows::PathBuf>) -> io::Result<(Entry, Option<Vec<u8>>)> {
     let metadata = contents.metadata();
     changes::entry(&Side {
-        kind: metadata.kind(),
+        kind: Kind::from(metadata.file_type()),
         len: metadata.len(),
         mode: None,
         open: &|| contents.open(),

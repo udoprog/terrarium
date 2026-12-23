@@ -101,7 +101,7 @@ fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBu
             let entry = entry?;
             let path = entry.path();
             let metadata = fs.symlink_metadata(&path)?;
-            let kind = metadata.kind();
+            let kind = super::kind(metadata);
             let file_type = entry.file_type()?;
             assert_eq!(
                 (
@@ -111,7 +111,8 @@ fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBu
                 ),
                 (kind == Kind::File, kind == Kind::Dir, kind == Kind::Symlink)
             );
-            assert_eq!(entry.metadata()?.kind(), kind);
+            assert_eq!(super::kind(entry.metadata()?), kind);
+            assert_eq!(metadata.file_type(), file_type);
 
             let data = match kind {
                 Kind::Dir => {
@@ -153,7 +154,7 @@ fn try_look(fs: &impl Dispatch, root: &Path) -> io::Result<(Tree, Vec<Vec<PathBu
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn mode(metadata: &Metadata) -> Option<u32> {
     #[cfg(unix)]
-    return matches!(metadata.kind(), Kind::File | Kind::Dir).then_some(metadata.mode() & !0o022);
+    return (metadata.is_file() || metadata.is_dir()).then_some(metadata.mode() & !0o022);
     #[cfg(not(unix))]
     None
 }
@@ -173,7 +174,7 @@ fn entry(contents: &Contents) -> Entry {
     let metadata = contents.metadata();
     let mut data = Vec::new();
 
-    match metadata.kind() {
+    match super::kind(metadata) {
         Kind::Dir => {}
         Kind::Symlink => data = link(contents.target().unwrap()),
         _ => {
@@ -182,7 +183,7 @@ fn entry(contents: &Contents) -> Entry {
     }
 
     Entry {
-        kind: metadata.kind(),
+        kind: super::kind(metadata),
         mode: mode(&metadata),
         data,
     }
@@ -206,7 +207,9 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
         let Some(after) = &change.after else {
             assert_eq!(change.change, ChangeKind::Removed);
             let before = entry(change.before.as_ref().unwrap());
-            assert!(change.kind() == Some(before.kind));
+            assert_eq!(change.is_file(), before.kind == Kind::File);
+            assert_eq!(change.is_dir(), before.kind == Kind::Dir);
+            assert_eq!(change.is_symlink(), before.kind == Kind::Symlink);
             continue;
         };
 
@@ -220,8 +223,11 @@ fn replay(before: &Tree, changes: &[Change]) -> Tree {
         // A directory that is still one keeps what is in it, which has
         // changes of its own.
         let kept = change.change == ChangeKind::Changed
-            && change.before.as_ref().map(|c| c.metadata().kind()) == Some(Kind::Dir)
-            && after.metadata().kind() == Kind::Dir;
+            && change
+                .before
+                .as_ref()
+                .is_some_and(|c| c.metadata().is_dir())
+            && after.metadata().is_dir();
 
         if !kept {
             out.retain(|path, _| !path.starts_with(&change.path));
@@ -591,7 +597,7 @@ fn shows_net_effect() {
     assert_eq!(read(&all[0].before).as_deref(), Some("/dir/a"));
     assert_eq!(read(&all[0].after).as_deref(), Some("new"));
     assert_eq!(read(&all[1].before), None);
-    assert_eq!(all[1].kind(), Some(Kind::File));
+    assert!(all[1].is_file());
 
     // Back to what it was, even though it is another file.
     fs.remove_file(p("/dir/a")).unwrap();
@@ -1924,7 +1930,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
 fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
     let path = env.path(path);
     let real = env.fs.canonicalize(&path).ok()?;
-    let kind = env.fs.metadata(&path).unwrap().kind();
+    let kind = super::kind(env.fs.metadata(&path).unwrap());
     // Which can be written differently, like `\\?\C:\` on Windows.
     let root = env.fs.canonicalize(env.root).unwrap();
 
@@ -3146,7 +3152,7 @@ fn windows_short_names_below() {
         .unwrap();
     staged.apply().unwrap();
     let made = base.metadata(w(r"C:\Users\runneradmin\Temp\made"));
-    assert_eq!(made.unwrap().kind(), Kind::Dir);
+    assert!(made.unwrap().is_dir());
 
     let staged = windows::Staged::new(short);
     staged
@@ -3273,17 +3279,14 @@ fn windows_file_link_to_a_later_directory() {
 
         let link = w(r"C:\b\b");
         assert!(!fs.is_symlink_dir(&link).unwrap());
-        assert_eq!(
-            fs.symlink_metadata(&link).unwrap().kind(),
-            crate::Kind::Symlink
-        );
+        assert!(fs.symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(kind(fs.metadata(&link).map(drop)), PermissionDenied);
         assert_eq!(kind(fs.canonicalize(&link).map(drop)), PermissionDenied);
         assert_eq!(kind(fs.open(&link).map(drop)), PermissionDenied);
         assert_eq!(kind(fs.create_dir_all(&link)), AlreadyExists);
 
         let inside = w(r"C:\b\b\c");
-        assert_eq!(fs.metadata(&inside).unwrap().kind(), crate::Kind::Dir);
+        assert!(fs.metadata(&inside).unwrap().is_dir());
         assert_eq!(
             fs.canonicalize(&inside).unwrap().as_wide(),
             w(r"\\?\C:\b\A\c")
@@ -3312,10 +3315,7 @@ fn windows_file_link_to_a_later_directory() {
         let link = w(r"C:\b\b");
         assert_eq!(fs.metadata(&link).unwrap_err().kind(), PermissionDenied);
         assert_eq!(fs.canonicalize(&link).unwrap_err().kind(), PermissionDenied);
-        assert_eq!(
-            fs.metadata(w(r"C:\b\b\c")).unwrap().kind(),
-            crate::Kind::Dir
-        );
+        assert!(fs.metadata(w(r"C:\b\b\c")).unwrap().is_dir());
     }
 }
 
@@ -3902,4 +3902,39 @@ fn shown_times() {
     assert_eq!(shown(epoch), "0");
     assert_eq!(shown(epoch + Duration::from_nanos(5)), "0.000000005");
     assert_eq!(shown(epoch - Duration::from_millis(1500)), "-1.500000000");
+}
+
+/// Which of the two a link on Windows was made to be is known from what is
+/// known about it, as well as from the directory that it is in, before and
+/// after it is applied.
+#[test]
+fn windows_link_types() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    fn check(fs: &windows::Filesystem) {
+        for (path, dir) in [(r"C:\to-dir", true), (r"C:\to-file", false)] {
+            let file_type = fs.symlink_metadata(w(path)).unwrap().file_type();
+            assert!(file_type.is_symlink() && !file_type.is_dir());
+            assert_eq!(file_type.is_symlink_dir(), dir, "{path}");
+            assert_eq!(file_type.is_symlink_file(), !dir, "{path}");
+        }
+
+        for entry in fs.read_dir(w(r"C:\")).unwrap() {
+            let entry = entry.unwrap();
+            let looked = entry.metadata().unwrap().file_type();
+            assert!(entry.file_type().unwrap() == looked);
+        }
+    }
+
+    let base = windows::Memory::new();
+    let staged = windows::Staged::new(base.clone());
+    staged.symlink_dir(w("dir"), w(r"C:\to-dir")).unwrap();
+    staged.symlink_file(w("file"), w(r"C:\to-file")).unwrap();
+    check(&staged.clone().into());
+    staged.apply().unwrap();
+    check(&staged.into());
+    check(&base.clone().into());
+    check(&windows::Staged::new(base).into());
 }

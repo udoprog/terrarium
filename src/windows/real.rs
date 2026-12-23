@@ -63,7 +63,6 @@ use crate::{File, FileId, Kind, Lock};
 ///
 /// ```
 /// use std::os::windows::ffi::OsStrExt;
-/// use terrarium::Kind;
 /// use terrarium::windows::{self, Filesystem};
 ///
 /// let dir = tempfile::tempdir()?;
@@ -72,7 +71,7 @@ use crate::{File, FileId, Kind, Lock};
 ///
 /// let fs = windows::Real;
 /// fs.create_dir_all(&path)?;
-/// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
+/// assert!(fs.metadata(&path)?.is_dir());
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
@@ -542,6 +541,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
 
     let metadata = windows::Metadata::from(Stat {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
+        directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
         only_read: only_read(information.dwFileAttributes),
@@ -578,10 +578,7 @@ fn metadata(path: &Path, follow: bool) -> io::Result<windows::Metadata> {
     // What is another name for something is what is looked at, while what is
     // there rather than something else, like a file that is only somewhere
     // else until it is needed, is what is followed.
-    if !follow
-        && metadata.kind() != Kind::Symlink
-        && tag.is_some_and(|tag| tag & NAME_SURROGATE == 0)
-    {
+    if !follow && !metadata.is_symlink() && tag.is_some_and(|tag| tag & NAME_SURROGATE == 0) {
         return Ok(metadata_of(&open_attributes(path, true)?)?.0);
     }
 
@@ -692,7 +689,7 @@ fn symlink(target: &Path, path: &Path, dir: bool) -> io::Result<()> {
 }
 
 fn is_dir(path: &Path) -> bool {
-    metadata(path, true).is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+    metadata(path, true).is_ok_and(|metadata| metadata.is_dir())
 }
 
 fn create_dir(path: &Path) -> io::Result<()> {
@@ -1183,7 +1180,7 @@ impl crate::windows::filesystem::Dispatch for Real {
             Err(e) => return Err(e),
         }
 
-        if metadata(from, true)?.kind() == Kind::Dir {
+        if metadata(from, true)?.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
 

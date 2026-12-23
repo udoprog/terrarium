@@ -221,7 +221,7 @@ impl DirEntry {
             return Ok(file_type);
         }
 
-        Ok(FileType::from_kind(self.metadata()?.kind()))
+        Ok(self.metadata()?.file_type())
     }
 
     /// The name of the entry, without a copy of it.

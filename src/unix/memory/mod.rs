@@ -624,12 +624,11 @@ mod public {
         ///
         /// ```
         /// use terrarium::unix;
-        /// use terrarium::Kind;
         ///
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// assert_eq!(fs.metadata(b"/link")?.kind(), Kind::File);
+        /// assert!(fs.metadata(b"/link")?.is_file());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
@@ -648,12 +647,11 @@ mod public {
         ///
         /// ```
         /// use terrarium::unix;
-        /// use terrarium::Kind;
         ///
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// assert_eq!(fs.symlink_metadata(b"/link")?.kind(), Kind::Symlink);
+        /// assert!(fs.symlink_metadata(b"/link")?.is_symlink());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
@@ -681,8 +679,7 @@ mod public {
         /// ```
         #[must_use]
         pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-            self.metadata(path)
-                .is_ok_and(|metadata| metadata.kind() == crate::Kind::File)
+            self.metadata(path).is_ok_and(|metadata| metadata.is_file())
         }
 
         /// Whether a path leads to a directory, following symbolic links, like
@@ -705,8 +702,7 @@ mod public {
         /// ```
         #[must_use]
         pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-            self.metadata(path)
-                .is_ok_and(|metadata| metadata.kind() == crate::Kind::Dir)
+            self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
         }
 
         /// Whether what is at a path is a symbolic link, wherever it leads, like
@@ -730,7 +726,7 @@ mod public {
         #[must_use]
         pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
             self.symlink_metadata(path)
-                .is_ok_and(|metadata| metadata.kind() == crate::Kind::Symlink)
+                .is_ok_and(|metadata| metadata.is_symlink())
         }
 
         /// Whether a path leads to anything, following symbolic links, like
@@ -914,11 +910,10 @@ mod public {
         ///
         /// ```
         /// use terrarium::unix;
-        /// use terrarium::Kind;
         ///
         /// let fs = unix::Memory::new();
         /// fs.create_dir_all(b"/a/b")?;
-        /// assert_eq!(fs.metadata(b"/a/b")?.kind(), Kind::Dir);
+        /// assert!(fs.metadata(b"/a/b")?.is_dir());
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

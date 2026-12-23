@@ -169,21 +169,21 @@ macro_rules! impl_dispatch_api {
             #[must_use]
             pub fn is_file(&self, path: impl AsRef<std::path::Path>) -> bool {
                 self.metadata(path)
-                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::File)
+                    .is_ok_and(|metadata| metadata.is_file())
             }
 
             $(#[$is_dir])*
             #[must_use]
             pub fn is_dir(&self, path: impl AsRef<std::path::Path>) -> bool {
                 self.metadata(path)
-                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::Dir)
+                    .is_ok_and(|metadata| metadata.is_dir())
             }
 
             $(#[$is_symlink])*
             #[must_use]
             pub fn is_symlink(&self, path: impl AsRef<std::path::Path>) -> bool {
                 self.symlink_metadata(path)
-                    .is_ok_and(|metadata| metadata.kind() == $crate::Kind::Symlink)
+                    .is_ok_and(|metadata| metadata.is_symlink())
             }
 
             $(#[$exists])*

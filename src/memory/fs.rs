@@ -483,11 +483,11 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, Memory};
+    /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.kind(), Kind::File);
+    /// assert!(fs.metadata(Path::new("/file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     metadata;
@@ -501,13 +501,13 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Kind, Memory};
+    /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
     /// fs.put("/file", b"hello")?;
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
-    /// assert_eq!(fs.metadata(Path::new("/link"))?.kind(), Kind::File);
-    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind(), Kind::Symlink);
+    /// assert!(fs.metadata(Path::new("/link"))?.is_file());
+    /// assert!(fs.symlink_metadata(Path::new("/link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     symlink_metadata;

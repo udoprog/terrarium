@@ -35,6 +35,7 @@
 //! [`OpenOptions`]: crate::unix::OpenOptions
 //! [`Unsupported`]: std::io::ErrorKind::Unsupported
 
+pub use crate::kind::Kind;
 pub use crate::metadata::Stat;
 #[cfg(any(unix, windows))]
 pub use crate::native::path;
@@ -43,7 +44,6 @@ pub use crate::vtable::{FileVTable, LockVTable};
 
 /// What a filesystem that behaves like on Unix is made with.
 pub mod unix {
-    pub use crate::unix::file_type::RawKind;
     pub use crate::unix::rules::Rules;
     pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable};
 

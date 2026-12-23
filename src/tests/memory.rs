@@ -245,8 +245,7 @@ mod unix {
         assert_eq!(read(&fs, b"/other/file").unwrap(), b"two");
 
         for link in [&b"/link"[..], b"/dir/up"] {
-            let kind = fs.symlink_metadata(link).unwrap().kind();
-            assert_eq!(kind, crate::Kind::Symlink);
+            assert!(fs.symlink_metadata(link).unwrap().is_symlink());
         }
 
         let kind = |path: &[u8]| fs.put(path, b"x").unwrap_err().kind();
@@ -753,8 +752,8 @@ mod windows {
         fs.create_dir_all(w(r"C:\made\")).unwrap();
 
         // What is a directory is as it was.
-        assert!(fs.metadata(w(r"C:\dir\")).unwrap().kind() == crate::Kind::Dir);
-        assert!(fs.metadata(w(r"C:\to_dir\")).unwrap().kind() == crate::Kind::Dir);
+        assert!(fs.metadata(w(r"C:\dir\")).unwrap().is_dir());
+        assert!(fs.metadata(w(r"C:\to_dir\")).unwrap().is_dir());
         assert_eq!(
             kind(fs.create_new(w(r"C:\dir\")).map(drop)),
             PermissionDenied
@@ -798,8 +797,7 @@ mod windows {
         assert_eq!(read(&fs, r"C:\other\file").unwrap(), b"two");
 
         for link in [r"C:\link", r"C:\dir\up"] {
-            let kind = fs.symlink_metadata(w(link)).unwrap().kind();
-            assert_eq!(kind, crate::Kind::Symlink);
+            assert!(fs.symlink_metadata(w(link)).unwrap().is_symlink());
         }
 
         let kind = |path: &str| fs.put(w(path), b"x").unwrap_err().kind();
@@ -996,12 +994,12 @@ mod windows {
             assert_eq!(kind(r"C:\space \e"), NotFound);
             assert_eq!(kind(r"C:\...\e"), NotFound);
             assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
-            assert!(fs.metadata(w(r"C:\made")).unwrap().kind() == crate::Kind::Dir);
-            assert!(fs.metadata(w(r"C:\space")).unwrap().kind() == crate::Kind::Dir);
+            assert!(fs.metadata(w(r"C:\made")).unwrap().is_dir());
+            assert!(fs.metadata(w(r"C:\space")).unwrap().is_dir());
 
             // One dot on the way is left out anyway.
             fs.create_dir_all(w(r"C:\one.\e")).unwrap();
-            assert!(fs.metadata(w(r"C:\one\e")).unwrap().kind() == crate::Kind::Dir);
+            assert!(fs.metadata(w(r"C:\one\e")).unwrap().is_dir());
 
             // What is in the way is still in the way.
             put(&fs, r"C:\file", b"x");
@@ -1009,7 +1007,7 @@ mod windows {
 
             // Taken as it is after `\\?\`.
             fs.create_dir_all(w(r"\\?\C:\d..\e")).unwrap();
-            assert!(fs.metadata(w(r"C:\d..\e")).unwrap().kind() == crate::Kind::Dir);
+            assert!(fs.metadata(w(r"C:\d..\e")).unwrap().is_dir());
         }
     }
 

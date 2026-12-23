@@ -1,4 +1,4 @@
-//! What type something in a directory is on the platform that this is built
+//! What type something is on the platform that this is built
 //! for, like [`std::fs::FileType`]. Each platform has its own in its module,
 //! [`unix::FileType`] and [`windows::FileType`].
 //!
@@ -9,7 +9,7 @@ use core::fmt;
 
 use crate::native::NativeFileType;
 
-/// What type something in a directory is, like [`std::fs::FileType`]. It is
+/// What type something is, like [`std::fs::FileType`]. It is
 /// what a [`unix::FileType`] or a [`windows::FileType`] is, whichever this is
 /// built for, and what only one platform can say is there through
 /// `unix::FileTypeExt` or `windows::FileTypeExt`, like it is with std.
@@ -37,6 +37,10 @@ pub struct FileType {
 }
 
 impl FileType {
+    pub(crate) const fn from_native(inner: NativeFileType) -> Self {
+        Self { inner }
+    }
+
     /// Whether it is a directory, which a symbolic link is not.
     ///
     /// # Examples

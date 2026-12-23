@@ -16,7 +16,7 @@ use std::io;
 /// let mut builder = unix::DirBuilder::new();
 /// assert!(fs.create_dir_with(b"/a/b", &builder).is_err());
 /// fs.create_dir_with(b"/a/b", builder.recursive(true))?;
-/// assert_eq!(fs.metadata(b"/a/b")?.kind(), terrarium::Kind::Dir);
+/// assert!(fs.metadata(b"/a/b")?.is_dir());
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +70,7 @@ impl DirBuilder {
     /// builder.recursive(true);
     /// fs.create_dir_with(b"/a/b", &builder)?;
     /// fs.create_dir_with(b"/a/b", &builder)?;
-    /// assert_eq!(fs.metadata(b"/a/b")?.kind(), terrarium::Kind::Dir);
+    /// assert!(fs.metadata(b"/a/b")?.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn recursive(&mut self, recursive: bool) -> &mut Self {

@@ -128,6 +128,8 @@ mod file_type;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod filesystem;
 #[cfg(all(feature = "std", feature = "alloc"))]
+mod kind;
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
@@ -151,7 +153,7 @@ pub use self::file_type::FileType;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::filesystem::{DirBuilder, FileTimes, Filesystem, OpenOptions};
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::filesystem::{File, FileId, Kind, Lock};
+pub use self::filesystem::{File, FileId, Lock};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::metadata::Metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]

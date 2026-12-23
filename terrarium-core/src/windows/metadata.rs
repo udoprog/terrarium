@@ -1,9 +1,10 @@
 //! What is known about something in a filesystem that behaves like one on
 //! Windows.
 
+use crate::FileId;
 use crate::metadata::Stat;
+use crate::windows::FileType;
 use crate::windows::SystemTime;
-use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
 /// Windows, which is what a [`windows::Filesystem`] says. Windows has no
@@ -14,19 +15,19 @@ use crate::{FileId, Kind};
 /// # Examples
 ///
 /// ```
-/// use terrarium::{Kind, windows};
+/// use terrarium::windows;
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
 /// let fs = windows::Memory::new();
 /// fs.put(&w(r"C:\file"), b"hello")?;
 /// let metadata = fs.metadata(&w(r"C:\file"))?;
-/// assert_eq!(metadata.kind(), Kind::File);
+/// assert!(metadata.is_file());
 /// assert_eq!(metadata.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
-    kind: Kind,
+    file_type: FileType,
     len: u64,
     /// How many names it has, if that is known.
     nlink: Option<u64>,
@@ -43,7 +44,7 @@ impl Metadata {
     #[must_use]
     pub fn from_stat(stat: Stat) -> Self {
         Self {
-            kind: stat.kind(),
+            file_type: FileType::from_kind(stat.kind()).with_directory(stat.directory()),
             len: stat.len(),
             nlink: stat.nlink(),
             only_read: stat.only_read(),
@@ -57,7 +58,8 @@ impl Metadata {
     #[doc(hidden)]
     #[must_use]
     pub fn stat(&self) -> Stat {
-        Stat::new(self.kind, self.id)
+        Stat::new(self.file_type.kind(), self.id)
+            .with_directory(self.file_type.directory())
             .with_len(self.len)
             .with_nlink(self.nlink)
             .with_only_read(self.only_read)
@@ -66,22 +68,82 @@ impl Metadata {
             .with_created(self.created.map(SystemTime::to_unix))
     }
 
-    /// What it is.
+    /// What type it is, like [`std::fs::Metadata::file_type`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, windows};
+    /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let fs = windows::Memory::new();
     /// fs.create_dir_all(&w(r"C:\dir"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\dir"))?.kind(), Kind::Dir);
+    /// let file_type = fs.metadata(&w(r"C:\dir"))?.file_type();
+    /// assert!(file_type.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.kind
+    pub const fn file_type(&self) -> FileType {
+        self.file_type
+    }
+
+    /// Whether it is a directory, like [`std::fs::Metadata::is_dir`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// assert!(fs.metadata(&w(r"C:\dir"))?.is_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_dir(&self) -> bool {
+        self.file_type.is_dir()
+    }
+
+    /// Whether it is a regular file, like [`std::fs::Metadata::is_file`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// assert!(fs.metadata(&w(r"C:\file"))?.is_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        self.file_type.is_file()
+    }
+
+    /// Whether it is a symbolic link, like [`std::fs::Metadata::is_symlink`],
+    /// which it only is if it was looked up without following it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// fs.symlink(&w("file"), &w(r"C:\link"))?;
+    /// assert!(fs.symlink_metadata(&w(r"C:\link"))?.is_symlink());
+    /// assert!(!fs.metadata(&w(r"C:\link"))?.is_symlink());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_symlink(&self) -> bool {
+        self.file_type.is_symlink()
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

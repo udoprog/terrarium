@@ -9,10 +9,13 @@
 use std::io;
 
 #[cfg(any(unix, windows))]
+use crate::FileType;
+#[cfg(any(unix, windows))]
 use crate::SystemTime;
+use crate::kind::Kind;
 #[cfg(any(unix, windows))]
 use crate::native::NativeMetadata;
-use crate::{FileId, Kind, unix};
+use crate::{FileId, unix};
 
 /// Whether something was there when it was looked up, which is an error if that
 /// failed for any other reason than there being nothing.
@@ -31,6 +34,7 @@ pub(crate) fn found<T>(looked_up: io::Result<T>) -> io::Result<bool> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {
     kind: Kind,
+    directory: bool,
     id: FileId,
     len: u64,
     mode: Option<u32>,
@@ -48,6 +52,7 @@ impl Stat {
     pub const fn new(kind: Kind, id: FileId) -> Self {
         Self {
             kind,
+            directory: false,
             id,
             len: 0,
             mode: None,
@@ -59,6 +64,13 @@ impl Stat {
             modified: unix::SystemTime::UNIX_EPOCH,
             created: None,
         }
+    }
+
+    /// Whether it is to a directory if it is a link, which only Windows has.
+    #[must_use]
+    pub const fn with_directory(mut self, directory: bool) -> Self {
+        self.directory = directory;
+        self
     }
 
     #[must_use]
@@ -121,6 +133,11 @@ impl Stat {
     #[must_use]
     pub const fn kind(&self) -> Kind {
         self.kind
+    }
+
+    #[must_use]
+    pub const fn directory(&self) -> bool {
+        self.directory
     }
 
     #[must_use]
@@ -192,12 +209,12 @@ impl Stat {
 ///
 /// ```
 /// use std::path::Path;
-/// use terrarium::{Filesystem, Kind, Memory};
+/// use terrarium::{Filesystem, Memory};
 ///
 /// let fs = Memory::new();
 /// fs.put("/file", b"hello")?;
 /// let metadata = fs.metadata(Path::new("/file"))?;
-/// assert_eq!(metadata.kind(), Kind::File);
+/// assert!(metadata.is_file());
 /// assert_eq!(metadata.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -221,22 +238,78 @@ impl Metadata {
         self.inner
     }
 
-    /// What it is.
+    /// What type it is, like [`std::fs::Metadata::file_type`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, Memory};
+    /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// fs.create_dir_all(Path::new("/dir"))?;
-    /// assert_eq!(fs.metadata(Path::new("/dir"))?.kind(), Kind::Dir);
+    /// fs.create_dir_all("/dir")?;
+    /// let file_type = fs.metadata("/dir")?.file_type();
+    /// assert!(file_type.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.inner.kind()
+    pub const fn file_type(&self) -> FileType {
+        FileType::from_native(self.inner.file_type())
+    }
+
+    /// Whether it is a directory, like [`std::fs::Metadata::is_dir`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_all("/dir")?;
+    /// assert!(fs.metadata("/dir")?.is_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_dir(&self) -> bool {
+        self.inner.is_dir()
+    }
+
+    /// Whether it is a regular file, like [`std::fs::Metadata::is_file`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// assert!(fs.metadata("/file")?.is_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        self.inner.is_file()
+    }
+
+    /// Whether it is a symbolic link, like [`std::fs::Metadata::is_symlink`],
+    /// which it only is if it was looked up without following it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.symlink("file", "/link")?;
+    /// assert!(fs.symlink_metadata("/link")?.is_symlink());
+    /// assert!(!fs.metadata("/link")?.is_symlink());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_symlink(&self) -> bool {
+        self.inner.is_symlink()
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

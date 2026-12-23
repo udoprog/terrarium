@@ -2,13 +2,12 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
-use terrarium::Kind;
 use terrarium::unix;
 
 use super::{System, World, join, show};
 use crate::shell::Io;
 use crate::shell::text::{
-    columns, kind_name, lines, long_date, mode_string, short_date, unix_error, wildcard,
+    Kind, columns, kind_name, lines, long_date, mode_string, short_date, unix_error, wildcard,
 };
 
 /// Split `args` into the letters of the options among them and the rest,
@@ -187,7 +186,7 @@ impl World {
         let path = lexical(&self.path(&target));
 
         match self.fs.metadata(&path) {
-            Ok(metadata) if metadata.kind() == Kind::Dir => {
+            Ok(metadata) if metadata.is_dir() => {
                 self.set_cwd(path);
                 0
             }
@@ -247,7 +246,7 @@ impl World {
                 }
             };
 
-            let Some(mode) = parse_mode(spec, metadata.mode(), metadata.kind() == Kind::Dir) else {
+            let Some(mode) = parse_mode(spec, metadata.mode(), metadata.is_dir()) else {
                 io.error(&format!("chmod: invalid mode: '{spec}'"));
                 return 1;
             };
@@ -348,7 +347,7 @@ impl World {
                 continue;
             }
 
-            if metadata.kind() == Kind::Dir {
+            if metadata.is_dir() {
                 if !recursive {
                     io.error(&format!(
                         "cp: -r not specified; omitting directory '{source}'"
@@ -379,7 +378,7 @@ impl World {
                 continue;
             }
 
-            if let Err(error) = self.copy_one(metadata.kind(), &from, &dest) {
+            if let Err(error) = self.copy_one(Kind::from(metadata.file_type()), &from, &dest) {
                 io.error(&format!("cp: cannot create '{to}': {}", unix_error(&error)));
                 status = 1;
             }
@@ -391,7 +390,7 @@ impl World {
     /// Whether copying what is at `from`, which has `metadata`, to `to` would
     /// replace it with itself, or with a link to itself.
     fn is_same(&self, metadata: &unix::Metadata, from: &[u8], to: &[u8]) -> bool {
-        let there = if metadata.kind() == Kind::Symlink {
+        let there = if metadata.is_symlink() {
             self.fs.symlink_metadata(to)
         } else {
             self.fs.metadata(to)
@@ -416,7 +415,7 @@ impl World {
                 let target = self.fs.read_link(from)?;
 
                 match self.fs.symlink_metadata(to) {
-                    Ok(there) if there.kind() == Kind::Dir => {
+                    Ok(there) if there.is_dir() => {
                         return Err(io::Error::from(ErrorKind::IsADirectory));
                     }
                     Ok(_) => self.fs.remove_file(to)?,
@@ -445,7 +444,7 @@ impl World {
         for entry in self.fs.read_dir(from)? {
             let entry = entry?;
             let name = entry.file_name();
-            let kind = self.fs.symlink_metadata(entry.path())?.kind();
+            let kind = Kind::from(self.fs.symlink_metadata(entry.path())?.file_type());
             self.copy_one(kind, entry.path().as_bytes(), &join(to, name))?;
         }
 
@@ -561,11 +560,11 @@ impl World {
                 let shown = basename(&written);
                 let named = name.is_none_or(|(pattern, fold)| wildcard(pattern, shown, fold));
 
-                if named && kind.is_none_or(|kind| kind == metadata.kind()) {
+                if named && kind.is_none_or(|kind| kind == Kind::from(metadata.file_type())) {
                     io.line(&written);
                 }
 
-                if metadata.kind() != Kind::Dir {
+                if !metadata.is_dir() {
                     continue;
                 }
 
@@ -748,7 +747,7 @@ impl World {
             };
 
             match metadata {
-                Ok(metadata) if metadata.kind() == Kind::Dir && !itself => {
+                Ok(metadata) if metadata.is_dir() && !itself => {
                     dirs.push((*operand, path));
                 }
                 Ok(_) => files.push((String::from(*operand), path)),
@@ -816,7 +815,7 @@ impl World {
 
         let classify = |name: &str, metadata: Option<&unix::Metadata>| {
             let suffix = match metadata {
-                Some(metadata) if flags.contains('F') => match metadata.kind() {
+                Some(metadata) if flags.contains('F') => match Kind::from(metadata.file_type()) {
                     Kind::Dir => "/",
                     Kind::Symlink => "@",
                     Kind::File if metadata.executable() => "*",
@@ -863,13 +862,13 @@ impl World {
 
             let mut line = format!(
                 "{} {owner:<5} {group:<5} {:>size$} {} {}",
-                mode_string(metadata.kind(), metadata.mode()),
+                mode_string(Kind::from(metadata.file_type()), metadata.mode()),
                 metadata.len(),
                 short_date(metadata.modified()),
                 classify(name, Some(&metadata)),
             );
 
-            if metadata.kind() == Kind::Symlink
+            if metadata.is_symlink()
                 && let Ok(target) = self.fs.read_link(path)
             {
                 line.push_str(" -> ");
@@ -1011,7 +1010,7 @@ impl World {
             }
 
             let result = match self.fs.symlink_metadata(&path) {
-                Ok(metadata) if metadata.kind() == Kind::Dir => {
+                Ok(metadata) if metadata.is_dir() => {
                     if recursive {
                         self.fs.remove_dir_all(&path)
                     } else {
@@ -1082,7 +1081,7 @@ impl World {
                 }
             };
 
-            let kind = metadata.kind();
+            let kind = Kind::from(metadata.file_type());
             let mut file = String::from(arg);
 
             if kind == Kind::Symlink
@@ -1208,7 +1207,7 @@ impl World {
 
             let mut line = format!("{prefix}{branch}{}", show(&name));
 
-            if metadata.kind() == Kind::Symlink
+            if metadata.is_symlink()
                 && let Ok(target) = self.fs.read_link(&path)
             {
                 line.push_str(" -> ");
@@ -1217,7 +1216,7 @@ impl World {
 
             io.line(&line);
 
-            if metadata.kind() == Kind::Dir {
+            if metadata.is_dir() {
                 counts.0 = counts.0.saturating_add(1);
                 self.branch(&path, &format!("{prefix}{next}"), counts, io);
             } else {

@@ -7,8 +7,8 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use terrarium_core::backend::{self, FileVTable, LockVTable, Stat, Times};
-use terrarium_core::{File, FileId, Kind, Lock, unix, windows};
+use terrarium_core::backend::{self, FileVTable, Kind, LockVTable, Stat, Times};
+use terrarium_core::{File, FileId, Lock, unix, windows};
 
 /// What is erased, which is kept by as many as there are clones.
 struct Value {
@@ -35,7 +35,9 @@ fn erase(value: &Arc<Value>) -> NonNull<()> {
 }
 
 fn stat(value: &Value) -> Stat {
-    Stat::new(value.kind, FileId::new(1, 2)).with_len(5)
+    Stat::new(value.kind, FileId::new(1, 2))
+        .with_len(5)
+        .with_directory(value.kind == Kind::Symlink)
 }
 
 static UNIX_EMPTY: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, drop_value) };
@@ -174,7 +176,7 @@ fn entries_that_are_there() {
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
-    assert_eq!(fs.metadata(w(r"C:\a")).unwrap().kind(), Kind::Dir);
+    assert!(fs.metadata(w(r"C:\a")).unwrap().is_dir());
     assert_eq!(fs.now(), Some(windows::SystemTime::from_filetime(43)));
     let rules = fs.rules().unwrap();
     assert!(!rules.nul() && rules.open() && rules.typed());
@@ -375,7 +377,6 @@ fn types_of_entries() {
     static LINKS: backend::windows::VTable = unsafe {
         backend::windows::VTable::new(clone, drop_value)
             .symlink_metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(get(pointer)))))
-            .is_symlink_dir(|_, _| Ok(true))
     };
 
     let value = Arc::new(Value { kind: Kind::Dir });

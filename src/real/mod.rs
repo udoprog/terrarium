@@ -103,12 +103,12 @@ crate::filesystem::impl_dispatch_api! {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, Real};
+    /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
     /// let fs = Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
-    /// assert_eq!(fs.metadata(dir.path().join("file"))?.kind(), Kind::File);
+    /// assert!(fs.metadata(dir.path().join("file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     metadata;
@@ -121,14 +121,14 @@ crate::filesystem::impl_dispatch_api! {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, Real};
+    /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
     /// let fs = Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(dir.path().join("file"), dir.path().join("link"))?;
-    /// assert_eq!(fs.metadata(dir.path().join("link"))?.kind(), Kind::File);
-    /// assert_eq!(fs.symlink_metadata(dir.path().join("link"))?.kind(), Kind::Symlink);
+    /// assert!(fs.metadata(dir.path().join("link"))?.is_file());
+    /// assert!(fs.symlink_metadata(dir.path().join("link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     symlink_metadata;

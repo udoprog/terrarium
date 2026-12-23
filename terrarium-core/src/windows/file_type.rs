@@ -1,11 +1,11 @@
-//! What type something in a directory is in a filesystem that behaves like
+//! What type something is in a filesystem that behaves like
 //! one on Windows.
 
 use core::fmt;
 
-use crate::Kind;
+use crate::kind::Kind;
 
-/// What type something in a directory is in a filesystem that behaves like
+/// What type something is in a filesystem that behaves like
 /// one on Windows, like [`std::fs::FileType`] with what
 /// `std::os::windows::fs::FileTypeExt` adds. It can be used on every host
 /// platform.
@@ -60,7 +60,13 @@ impl FileType {
         self
     }
 
-    /// What kind of thing it is.
+    /// Whether it is a directory, or a link that is to one.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn directory(self) -> bool {
+        self.directory
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub const fn kind(self) -> Kind {

@@ -185,7 +185,7 @@ impl<'a> Env<'a> {
 
     fn kind(&self, path: &str) -> Result<Kind, ErrorKind> {
         let result = self.fs.symlink_metadata(self.path(path));
-        result.map(|m| m.kind()).map_err(|e| e.kind())
+        result.map(kind).map_err(|e| e.kind())
     }
 
     fn symlink(&self, target: &str, path: &str) {
@@ -482,8 +482,8 @@ fn entries(env: &Env<'_>) {
 
     // Links are not followed.
     assert_eq!(file.metadata().unwrap().len(), 5);
-    assert_eq!(link.metadata().unwrap().kind(), Kind::Symlink);
-    assert_eq!(sub.metadata().unwrap().kind(), Kind::Dir);
+    assert!(link.metadata().unwrap().is_symlink());
+    assert!(sub.metadata().unwrap().is_dir());
 
     // What is removed after it is read can't be looked up.
     env.fs.remove_file(env.path("dir/file")).unwrap();
@@ -495,24 +495,22 @@ fn metadata_follows_links(env: &Env<'_>) {
     env.symlink("file", "link");
     env.symlink("missing", "dangling");
 
-    assert_eq!(
-        env.fs.metadata(env.path("link")).unwrap().kind(),
-        Kind::File
-    );
-    assert_eq!(
-        env.fs.symlink_metadata(env.path("link")).unwrap().kind(),
-        Kind::Symlink
+    assert!(env.fs.metadata(env.path("link")).unwrap().is_file());
+    assert!(
+        env.fs
+            .symlink_metadata(env.path("link"))
+            .unwrap()
+            .is_symlink()
     );
     assert_eq!(
         env.fs.metadata(env.path("dangling")).unwrap_err().kind(),
         NotFound
     );
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("dangling"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
 }
 
@@ -616,6 +614,11 @@ fn files(env: &Env) {
     file.seek(std::io::SeekFrom::End(-3)).unwrap();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "two");
+}
+
+/// What something is, with everything that only Unix has.
+fn kind(metadata: crate::Metadata) -> Kind {
+    crate::metadata::Stat::from(metadata.into_native()).kind
 }
 
 /// When anything about something was last changed, which only Unix says
@@ -1820,7 +1823,7 @@ fn opening_directories(env: &Env) {
     dir.sync_data().unwrap();
     assert_eq!(dir.read(&mut [0; 1]).unwrap_err().kind(), IsADirectory);
     let metadata = dir.metadata().unwrap();
-    assert_eq!(metadata.kind(), Kind::Dir);
+    assert!(metadata.is_dir());
     assert_eq!(metadata, env.fs.metadata(env.path("dir")).unwrap());
     drop(dir);
 
@@ -1916,7 +1919,8 @@ fn open_metadata(env: &Env) {
     file.write_all(b"hello").unwrap();
     file.seek(SeekFrom::Start(1)).unwrap();
     let metadata = file.metadata().unwrap();
-    assert_eq!((metadata.kind(), metadata.len()), (Kind::File, 5));
+    assert!(metadata.is_file());
+    assert_eq!(metadata.len(), 5);
     assert_eq!(metadata, look("a"));
     assert_eq!(file.stream_position().unwrap(), 1);
 
@@ -2481,7 +2485,7 @@ fn modes(env: &Env) {
     set("private/deeper", 0o700).unwrap();
     assert_eq!(mode("private"), 0o700);
     assert_eq!(mode("private/deeper"), 0o700);
-    assert_eq!(look("private/deeper").kind(), Kind::Dir);
+    assert!(look("private/deeper").is_dir());
     create_dir_all("dir").unwrap();
     assert_eq!(mode("dir"), 0o700);
     assert_eq!(create_dir_all("file"), Err(AlreadyExists));

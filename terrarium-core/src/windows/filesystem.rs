@@ -13,7 +13,7 @@ use crate::windows::SystemTime;
 use crate::windows::rules::Rules;
 use crate::windows::vtable::VTable;
 use crate::windows::{Path, PathBuf};
-use crate::{File, Kind, Lock};
+use crate::{File, Lock};
 
 /// A filesystem that behaves like one on Windows, whose paths are 16-bit units,
 /// which do not have to be valid UTF-16.
@@ -30,18 +30,18 @@ use crate::{File, Kind, Lock};
 /// # Examples
 ///
 /// ```
-/// use terrarium::{Kind, windows};
+/// use terrarium::windows;
 ///
 /// # fn units(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-/// fn make(fs: &windows::Filesystem) -> std::io::Result<Kind> {
+/// fn make(fs: &windows::Filesystem) -> std::io::Result<bool> {
 ///     fs.create_dir_all(units(r"C:\dir"))?;
-///     Ok(fs.metadata(units(r"C:\dir"))?.kind())
+///     Ok(fs.metadata(units(r"C:\dir"))?.is_dir())
 /// }
 ///
 /// let base = windows::Memory::new();
-/// assert_eq!(make(&windows::Staged::new(base.clone()).into())?, Kind::Dir);
+/// assert!(make(&windows::Staged::new(base.clone()).into())?);
 /// assert!(base.metadata(units(r"C:\dir")).is_err());
-/// assert_eq!(make(&base.into())?, Kind::Dir);
+/// assert!(make(&base.into())?);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct Filesystem {
@@ -140,14 +140,13 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::windows;
-    /// use terrarium::Kind;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let memory = windows::Memory::new();
     /// memory.put(&w(r"C:\file"), b"hello")?;
     /// let fs = windows::Filesystem::from(memory);
     /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\link"))?.kind(), Kind::File);
+    /// assert!(fs.metadata(&w(r"C:\link"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
@@ -167,14 +166,13 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::windows;
-    /// use terrarium::Kind;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let memory = windows::Memory::new();
     /// memory.put(&w(r"C:\file"), b"hello")?;
     /// let fs = windows::Filesystem::from(memory);
     /// fs.symlink(&w(r"file"), &w(r"C:\link"))?;
-    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.kind(), Kind::Symlink);
+    /// assert!(fs.symlink_metadata(&w(r"C:\link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
@@ -204,8 +202,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
     /// Whether a path leads to a directory, following symbolic links, like
@@ -230,8 +227,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// Whether what is at a path is a symbolic link, wherever it leads, like
@@ -257,7 +253,7 @@ impl Filesystem {
     #[must_use]
     pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
         self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+            .is_ok_and(|metadata| metadata.is_symlink())
     }
 
     /// Whether a path leads to anything, following symbolic links, like
@@ -427,12 +423,11 @@ impl Filesystem {
     ///
     /// ```
     /// use terrarium::windows;
-    /// use terrarium::Kind;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let fs = windows::Filesystem::from(windows::Memory::new());
     /// fs.create_dir_all(&w(r"C:\a\b"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\a\b"))?.kind(), Kind::Dir);
+    /// assert!(fs.metadata(&w(r"C:\a\b"))?.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {

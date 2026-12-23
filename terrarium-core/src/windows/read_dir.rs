@@ -8,7 +8,6 @@ use std::io;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use crate::Kind;
 use crate::read_dir::Directory;
 
 use super::vtable::{Entry, ReadDirVTable};
@@ -228,9 +227,7 @@ impl DirEntry {
             return Ok(file_type);
         }
 
-        let kind = self.metadata()?.kind();
-        let to_dir = kind == Kind::Symlink && self.dir.fs.is_symlink_dir(self.path())?;
-        Ok(FileType::from_kind(kind).with_directory(to_dir))
+        Ok(self.metadata()?.file_type())
     }
 
     /// The name of the entry, without a copy of it.

@@ -269,10 +269,16 @@ pub use self::staged::Staged;
 #[doc(inline)]
 pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};
 
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
+pub(crate) use terrarium_core::backend::Kind;
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
 pub use terrarium_core::{
-    Capabilities, File, FileId, Kind, Lock, ParseCapabilitiesError, SystemTimeError,
+    Capabilities, File, FileId, Lock, ParseCapabilitiesError, SystemTimeError,
 };
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]

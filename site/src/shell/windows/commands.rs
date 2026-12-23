@@ -2,12 +2,11 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
-use terrarium::Kind;
 use terrarium::windows;
 
 use super::{World, file_name, join, parent, same_name, show, units};
 use crate::shell::Io;
-use crate::shell::text::{columns, date, wildcard, windows_error};
+use crate::shell::text::{Kind, columns, date, wildcard, windows_error};
 
 const SYNTAX: &str = "The syntax of the command is incorrect.";
 
@@ -181,7 +180,7 @@ impl World {
         let path = self.path(&args.join(" "));
 
         match self.fs.metadata(&path) {
-            Ok(metadata) if metadata.kind() == Kind::Dir => {
+            Ok(metadata) if metadata.is_dir() => {
                 self.cwd = self.cased(&path);
                 0
             }
@@ -426,7 +425,7 @@ impl World {
             let mut names = Vec::new();
 
             for found in &found {
-                let kind = found.metadata.kind();
+                let kind = Kind::from(found.metadata.file_type());
                 let name = show(&found.name);
 
                 if kind == Kind::Dir || self.is_link_dir(&found.path) {
@@ -605,7 +604,7 @@ impl World {
             };
 
             match self.fs.rename(&found.path, &to) {
-                Ok(()) if found.metadata.kind() == Kind::Dir => dirs = dirs.saturating_add(1),
+                Ok(()) if found.metadata.is_dir() => dirs = dirs.saturating_add(1),
                 Ok(()) => files = files.saturating_add(1),
                 Err(error) => {
                     io.error(&self.error(&to, &error));
@@ -693,7 +692,7 @@ impl World {
 
             let link = self.is_link_dir(&path);
 
-            if metadata.kind() != Kind::Dir && !link {
+            if !metadata.is_dir() && !link {
                 io.error("The directory name is invalid.");
                 status = 1;
                 continue;
@@ -780,7 +779,7 @@ impl World {
 
         let (dirs, files): (Vec<Found>, Vec<Found>) = entries
             .into_iter()
-            .partition(|found| found.metadata.kind() == Kind::Dir || self.is_link_dir(&found.path));
+            .partition(|found| found.metadata.is_dir() || self.is_link_dir(&found.path));
 
         if shape.files && !files.is_empty() {
             let bar = if dirs.is_empty() { "    " } else { shape.bar };
@@ -805,7 +804,7 @@ impl World {
             io.line(&format!("{prefix}{branch}{}", show(&found.name)));
 
             // Links are listed but not followed, so a tree never goes round.
-            if found.metadata.kind() == Kind::Dir {
+            if found.metadata.is_dir() {
                 self.branch(&found.path, &format!("{prefix}{next}"), shape, io);
             }
         }

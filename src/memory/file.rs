@@ -176,6 +176,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
 
     Stat {
         kind: Kind::File,
+        directory: false,
         len: file.len(),
         mode: file.mode,
         owner: file.owner,

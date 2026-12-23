@@ -1,9 +1,10 @@
 //! What is known about something in a filesystem that behaves like one on
 //! Unix.
 
+use crate::FileId;
 use crate::metadata::Stat;
+use crate::unix::FileType;
 use crate::unix::SystemTime;
-use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
 /// Unix, which is what a [`unix::Filesystem`] says.
@@ -13,18 +14,18 @@ use crate::{FileId, Kind};
 /// # Examples
 ///
 /// ```
-/// use terrarium::{Kind, unix};
+/// use terrarium::unix;
 ///
 /// let fs = unix::Memory::new();
 /// fs.put(b"/file", b"hello")?;
 /// let metadata = fs.metadata(b"/file")?;
-/// assert_eq!(metadata.kind(), Kind::File);
+/// assert!(metadata.is_file());
 /// assert_eq!(metadata.len(), 5);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
-    kind: Kind,
+    file_type: FileType,
     len: u64,
     mode: u32,
     owner: (u32, u32),
@@ -43,7 +44,7 @@ impl Metadata {
     #[must_use]
     pub fn from_stat(stat: Stat) -> Self {
         Self {
-            kind: stat.kind(),
+            file_type: FileType::from_kind(stat.kind()),
             len: stat.len(),
             mode: stat.mode().unwrap_or_default(),
             owner: stat.owner().unwrap_or_default(),
@@ -59,7 +60,7 @@ impl Metadata {
     #[doc(hidden)]
     #[must_use]
     pub const fn stat(&self) -> Stat {
-        Stat::new(self.kind, self.id)
+        Stat::new(self.file_type.kind(), self.id)
             .with_len(self.len)
             .with_mode(Some(self.mode))
             .with_owner(Some(self.owner))
@@ -70,21 +71,78 @@ impl Metadata {
             .with_created(self.created)
     }
 
-    /// What it is.
+    /// What type it is, like [`std::fs::Metadata::file_type`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, unix};
+    /// use terrarium::unix;
     ///
     /// let fs = unix::Memory::new();
     /// fs.create_dir_all(b"/dir")?;
-    /// assert_eq!(fs.metadata(b"/dir")?.kind(), Kind::Dir);
+    /// let file_type = fs.metadata(b"/dir")?.file_type();
+    /// assert!(file_type.is_dir());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn kind(&self) -> Kind {
-        self.kind
+    pub const fn file_type(&self) -> FileType {
+        self.file_type
+    }
+
+    /// Whether it is a directory, like [`std::fs::Metadata::is_dir`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.create_dir_all(b"/dir")?;
+    /// assert!(fs.metadata(b"/dir")?.is_dir());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_dir(&self) -> bool {
+        self.file_type.is_dir()
+    }
+
+    /// Whether it is a regular file, like [`std::fs::Metadata::is_file`]. A
+    /// symbolic link is not, even if it leads to one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// assert!(fs.metadata(b"/file")?.is_file());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        self.file_type.is_file()
+    }
+
+    /// Whether it is a symbolic link, like [`std::fs::Metadata::is_symlink`],
+    /// which it only is if it was looked up without following it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// fs.put(b"/file", b"hello")?;
+    /// fs.symlink(b"file", b"/link")?;
+    /// assert!(fs.symlink_metadata(b"/link")?.is_symlink());
+    /// assert!(!fs.metadata(b"/link")?.is_symlink());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn is_symlink(&self) -> bool {
+        self.file_type.is_symlink()
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

@@ -531,13 +531,13 @@ impl Contents<PathBuf> {
     /// ```
     /// use std::io::Write;
     /// use std::path::Path;
-    /// use terrarium::{Kind, Memory, Staged};
+    /// use terrarium::{Memory, Staged};
     ///
     /// let base = Memory::new();
     /// let staged = Staged::new(base);
     /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
-    /// assert_eq!(metadata.kind(), Kind::File);
+    /// assert!(metadata.is_file());
     /// assert_eq!(metadata.len(), 5);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -555,13 +555,13 @@ impl Contents<unix::PathBuf> {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, unix};
+    /// use terrarium::unix;
     ///
     /// let staged = unix::Staged::new(unix::Memory::new());
     /// drop(staged.create_new(b"/program")?);
     /// staged.set_mode(b"/program", 0o755)?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
-    /// assert_eq!(metadata.kind(), Kind::File);
+    /// assert!(metadata.is_file());
     /// assert!(metadata.executable());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -579,13 +579,13 @@ impl Contents<windows::PathBuf> {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::{Kind, windows};
+    /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let staged = windows::Staged::new(windows::Memory::new());
     /// staged.create_dir_all(&w(r"C:\dir"))?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
-    /// assert_eq!(metadata.kind(), Kind::Dir);
+    /// assert!(metadata.is_dir());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -729,23 +729,58 @@ impl<P> Change<P> {
         }
     }
 
-    /// What it is, or was if it is removed.
+    /// Whether it is a directory, or was if it is removed.
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::io::Write;
-    /// use std::path::Path;
-    /// use terrarium::{Kind, Memory, Staged};
+    /// use terrarium::{Memory, Staged};
     ///
-    /// let base = Memory::new();
-    /// let staged = Staged::new(base);
-    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
-    /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
+    /// let staged = Staged::new(Memory::new());
+    /// staged.create_dir_all("/dir")?;
+    /// assert!(staged.changes()?[0].is_dir());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn kind(&self) -> Option<Kind> {
+    pub fn is_dir(&self) -> bool {
+        self.kind() == Some(Kind::Dir)
+    }
+
+    /// Whether it is a regular file, or was if it is removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let staged = Staged::new(Memory::new());
+    /// staged.create_new("/file")?;
+    /// assert!(staged.changes()?[0].is_file());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn is_file(&self) -> bool {
+        self.kind() == Some(Kind::File)
+    }
+
+    /// Whether it is a symbolic link, or was if it is removed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let staged = Staged::new(Memory::new());
+    /// staged.symlink("file", "/link")?;
+    /// assert!(staged.changes()?[0].is_symlink());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn is_symlink(&self) -> bool {
+        self.kind() == Some(Kind::Symlink)
+    }
+
+    fn kind(&self) -> Option<Kind> {
         let contents = self.after.as_ref().or(self.before.as_ref())?;
         Some(contents.metadata.kind())
     }

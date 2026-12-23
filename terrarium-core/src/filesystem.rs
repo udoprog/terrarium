@@ -882,29 +882,6 @@ unsafe impl Send for Lock {}
 // SAFETY: A shared reference gives other threads nothing to use it with.
 unsafe impl Sync for Lock {}
 
-/// What something in a filesystem is.
-///
-/// # Examples
-///
-/// ```
-/// use terrarium_core::Kind;
-///
-/// assert_ne!(Kind::File, Kind::Dir);
-/// assert_ne!(Kind::Symlink, Kind::Other);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Kind {
-    /// A regular file.
-    File,
-    /// A directory.
-    Dir,
-    /// A symbolic link.
-    Symlink,
-    /// Such as a socket or a device.
-    Other,
-}
-
 /// A filesystem, with shared ownership of whichever one it is, erased behind
 /// a pointer and a vtable rather than a trait object, so that it can be held
 /// and passed around on its own instead of behind an `Arc<dyn Filesystem>`.
@@ -1057,12 +1034,12 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, Memory};
+    /// use terrarium::{Filesystem, Memory};
     ///
     /// let memory = Memory::new();
     /// memory.put("/file", b"hello")?;
     /// let fs = Filesystem::from(memory);
-    /// assert_eq!(fs.metadata(Path::new("/file"))?.kind(), Kind::File);
+    /// assert!(fs.metadata(Path::new("/file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
@@ -1082,14 +1059,14 @@ impl Filesystem {
     ///
     /// ```
     /// use std::path::Path;
-    /// use terrarium::{Filesystem, Kind, Memory};
+    /// use terrarium::{Filesystem, Memory};
     ///
     /// let memory = Memory::new();
     /// memory.put("/file", b"hello")?;
     /// let fs = Filesystem::from(memory);
     /// fs.symlink(Path::new("/file"), Path::new("/link"))?;
-    /// assert_eq!(fs.metadata(Path::new("/link"))?.kind(), Kind::File);
-    /// assert_eq!(fs.symlink_metadata(Path::new("/link"))?.kind(), Kind::Symlink);
+    /// assert!(fs.metadata(Path::new("/link"))?.is_file());
+    /// assert!(fs.symlink_metadata(Path::new("/link"))?.is_symlink());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
@@ -1119,8 +1096,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_file(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::File)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
 
     /// Whether a path leads to a directory, following symbolic links, like
@@ -1144,8 +1120,7 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn is_dir(&self, path: impl AsRef<Path>) -> bool {
-        self.metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Dir)
+        self.metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
     /// Whether what is at a path is a symbolic link, wherever it leads, like
@@ -1170,7 +1145,7 @@ impl Filesystem {
     #[must_use]
     pub fn is_symlink(&self, path: impl AsRef<Path>) -> bool {
         self.symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.kind() == Kind::Symlink)
+            .is_ok_and(|metadata| metadata.is_symlink())
     }
 
     /// Whether a path leads to anything, following symbolic links, like

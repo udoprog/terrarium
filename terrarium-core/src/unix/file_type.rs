@@ -1,27 +1,11 @@
-//! What type something in a directory is in a filesystem that behaves like
+//! What type something is in a filesystem that behaves like
 //! one on Unix.
 
 use core::fmt;
 
-use crate::Kind;
+use crate::kind::Kind;
 
-/// What type something is on Unix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[doc(hidden)]
-#[non_exhaustive]
-pub enum RawKind {
-    File,
-    Dir,
-    Symlink,
-    BlockDevice,
-    CharDevice,
-    Fifo,
-    Socket,
-    /// What none of the others are.
-    Other,
-}
-
-/// What type something in a directory is in a filesystem that behaves like
+/// What type something is in a filesystem that behaves like
 /// one on Unix, like [`std::fs::FileType`] with what
 /// [`std::os::unix::fs::FileTypeExt`] adds. It can be used on every host
 /// platform.
@@ -44,42 +28,20 @@ pub enum RawKind {
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileType {
-    kind: RawKind,
+    kind: Kind,
 }
 
 impl FileType {
     #[doc(hidden)]
     #[must_use]
-    pub const fn new(kind: RawKind) -> Self {
+    pub const fn from_kind(kind: Kind) -> Self {
         Self { kind }
     }
 
-    /// The type of something of `kind`, which is none of those that only
-    /// Unix has if it is [`Kind::Other`].
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn from_kind(kind: Kind) -> Self {
-        Self {
-            kind: match kind {
-                Kind::File => RawKind::File,
-                Kind::Dir => RawKind::Dir,
-                Kind::Symlink => RawKind::Symlink,
-                Kind::Other => RawKind::Other,
-            },
-        }
-    }
-
-    /// What kind of thing it is, where everything that only Unix has is
-    /// [`Kind::Other`].
     #[doc(hidden)]
     #[must_use]
     pub const fn kind(self) -> Kind {
-        match self.kind {
-            RawKind::File => Kind::File,
-            RawKind::Dir => Kind::Dir,
-            RawKind::Symlink => Kind::Symlink,
-            _ => Kind::Other,
-        }
+        self.kind
     }
 
     /// Whether it is a directory, which a symbolic link is not.
@@ -108,7 +70,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_dir(&self) -> bool {
-        matches!(self.kind, RawKind::Dir)
+        matches!(self.kind, Kind::Dir)
     }
 
     /// Whether it is a regular file, which a symbolic link is not.
@@ -137,7 +99,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_file(&self) -> bool {
-        matches!(self.kind, RawKind::File)
+        matches!(self.kind, Kind::File)
     }
 
     /// Whether it is a symbolic link, which is not followed.
@@ -166,7 +128,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
-        matches!(self.kind, RawKind::Symlink)
+        matches!(self.kind, Kind::Symlink)
     }
 
     /// Whether it is a block device.
@@ -186,7 +148,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_block_device(&self) -> bool {
-        matches!(self.kind, RawKind::BlockDevice)
+        matches!(self.kind, Kind::BlockDevice)
     }
 
     /// Whether it is a character device.
@@ -206,7 +168,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_char_device(&self) -> bool {
-        matches!(self.kind, RawKind::CharDevice)
+        matches!(self.kind, Kind::CharDevice)
     }
 
     /// Whether it is a named pipe.
@@ -226,7 +188,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_fifo(&self) -> bool {
-        matches!(self.kind, RawKind::Fifo)
+        matches!(self.kind, Kind::Fifo)
     }
 
     /// Whether it is a socket.
@@ -249,7 +211,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_socket(&self) -> bool {
-        matches!(self.kind, RawKind::Socket)
+        matches!(self.kind, Kind::Socket)
     }
 }
 

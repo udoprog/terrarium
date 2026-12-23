@@ -23,7 +23,6 @@ use crate::unix;
 use crate::unix::path::{self, Last};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
-use terrarium_core::backend::unix::RawKind;
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
@@ -44,7 +43,6 @@ use libc::{
 ///
 /// ```
 /// use std::os::unix::ffi::OsStrExt;
-/// use terrarium::Kind;
 /// use terrarium::unix::{self, Filesystem};
 ///
 /// let dir = tempfile::tempdir()?;
@@ -53,7 +51,7 @@ use libc::{
 ///
 /// let fs = unix::Real;
 /// fs.create_dir_all(&path)?;
-/// assert_eq!(fs.metadata(&path)?.kind(), Kind::Dir);
+/// assert!(fs.metadata(&path)?.is_dir());
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
@@ -131,15 +129,15 @@ fn kind(mode: libc::mode_t) -> Kind {
 
 /// What type something is, by the bits of its mode that say so.
 fn file_type(mode: libc::mode_t) -> unix::FileType {
-    unix::FileType::new(match mode & libc::S_IFMT {
-        libc::S_IFLNK => RawKind::Symlink,
-        libc::S_IFDIR => RawKind::Dir,
-        libc::S_IFREG => RawKind::File,
-        libc::S_IFBLK => RawKind::BlockDevice,
-        libc::S_IFCHR => RawKind::CharDevice,
-        libc::S_IFIFO => RawKind::Fifo,
-        libc::S_IFSOCK => RawKind::Socket,
-        _ => RawKind::Other,
+    unix::FileType::from_kind(match mode & libc::S_IFMT {
+        libc::S_IFLNK => Kind::Symlink,
+        libc::S_IFDIR => Kind::Dir,
+        libc::S_IFREG => Kind::File,
+        libc::S_IFBLK => Kind::BlockDevice,
+        libc::S_IFCHR => Kind::CharDevice,
+        libc::S_IFIFO => Kind::Fifo,
+        libc::S_IFSOCK => Kind::Socket,
+        _ => Kind::Other,
     })
 }
 
@@ -268,6 +266,7 @@ fn metadata(stat: &stat) -> unix::Metadata {
 
     unix::Metadata::from(Stat {
         kind: kind(stat.st_mode),
+        directory: false,
         len: stat.st_size as u64,
         mode: Some((stat.st_mode & 0o7777) as u32),
         owner: Some(Owner {
@@ -380,6 +379,7 @@ mod statx {
 
         unix::Metadata::from(Stat {
             kind: kind(mode),
+            directory: false,
             len: out.stx_size,
             mode: Some(u32::from(out.stx_mode) & 0o7777),
             owner: Some(Owner {
@@ -703,15 +703,15 @@ fn entry_type(dir: RawFd, entry: &Entry<'_>) -> io::Result<unix::FileType> {
         // The filesystem does not say, so it is looked up.
         libc::DT_UNKNOWN => {}
         ty => {
-            return Ok(unix::FileType::new(match ty {
-                libc::DT_LNK => RawKind::Symlink,
-                libc::DT_DIR => RawKind::Dir,
-                libc::DT_REG => RawKind::File,
-                libc::DT_BLK => RawKind::BlockDevice,
-                libc::DT_CHR => RawKind::CharDevice,
-                libc::DT_FIFO => RawKind::Fifo,
-                libc::DT_SOCK => RawKind::Socket,
-                _ => RawKind::Other,
+            return Ok(unix::FileType::from_kind(match ty {
+                libc::DT_LNK => Kind::Symlink,
+                libc::DT_DIR => Kind::Dir,
+                libc::DT_REG => Kind::File,
+                libc::DT_BLK => Kind::BlockDevice,
+                libc::DT_CHR => Kind::CharDevice,
+                libc::DT_FIFO => Kind::Fifo,
+                libc::DT_SOCK => Kind::Socket,
+                _ => Kind::Other,
             }));
         }
     }

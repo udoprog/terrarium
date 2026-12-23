@@ -29,6 +29,8 @@ pub(crate) fn found<T>(looked_up: io::Result<T>) -> io::Result<bool> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub(crate) kind: Kind,
+    /// Whether it is to a directory if it is a link, which only Windows has.
+    pub(crate) directory: bool,
     pub(crate) len: u64,
     pub(crate) mode: Option<u32>,
     pub(crate) owner: Option<Owner>,
@@ -107,6 +109,7 @@ impl From<backend::Stat> for Stat {
     fn from(stat: backend::Stat) -> Self {
         Self {
             kind: stat.kind(),
+            directory: stat.directory(),
             len: stat.len(),
             mode: stat.mode(),
             owner: stat.owner().map(|(uid, gid)| Owner { uid, gid }),
@@ -124,6 +127,7 @@ impl From<backend::Stat> for Stat {
 impl From<Stat> for backend::Stat {
     fn from(stat: Stat) -> Self {
         Self::new(stat.kind, stat.id)
+            .with_directory(stat.directory)
             .with_len(stat.len)
             .with_mode(stat.mode)
             .with_owner(stat.owner.map(|Owner { uid, gid }| (uid, gid)))

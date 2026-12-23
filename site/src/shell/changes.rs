@@ -4,7 +4,8 @@
 use std::io::{self, Read};
 
 use similar::TextDiff;
-use terrarium::Kind;
+
+use super::text::Kind;
 
 /// Files over this many bytes are not shown as text.
 const MOST: u64 = 256 * 1024;

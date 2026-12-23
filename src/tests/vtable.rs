@@ -18,9 +18,7 @@ use alloc::vec::Vec;
 use crate::native::{NativeFilesystem, NativeMemory};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
-use crate::{
-    DirBuilder, FileTimes, Filesystem, Kind, Memory, OpenOptions, Real, Staged, unix, windows,
-};
+use crate::{DirBuilder, FileTimes, Filesystem, Memory, OpenOptions, Real, Staged, unix, windows};
 
 use super::paths;
 
@@ -120,10 +118,7 @@ fn every_entry(fs: &Filesystem) {
     assert_eq!(fs.metadata(p("dir/file")).unwrap().len(), 6);
 
     fs.symlink(p("dir/file"), p("link")).unwrap();
-    assert_eq!(
-        fs.symlink_metadata(p("link")).unwrap().kind(),
-        Kind::Symlink
-    );
+    assert!(fs.symlink_metadata(p("link")).unwrap().is_symlink());
     assert_eq!(fs.read_link(p("link")).unwrap(), p("dir/file"));
     assert_eq!(
         fs.canonicalize(p("link")).unwrap(),
@@ -198,7 +193,7 @@ fn every_unix_entry(fs: &unix::Filesystem) {
     assert_eq!(fs.file_name(b"/dir/file").unwrap(), b"file");
 
     fs.symlink(b"/dir/file", b"/link").unwrap();
-    assert_eq!(fs.symlink_metadata(b"/link").unwrap().kind(), Kind::Symlink);
+    assert!(fs.symlink_metadata(b"/link").unwrap().is_symlink());
     assert_eq!(
         fs.read_link(b"/link").unwrap(),
         unix::Path::new("/dir/file")
@@ -270,10 +265,7 @@ fn every_windows_entry(fs: &windows::Filesystem) {
     fs.symlink_dir(p("dir"), p("dir_link")).unwrap();
     assert!(fs.is_symlink_dir(p("dir_link")).unwrap());
     assert!(!fs.is_symlink_dir(p("file_link")).unwrap());
-    assert_eq!(
-        fs.symlink_metadata(p("link")).unwrap().kind(),
-        Kind::Symlink
-    );
+    assert!(fs.symlink_metadata(p("link")).unwrap().is_symlink());
     assert_eq!(
         fs.read_link(p("link")).unwrap(),
         windows::Path::new(&p(r"dir\file"))
