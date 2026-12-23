@@ -2651,6 +2651,19 @@ where
         state.name(dir, name.name().into(), id)
     }
 
+    /// Have a file be one that can only be read, see [`MemoryFile::only_read`].
+    ///
+    /// [`MemoryFile::only_read`]: file::MemoryFile::only_read
+    #[cfg(feature = "staged")]
+    pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        self.change()?;
+        let mut state = guard(&self.state);
+        let id = state.resolve(path, false)?;
+        let file = state.writable(id, true)?;
+        guard(&file).only_read = true;
+        Ok(())
+    }
+
     pub(crate) fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
@@ -2677,6 +2690,8 @@ where
             state.unlocked(&locked, Access::Read)?;
         }
 
+        let only_read = state.metadata(id)?.only_read;
+
         // What it is a copy of is relied on, which goes for a copy of a copy
         // as well.
         if let MemoryData::Base(origin, _) = &data {
@@ -2685,6 +2700,7 @@ where
 
         let id = common::next_id();
         let copy = file::new_file(state.lower.made(id), data, state.now(), Platform::Windows);
+        guard(&copy).only_read = only_read;
 
         let id = state.insert(Node::File(copy, None));
         state.name(dir, name.name().into(), id)

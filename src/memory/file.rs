@@ -38,6 +38,10 @@ use super::lower::Lower;
 /// ```
 pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is something else about it"
+)]
 pub(crate) struct MemoryFile<B> {
     pub(crate) id: FileId,
     pub(crate) data: MemoryData<B>,
@@ -49,6 +53,9 @@ pub(crate) struct MemoryFile<B> {
     /// How many names it has, unless the lower layer it was copied from does
     /// not know.
     nlink: Option<u64>,
+    /// Whether it can only be read, which only Windows has. It does not keep it
+    /// from being written to here, and is what it is to be where it is applied.
+    pub(crate) only_read: bool,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
     pub(crate) capabilities: Capabilities,
@@ -90,6 +97,7 @@ impl<B> MemoryFile<B> {
                 Platform::Windows => None,
             },
             nlink: Some(0),
+            only_read: false,
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
@@ -170,6 +178,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         mode: file.mode,
         owner: file.owner,
         nlink: file.nlink,
+        only_read: file.only_read,
         blocks: file.mode.map(|_| blocks(file.len())),
         changed: file.changed,
         modified: file.modified,
@@ -646,7 +655,10 @@ pub(crate) fn copy_up<L: Lower>(
             file.capabilities = lower.capabilities(origin)?;
         }
         // It either is the same file still, or takes every name along.
-        Platform::Windows => file.nlink = metadata.nlink,
+        Platform::Windows => {
+            file.nlink = metadata.nlink;
+            file.only_read = metadata.only_read;
+        }
     }
 
     file.changed = metadata.changed();

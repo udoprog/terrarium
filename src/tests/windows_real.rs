@@ -504,36 +504,56 @@ fn staged_writes_to_linked() {
     std::fs::set_permissions(&a, permissions).unwrap();
 }
 
-/// Replace a file that can only be read by what is staged, and give whether it
-/// still can only be read.
-fn staged_replaces_only_read(moved: bool) -> bool {
+/// Replace a file that can only be read by what is staged, which has another
+/// name if it is `linked`, and give whether it still can only be read.
+fn staged_replaces_only_read(moved: bool, linked: bool) -> bool {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let a = root.join("a");
+    let (a, c) = (root.join("a"), root.join("c"));
 
-    let set = |only_read| {
-        let mut permissions = std::fs::metadata(&a).unwrap().permissions();
+    let set = |path: &Path, only_read| {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
         permissions.set_readonly(only_read);
-        std::fs::set_permissions(&a, permissions).unwrap();
+        std::fs::set_permissions(path, permissions).unwrap();
     };
 
-    super::windows_open::replaces(windows::Real, root.to_str().unwrap(), moved, || set(true));
-    let only_read = std::fs::metadata(&a).unwrap().permissions().readonly();
+    let is_only_read = |path: &Path| std::fs::metadata(path).unwrap().permissions().readonly();
+
+    let before = |_: &windows::Filesystem, _: &windows::Path| {
+        if linked {
+            std::fs::hard_link(&a, &c).unwrap();
+        }
+
+        set(&a, true);
+    };
+
+    let root = root.to_str().unwrap();
+    let only_read = super::windows_open::replaces(windows::Real, root, moved, before);
+    assert_eq!(is_only_read(&a), only_read);
+
+    if linked {
+        let expected = if moved { "hello" } else { "hello!" };
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), expected);
+        assert!(is_only_read(&c));
+        set(&c, false);
+    }
 
     // So that it can be removed.
-    set(false);
+    set(&a, false);
     only_read
 }
 
-/// A file with no other name that can only be read is replaced when it is
-/// written to.
+/// A file that can only be read still can only be read once it is written to.
 #[test]
 fn staged_writes_to_only_read() {
-    staged_replaces_only_read(false);
+    assert!(staged_replaces_only_read(false, false));
+    assert!(staged_replaces_only_read(false, true));
 }
 
-/// What is moved over a file that can only be read is still what it was.
+/// What is moved over a file that can only be read is still what it was, and so
+/// is another name of that file.
 #[test]
 fn staged_moves_over_only_read() {
-    assert!(!staged_replaces_only_read(true));
+    assert!(!staged_replaces_only_read(true, false));
+    assert!(!staged_replaces_only_read(true, true));
 }

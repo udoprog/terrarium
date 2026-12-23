@@ -14,6 +14,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+#[cfg(feature = "staged")]
+use core::mem::offset_of;
 use core::mem::{MaybeUninit, size_of};
 use core::ptr;
 
@@ -21,17 +23,15 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
     ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
-#[cfg(feature = "staged")]
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_ALWAYS, CREATE_NEW, CopyFileExW,
     CreateDirectoryW, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, DELETE, DeleteFileW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
     FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx,
     FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
@@ -40,6 +40,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS,
     WIN32_FIND_DATAW,
 };
+#[cfg(feature = "staged")]
+use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx};
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
@@ -279,6 +281,122 @@ fn set_basic(handle: &impl AsRawHandle, info: &FILE_BASIC_INFO) -> io::Result<()
     Ok(())
 }
 
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    // Which is denied if it would replace a directory, or if something in
+    // what is renamed is open.
+    with_path(from, |from| {
+        with_path(to, |to| {
+            // SAFETY: Both are ended.
+            if unsafe { MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) } == 0 {
+                return last_error();
+            }
+
+            Ok(())
+        })
+    })
+}
+
+#[cfg(feature = "staged")]
+fn set_attributes(handle: &impl AsRawHandle, attributes: u32) -> io::Result<()> {
+    set_basic(
+        handle,
+        &FILE_BASIC_INFO {
+            CreationTime: 0,
+            LastAccessTime: 0,
+            LastWriteTime: 0,
+            ChangeTime: 0,
+            FileAttributes: attributes,
+        },
+    )
+}
+
+#[cfg(feature = "staged")]
+fn set_only_read(path: &Path) -> io::Result<()> {
+    let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+    let handle = open(path, access, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    let basic = query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?;
+    set_attributes(&handle, basic.FileAttributes | FILE_ATTRIBUTE_READONLY)
+}
+
+/// Flags of [`FileRenameInfoEx`], which are only among those for drivers.
+#[cfg(feature = "staged")]
+const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x1;
+#[cfg(feature = "staged")]
+const FILE_RENAME_IGNORE_READONLY_ATTRIBUTE: u32 = 0x40;
+
+/// Rename something over a file, also if that can only be read, which is
+/// otherwise denied. Other names of that file still can only be read, and it is
+/// still not replaced while it is open.
+#[cfg(feature = "staged")]
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let error = match rename(from, to) {
+        Err(e) if is_error(&e, ERROR_ACCESS_DENIED) => e,
+        result => return result,
+    };
+
+    let flags = FILE_FLAG_OPEN_REPARSE_POINT;
+
+    // Which is closed right away, since what is open is not replaced.
+    let only_read = open(to, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags)
+        .and_then(|handle| query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo))
+        .is_ok_and(|basic| basic.FileAttributes & FILE_ATTRIBUTE_READONLY != 0);
+
+    if !only_read {
+        return Err(error);
+    }
+
+    let Ok(handle) = open(from, DELETE, OPEN_EXISTING, flags) else {
+        return Err(error);
+    };
+
+    let renamed = with_path(to, |to| {
+        let mut len = 0usize;
+
+        // SAFETY: It is ended, and nothing after that is read.
+        while unsafe { *to.add(len) } != 0 {
+            len = len.saturating_add(1);
+        }
+
+        let name = len.saturating_mul(size_of::<u16>());
+
+        // The name is what comes last, and is ended by what is zeroed.
+        let size = offset_of!(FILE_RENAME_INFO, FileName)
+            .saturating_add(name)
+            .saturating_add(size_of::<u16>())
+            .max(size_of::<FILE_RENAME_INFO>());
+
+        let mut buffer = alloc::vec![0u64; size.div_ceil(size_of::<u64>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+
+        // SAFETY: There is room for it along with the name, it is aligned, and
+        // zeroed is a value of it.
+        unsafe {
+            (*info).Anonymous.Flags =
+                FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE;
+            (*info).FileNameLength = u32::try_from(name).unwrap_or(u32::MAX);
+            ptr::copy_nonoverlapping(to, (&raw mut (*info).FileName).cast(), len);
+        }
+
+        // SAFETY: The handle is open, and what is given has the size given.
+        let renamed = unsafe {
+            SetFileInformationByHandle(
+                handle.as_raw_handle(),
+                FileRenameInfoEx,
+                info.cast(),
+                u32::try_from(size).unwrap_or(u32::MAX),
+            )
+        };
+
+        if renamed == 0 {
+            return last_error();
+        }
+
+        Ok(())
+    });
+
+    renamed.map_err(|_| error)
+}
+
 /// Open a file that is there to write to it, also if it can only be read. It
 /// then can be written to for as long as it takes to open it, since what is
 /// open stays open for what it was opened for.
@@ -304,18 +422,7 @@ fn overwrite(path: &Path) -> io::Result<OwnedHandle> {
         return Err(error);
     }
 
-    let set = |attributes| {
-        set_basic(
-            &handle,
-            &FILE_BASIC_INFO {
-                CreationTime: 0,
-                LastAccessTime: 0,
-                LastWriteTime: 0,
-                ChangeTime: 0,
-                FileAttributes: attributes,
-            },
-        )
-    };
+    let set = |attributes| set_attributes(&handle, attributes);
 
     // Having none at all is an attribute as well, since 0 changes nothing.
     match attributes & !FILE_ATTRIBUTE_READONLY {
@@ -396,6 +503,13 @@ fn kind(attributes: u32, tag: u32) -> Kind {
     }
 }
 
+/// Whether something is a file that can only be read, which the attribute does
+/// not say about anything else.
+fn only_read(attributes: u32) -> bool {
+    let other = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    attributes & (other | FILE_ATTRIBUTE_READONLY) == FILE_ATTRIBUTE_READONLY
+}
+
 /// Nanoseconds since the Unix epoch, from when Windows counts.
 fn nanos(time: i64) -> i64 {
     time.saturating_sub(EPOCH).saturating_mul(100)
@@ -429,6 +543,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
+        only_read: only_read(information.dwFileAttributes),
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
         created: Some(nanos(basic.CreationTime)),
@@ -1021,6 +1136,16 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(File::from_std(StdFile::from(overwrite(path)?)))
     }
 
+    #[cfg(feature = "staged")]
+    fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        set_only_read(path)
+    }
+
+    #[cfg(feature = "staged")]
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        replace(from, to)
+    }
+
     fn create(&self, path: &Path) -> io::Result<File> {
         // A link is not followed, so that what is there is not written through.
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
@@ -1092,18 +1217,7 @@ impl crate::windows::filesystem::Dispatch for Real {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        // Which is denied if it would replace a directory, or if something in
-        // what is renamed is open.
-        with_path(from, |from| {
-            with_path(to, |to| {
-                // SAFETY: Both are ended.
-                if unsafe { MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) } == 0 {
-                    return last_error();
-                }
-
-                Ok(())
-            })
-        })
+        rename(from, to)
     }
 
     fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {

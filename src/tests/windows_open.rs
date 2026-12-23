@@ -9,6 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::windows::filesystem::Dispatch;
 use crate::{File, windows};
 
 /// What each step of a script does to `fs`. What is opened stays open by the
@@ -350,13 +351,13 @@ fn renamed_over_the_same_file() {
 
 /// Write to a file that has no other name, or move another over it, both of
 /// which replace it when what is staged is applied. `only_read` is done to the
-/// file before that.
+/// file before that. Gives whether it can only be read after.
 pub(super) fn replaces(
     base: impl Into<windows::Filesystem>,
     root: &str,
     moved: bool,
-    only_read: impl FnOnce(),
-) {
+    only_read: impl FnOnce(&windows::Filesystem, &windows::Path),
+) -> bool {
     fn read(fs: &windows::Filesystem, path: &[u16]) -> String {
         let mut data = String::new();
         let mut file = fs.open(path).unwrap();
@@ -369,11 +370,11 @@ pub(super) fn replaces(
     let (a, b) = (path("a"), path("b"));
 
     for (path, data) in [(&a, "hello"), (&b, "other")] {
-        let mut file = base.create(path).unwrap();
+        let mut file = base.create(path.as_slice()).unwrap();
         file.write_all(data.as_bytes()).unwrap();
     }
 
-    only_read();
+    only_read(&base, windows::Path::new(&a));
 
     let staged = windows::Staged::new(base.clone());
 
@@ -390,11 +391,55 @@ pub(super) fn replaces(
     staged.apply().unwrap();
     assert_eq!(read(&base, &a), expected);
     assert_eq!(base.metadata(&b).is_ok(), !moved);
+    base.metadata(&a).unwrap().only_read
 }
 
+/// What is written to can only be read if it could before, also where it is
+/// staged on what is staged, and what is moved is what it was.
 #[test]
-fn replaces_in_memory() {
+fn only_read_is_kept() {
     for moved in [false, true] {
-        replaces(windows::Memory::new_ntfs(), "C:", moved, || {});
+        let memory = windows::Memory::new_ntfs();
+        let staged = windows::Staged::new(memory.clone());
+
+        for base in [memory.clone().into(), staged.clone().into()] {
+            let base: windows::Filesystem = base;
+
+            for only_read in [false, true] {
+                let set = |fs: &windows::Filesystem, a: &windows::Path| {
+                    if only_read {
+                        fs.set_only_read(a).unwrap();
+                    }
+                };
+
+                let found = replaces(base.clone(), "C:", moved, set);
+                assert_eq!(found, only_read && !moved);
+
+                for name in [r"C:\a", r"C:\b"] {
+                    _ = base.remove_file(name.encode_utf16().collect::<Vec<_>>());
+                }
+            }
+        }
     }
+}
+
+/// What it is a copy of can only be read, so a copy can as well.
+#[test]
+fn only_read_is_copied() {
+    let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    let base = windows::Memory::new_ntfs();
+    base.put(path(r"C:\a"), b"hello").unwrap();
+    base.set_only_read(windows::Path::new(&path(r"C:\a")))
+        .unwrap();
+
+    let staged = windows::Staged::new(base.clone());
+    staged.copy(path(r"C:\a"), path(r"C:\b")).unwrap();
+    let append = windows::OpenOptions::new().append(true).clone();
+    let mut file = staged.open_with(path(r"C:\b"), &append).unwrap();
+    file.write_all(b"!").unwrap();
+    drop(file);
+    staged.apply().unwrap();
+
+    let metadata = base.metadata(path(r"C:\b")).unwrap();
+    assert_eq!((metadata.len(), metadata.only_read), (6, true));
 }

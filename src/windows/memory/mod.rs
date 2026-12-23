@@ -1022,6 +1022,11 @@ mod public {
             self.inner.create(path)
         }
 
+        #[cfg(feature = "staged")]
+        pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
+            self.inner.set_only_read(path)
+        }
+
         /// Make a symbolic link at `path` that leads to `target`. Whether it is a link
         /// to a directory is decided now, by what it leads to, and is what it is
         /// removed like.

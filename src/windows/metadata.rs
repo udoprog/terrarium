@@ -29,6 +29,8 @@ pub struct Metadata {
     pub(crate) len: u64,
     /// How many names it has, if that is known.
     pub(crate) nlink: Option<u64>,
+    /// Whether it is a file that can only be read.
+    pub(crate) only_read: bool,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
@@ -174,6 +176,7 @@ impl From<Metadata> for Stat {
             owner: None,
             nlink: metadata.nlink,
             blocks: None,
+            only_read: metadata.only_read,
             changed: metadata.changed,
             modified: metadata.modified,
             created: metadata.created,
@@ -188,6 +191,7 @@ impl From<Stat> for Metadata {
             kind: stat.kind,
             len: stat.len,
             nlink: stat.nlink,
+            only_read: stat.only_read,
             changed: stat.changed,
             modified: stat.modified,
             created: stat.created,

@@ -862,6 +862,17 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
         self.open_with(path, windows::OpenOptions::new().write(true))
     }
 
+    /// Have a file be one that can only be read, where there are such.
+    #[cfg(feature = "staged")]
+    fn set_only_read(&self, path: &Path) -> io::Result<()>;
+
+    /// Rename something over a file, which has to work for one that can only be
+    /// read as well.
+    #[cfg(feature = "staged")]
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
     fn create(&self, path: &Path) -> io::Result<File>;
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
@@ -1014,6 +1025,10 @@ struct VTable {
     open_with: fn(NonNull<()>, &Path, &windows::OpenOptions) -> io::Result<File>,
     #[cfg(feature = "staged")]
     overwrite: fn(NonNull<()>, &Path) -> io::Result<File>,
+    #[cfg(feature = "staged")]
+    set_only_read: fn(NonNull<()>, &Path) -> io::Result<()>,
+    #[cfg(feature = "staged")]
+    replace: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     create: fn(NonNull<()>, &Path) -> io::Result<File>,
     symlink: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     hard_link: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
@@ -1085,6 +1100,10 @@ where
         },
         #[cfg(feature = "staged")]
         overwrite: |pointer, path| T::overwrite(unsafe { erased::get::<T>(pointer) }, path),
+        #[cfg(feature = "staged")]
+        set_only_read: |pointer, path| T::set_only_read(unsafe { erased::get::<T>(pointer) }, path),
+        #[cfg(feature = "staged")]
+        replace: |pointer, from, to| T::replace(unsafe { erased::get::<T>(pointer) }, from, to),
         create: |pointer, path| T::create(unsafe { erased::get::<T>(pointer) }, path),
         symlink: |pointer, target, path| {
             T::symlink(unsafe { erased::get::<T>(pointer) }, target, path)
@@ -1252,6 +1271,18 @@ impl Dispatch for Filesystem {
     #[inline]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         (self.vtable.overwrite)(self.pointer, path)
+    }
+
+    #[cfg(feature = "staged")]
+    #[inline]
+    fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        (self.vtable.set_only_read)(self.pointer, path)
+    }
+
+    #[cfg(feature = "staged")]
+    #[inline]
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (self.vtable.replace)(self.pointer, from, to)
     }
 
     #[inline]
@@ -2259,6 +2290,11 @@ impl sealed::Sealed for windows::Memory {
 
 #[cfg(feature = "memory")]
 impl Dispatch for windows::Memory {
+    #[cfg(feature = "staged")]
+    fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        self.set_only_read(path)
+    }
+
     fn current_dir(&self) -> io::Result<PathBuf> {
         Ok(windows::Memory::current_dir(self))
     }
@@ -2389,6 +2425,11 @@ impl sealed::Sealed for windows::Staged {
 
 #[cfg(feature = "staged")]
 impl Dispatch for windows::Staged {
+    #[cfg(feature = "staged")]
+    fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        self.set_only_read(path)
+    }
+
     fn current_dir(&self) -> io::Result<PathBuf> {
         windows::Staged::current_dir(self)
     }

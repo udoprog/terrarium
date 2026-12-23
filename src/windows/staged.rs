@@ -2290,7 +2290,14 @@ impl<'a> Apply<'a> {
             (Action::CreateDir, OperationKind::CreateDir { path, .. }) => base.create_dir_all(path),
             (Action::Create(file), OperationKind::Create { path, .. }) => {
                 let mut out = base.create(path)?;
-                common::write_out(file, &mut out)
+                common::write_out(file, &mut out)?;
+                drop(out);
+
+                if guard(file).only_read {
+                    base.set_only_read(path)?;
+                }
+
+                Ok(())
             }
             (Action::Write(file), OperationKind::Write { path }) => {
                 let mut out = base.overwrite(path)?;
@@ -2329,7 +2336,11 @@ impl<'a> Apply<'a> {
                     }
                 }
 
-                base.rename(from, to)
+                if step.replaces {
+                    base.replace(from, to)
+                } else {
+                    base.rename(from, to)
+                }
             }
             (Action::RemoveFile, OperationKind::RemoveFile { path }) => base.remove_file(path),
             (Action::RemoveDir, OperationKind::RemoveDir { path }) => base.remove_dir(path),
@@ -3064,6 +3075,10 @@ impl Staged {
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
         self.memory.create(self.absolute(path)?)
+    }
+
+    pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {
+        self.memory.set_only_read(self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`. Whether it is a link

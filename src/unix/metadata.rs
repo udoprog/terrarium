@@ -363,6 +363,7 @@ impl From<Metadata> for Stat {
             owner: Some(metadata.owner),
             nlink: Some(metadata.nlink),
             blocks: Some(metadata.blocks),
+            only_read: false,
             changed: metadata.changed,
             modified: metadata.modified,
             created: metadata.created,

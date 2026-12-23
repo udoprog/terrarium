@@ -2931,6 +2931,10 @@ impl crate::windows::filesystem::sealed::Sealed for ShortName {
 }
 
 impl windows::filesystem::Dispatch for ShortName {
+    fn set_only_read(&self, path: &windows::Path) -> io::Result<()> {
+        self.inner.set_only_read(&self.long(path))
+    }
+
     fn current_dir(&self) -> io::Result<windows::PathBuf> {
         Ok(self.inner.current_dir())
     }
