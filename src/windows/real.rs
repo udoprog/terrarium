@@ -410,39 +410,6 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     renamed.map_err(|_| error)
 }
 
-/// Open a file that is there to write to it, also if it can only be read. It
-/// then can be written to for as long as it takes to open it, since what is
-/// open stays open for what it was opened for.
-fn overwrite(path: &Path) -> io::Result<OwnedHandle> {
-    let write = || open(path, GENERIC_WRITE, OPEN_EXISTING, 0);
-
-    let error = match write() {
-        Err(e) if is_error(&e, ERROR_ACCESS_DENIED) => e,
-        result => return result,
-    };
-
-    let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
-
-    let Ok(handle) = open(path, access, OPEN_EXISTING, 0) else {
-        return Err(error);
-    };
-
-    let attributes =
-        query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?.FileAttributes;
-
-    if attributes & FILE_ATTRIBUTE_READONLY == 0 {
-        return Err(error);
-    }
-
-    let set = |attributes| set_attributes(&handle, attributes);
-
-    set(or_normal(attributes & !FILE_ATTRIBUTE_READONLY))?;
-
-    let opened = write();
-    set(attributes)?;
-    opened
-}
-
 /// Open something, with `flags` saying how.
 fn open(path: &Path, access: u32, disposition: u32, flags: u32) -> io::Result<OwnedHandle> {
     with_path(path, |path| {
@@ -1133,10 +1100,6 @@ impl crate::windows::filesystem::Dispatch for Real {
 
         let handle = open(path, access, disposition, flags)?;
         Ok(crate::file::erase(StdFile::from(handle)))
-    }
-
-    fn overwrite(&self, path: &Path) -> io::Result<File> {
-        Ok(crate::file::erase(StdFile::from(overwrite(path)?)))
     }
 
     fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {

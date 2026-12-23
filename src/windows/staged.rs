@@ -6,7 +6,7 @@
 //! there is a root for each volume, which is the first name of where something
 //! is, a link to a directory is removed like a directory, and nothing is moved
 //! over a directory or a link to one. A file that can only be read is still
-//! written to where it is, see [`Dispatch::overwrite`].
+//! written to where it is, see [`Apply::overwrite`].
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
@@ -2410,6 +2410,37 @@ impl<'a> Apply<'a> {
         Ok(moved.id() == found.id())
     }
 
+    /// Open a file that is there to write to it, also if it can only be read. It
+    /// then can be written to for as long as it takes to open it, since what is
+    /// open stays open for what it was opened for.
+    fn overwrite(&self, path: &PathBuf) -> io::Result<File> {
+        let mut options = windows::OpenOptions::new();
+        options.write(true);
+
+        let denied = match self.base.open_with(path, &options) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => e,
+            result => return result,
+        };
+
+        let Ok(metadata) = self.base.symlink_metadata(path) else {
+            return Err(denied);
+        };
+
+        let only_read = metadata.permissions();
+
+        if !metadata.is_file() || !only_read.readonly() {
+            return Err(denied);
+        }
+
+        let mut writable = only_read;
+        writable.set_readonly(false);
+        self.base.set_permissions(path, writable)?;
+
+        let opened = self.base.open_with(path, &options);
+        self.base.set_permissions(path, only_read)?;
+        opened
+    }
+
     fn perform(&mut self, step: &Planned) -> io::Result<()> {
         let base = self.base;
 
@@ -2420,7 +2451,7 @@ impl<'a> Apply<'a> {
                 common::write_out(file, &mut out)
             }
             (Action::Write(file), OperationKind::Write { path }) => {
-                let mut out = base.overwrite(path)?;
+                let mut out = self.overwrite(path)?;
                 common::write_out(file, &mut out)?;
                 out.set_len(guard(file).len())
             }

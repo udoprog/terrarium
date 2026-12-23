@@ -2598,22 +2598,6 @@ where
         path: &Path,
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
-        self.open_as(path, options, false)
-    }
-
-    /// Open a file that is there to write to it, also if it can only be read.
-    pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
-        self.open_as(path, windows::OpenOptions::new().write(true), true)
-    }
-
-    /// Open a file as `options` say, where `anyway` is whether one that can
-    /// only be read can be written to.
-    fn open_as(
-        &self,
-        path: &Path,
-        options: &windows::OpenOptions,
-        anyway: bool,
-    ) -> io::Result<File> {
         options.check()?;
 
         if !options.writes() {
@@ -2643,7 +2627,6 @@ where
         };
 
         if let Err(id) = made
-            && !anyway
             && !state.is_dir(id)
         {
             state.not_only_read(id)?;

@@ -63,7 +63,6 @@ pub struct VTable {
     pub(crate) is_symlink_dir: unsafe fn(NonNull<()>, &Path) -> io::Result<bool>,
     pub(crate) symlink_dir: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     pub(crate) symlink_file: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    pub(crate) overwrite: unsafe fn(NonNull<()>, &Path) -> io::Result<File>,
     pub(crate) replace: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
 }
 
@@ -120,7 +119,6 @@ impl VTable {
             is_symlink_dir: None,
             symlink_dir: None,
             symlink_file: None,
-            overwrite: None,
             replace: None,
         }
     }
@@ -168,7 +166,6 @@ pub struct VTableBuilder {
     is_symlink_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<bool>>,
     symlink_dir: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     symlink_file: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    overwrite: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
     replace: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
@@ -452,12 +449,6 @@ impl VTableBuilder {
     }
 
     #[must_use]
-    pub const fn overwrite(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>) -> Self {
-        self.overwrite = Some(f);
-        self
-    }
-
-    #[must_use]
     pub const fn replace(
         mut self,
         f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
@@ -524,7 +515,6 @@ impl VTableBuilder {
             is_symlink_dir: self.is_symlink_dir.expect("`is_symlink_dir` is not set"),
             symlink_dir: self.symlink_dir.expect("`symlink_dir` is not set"),
             symlink_file: self.symlink_file.expect("`symlink_file` is not set"),
-            overwrite: self.overwrite.expect("`overwrite` is not set"),
             replace: self.replace.expect("`replace` is not set"),
         }
     }

@@ -125,7 +125,6 @@ const WINDOWS_BUILDER: backend::windows::VTableBuilder =
         .is_symlink_dir(|_, _| fail("is_symlink_dir"))
         .symlink_dir(|_, _, _| fail("symlink_dir"))
         .symlink_file(|_, _, _| fail("symlink_file"))
-        .overwrite(|_, _| fail("overwrite"))
         .replace(|_, _, _| fail("replace"))
         .rules(|_| backend::windows::Rules::new())
         .now(|_| windows::SystemTime::from_filetime(1));
@@ -258,7 +257,6 @@ fn windows_entries() {
     calls(fs.is_symlink_dir(a), "is_symlink_dir");
     calls(fs.symlink_dir(a, b), "symlink_dir");
     calls(fs.symlink_file(a, b), "symlink_file");
-    calls(fs.overwrite(a), "overwrite");
     calls(
         fs.set_permissions(a, windows::Permissions::from_readonly(true)),
         "set_permissions",

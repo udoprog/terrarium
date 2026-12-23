@@ -1187,11 +1187,6 @@ mod public {
             self.inner.create_new(path)
         }
 
-        /// Open a file to write to it, also if it can only be read.
-        pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
-            self.inner.overwrite(path)
-        }
-
         /// Rename something over a file, also if that can only be read.
         pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
             self.inner.replace(from, to)

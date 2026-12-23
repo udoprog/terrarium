@@ -1055,14 +1055,6 @@ impl Filesystem {
         call!(self.current_dir_of(drive))
     }
 
-    /// Open a file that is there to write to it, without letting that it can
-    /// only be read stop it.
-    #[doc(hidden)]
-    pub fn overwrite(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref();
-        call!(self.overwrite(path))
-    }
-
     /// Like [`Self::rename`], but what is replaced can be a file that can
     /// only be read.
     #[doc(hidden)]

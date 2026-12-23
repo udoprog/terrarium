@@ -71,12 +71,6 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File>;
 
-    /// Open a file that is there to replace what is in it, which has to work for
-    /// one that can only be read as well.
-    fn overwrite(&self, path: &Path) -> io::Result<File> {
-        self.open_with(path, windows::OpenOptions::new().write(true))
-    }
-
     /// Rename something over a file, which has to work for one that can only be
     /// read as well.
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -260,7 +254,6 @@ where
             })
             .rules(|pointer| erased::get::<T>(pointer).rules())
             .now(|pointer| erased::get::<T>(pointer).now())
-            .overwrite(|pointer, path| T::overwrite(erased::get(pointer), path))
             .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to))
             .build()
     };
@@ -372,11 +365,6 @@ impl Dispatch for Filesystem {
     #[inline]
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
         Filesystem::open_with(self, path, options)
-    }
-
-    #[inline]
-    fn overwrite(&self, path: &Path) -> io::Result<File> {
-        Filesystem::overwrite(self, path)
     }
 
     #[inline]
@@ -1528,10 +1516,6 @@ impl sealed::Sealed for windows::Memory {
 impl Dispatch for windows::Memory {
     fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
         windows::Memory::set_permissions(self, path, permissions)
-    }
-
-    fn overwrite(&self, path: &Path) -> io::Result<File> {
-        windows::Memory::overwrite(self, path)
     }
 
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
