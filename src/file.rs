@@ -103,7 +103,7 @@ impl Io for std::fs::File {
         let mut out = std::fs::FileTimes::new();
 
         if let Some(modified) = times.modified {
-            out = out.set_modified(crate::time::system_time(modified));
+            out = out.set_modified(crate::time::to_std(modified)?);
         }
 
         if let Some(created) = times.created {
@@ -115,7 +115,7 @@ impl Io for std::fs::File {
 
             #[cfg(any(windows, target_vendor = "apple"))]
             {
-                out = out.set_created(crate::time::system_time(created));
+                out = out.set_created(crate::time::to_std(created)?);
             }
 
             #[cfg(not(any(windows, target_vendor = "apple")))]

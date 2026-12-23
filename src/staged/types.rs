@@ -783,11 +783,11 @@ macro_rules! display {
                         write!(f, "setting the times of {}", ($show)(path))?;
 
                         if let Some(modified) = times.modified {
-                            write!(f, ", modified to {modified}")?;
+                            write!(f, ", modified to {}", crate::time::seconds(modified))?;
                         }
 
                         if let Some(created) = times.created {
-                            write!(f, ", created to {created}")?;
+                            write!(f, ", created to {}", crate::time::seconds(created))?;
                         }
 
                         Ok(())

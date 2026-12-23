@@ -1121,7 +1121,7 @@ fn detects_modified_conflicts() {
 /// that would change them, before permission bits.
 #[test]
 fn stages_modified_times() {
-    const T: i64 = 1_000_000_000;
+    const T: unix::SystemTime = unix::SystemTime::from_secs(1);
 
     let base = unix::Memory::new();
     for path in [b"/dir/a".as_slice(), b"/b", b"/c", b"/same", b"/written"] {
@@ -1137,31 +1137,52 @@ fn stages_modified_times() {
         .unwrap()
         .write_all(b"new")
         .unwrap();
-    fs.set_times(b"/dir", unix::FileTimes::new().set_modified(2 * T))
-        .unwrap();
+    fs.set_times(
+        b"/dir",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(2)),
+    )
+    .unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
-    fs.set_times(b"/moved", unix::FileTimes::new().set_modified(3 * T))
-        .unwrap();
+    fs.set_times(
+        b"/moved",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(3)),
+    )
+    .unwrap();
     fs.copy(b"/c", b"/copy").unwrap();
-    fs.set_times(b"/copy", unix::FileTimes::new().set_modified(4 * T))
-        .unwrap();
+    fs.set_times(
+        b"/copy",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(4)),
+    )
+    .unwrap();
     fs.create_new(b"/made").unwrap().write_all(b"made").unwrap();
-    fs.set_times(b"/made", unix::FileTimes::new().set_modified(5 * T))
-        .unwrap();
+    fs.set_times(
+        b"/made",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(5)),
+    )
+    .unwrap();
     fs.create_dir_all(b"/sub").unwrap();
-    fs.set_times(b"/sub", unix::FileTimes::new().set_modified(6 * T))
-        .unwrap();
+    fs.set_times(
+        b"/sub",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(6)),
+    )
+    .unwrap();
     fs.create_new(b"/sub/file")
         .unwrap()
         .write_all(b"file")
         .unwrap();
     fs.create_dir_all(b"/stamped/deeper").unwrap();
-    fs.set_times(b"/stamped", unix::FileTimes::new().set_modified(7 * T))
-        .unwrap();
+    fs.set_times(
+        b"/stamped",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(7)),
+    )
+    .unwrap();
     fs.set_times(b"/same", unix::FileTimes::new().set_modified(same))
         .unwrap();
-    fs.set_times(b"/written", unix::FileTimes::new().set_modified(8 * T))
-        .unwrap();
+    fs.set_times(
+        b"/written",
+        unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(8)),
+    )
+    .unwrap();
     fs.open_with(
         b"/written",
         unix::OpenOptions::new().write(true).truncate(true),
@@ -1171,11 +1192,26 @@ fn stages_modified_times() {
     .unwrap();
 
     assert_eq!(fs.metadata(b"/dir/a").unwrap().modified(), T);
-    assert_eq!(fs.metadata(b"/dir").unwrap().modified(), 2 * T);
-    assert_eq!(fs.metadata(b"/moved").unwrap().modified(), 3 * T);
-    assert_eq!(fs.metadata(b"/copy").unwrap().modified(), 4 * T);
-    assert_ne!(fs.metadata(b"/sub").unwrap().modified(), 6 * T);
-    assert_ne!(fs.metadata(b"/written").unwrap().modified(), 8 * T);
+    assert_eq!(
+        fs.metadata(b"/dir").unwrap().modified(),
+        unix::SystemTime::from_secs(2)
+    );
+    assert_eq!(
+        fs.metadata(b"/moved").unwrap().modified(),
+        unix::SystemTime::from_secs(3)
+    );
+    assert_eq!(
+        fs.metadata(b"/copy").unwrap().modified(),
+        unix::SystemTime::from_secs(4)
+    );
+    assert_ne!(
+        fs.metadata(b"/sub").unwrap().modified(),
+        unix::SystemTime::from_secs(6)
+    );
+    assert_ne!(
+        fs.metadata(b"/written").unwrap().modified(),
+        unix::SystemTime::from_secs(8)
+    );
     assert_ne!(base.metadata(b"/dir/a").unwrap().modified(), T);
 
     assert_eq!(
@@ -1211,7 +1247,7 @@ fn stages_modified_times() {
     };
 
     assert_eq!(times("/dir/a").1, Some(T));
-    assert_eq!(times("/dir").1, Some(2 * T));
+    assert_eq!(times("/dir").1, Some(unix::SystemTime::from_secs(2)));
 
     let operations = fs
         .operations()
@@ -1242,11 +1278,11 @@ fn stages_modified_times() {
 
     for (path, modified) in [
         (b"/dir/a".as_slice(), T),
-        (b"/dir", 2 * T),
-        (b"/moved", 3 * T),
-        (b"/copy", 4 * T),
-        (b"/made", 5 * T),
-        (b"/stamped", 7 * T),
+        (b"/dir", unix::SystemTime::from_secs(2)),
+        (b"/moved", unix::SystemTime::from_secs(3)),
+        (b"/copy", unix::SystemTime::from_secs(4)),
+        (b"/made", unix::SystemTime::from_secs(5)),
+        (b"/stamped", unix::SystemTime::from_secs(7)),
         (b"/same", same),
     ] {
         let found = base.metadata(path).unwrap().modified();
@@ -1254,8 +1290,14 @@ fn stages_modified_times() {
     }
 
     assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o600);
-    assert_ne!(base.metadata(b"/sub").unwrap().modified(), 6 * T);
-    assert_ne!(base.metadata(b"/written").unwrap().modified(), 8 * T);
+    assert_ne!(
+        base.metadata(b"/sub").unwrap().modified(),
+        unix::SystemTime::from_secs(6)
+    );
+    assert_ne!(
+        base.metadata(b"/written").unwrap().modified(),
+        unix::SystemTime::from_secs(8)
+    );
     assert!(fs.changes().unwrap().is_empty());
 }
 
@@ -1263,7 +1305,7 @@ fn stages_modified_times() {
 /// everything else that would change them.
 #[test]
 fn stages_windows_modified_times() {
-    const T: i64 = 1_000_000_000;
+    const T: windows::SystemTime = windows::SystemTime::from_filetime(116_444_736_010_000_000);
 
     fn w(path: &str) -> Vec<u16> {
         path.encode_utf16().collect()
@@ -1281,23 +1323,32 @@ fn stages_windows_modified_times() {
         .unwrap()
         .write_all(b"new")
         .unwrap();
-    fs.set_times(w(r"C:\dir"), windows::FileTimes::new().set_modified(2 * T))
-        .unwrap();
+    fs.set_times(
+        w(r"C:\dir"),
+        windows::FileTimes::new().set_modified(T + Duration::from_secs(1)),
+    )
+    .unwrap();
     fs.rename(w(r"C:\b"), w(r"C:\moved")).unwrap();
     fs.set_times(
         w(r"C:\moved"),
-        windows::FileTimes::new().set_modified(3 * T),
+        windows::FileTimes::new().set_modified(T + Duration::from_secs(2)),
     )
     .unwrap();
     fs.copy(w(r"C:\c"), w(r"C:\copy")).unwrap();
-    fs.set_times(w(r"C:\copy"), windows::FileTimes::new().set_modified(4 * T))
-        .unwrap();
+    fs.set_times(
+        w(r"C:\copy"),
+        windows::FileTimes::new().set_modified(T + Duration::from_secs(3)),
+    )
+    .unwrap();
     fs.create_new(w(r"C:\made"))
         .unwrap()
         .write_all(b"made")
         .unwrap();
-    fs.set_times(w(r"C:\made"), windows::FileTimes::new().set_modified(5 * T))
-        .unwrap();
+    fs.set_times(
+        w(r"C:\made"),
+        windows::FileTimes::new().set_modified(T + Duration::from_secs(4)),
+    )
+    .unwrap();
 
     let shown = fs
         .changes()
@@ -1334,10 +1385,10 @@ fn stages_windows_modified_times() {
 
     for (path, modified) in [
         (r"C:\dir\a", T),
-        (r"C:\dir", 2 * T),
-        (r"C:\moved", 3 * T),
-        (r"C:\copy", 4 * T),
-        (r"C:\made", 5 * T),
+        (r"C:\dir", T + Duration::from_secs(1)),
+        (r"C:\moved", T + Duration::from_secs(2)),
+        (r"C:\copy", T + Duration::from_secs(3)),
+        (r"C:\made", T + Duration::from_secs(4)),
     ] {
         assert_eq!(
             base.metadata(w(path)).unwrap().modified(),
@@ -3272,7 +3323,7 @@ fn windows_file_link_to_a_later_directory() {
 /// those that are made and those that are in the base already.
 #[test]
 fn stages_link_times() {
-    const T: i64 = 1_000_000_000;
+    const T: unix::SystemTime = unix::SystemTime::from_secs(1);
     let times = unix::FileTimes::new().set_modified(T);
 
     let base = unix::Memory::new();
@@ -3306,7 +3357,7 @@ fn stages_link_times() {
 /// links.
 #[test]
 fn stages_windows_link_times() {
-    const T: i64 = 1_000_000_000;
+    const T: windows::SystemTime = windows::SystemTime::from_filetime(116_444_736_010_000_000);
 
     fn w(path: &str) -> Vec<u16> {
         path.encode_utf16().collect()
@@ -3344,7 +3395,7 @@ fn stages_windows_link_times() {
 /// moving when it was modified.
 #[test]
 fn stages_created_times() {
-    const T: i64 = 1_000_000_000;
+    const T: unix::SystemTime = unix::SystemTime::from_secs(1);
 
     let base = unix::Memory::new();
     base.put(b"/file", b"hello").unwrap();
@@ -3817,7 +3868,7 @@ fn windows_staged_names_on_top_of_staged() {
     below.hard_link(w(r"C:\a"), w(r"C:\b")).unwrap();
     let staged = windows::Staged::new(below.clone());
 
-    for created in [None, Some(5000)] {
+    for created in [None, Some(windows::SystemTime::from_filetime(5000))] {
         if let Some(created) = created {
             let times = windows::FileTimes::new().set_created(created);
             staged.set_times(w(r"C:\b"), times).unwrap();
@@ -3840,4 +3891,15 @@ fn windows_staged_names_on_top_of_staged() {
     below.apply().unwrap();
     let (a, b) = (base.metadata(w(r"C:\a")), base.metadata(w(r"C:\b")));
     assert_eq!(a.unwrap(), b.unwrap());
+}
+
+/// Times are shown in seconds, with what is between two of them if there is
+/// any, also before the epoch.
+#[test]
+fn shown_times() {
+    let epoch = unix::SystemTime::UNIX_EPOCH;
+    let shown = |time| crate::time::seconds(time).to_string();
+    assert_eq!(shown(epoch), "0");
+    assert_eq!(shown(epoch + Duration::from_nanos(5)), "0.000000005");
+    assert_eq!(shown(epoch - Duration::from_millis(1500)), "-1.500000000");
 }

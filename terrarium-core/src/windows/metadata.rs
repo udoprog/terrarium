@@ -2,6 +2,7 @@
 //! Windows.
 
 use crate::metadata::Stat;
+use crate::windows::SystemTime;
 use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
@@ -31,38 +32,38 @@ pub struct Metadata {
     nlink: Option<u64>,
     /// Whether it is a file that can only be read.
     only_read: bool,
-    changed: i64,
-    modified: i64,
-    created: Option<i64>,
+    changed: SystemTime,
+    modified: SystemTime,
+    created: Option<SystemTime>,
     id: FileId,
 }
 
 impl Metadata {
     #[doc(hidden)]
     #[must_use]
-    pub const fn from_stat(stat: Stat) -> Self {
+    pub fn from_stat(stat: Stat) -> Self {
         Self {
             kind: stat.kind(),
             len: stat.len(),
             nlink: stat.nlink(),
             only_read: stat.only_read(),
-            changed: stat.changed(),
-            modified: stat.modified(),
-            created: stat.created(),
+            changed: SystemTime::from_unix(stat.changed()),
+            modified: SystemTime::from_unix(stat.modified()),
+            created: stat.created().map(SystemTime::from_unix),
             id: stat.id(),
         }
     }
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn stat(&self) -> Stat {
+    pub fn stat(&self) -> Stat {
         Stat::new(self.kind, self.id)
             .with_len(self.len)
             .with_nlink(self.nlink)
             .with_only_read(self.only_read)
-            .with_changed(self.changed)
-            .with_modified(self.modified)
-            .with_created(self.created)
+            .with_changed(self.changed.to_unix())
+            .with_modified(self.modified.to_unix())
+            .with_created(self.created.map(SystemTime::to_unix))
     }
 
     /// What it is.
@@ -106,8 +107,7 @@ impl Metadata {
         self.len
     }
 
-    /// When anything about a file was last changed, in nanoseconds since the
-    /// Unix epoch. This goes by the clock and not by what programs claim, so
+    /// When anything about a file was last changed. This goes by the clock and not by what programs claim, so
     /// it can't be set to something else. A directory's moves forward whenever
     /// something in it is given or loses a name, as does its
     /// [`modified`](Self::modified).
@@ -126,7 +126,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn changed(&self) -> i64 {
+    pub const fn changed(&self) -> SystemTime {
         self.changed
     }
 
@@ -148,11 +148,11 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn modified(&self) -> i64 {
+    pub const fn modified(&self) -> SystemTime {
         self.modified
     }
 
-    /// When it was created, in nanoseconds since the Unix epoch, which every
+    /// When it was created, which every
     /// filesystem on Windows keeps.
     ///
     /// # Examples
@@ -164,11 +164,11 @@ impl Metadata {
     /// let fs = windows::Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put(&w(r"C:\file"), b"hello")?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(windows::SystemTime::UNIX_EPOCH));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn created(&self) -> Option<i64> {
+    pub const fn created(&self) -> Option<SystemTime> {
         self.created
     }
 

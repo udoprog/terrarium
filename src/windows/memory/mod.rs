@@ -65,10 +65,10 @@ mod public {
     /// Windows, with paths.
     ///
     /// Times come from its [`Clock`], which to begin with goes by the time of
-    /// the system. Every change gets a time later than the one before it, by a
-    /// nanosecond if need be. Writing to a file moves when it was modified, and
-    /// changing anything about it, such as its permission bits or names, moves
-    /// when it was changed. A directory's times both move whenever something in it
+    /// the system. Every change gets a time later than the one before it, by
+    /// 100 nanoseconds if need be. Writing to a file moves when it was
+    /// modified, and changing anything about it, such as its names, moves when
+    /// it was changed. A directory's times both move whenever something in it
     /// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
     /// with [`Memory::set_clock`] to have time move only when a test moves it.
     ///
@@ -222,7 +222,7 @@ mod public {
         /// fs.set_clock(Clock::frozen());
         /// fs.clock().advance(Duration::from_secs(1))?;
         /// fs.put(&w(r"C:\file"), b"hello")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
@@ -245,7 +245,7 @@ mod public {
         /// let fs = windows::Memory::new();
         /// fs.set_clock(clock.clone());
         /// fs.put(&w(r"C:\file"), b"hello")?;
-        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 0);
+        /// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), windows::SystemTime::UNIX_EPOCH);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_clock(&self, clock: Clock) {
@@ -1011,18 +1011,20 @@ mod public {
         /// # Examples
         ///
         /// ```
+        /// use std::time::Duration;
         /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
         /// let times = windows::FileTimes::new()
-        ///     .set_modified(1_000_000_000)
-        ///     .set_created(1_000_000_099);
+        ///     .set_modified(time)
+        ///     .set_created(time + Duration::from_nanos(99));
         /// fs.set_times(&w(r"C:\file"), times)?;
         /// let metadata = fs.metadata(&w(r"C:\file"))?;
-        /// assert_eq!(metadata.modified(), 1_000_000_000);
-        /// assert_eq!(metadata.created(), Some(1_000_000_000));
+        /// assert_eq!(metadata.modified(), time);
+        /// assert_eq!(metadata.created(), Some(time));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_times(
@@ -1044,16 +1046,18 @@ mod public {
         /// # Examples
         ///
         /// ```
+        /// use std::time::Duration;
         /// use terrarium::windows;
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new();
         /// fs.put(&w(r"C:\file"), b"hello")?;
         /// fs.symlink(&w("file"), &w(r"C:\link"))?;
-        /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+        /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        /// let times = windows::FileTimes::new().set_modified(time);
         /// fs.set_times_nofollow(&w(r"C:\link"), times)?;
-        /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
-        /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+        /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), time);
+        /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), time);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_times_nofollow(

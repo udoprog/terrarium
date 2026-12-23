@@ -446,7 +446,8 @@ impl World {
                 }
 
                 let (month, day, year, hour, minute) = {
-                    let (year, month, day, hour, minute, _) = date(found.metadata.modified());
+                    let (year, month, day, hour, minute, _) =
+                        date(found.metadata.modified().to_unix());
                     (month, day, year, hour, minute)
                 };
 

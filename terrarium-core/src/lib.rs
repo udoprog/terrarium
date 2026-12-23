@@ -156,3 +156,7 @@ pub use self::filesystem::{File, FileId, Kind, Lock};
 pub use self::metadata::Metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::read_dir::{DirEntry, ReadDir};
+#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+pub use self::time::SystemTime;
+#[cfg(all(feature = "std", feature = "alloc"))]
+pub use self::time::SystemTimeError;

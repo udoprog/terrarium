@@ -3,6 +3,7 @@
 use std::io;
 
 use terrarium::Kind;
+use terrarium::unix::SystemTime;
 
 /// What a Unix tool says an error is, like `strerror`.
 pub(crate) fn unix_error(error: &io::Error) -> String {
@@ -175,10 +176,9 @@ fn column_widths(lengths: &[usize], rows: usize) -> Option<Vec<usize>> {
     )
 }
 
-/// `nanos` since the epoch, as metadata gives a time, as a date and a time in
-/// UTC.
-pub(crate) fn date(nanos: i64) -> (i64, u32, u32, u32, u32, u32) {
-    let seconds = nanos.div_euclid(1_000_000_000);
+/// When something was, as a date and a time in UTC.
+pub(crate) fn date(time: SystemTime) -> (i64, u32, u32, u32, u32, u32) {
+    let seconds = time.secs();
     let days = seconds.div_euclid(86_400);
     let time = seconds.rem_euclid(86_400);
 
@@ -226,8 +226,8 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// A time the way `ls -l` shows it.
-pub(crate) fn short_date(nanos: i64) -> String {
-    let (_, month, day, hour, minute, _) = date(nanos);
+pub(crate) fn short_date(time: SystemTime) -> String {
+    let (_, month, day, hour, minute, _) = date(time);
     let month = usize::try_from(month.saturating_sub(1))
         .ok()
         .and_then(|month| MONTHS.get(month))
@@ -237,8 +237,8 @@ pub(crate) fn short_date(nanos: i64) -> String {
 }
 
 /// A time the way `stat` shows it.
-pub(crate) fn long_date(nanos: i64) -> String {
-    let (year, month, day, hour, minute, second) = date(nanos);
+pub(crate) fn long_date(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second) = date(time);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
@@ -317,10 +317,23 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(date(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(date(951_782_400_000_000_000), (2000, 2, 29, 0, 0, 0));
-        assert_eq!(date(1_797_478_324_999_999_999), (2026, 12, 17, 3, 32, 4));
-        assert_eq!(date(-1), (1969, 12, 31, 23, 59, 59));
+        use terrarium::unix::SystemTime;
+
+        const NANO: std::time::Duration = std::time::Duration::from_nanos(1);
+
+        assert_eq!(date(SystemTime::UNIX_EPOCH), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(
+            date(SystemTime::from_secs(951_782_400)),
+            (2000, 2, 29, 0, 0, 0)
+        );
+        assert_eq!(
+            date(SystemTime::from_secs(1_797_478_325) - NANO),
+            (2026, 12, 17, 3, 32, 4)
+        );
+        assert_eq!(
+            date(SystemTime::UNIX_EPOCH - NANO),
+            (1969, 12, 31, 23, 59, 59)
+        );
     }
 
     #[test]

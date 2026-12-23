@@ -109,7 +109,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::set_times_nofollow(
                     $inner,
                     &$crate::native::path(path),
-                    times.native()?,
+                    times.native(),
                 )
             }
 
@@ -117,7 +117,7 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::set_times(
                     $inner,
                     &$crate::native::path(path),
-                    times.native()?,
+                    times.native(),
                 )
             }
 

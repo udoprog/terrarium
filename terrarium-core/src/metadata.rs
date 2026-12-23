@@ -7,14 +7,12 @@
 //! [`windows::Metadata`]: crate::windows::Metadata
 
 use std::io;
-#[cfg(any(unix, windows))]
-use std::time::SystemTime;
 
 #[cfg(any(unix, windows))]
-use crate::native::NativeMetadata;
+use crate::SystemTime;
 #[cfg(any(unix, windows))]
-use crate::time;
-use crate::{FileId, Kind};
+use crate::native::NativeMetadata;
+use crate::{FileId, Kind, unix};
 
 /// Whether something was there when it was looked up, which is an error if that
 /// failed for any other reason than there being nothing.
@@ -27,7 +25,8 @@ pub(crate) fn found<T>(looked_up: io::Result<T>) -> io::Result<bool> {
 }
 
 /// What is known about something, which the `Metadata` of either platform is
-/// made from. What is not set is what a filesystem does not have.
+/// made from. What is not set is what a filesystem does not have. Times are
+/// what they are on Unix, which can keep every time that there is on Windows.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {
@@ -39,9 +38,9 @@ pub struct Stat {
     nlink: Option<u64>,
     blocks: Option<u64>,
     only_read: bool,
-    changed: i64,
-    modified: i64,
-    created: Option<i64>,
+    changed: unix::SystemTime,
+    modified: unix::SystemTime,
+    created: Option<unix::SystemTime>,
 }
 
 impl Stat {
@@ -56,8 +55,8 @@ impl Stat {
             nlink: None,
             blocks: None,
             only_read: false,
-            changed: 0,
-            modified: 0,
+            changed: unix::SystemTime::UNIX_EPOCH,
+            modified: unix::SystemTime::UNIX_EPOCH,
             created: None,
         }
     }
@@ -102,19 +101,19 @@ impl Stat {
     }
 
     #[must_use]
-    pub const fn with_changed(mut self, changed: i64) -> Self {
+    pub const fn with_changed(mut self, changed: unix::SystemTime) -> Self {
         self.changed = changed;
         self
     }
 
     #[must_use]
-    pub const fn with_modified(mut self, modified: i64) -> Self {
+    pub const fn with_modified(mut self, modified: unix::SystemTime) -> Self {
         self.modified = modified;
         self
     }
 
     #[must_use]
-    pub const fn with_created(mut self, created: Option<i64>) -> Self {
+    pub const fn with_created(mut self, created: Option<unix::SystemTime>) -> Self {
         self.created = created;
         self
     }
@@ -164,17 +163,17 @@ impl Stat {
     }
 
     #[must_use]
-    pub const fn changed(&self) -> i64 {
+    pub const fn changed(&self) -> unix::SystemTime {
         self.changed
     }
 
     #[must_use]
-    pub const fn modified(&self) -> i64 {
+    pub const fn modified(&self) -> unix::SystemTime {
         self.modified
     }
 
     #[must_use]
-    pub const fn created(&self) -> Option<i64> {
+    pub const fn created(&self) -> Option<unix::SystemTime> {
         self.created
     }
 }
@@ -290,7 +289,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn modified(&self) -> io::Result<SystemTime> {
-        Ok(time::system_time(self.inner.modified()))
+        Ok(SystemTime::from_native(self.inner.modified()))
     }
 
     /// When it was created, like [`std::fs::Metadata::created`].
@@ -318,7 +317,7 @@ impl Metadata {
     /// ```
     pub fn created(&self) -> io::Result<SystemTime> {
         match self.inner.created() {
-            Some(created) => Ok(time::system_time(created)),
+            Some(created) => Ok(SystemTime::from_native(created)),
             None => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "creation time is not available for the filesystem",

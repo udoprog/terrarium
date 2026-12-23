@@ -12,7 +12,7 @@ use crate::file::{Io, Source, read_slice, seek};
 use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
@@ -59,11 +59,11 @@ pub(crate) struct MemoryFile<B> {
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
     pub(crate) capabilities: Capabilities,
-    pub(crate) changed: i64,
-    pub(crate) modified: i64,
+    pub(crate) changed: Time,
+    pub(crate) modified: Time,
     /// When it was made, unless the lower layer it was copied from does not
     /// know.
-    pub(crate) created: Option<i64>,
+    pub(crate) created: Option<Time>,
     /// Whether its modified time was set rather than taken from when it was
     /// last written.
     pub(crate) stamped: bool,
@@ -84,7 +84,7 @@ pub(crate) enum MemoryData<B> {
 }
 
 impl<B> MemoryFile<B> {
-    pub(crate) fn new(id: FileId, data: MemoryData<B>, now: i64, platform: Platform) -> Self {
+    pub(crate) fn new(id: FileId, data: MemoryData<B>, now: Time, platform: Platform) -> Self {
         Self {
             id,
             data,
@@ -122,7 +122,7 @@ pub(crate) type SharedFile<O> = Arc<Mutex<MemoryFile<O>>>;
 impl<O> MemoryFile<O> {
     /// Has to come after what is in it has been changed, which also takes away
     /// what it was allowed to do.
-    pub(crate) fn written(&mut self, now: i64) {
+    pub(crate) fn written(&mut self, now: Time) {
         self.capabilities = Capabilities::NONE;
         self.modified = now;
         self.changed = now;
@@ -134,7 +134,7 @@ impl<O> MemoryFile<O> {
 pub(crate) fn new_file<O>(
     id: FileId,
     data: MemoryData<O>,
-    now: i64,
+    now: Time,
     platform: Platform,
 ) -> SharedFile<O> {
     Arc::new(Mutex::new(MemoryFile::new(id, data, now, platform)))
@@ -153,7 +153,7 @@ pub(crate) fn file_id<O>(file: &SharedFile<O>) -> NodeId {
 }
 
 /// Replace what is in a file.
-pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8], now: i64) {
+pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8], now: Time) {
     let mut file = guard(file);
     file.data = memory(data.to_vec());
     file.written(now);
@@ -161,7 +161,7 @@ pub(crate) fn replace<O>(file: &SharedFile<O>, data: &[u8], now: i64) {
 
 /// Has to come after a file has got or lost a name, since how many it has
 /// also is something about it.
-pub(crate) fn renamed<O>(file: &SharedFile<O>, now: i64) {
+pub(crate) fn renamed<O>(file: &SharedFile<O>, now: Time) {
     guard(file).changed = now;
 }
 
@@ -190,7 +190,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
 }
 
 /// Change what a file that is there is allowed to do when it runs.
-pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, capabilities: Capabilities, now: i64) {
+pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, capabilities: Capabilities, now: Time) {
     let mut file = guard(file);
     file.capabilities = capabilities;
     file.changed = now;
@@ -198,21 +198,21 @@ pub(crate) fn set_capabilities<O>(file: &SharedFile<O>, capabilities: Capabiliti
 
 /// Change the permission bits of a file that is there, which only those on
 /// Unix have.
-pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32, now: i64) {
+pub(crate) fn set_mode<O>(file: &SharedFile<O>, mode: u32, now: Time) {
     let mut file = guard(file);
     file.mode = Some(mode & mode::BITS);
     file.changed = now;
 }
 
 /// Give a file to another owner, which only those on Unix have.
-pub(crate) fn set_owner<O>(file: &SharedFile<O>, owner: Owner, now: i64) {
+pub(crate) fn set_owner<O>(file: &SharedFile<O>, owner: Owner, now: Time) {
     let mut file = guard(file);
     file.owner = Some(owner);
     file.changed = now;
 }
 
 /// Set the times of a file.
-pub(crate) fn set_times<O>(file: &SharedFile<O>, times: Times, now: i64) {
+pub(crate) fn set_times<O>(file: &SharedFile<O>, times: Times, now: Time) {
     let mut file = guard(file);
 
     if let Some(modified) = times.modified {
@@ -563,7 +563,7 @@ pub(crate) trait Backing: Send + Sync + 'static {
     fn access(&self, access: Access) -> io::Result<()>;
 
     /// The time that a change gets.
-    fn now(&self) -> i64;
+    fn now(&self) -> Time;
 
     /// Set the times of the file.
     fn set_times(&self, times: Times) -> io::Result<()>;
@@ -678,7 +678,7 @@ fn read_all(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 /// Empty a file which is opened to write to it.
-pub(crate) fn truncate<O>(file: &SharedFile<O>, now: i64) -> io::Result<()> {
+pub(crate) fn truncate<O>(file: &SharedFile<O>, now: Time) -> io::Result<()> {
     let mut file = guard(file);
 
     if file.applied {

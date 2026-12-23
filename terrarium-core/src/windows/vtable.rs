@@ -9,6 +9,7 @@ use core::ptr::NonNull;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::windows::SystemTime;
 use crate::windows::rules::Rules;
 use crate::windows::{
     DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, ReadDir,
@@ -31,7 +32,7 @@ pub struct VTable {
     pub(crate) clone: unsafe fn(NonNull<()>) -> NonNull<()>,
     pub(crate) drop: unsafe fn(NonNull<()>),
     pub(crate) rules: Option<unsafe fn(NonNull<()>) -> Rules>,
-    pub(crate) now: Option<unsafe fn(NonNull<()>) -> i64>,
+    pub(crate) now: Option<unsafe fn(NonNull<()>) -> SystemTime>,
     pub(crate) current_dir: Option<unsafe fn(NonNull<()>) -> io::Result<PathBuf>>,
     pub(crate) current_dir_of: Option<unsafe fn(NonNull<()>, u8) -> io::Result<PathBuf>>,
     pub(crate) set_current_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
@@ -137,10 +138,9 @@ impl VTable {
         self
     }
 
-    /// Set what gives the time that a change gets, in nanoseconds since the
-    /// Unix epoch, which is later than any that it gave before.
+    /// Set what gives the time that a change gets, which is later than any that it gave before.
     #[must_use]
-    pub const fn now(mut self, f: unsafe fn(NonNull<()>) -> i64) -> Self {
+    pub const fn now(mut self, f: unsafe fn(NonNull<()>) -> SystemTime) -> Self {
         self.now = Some(f);
         self
     }

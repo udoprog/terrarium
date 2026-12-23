@@ -22,7 +22,7 @@ use crate::clock::Clock;
 use crate::metadata::{Owner, Stat};
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::unix::path::{self, Last, Step};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, unix};
@@ -178,17 +178,17 @@ pub(crate) struct Dir<O> {
     owner: Option<Owner>,
     /// When something was last given or lost a name in it, unless it is in
     /// the lower layer and nothing has been since, when it is the time there.
-    pub(crate) time: Option<i64>,
+    pub(crate) time: Option<Time>,
     /// When it was set to have been last modified, unless something has been
     /// given or lost a name in it since.
-    pub(crate) stamp: Option<i64>,
+    pub(crate) stamp: Option<Time>,
     /// When something else about it was last changed, such as its name or
     /// permission bits, unless `time` is later.
-    changed: Option<i64>,
+    changed: Option<Time>,
     /// When it was made, unless it is in the lower layer.
-    pub(crate) created: Option<i64>,
+    pub(crate) created: Option<Time>,
     /// When it was set to have been created.
-    pub(crate) birth: Option<i64>,
+    pub(crate) birth: Option<Time>,
 }
 
 pub(crate) struct Link {
@@ -241,7 +241,7 @@ where
 }
 
 /// A directory that is made in `parent`, with `mode` if it is given one.
-fn made_dir<O>(parent: NodeId, mode: Option<u32>, now: i64) -> Node<O> {
+fn made_dir<O>(parent: NodeId, mode: Option<u32>, now: Time) -> Node<O> {
     let mut node = dir(common::next_id(), parent, None, Some(now));
 
     if let Node::Dir(created) = &mut node {
@@ -252,7 +252,7 @@ fn made_dir<O>(parent: NodeId, mode: Option<u32>, now: i64) -> Node<O> {
 }
 
 /// A directory, which has a time unless it is in the lower layer.
-fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> Node<O> {
+fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<Time>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
@@ -462,7 +462,7 @@ where
     }
 
     /// The time that a change gets.
-    fn now(&self) -> i64 {
+    fn now(&self) -> Time {
         self.lower.now().unwrap_or_else(|| self.clock.now())
     }
 
@@ -1499,7 +1499,7 @@ where
                         self.lower.made(dir.id),
                         Some(dir.mode.unwrap_or(mode::DIR)),
                         self.dir_owner(dir)?,
-                        time.unwrap_or_default(),
+                        time.unwrap_or(Time::UNIX_EPOCH),
                         dir.created,
                     ),
                 };
@@ -2615,7 +2615,7 @@ where
         Ok(())
     }
 
-    fn now(&self) -> i64 {
+    fn now(&self) -> Time {
         guard(&self.fs.state).now()
     }
 

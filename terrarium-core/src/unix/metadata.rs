@@ -2,6 +2,7 @@
 //! Unix.
 
 use crate::metadata::Stat;
+use crate::unix::SystemTime;
 use crate::{FileId, Kind};
 
 /// What is known about something in a filesystem that behaves like one on
@@ -29,9 +30,9 @@ pub struct Metadata {
     owner: (u32, u32),
     nlink: u64,
     blocks: u64,
-    changed: i64,
-    modified: i64,
-    created: Option<i64>,
+    changed: SystemTime,
+    modified: SystemTime,
+    created: Option<SystemTime>,
     id: FileId,
 }
 
@@ -197,8 +198,7 @@ impl Metadata {
         self.owner.1
     }
 
-    /// When anything about a file was last changed, in nanoseconds since the
-    /// Unix epoch. This goes by the clock and not by what programs claim, so
+    /// When anything about a file was last changed. This goes by the clock and not by what programs claim, so
     /// it can't be set to something else. A directory's moves forward whenever
     /// something in it is given or loses a name, as does its
     /// [`modified`](Self::modified).
@@ -216,7 +216,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn changed(&self) -> i64 {
+    pub const fn changed(&self) -> SystemTime {
         self.changed
     }
 
@@ -237,11 +237,11 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn modified(&self) -> i64 {
+    pub const fn modified(&self) -> SystemTime {
         self.modified
     }
 
-    /// When it was created, in nanoseconds since the Unix epoch, if the
+    /// When it was created, if the
     /// filesystem keeps that. Those in memory always do, as do the real ones
     /// on macOS and the BSDs, and on Linux those that `statx` gives it for.
     ///
@@ -253,11 +253,11 @@ impl Metadata {
     /// let fs = unix::Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put(b"/file", b"hello")?;
-    /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
+    /// assert_eq!(fs.metadata(b"/file")?.created(), Some(unix::SystemTime::UNIX_EPOCH));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn created(&self) -> Option<i64> {
+    pub const fn created(&self) -> Option<SystemTime> {
         self.created
     }
 

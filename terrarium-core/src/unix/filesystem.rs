@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use crate::Capabilities;
 use crate::unix;
+use crate::unix::SystemTime;
 use crate::unix::rules::Rules;
 use crate::unix::vtable::VTable;
 use crate::unix::{Path, PathBuf};
@@ -73,11 +74,11 @@ impl Filesystem {
         self.vtable.rules.map(|f| unsafe { f(self.pointer) })
     }
 
-    /// The time that a change gets, in nanoseconds since the Unix epoch,
-    /// unless it does not say, in which case it is the time of the system.
+    /// The time that a change gets, unless it does not say, in which case it is
+    /// the time of the system.
     #[doc(hidden)]
     #[must_use]
-    pub fn now(&self) -> Option<i64> {
+    pub fn now(&self) -> Option<SystemTime> {
         // SAFETY: The vtable is for what the pointer is to, which is kept
         // alive by this.
         self.vtable.now.map(|f| unsafe { f(self.pointer) })
@@ -525,11 +526,12 @@ impl Filesystem {
     /// let memory = unix::Memory::new();
     /// memory.put(b"/file", b"hello")?;
     /// let fs = unix::Filesystem::from(memory);
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// fs.set_times(b"/file", times)?;
-    /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.metadata(b"/file")?.modified(), time);
     ///
-    /// let created = unix::FileTimes::new().set_created(0);
+    /// let created = unix::FileTimes::new().set_created(unix::SystemTime::UNIX_EPOCH);
     /// assert!(fs.set_times(b"/file", created).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -554,10 +556,11 @@ impl Filesystem {
     /// memory.put(b"/file", b"hello")?;
     /// let fs = unix::Filesystem::from(memory);
     /// fs.symlink(b"file", b"/link")?;
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// fs.set_times_nofollow(b"/link", times)?;
-    /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
-    /// assert_ne!(fs.metadata(b"/link")?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), time);
+    /// assert_ne!(fs.metadata(b"/link")?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(

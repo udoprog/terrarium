@@ -11,6 +11,7 @@ mod open_options;
 mod path;
 mod read_dir;
 pub(crate) mod rules;
+mod time;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;
@@ -21,9 +22,7 @@ pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
 pub use self::read_dir::{DirEntry, ReadDir};
-
-#[cfg(windows)]
-use std::time::SystemTime;
+pub use self::time::SystemTime;
 
 /// What only Windows can say about the type of something in a directory,
 /// for [`FileType`](crate::FileType), like
@@ -153,14 +152,14 @@ pub trait FileTimesExt: ext::Sealed {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use = "it has to be given to `set_times` to do anything"]
-    fn set_created(self, time: SystemTime) -> Self;
+    fn set_created(self, time: impl Into<crate::SystemTime>) -> Self;
 }
 
 #[cfg(windows)]
 impl FileTimesExt for crate::FileTimes {
     #[inline]
-    fn set_created(self, time: SystemTime) -> Self {
-        self.created(time)
+    fn set_created(self, time: impl Into<crate::SystemTime>) -> Self {
+        self.created(time.into())
     }
 }
 

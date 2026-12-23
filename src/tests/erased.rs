@@ -72,7 +72,7 @@ fn times(from: native::FileTimes) -> io::Result<FileTimes> {
     let mut times = FileTimes::new();
 
     if let Some(modified) = from.modified {
-        times = times.set_modified(crate::time::system_time(modified));
+        times = times.set_modified(crate::time::to_std(modified)?);
     }
 
     if let Some(created) = from.created {
@@ -83,7 +83,7 @@ fn times(from: native::FileTimes) -> io::Result<FileTimes> {
 
         #[cfg(any(windows, target_vendor = "apple"))]
         {
-            times = times.set_created(crate::time::system_time(created));
+            times = times.set_created(crate::time::to_std(created)?);
         }
 
         // Which paths have no way to ask for elsewhere.

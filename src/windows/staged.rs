@@ -25,7 +25,7 @@ use crate::memory::file::{self as file, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::windows;
 use crate::windows::filesystem::Dispatch;
 use crate::windows::filesystem::sealed::Sealed;
@@ -257,7 +257,7 @@ pub(crate) struct Staging {
     /// What anything that has not been found is, which nothing refers to.
     nothing: Seen,
     /// When files below were given another name or lost one.
-    touched: HashMap<Id, i64>,
+    touched: HashMap<Id, Time>,
     /// How many more names files below have than they had, or fewer.
     links: HashMap<Id, i64>,
     /// The times that things below are set to have.
@@ -377,8 +377,8 @@ impl Lower for Staging {
         FileId::new_staged(id.number)
     }
 
-    fn now(&self) -> Option<i64> {
-        Some(Sealed::now(&self.base))
+    fn now(&self) -> Option<Time> {
+        Some(Sealed::now(&self.base).to_unix())
     }
 
     fn root(&mut self, root: &[u16]) -> io::Result<Option<Found>> {
@@ -498,7 +498,7 @@ impl Lower for Staging {
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
                     let id = self.current(found)?.id();
-                    self.touched.insert(id, Sealed::now(&self.base));
+                    self.touched.insert(id, Sealed::now(&self.base).to_unix());
                 }
             }
             Rely::Listing(found) => {
@@ -568,7 +568,7 @@ impl Lower for Staging {
     fn set_times(&mut self, node: Found, times: Times) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, Sealed::now(&self.base));
+        self.touched.insert(id, Sealed::now(&self.base).to_unix());
         let stamp = self.stamps.entry(id).or_default();
         *stamp = stamp.and(times);
         Ok(())
@@ -2908,7 +2908,7 @@ impl Staged {
     }
 
     /// The time that a change gets, which is from the filesystem below.
-    pub(crate) fn base_now(&self) -> i64 {
+    pub(crate) fn base_now(&self) -> windows::SystemTime {
         Sealed::now(&self.base)
     }
 
@@ -3079,18 +3079,20 @@ impl Staged {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = windows::Memory::new();
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// let staged = windows::Staged::new(base.clone());
-    /// let times = windows::FileTimes::new().set_created(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_created(time);
     /// staged.set_times(&w(r"C:\file"), times)?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
-    /// assert_ne!(base.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), Some(time));
+    /// assert_ne!(base.metadata(&w(r"C:\file"))?.created(), Some(time));
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), Some(1_000_000_000));
+    /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), Some(time));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
@@ -3109,6 +3111,7 @@ impl Staged {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
@@ -3116,11 +3119,12 @@ impl Staged {
     /// base.put(&w(r"C:\file"), b"hello")?;
     /// base.symlink(&w("file"), &w(r"C:\link"))?;
     /// let staged = windows::Staged::new(base.clone());
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_modified(time);
     /// staged.set_times_nofollow(&w(r"C:\link"), times)?;
     /// staged.apply()?;
-    /// assert_eq!(base.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
-    /// assert_ne!(base.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// assert_eq!(base.symlink_metadata(&w(r"C:\link"))?.modified(), time);
+    /// assert_ne!(base.metadata(&w(r"C:\link"))?.modified(), time);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times_nofollow(

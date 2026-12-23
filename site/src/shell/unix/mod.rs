@@ -6,7 +6,6 @@ mod commands;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::time::UNIX_EPOCH;
 
 use terrarium::unix;
 use terrarium::{ChangeKind as Staged, Clock, Contents, Kind};
@@ -324,15 +323,9 @@ impl World {
         }
     }
 
-    /// The time that the shell's clock is at, in nanoseconds since the epoch.
-    fn now(&self) -> i64 {
-        self.base
-            .clock()
-            .time()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|since| i64::try_from(since.as_nanos()).ok())
-            .unwrap_or_default()
+    /// The time that the shell's clock is at.
+    fn now(&self) -> unix::SystemTime {
+        unix::SystemTime::from_std(self.base.clock().time()).unwrap_or(unix::SystemTime::UNIX_EPOCH)
     }
 
     /// Where `arg` is, from the root.

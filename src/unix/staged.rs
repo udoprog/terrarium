@@ -47,7 +47,7 @@ use crate::memory::lower::{Fresh, Lower, Rely};
 use crate::metadata::Stat;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::unix;
 use crate::unix::filesystem::Dispatch;
 use crate::unix::filesystem::sealed::Sealed;
@@ -250,7 +250,7 @@ pub(crate) struct Staging {
     /// What anything that has not been found is, which nothing refers to.
     nothing: Seen,
     /// When files and symbolic links below were last changed.
-    touched: HashMap<Id, i64>,
+    touched: HashMap<Id, Time>,
     /// How many more names things below have than they had, or fewer.
     links: HashMap<Id, i64>,
     /// The times that things below are set to have.
@@ -470,7 +470,7 @@ impl Lower for Staging {
         FileId::new_staged(id.number)
     }
 
-    fn now(&self) -> Option<i64> {
+    fn now(&self) -> Option<Time> {
         Some(Sealed::now(&self.base))
     }
 
@@ -2702,7 +2702,7 @@ impl crate::unix::filesystem::sealed::Sealed for Staged {
         Sealed::rules(&self.base)
     }
 
-    fn now(&self) -> i64 {
+    fn now(&self) -> Time {
         Sealed::now(&self.base)
     }
 }
@@ -3402,12 +3402,13 @@ impl Staged {
     /// let base = unix::Memory::new();
     /// base.put(b"/file", b"hello")?;
     /// let staged = unix::Staged::new(base.clone());
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// staged.set_times(b"/file", times)?;
-    /// assert_eq!(staged.metadata(b"/file")?.modified(), 1_000_000_000);
-    /// assert_ne!(base.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// assert_eq!(staged.metadata(b"/file")?.modified(), time);
+    /// assert_ne!(base.metadata(b"/file")?.modified(), time);
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(b"/file")?.modified(), 1_000_000_000);
+    /// assert_eq!(base.metadata(b"/file")?.modified(), time);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
@@ -3432,11 +3433,12 @@ impl Staged {
     /// base.put(b"/file", b"hello")?;
     /// base.symlink(b"file", b"/link")?;
     /// let staged = unix::Staged::new(base.clone());
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// staged.set_times_nofollow(b"/link", times)?;
     /// staged.apply()?;
-    /// assert_eq!(base.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
-    /// assert_ne!(base.metadata(b"/link")?.modified(), 1_000_000_000);
+    /// assert_eq!(base.symlink_metadata(b"/link")?.modified(), time);
+    /// assert_ne!(base.metadata(b"/link")?.modified(), time);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times_nofollow(

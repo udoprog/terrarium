@@ -46,7 +46,9 @@ use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDi
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::metadata::Stat;
+use crate::time::Time;
 use crate::windows;
+use crate::windows::SystemTime;
 use crate::windows::path;
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
@@ -75,10 +77,6 @@ use crate::{File, FileId, Kind, Lock};
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Real;
-
-/// The difference between when Windows counts from, which is 1601, and the
-/// Unix epoch, in the 100 nanoseconds that it counts in.
-const EPOCH: i64 = 116_444_736_000_000_000;
 
 /// How long a path can be before it has to be written so that Windows does
 /// not stop at the length that paths once had, which is less for directories
@@ -246,7 +244,7 @@ fn verbatim(whole: &[u16]) -> Vec<u16> {
 /// Set the times of what is opened at a path with `flags`, which say whether
 /// a symbolic link there is followed.
 fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<()> {
-    let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
+    let time = |time: Option<Time>| time.map_or(Ok(0), file_time);
     let times = crate::time::Times::try_from(times)?;
     let (modified, created) = (time(times.modified)?, time(times.created)?);
     let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
@@ -513,9 +511,9 @@ fn only_read(attributes: u32) -> bool {
     attributes & (other | FILE_ATTRIBUTE_READONLY) == FILE_ATTRIBUTE_READONLY
 }
 
-/// Nanoseconds since the Unix epoch, from when Windows counts.
-fn nanos(time: i64) -> i64 {
-    time.saturating_sub(EPOCH).saturating_mul(100)
+/// A time from what Windows says it is, which is never negative.
+fn time(filetime: i64) -> Time {
+    SystemTime::from_filetime(filetime.try_into().unwrap_or_default()).to_unix()
 }
 
 /// What is known about what a handle is, and its reparse tag if it is a
@@ -547,9 +545,9 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
         only_read: only_read(information.dwFileAttributes),
-        changed: nanos(basic.ChangeTime),
-        modified: nanos(basic.LastWriteTime),
-        created: Some(nanos(basic.CreationTime)),
+        changed: time(basic.ChangeTime),
+        modified: time(basic.LastWriteTime),
+        created: Some(time(basic.CreationTime)),
         id: FileId::new(u64::from(information.dwVolumeSerialNumber), index),
         mode: None,
         owner: None,
@@ -559,13 +557,12 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
     Ok((metadata, tag))
 }
 
-/// When Windows counts from, from nanoseconds since the Unix epoch, which is
-/// in steps of 100 nanoseconds.
-fn file_time(nanos: i64) -> io::Result<i64> {
-    match nanos.div_euclid(100).checked_add(EPOCH) {
-        // Nothing before Windows counts can be set, since 0 is taken to mean
+/// A time the way that Windows takes it.
+fn file_time(time: Time) -> io::Result<i64> {
+    match SystemTime::from_unix(time).filetime().try_into() {
+        // The first one that there is can't be set, since 0 is taken to mean
         // that it is not to be changed.
-        Some(time) if time > 0 => Ok(time),
+        Ok(time) if time > 0 => Ok(time),
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }

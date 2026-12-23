@@ -9,6 +9,7 @@ use terrarium_core::backend;
 use crate::Metadata;
 #[cfg(any(unix, windows))]
 use crate::native::NativeMetadata;
+use crate::time::Time;
 use crate::{FileId, Kind, unix, windows};
 
 /// Whether something was there when it was looked up, which is an error if that
@@ -34,9 +35,9 @@ pub(crate) struct Stat {
     pub(crate) nlink: Option<u64>,
     pub(crate) blocks: Option<u64>,
     pub(crate) only_read: bool,
-    pub(crate) changed: i64,
-    pub(crate) modified: i64,
-    pub(crate) created: Option<i64>,
+    pub(crate) changed: Time,
+    pub(crate) modified: Time,
+    pub(crate) created: Option<Time>,
     pub(crate) id: FileId,
 }
 
@@ -85,15 +86,15 @@ impl Stat {
         self.len
     }
 
-    pub(crate) const fn changed(&self) -> i64 {
+    pub(crate) const fn changed(&self) -> Time {
         self.changed
     }
 
-    pub(crate) const fn modified(&self) -> i64 {
+    pub(crate) const fn modified(&self) -> Time {
         self.modified
     }
 
-    pub(crate) const fn created(&self) -> Option<i64> {
+    pub(crate) const fn created(&self) -> Option<Time> {
         self.created
     }
 

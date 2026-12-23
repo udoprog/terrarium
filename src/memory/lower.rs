@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 
 use crate::Capabilities;
 use crate::metadata::Stat;
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::{File, FileId, Kind};
 
 use super::common::NodeId;
@@ -184,7 +184,7 @@ pub(crate) trait Lower: Send + 'static {
 
     /// The time that a change gets, if it goes by the clock of the lower
     /// layer rather than by that of the filesystem in memory.
-    fn now(&self) -> Option<i64> {
+    fn now(&self) -> Option<Time> {
         None
     }
 

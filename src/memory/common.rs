@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::{FileId, Kind, Lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,8 +33,8 @@ pub(crate) fn dir_metadata(
     id: FileId,
     mode: Option<u32>,
     owner: Option<Owner>,
-    time: i64,
-    created: Option<i64>,
+    time: Time,
+    created: Option<Time>,
 ) -> Stat {
     Stat {
         kind: Kind::Dir,
@@ -83,16 +83,16 @@ pub(crate) fn link_metadata(
 /// it is set.
 pub(crate) struct LinkTimes {
     /// When it was made.
-    pub(crate) made: i64,
+    pub(crate) made: Time,
     /// When it was last changed, which is when it was made, its times were
     /// last set, or it last got or lost a name on Unix.
-    pub(crate) changed: i64,
+    pub(crate) changed: Time,
     /// The times that it was set to have.
     pub(crate) stamps: Times,
 }
 
 impl LinkTimes {
-    pub(crate) const fn new(made: i64) -> Self {
+    pub(crate) const fn new(made: Time) -> Self {
         Self {
             made,
             changed: made,
@@ -104,7 +104,7 @@ impl LinkTimes {
     }
 
     /// Set those of `times` that it has, at `now`.
-    pub(crate) fn set(&mut self, times: Times, now: i64) {
+    pub(crate) fn set(&mut self, times: Times, now: Time) {
         self.changed = now;
         self.stamps = self.stamps.and(times);
     }

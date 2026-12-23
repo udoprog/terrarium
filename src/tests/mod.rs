@@ -621,7 +621,27 @@ fn files(env: &Env) {
 /// When anything about something was last changed, which only Unix says
 /// through paths, like std.
 fn changed(metadata: &crate::Metadata) -> std::time::SystemTime {
-    crate::time::system_time(metadata.into_native().changed())
+    let stat = crate::metadata::Stat::from(metadata.into_native());
+    crate::time::to_std(stat.changed).unwrap()
+}
+
+/// The time that is this many nanoseconds after the Unix epoch.
+fn at(nanos: i64) -> crate::SystemTime {
+    let since = std::time::Duration::from_nanos(nanos.unsigned_abs());
+
+    if nanos < 0 {
+        crate::SystemTime::UNIX_EPOCH - since
+    } else {
+        crate::SystemTime::UNIX_EPOCH + since
+    }
+}
+
+/// How many nanoseconds after the Unix epoch something was.
+fn nanos(time: crate::SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_nanos().cast_signed(),
+        Err(before) => -before.duration().as_nanos().cast_signed(),
+    }
 }
 
 fn changes(env: &Env) {
@@ -1240,11 +1260,12 @@ fn setting_times(env: &Env) {
 
         // Paths can only ask for it on some platforms, and what is below them
         // can on all of them.
-        let nanos = crate::time::nanos(created).unwrap();
         #[cfg(unix)]
-        let times = unix::FileTimes::new().set_created(nanos);
+        let times =
+            unix::FileTimes::new().set_created(unix::SystemTime::from_std(created).unwrap());
         #[cfg(windows)]
-        let times = windows::FileTimes::new().set_created(nanos);
+        let times =
+            windows::FileTimes::new().set_created(windows::SystemTime::from_std(created).unwrap());
         let native = crate::native::NativeFilesystem::from(env.fs.clone());
 
         match native.set_times(&*crate::native::path(&env.path(path)), times) {

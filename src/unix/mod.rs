@@ -75,7 +75,7 @@ pub use terrarium_core::unix::FileTimesExt;
 #[doc(inline)]
 pub use terrarium_core::unix::{
     DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path, PathBuf,
-    ReadDir,
+    ReadDir, SystemTime,
 };
 #[cfg(unix)]
 #[doc(inline)]

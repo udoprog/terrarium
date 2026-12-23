@@ -23,6 +23,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::metadata::Stat;
+use crate::time::Time;
 #[cfg(unix)]
 use crate::unix::{FilesystemExt, MetadataExt};
 use crate::{
@@ -126,11 +128,10 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
             "touch" => fs
                 .set_times(
                     path(1),
-                    FileTimes::new()
-                        .set_modified(crate::time::system_time(words[2].parse().unwrap())),
+                    FileTimes::new().set_modified(super::at(words[2].parse().unwrap())),
                 )
                 .map(|()| String::new())?,
-            "mtime" => crate::time::nanos(fs.metadata(path(1))?.modified()?)?.to_string(),
+            "mtime" => super::nanos(fs.metadata(path(1))?.modified()?).to_string(),
             "ls" => {
                 let mut names = fs
                     .read_dir(path(1))?
@@ -252,13 +253,13 @@ struct Kept {
     files: Vec<(String, File)>,
     dirs: Vec<(String, ReadDir)>,
     /// When things were modified and changed.
-    marks: Vec<(String, (i64, i64))>,
+    marks: Vec<(String, (Time, Time))>,
 }
 
 /// When what is at a path was last modified and changed.
-fn times(fs: &Filesystem, path: &Path) -> io::Result<(i64, i64)> {
-    let metadata = fs.symlink_metadata(path)?.into_native();
-    Ok((metadata.modified(), metadata.changed()))
+fn times(fs: &Filesystem, path: &Path) -> io::Result<(Time, Time)> {
+    let stat = Stat::from(fs.symlink_metadata(path)?.into_native());
+    Ok((stat.modified, stat.changed))
 }
 
 impl Kept {
@@ -352,13 +353,13 @@ impl Kept {
                 }
                 "tell" => self.file(words[1]).stream_position()?.to_string(),
                 "stamp" => {
-                    let time = crate::time::system_time(words[2].parse().unwrap());
+                    let time = super::at(words[2].parse().unwrap());
                     self.file(words[1]).set_modified(time)?;
                     String::new()
                 }
                 "stamped" => {
                     let metadata = self.file(words[1]).metadata()?;
-                    crate::time::nanos(metadata.modified()?)?.to_string()
+                    super::nanos(metadata.modified()?).to_string()
                 }
                 #[cfg(unix)]
                 "names" => self.file(words[1]).metadata()?.nlink().to_string(),

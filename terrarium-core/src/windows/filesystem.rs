@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use crate::vtable::call;
 use crate::windows;
+use crate::windows::SystemTime;
 use crate::windows::rules::Rules;
 use crate::windows::vtable::VTable;
 use crate::windows::{Path, PathBuf};
@@ -71,11 +72,11 @@ impl Filesystem {
         self.vtable.rules.map(|f| unsafe { f(self.pointer) })
     }
 
-    /// The time that a change gets, in nanoseconds since the Unix epoch,
-    /// unless it does not say, in which case it is the time of the system.
+    /// The time that a change gets, unless it does not say, in which case it is
+    /// the time of the system.
     #[doc(hidden)]
     #[must_use]
-    pub fn now(&self) -> Option<i64> {
+    pub fn now(&self) -> Option<SystemTime> {
         // SAFETY: The vtable is for what the pointer is to, which is kept
         // alive by this.
         self.vtable.now.map(|f| unsafe { f(self.pointer) })
@@ -480,19 +481,21 @@ impl Filesystem {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let memory = windows::Memory::new();
     /// memory.put(&w(r"C:\file"), b"hello")?;
     /// let fs = windows::Filesystem::from(memory);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     /// let times = windows::FileTimes::new()
-    ///     .set_modified(1_000_000_000)
-    ///     .set_created(1_000_000_099);
+    ///     .set_modified(time)
+    ///     .set_created(time + Duration::from_nanos(99));
     /// fs.set_times(&w(r"C:\file"), times)?;
     /// let metadata = fs.metadata(&w(r"C:\file"))?;
-    /// assert_eq!(metadata.modified(), 1_000_000_000);
-    /// assert_eq!(metadata.created(), Some(1_000_000_000));
+    /// assert_eq!(metadata.modified(), time);
+    /// assert_eq!(metadata.created(), Some(time));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
@@ -510,6 +513,7 @@ impl Filesystem {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
@@ -517,10 +521,11 @@ impl Filesystem {
     /// memory.put(&w(r"C:\file"), b"hello")?;
     /// let fs = windows::Filesystem::from(memory);
     /// fs.symlink(&w("file"), &w(r"C:\link"))?;
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_modified(time);
     /// fs.set_times_nofollow(&w(r"C:\link"), times)?;
-    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
-    /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.symlink_metadata(&w(r"C:\link"))?.modified(), time);
+    /// assert_ne!(fs.metadata(&w(r"C:\link"))?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(

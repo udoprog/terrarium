@@ -4,14 +4,14 @@
 use std::io;
 
 use crate::time::Times;
+use crate::unix::SystemTime;
 
 /// Which times to set on something in a filesystem that behaves like one on
-/// Unix, in nanoseconds since the Unix epoch, like
+/// Unix, like
 /// [`std::fs::FileTimes`]. Those that are not set are left as they are, and
 /// when it was last accessed always is.
 ///
-/// [`FileTimes`](crate::FileTimes) is the one for paths, with
-/// [`SystemTime`](std::time::SystemTime).
+/// [`FileTimes`](crate::FileTimes) is the one for paths.
 ///
 /// # Examples
 ///
@@ -20,9 +20,10 @@ use crate::time::Times;
 ///
 /// let fs = unix::Memory::new();
 /// fs.put(b"/file", b"hello")?;
-/// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+/// let time = unix::SystemTime::from_secs(1_000_000_000);
+/// let times = unix::FileTimes::new().set_modified(time);
 /// fs.set_times(b"/file", times)?;
-/// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+/// assert_eq!(fs.metadata(b"/file")?.modified(), time);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -84,10 +85,11 @@ impl FileTimes {
     /// ```
     /// use terrarium_core::unix;
     ///
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1_000_000_000);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// assert_ne!(times, unix::FileTimes::new());
     /// ```
-    pub const fn set_modified(mut self, modified: i64) -> Self {
+    pub const fn set_modified(mut self, modified: SystemTime) -> Self {
         self.times = self.times.with_modified(Some(modified));
         self
     }
@@ -107,11 +109,11 @@ impl FileTimes {
     ///
     /// let fs = unix::Memory::new_apfs();
     /// fs.put(b"/file", b"hello")?;
-    /// fs.set_times(b"/file", unix::FileTimes::new().set_created(0))?;
-    /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
+    /// fs.set_times(b"/file", unix::FileTimes::new().set_created(unix::SystemTime::UNIX_EPOCH))?;
+    /// assert_eq!(fs.metadata(b"/file")?.created(), Some(unix::SystemTime::UNIX_EPOCH));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub const fn set_created(mut self, created: i64) -> Self {
+    pub const fn set_created(mut self, created: SystemTime) -> Self {
         self.times = self.times.with_created(Some(created));
         self
     }

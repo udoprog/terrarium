@@ -269,7 +269,7 @@ impl sealed::Sealed for Filesystem {
 
     #[cfg(feature = "staged")]
     #[inline]
-    fn now(&self) -> i64 {
+    fn now(&self) -> crate::unix::SystemTime {
         Filesystem::now(self).unwrap_or_else(crate::clock::now)
     }
 }
@@ -836,9 +836,10 @@ impl unix::Real {
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
     /// let fs = unix::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// fs.set_times(path("file"), times)?;
-    /// assert_eq!(fs.metadata(path("file"))?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.metadata(path("file"))?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
@@ -861,10 +862,11 @@ impl unix::Real {
     /// let fs = unix::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
-    /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = unix::SystemTime::from_secs(1);
+    /// let times = unix::FileTimes::new().set_modified(time);
     /// fs.set_times_nofollow(path("link"), times)?;
-    /// assert_eq!(fs.symlink_metadata(path("link"))?.modified(), 1_000_000_000);
-    /// assert_ne!(fs.metadata(path("link"))?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.symlink_metadata(path("link"))?.modified(), time);
+    /// assert_ne!(fs.metadata(path("link"))?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(
@@ -1276,7 +1278,7 @@ pub(crate) mod sealed {
         /// The time that a change to what is staged on top of it gets, which
         /// is the time of the system unless it is in memory.
         #[cfg(feature = "staged")]
-        fn now(&self) -> i64 {
+        fn now(&self) -> crate::unix::SystemTime {
             crate::clock::now()
         }
     }

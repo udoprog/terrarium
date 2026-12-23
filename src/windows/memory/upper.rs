@@ -25,7 +25,7 @@ use crate::clock::Clock;
 use crate::file::Io;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard};
-use crate::time::Times;
+use crate::time::{Time, Times};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
@@ -304,14 +304,14 @@ pub(crate) struct Dir<O> {
     pub(crate) entries: BTreeMap<Name, Slot>,
     /// When something was last given or lost a name in it, unless it is in
     /// the lower layer and nothing has been since, when it is the time there.
-    pub(crate) time: Option<i64>,
+    pub(crate) time: Option<Time>,
     /// When it was set to have been last modified, unless something has been
     /// given or lost a name in it since.
-    pub(crate) stamp: Option<i64>,
+    pub(crate) stamp: Option<Time>,
     /// When it was made, unless it is in the lower layer.
-    pub(crate) created: Option<i64>,
+    pub(crate) created: Option<Time>,
     /// When it was set to have been created.
-    pub(crate) birth: Option<i64>,
+    pub(crate) birth: Option<Time>,
 }
 
 /// What a name in a directory is.
@@ -363,7 +363,7 @@ where
 }
 
 /// A directory, which has a time unless it is in the lower layer.
-fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<i64>) -> Node<O> {
+fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<Time>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
@@ -610,14 +610,16 @@ where
     }
 
     /// The time that a change gets.
-    fn now(&self) -> i64 {
-        self.lower.now().unwrap_or_else(|| self.clock.now())
+    fn now(&self) -> Time {
+        self.lower
+            .now()
+            .unwrap_or_else(|| self.clock.now_on_windows().to_unix())
     }
 
     /// Set the times of something that is there.
     fn set_times(&mut self, id: NodeId, times: Times) -> io::Result<()> {
         // Which Windows keeps in steps of 100 nanoseconds.
-        let times = times.rounded();
+        let times = times.for_windows()?;
 
         if times.is_empty() {
             return self.find(id).map(drop);
@@ -1979,7 +1981,7 @@ where
                         self.lower.made(dir.id),
                         None,
                         None,
-                        time.unwrap_or_default(),
+                        time.unwrap_or(Time::UNIX_EPOCH),
                         dir.created,
                     ),
                 };
@@ -2909,7 +2911,7 @@ where
         guard(&self.fs.state).unlocked(&self.locked, access)
     }
 
-    fn now(&self) -> i64 {
+    fn now(&self) -> Time {
         guard(&self.fs.state).now()
     }
 

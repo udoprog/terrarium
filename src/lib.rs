@@ -271,9 +271,12 @@ pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Oper
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
-pub use terrarium_core::{Capabilities, File, FileId, Kind, Lock, ParseCapabilitiesError};
+pub use terrarium_core::{
+    Capabilities, File, FileId, Kind, Lock, ParseCapabilitiesError, SystemTimeError,
+};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use terrarium_core::{
     DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, ReadDir,
+    SystemTime,
 };

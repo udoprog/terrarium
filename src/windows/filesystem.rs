@@ -293,8 +293,8 @@ impl sealed::Sealed for Filesystem {
 
     #[cfg(feature = "staged")]
     #[inline]
-    fn now(&self) -> i64 {
-        Filesystem::now(self).unwrap_or_else(crate::clock::now)
+    fn now(&self) -> crate::windows::SystemTime {
+        Filesystem::now(self).unwrap_or_else(crate::clock::now_on_windows)
     }
 }
 
@@ -841,15 +841,17 @@ impl windows::Real {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
     /// let fs = windows::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_modified(time);
     /// fs.set_times(path("file"), times)?;
-    /// assert_eq!(fs.metadata(path("file"))?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.metadata(path("file"))?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
@@ -865,6 +867,7 @@ impl windows::Real {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium::windows;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -872,10 +875,11 @@ impl windows::Real {
     /// let fs = windows::Real;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_modified(time);
     /// fs.set_times_nofollow(path("link"), times)?;
-    /// assert_eq!(fs.symlink_metadata(path("link"))?.modified(), 1_000_000_000);
-    /// assert_ne!(fs.metadata(path("link"))?.modified(), 1_000_000_000);
+    /// assert_eq!(fs.symlink_metadata(path("link"))?.modified(), time);
+    /// assert_ne!(fs.metadata(path("link"))?.modified(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(
@@ -1494,8 +1498,8 @@ pub(crate) mod sealed {
         /// The time that a change to what is staged on top of it gets, which
         /// is the time of the system unless it is in memory.
         #[cfg(feature = "staged")]
-        fn now(&self) -> i64 {
-            crate::clock::now()
+        fn now(&self) -> crate::windows::SystemTime {
+            crate::clock::now_on_windows()
         }
     }
 }
@@ -1508,8 +1512,8 @@ impl sealed::Sealed for windows::Memory {
     }
 
     #[cfg(feature = "staged")]
-    fn now(&self) -> i64 {
-        windows::Memory::clock(self).now()
+    fn now(&self) -> crate::windows::SystemTime {
+        windows::Memory::clock(self).now_on_windows()
     }
 }
 
@@ -1643,7 +1647,7 @@ impl sealed::Sealed for windows::Staged {
         self.current_rules()
     }
 
-    fn now(&self) -> i64 {
+    fn now(&self) -> crate::windows::SystemTime {
         self.base_now()
     }
 }

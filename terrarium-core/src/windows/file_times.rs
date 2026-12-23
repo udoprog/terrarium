@@ -4,26 +4,28 @@
 use std::io;
 
 use crate::time::Times;
+use crate::windows::SystemTime;
 
 /// Which times to set on something in a filesystem that behaves like one on
-/// Windows, in nanoseconds since the Unix epoch, like
+/// Windows, like
 /// [`std::fs::FileTimes`]. Those that are not set are left as they are, and
 /// when it was last accessed always is.
 ///
-/// [`FileTimes`](crate::FileTimes) is the one for paths, with
-/// [`SystemTime`](std::time::SystemTime).
+/// [`FileTimes`](crate::FileTimes) is the one for paths.
 ///
 /// # Examples
 ///
 /// ```
+/// use std::time::Duration;
 /// use terrarium::windows;
 ///
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
 /// let fs = windows::Memory::new();
 /// fs.put(&w(r"C:\file"), b"hello")?;
-/// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+/// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+/// let times = windows::FileTimes::new().set_modified(time);
 /// fs.set_times(&w(r"C:\file"), times)?;
-/// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), 1_000_000_000);
+/// assert_eq!(fs.metadata(&w(r"C:\file"))?.modified(), time);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,13 +85,15 @@ impl FileTimes {
     /// # Examples
     ///
     /// ```
+    /// use std::time::Duration;
     /// use terrarium_core::windows;
     ///
-    /// let times = windows::FileTimes::new().set_modified(1_000_000_000);
+    /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    /// let times = windows::FileTimes::new().set_modified(time);
     /// assert_ne!(times, windows::FileTimes::new());
     /// ```
-    pub const fn set_modified(mut self, modified: i64) -> Self {
-        self.times = self.times.with_modified(Some(modified));
+    pub fn set_modified(mut self, modified: SystemTime) -> Self {
+        self.times = self.times.with_modified(Some(modified.to_unix()));
         self
     }
 
@@ -105,12 +109,12 @@ impl FileTimes {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
-    /// fs.set_times(&w(r"C:\file"), windows::FileTimes::new().set_created(0))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(0));
+    /// fs.set_times(&w(r"C:\file"), windows::FileTimes::new().set_created(windows::SystemTime::UNIX_EPOCH))?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(windows::SystemTime::UNIX_EPOCH));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub const fn set_created(mut self, created: i64) -> Self {
-        self.times = self.times.with_created(Some(created));
+    pub fn set_created(mut self, created: SystemTime) -> Self {
+        self.times = self.times.with_created(Some(created.to_unix()));
         self
     }
 }

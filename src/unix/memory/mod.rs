@@ -80,7 +80,7 @@ mod public {
         }
 
         #[cfg(feature = "staged")]
-        fn now(&self) -> i64 {
+        fn now(&self) -> crate::unix::SystemTime {
             self.inner.clock().now()
         }
     }
@@ -116,7 +116,7 @@ mod public {
         /// fs.set_clock(Clock::frozen());
         /// fs.clock().advance(Duration::from_secs(1))?;
         /// fs.put(b"/file", b"hello")?;
-        /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+        /// assert_eq!(fs.metadata(b"/file")?.modified(), unix::SystemTime::from_secs(1));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         #[must_use]
@@ -138,7 +138,7 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.set_clock(clock.clone());
         /// fs.put(b"/file", b"hello")?;
-        /// assert_eq!(fs.metadata(b"/file")?.modified(), 0);
+        /// assert_eq!(fs.metadata(b"/file")?.modified(), unix::SystemTime::UNIX_EPOCH);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_clock(&self, clock: Clock) {
@@ -351,13 +351,13 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
-        /// let times = unix::FileTimes::new().set_created(0);
+        /// let times = unix::FileTimes::new().set_created(unix::SystemTime::UNIX_EPOCH);
         /// let e = fs.set_times(b"/file", times).unwrap_err();
         /// assert_eq!(e.kind(), ErrorKind::Unsupported);
         ///
         /// fs.set_created(true);
         /// fs.set_times(b"/file", times)?;
-        /// assert_eq!(fs.metadata(b"/file")?.created(), Some(0));
+        /// assert_eq!(fs.metadata(b"/file")?.created(), Some(unix::SystemTime::UNIX_EPOCH));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_created(&self, yes: bool) {
@@ -1008,11 +1008,12 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
-        /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+        /// let time = unix::SystemTime::from_secs(1);
+        /// let times = unix::FileTimes::new().set_modified(time);
         /// fs.set_times(b"/file", times)?;
-        /// assert_eq!(fs.metadata(b"/file")?.modified(), 1_000_000_000);
+        /// assert_eq!(fs.metadata(b"/file")?.modified(), time);
         ///
-        /// let created = unix::FileTimes::new().set_created(0);
+        /// let created = unix::FileTimes::new().set_created(unix::SystemTime::UNIX_EPOCH);
         /// assert!(fs.set_times(b"/file", created).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -1036,10 +1037,11 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.put(b"/file", b"hello")?;
         /// fs.symlink(b"file", b"/link")?;
-        /// let times = unix::FileTimes::new().set_modified(1_000_000_000);
+        /// let time = unix::SystemTime::from_secs(1);
+        /// let times = unix::FileTimes::new().set_modified(time);
         /// fs.set_times_nofollow(b"/link", times)?;
-        /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), 1_000_000_000);
-        /// assert_ne!(fs.metadata(b"/link")?.modified(), 1_000_000_000);
+        /// assert_eq!(fs.symlink_metadata(b"/link")?.modified(), time);
+        /// assert_ne!(fs.metadata(b"/link")?.modified(), time);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_times_nofollow(

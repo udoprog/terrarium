@@ -213,7 +213,7 @@ fn every_unix_entry(fs: &unix::Filesystem) {
     fs.rename(b"/copy", b"/moved").unwrap();
     fs.exchange(b"/moved", b"/hard").unwrap();
 
-    let times = unix::FileTimes::new().set_modified(1);
+    let times = unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(1));
     fs.set_times(b"/moved", times).unwrap();
     fs.set_times_nofollow(b"/link", times).unwrap();
     fs.set_mode(b"/moved", 0o600).unwrap();
@@ -289,7 +289,7 @@ fn every_windows_entry(fs: &windows::Filesystem) {
     let error = fs.exchange(p("moved"), p("hard")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unsupported);
 
-    let times = windows::FileTimes::new().set_modified(1);
+    let times = windows::FileTimes::new().set_modified(windows::SystemTime::UNIX_EPOCH);
     fs.set_times(p("moved"), times).unwrap();
     fs.set_times_nofollow(p("link"), times).unwrap();
 

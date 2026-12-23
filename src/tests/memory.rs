@@ -1063,35 +1063,79 @@ mod windows {
     }
 }
 
-/// Times are kept as nanoseconds from the Unix epoch, so those too far from
-/// it to be counted that way are refused rather than changed.
+/// Times far from the Unix epoch are kept as they are, as is all that the
+/// platform can tell apart.
 #[test]
-fn modified_times_out_of_range() {
+fn modified_times_far_away() {
     use std::time::{Duration, UNIX_EPOCH};
 
     let fs = Memory::new();
     fs.put("/file", b"hello").unwrap();
-    let before = fs.metadata(Path::new("/file")).unwrap().modified().unwrap();
+    let year = Duration::from_secs(366 * 24 * 60 * 60);
 
-    let far = Duration::from_secs(300 * 366 * 24 * 60 * 60);
-    for time in [UNIX_EPOCH + far, UNIX_EPOCH - far] {
+    for time in [
+        UNIX_EPOCH + year * 5_000,
+        UNIX_EPOCH - year * 350,
+        UNIX_EPOCH - Duration::new(1_000_000_000, 500),
+    ] {
         let times = FileTimes::new().set_modified(time);
-        let error = fs.set_times(Path::new("/file"), times).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        fs.set_times(Path::new("/file"), times).unwrap();
+        let found = fs.metadata(Path::new("/file")).unwrap().modified().unwrap();
+        assert_eq!(found, time);
+        assert_eq!(std::time::SystemTime::from(found), time);
+    }
+}
+
+/// What Windows can't keep is refused wherever this runs, and what it can't
+/// tell apart is left out.
+#[test]
+fn modified_times_on_windows() {
+    use crate::time::{Time, Times};
+    use std::time::Duration;
+
+    let set = |modified| {
+        let times = Times {
+            modified: Some(modified),
+            created: None,
+        };
+        times.for_windows().map(|times| times.modified.unwrap())
+    };
+
+    let first = Time::from_secs(-11_644_473_600);
+    let last = crate::windows::SystemTime::from_filetime(u64::MAX).to_unix();
+    let step = Duration::from_nanos(100);
+
+    for time in [first + step, Time::UNIX_EPOCH, last] {
+        assert_eq!(set(time).unwrap(), time);
+        assert_eq!(set(time + Duration::from_nanos(99)).unwrap(), time);
     }
 
+    for time in [first - step, first, last + step] {
+        assert_eq!(set(time).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+}
+
+/// Changes get times that can be told apart on Windows as well, even from a
+/// clock that has given one on Unix in between.
+#[test]
+fn clocks_on_windows() {
+    use std::time::Duration;
+
+    let clock = Clock::manual();
+    clock.advance(Duration::from_nanos(150)).unwrap();
+    let a = clock.now_on_windows().to_unix();
+    let b = clock.now();
+    let c = clock.now_on_windows().to_unix();
+    let d = clock.now_on_windows().to_unix();
     assert_eq!(
-        fs.metadata(Path::new("/file")).unwrap().modified().unwrap(),
-        before
+        [a, b, c, d].map(|time| time.subsec_nanos()),
+        [100, 101, 200, 300]
     );
 
-    let early = UNIX_EPOCH - Duration::new(1_000_000_000, 500);
-    let times = FileTimes::new().set_modified(early);
-    fs.set_times(Path::new("/file"), times).unwrap();
-    assert_eq!(
-        fs.metadata(Path::new("/file")).unwrap().modified().unwrap(),
-        early
-    );
+    let frozen = Clock::frozen();
+    frozen.advance(Duration::from_nanos(150)).unwrap();
+    assert_eq!(frozen.now_on_windows().to_unix().subsec_nanos(), 100);
+    assert_eq!(frozen.now().subsec_nanos(), 150);
 }
 
 /// A file written through a handle gets its time from the clock that the
@@ -1124,6 +1168,7 @@ fn clocks_reach_open_files() {
 fn manual_clocks_tick() {
     use std::time::{Duration, UNIX_EPOCH};
 
+    let step = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
     let clock = Clock::manual();
     let fs = Memory::new();
     fs.set_clock(clock.clone());
@@ -1132,8 +1177,8 @@ fn manual_clocks_tick() {
     fs.create_dir_all(Path::new("/dir")).unwrap();
     assert_eq!(modified("/dir"), UNIX_EPOCH);
     fs.put("/dir/a", b"a").unwrap();
-    assert_eq!(modified("/dir/a"), UNIX_EPOCH + Duration::from_nanos(2));
-    assert_eq!(modified("/dir"), UNIX_EPOCH + Duration::from_nanos(3));
+    assert_eq!(modified("/dir/a"), UNIX_EPOCH + step * 2);
+    assert_eq!(modified("/dir"), UNIX_EPOCH + step * 3);
     assert_eq!(clock.time(), modified("/dir"));
 
     clock.advance(Duration::from_secs(1)).unwrap();
@@ -1187,7 +1232,7 @@ fn created_times() {
     let clock = Clock::frozen();
     let fs = Memory::new();
     fs.set_clock(clock.clone());
-    fn created(fs: &impl crate::filesystem::Dispatch, path: &str) -> std::time::SystemTime {
+    fn created(fs: &impl crate::filesystem::Dispatch, path: &str) -> crate::SystemTime {
         fs.symlink_metadata(Path::new(path))
             .unwrap()
             .created()

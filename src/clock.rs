@@ -3,21 +3,22 @@
 use core::fmt;
 use std::io::{self, ErrorKind};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloc::sync::Arc;
 
 use crate::shared::{error, guard};
-use crate::time;
+use crate::time::Time;
+use crate::windows;
 
 /// Where a filesystem in memory gets the time from whenever something in it
 /// changes, which is what [`Metadata::modified`], [`Metadata::created`] and
 /// `ctime` then give.
 ///
 /// Every change gets a time that is later than the one before it, by a
-/// nanosecond if need be, unless the clock is [frozen](Self::frozen) or
-/// [set](Self::set) back. That way a [`Staged`] can tell that something
-/// below it has changed.
+/// nanosecond if need be or 100 of them on Windows, unless the clock is
+/// [frozen](Self::frozen) or [set](Self::set) back. That way a [`Staged`] can
+/// tell that something below it has changed.
 ///
 /// Clones are the same clock, so a test can keep one to move the time of a
 /// filesystem along, and one clock can be shared by several filesystems. A
@@ -54,9 +55,9 @@ pub struct Clock {
 
 struct State {
     policy: Policy,
-    /// The time that was last given or set, in nanoseconds since the Unix
-    /// epoch.
-    time: i64,
+    /// The time that was last given or set, which is always one that std can
+    /// keep as well.
+    time: Time,
     /// Whether `time` has been given since it was set.
     given: bool,
 }
@@ -94,9 +95,9 @@ impl Clock {
     }
 
     /// A clock that starts at the Unix epoch and only moves when it is
-    /// [set](Self::set) or [advanced](Self::advance), or by a nanosecond for
-    /// each change after the first one since then, so that no two changes get
-    /// the same time.
+    /// [set](Self::set) or [advanced](Self::advance), or by as little as there
+    /// can be for each change after the first one since then, so that no two
+    /// changes get the same time.
     ///
     /// # Examples
     ///
@@ -115,8 +116,7 @@ impl Clock {
     /// let a = fs.metadata(Path::new("/a"))?.modified()?;
     /// let b = fs.metadata(Path::new("/b"))?.modified()?;
     /// assert_eq!(a, UNIX_EPOCH + Duration::from_secs(1_000_000_000));
-    /// // Giving each of them a name in `/` was a change as well.
-    /// assert_eq!(b, a + Duration::from_nanos(2));
+    /// assert!(b > a);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -158,7 +158,7 @@ impl Clock {
         Self {
             state: Arc::new(Mutex::new(State {
                 policy,
-                time: 0,
+                time: Time::UNIX_EPOCH,
                 given: false,
             })),
         }
@@ -181,17 +181,16 @@ impl Clock {
     /// ```
     #[must_use]
     pub fn time(&self) -> SystemTime {
-        time::system_time(guard(&self.state).time)
+        to_std(guard(&self.state).time)
     }
 
     /// Set the time that the next change gets, which can be earlier than the
-    /// last one.
+    /// last one. This takes a `SystemTime` from here as well as one from std.
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] for a [system](Self::system)
-    /// clock, and [`io::ErrorKind::InvalidInput`] if the time is more than
-    /// about 292 years from the Unix epoch.
+    /// clock.
     ///
     /// # Examples
     ///
@@ -206,9 +205,9 @@ impl Clock {
     /// assert!(Clock::system().set(time).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set(&self, time: SystemTime) -> io::Result<()> {
-        let time = time::nanos(time)?;
-        self.update(|_| Some(time))
+    pub fn set(&self, time: impl Into<SystemTime>) -> io::Result<()> {
+        let time = Time::from_std(time.into());
+        self.update(|_| time)
     }
 
     /// Move the time that the next change gets along by `by` from the time
@@ -217,8 +216,8 @@ impl Clock {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::Unsupported`] for a [system](Self::system)
-    /// clock, and [`io::ErrorKind::InvalidInput`] if that would take it more
-    /// than about 292 years from the Unix epoch.
+    /// clock, and [`io::ErrorKind::InvalidInput`] if there is no time that is
+    /// so late.
     ///
     /// # Examples
     ///
@@ -233,18 +232,17 @@ impl Clock {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn advance(&self, by: Duration) -> io::Result<()> {
-        let by = i64::try_from(by.as_nanos()).ok();
-        self.update(|time| time.checked_add(by?))
+        self.update(|time| time.checked_add(by))
     }
 
-    fn update(&self, f: impl FnOnce(i64) -> Option<i64>) -> io::Result<()> {
+    fn update(&self, f: impl FnOnce(Time) -> Option<Time>) -> io::Result<()> {
         let mut state = guard(&self.state);
 
         if state.policy == Policy::System {
             return error(ErrorKind::Unsupported);
         }
 
-        let Some(time) = f(state.time) else {
+        let Some(time) = f(state.time).filter(|time| time.to_std().is_some()) else {
             return error(ErrorKind::InvalidInput);
         };
 
@@ -253,22 +251,54 @@ impl Clock {
         Ok(())
     }
 
-    /// The time that a change gets, in nanoseconds since the Unix epoch.
-    pub(crate) fn now(&self) -> i64 {
+    /// The time that a change gets on Unix.
+    pub(crate) fn now(&self) -> Time {
+        self.next(
+            |time| time.checked_add(Duration::from_nanos(1)),
+            |time| time,
+        )
+    }
+
+    /// The time that a change gets on Windows, which has fewer of them.
+    pub(crate) fn now_on_windows(&self) -> windows::SystemTime {
+        let kept = windows::SystemTime::from_unix;
+
+        let time = self.next(
+            |time| {
+                let next = kept(time).checked_add(Duration::from_nanos(100))?;
+                Some(next.to_unix())
+            },
+            |time| kept(time).to_unix(),
+        );
+
+        kept(time)
+    }
+
+    /// The time that a change gets, which is as what `kept` makes of it, and
+    /// is `after` the last one that was given at the earliest.
+    fn next(
+        &self,
+        after: impl FnOnce(Time) -> Option<Time>,
+        kept: impl FnOnce(Time) -> Time,
+    ) -> Time {
         let mut state = guard(&self.state);
 
         let next = if state.given && state.policy != Policy::Frozen {
-            state.time.saturating_add(1)
+            after(state.time).unwrap_or(state.time)
         } else {
             state.time
         };
 
-        let time = match state.policy {
+        let time = kept(match state.policy {
             Policy::System => system().max(next),
             Policy::Manual | Policy::Frozen => next,
-        };
+        });
 
-        state.time = time;
+        // What is frozen stays at what it was set to, whoever asks.
+        if state.policy != Policy::Frozen {
+            state.time = time;
+        }
+
         state.given = true;
         time
     }
@@ -287,34 +317,46 @@ impl fmt::Debug for Clock {
 
         f.debug_struct("Clock")
             .field("policy", &state.policy)
-            .field("time", &time::system_time(state.time))
+            .field("time", &to_std(state.time))
             .finish()
     }
 }
 
-/// The time that a change gets from the [system](Clock::system) clock that is
-/// shared by everything that is not in memory, so that what is staged on top of
-/// any of them never goes back.
+/// The [system](Clock::system) clock that is shared by everything that is not
+/// in memory, so that what is staged on top of any of them never goes back.
 #[cfg(feature = "staged")]
-pub(crate) fn now() -> i64 {
+fn shared() -> &'static Clock {
     static CLOCK: std::sync::OnceLock<Clock> = std::sync::OnceLock::new();
-    CLOCK.get_or_init(Clock::system).now()
+    CLOCK.get_or_init(Clock::system)
 }
 
-/// The time of the system, in nanoseconds since the Unix epoch.
+/// The time that a change gets from the clock that is [`shared`].
+#[cfg(feature = "staged")]
+pub(crate) fn now() -> Time {
+    shared().now()
+}
+
+/// The time that a change gets on Windows from the clock that is [`shared`].
+#[cfg(feature = "staged")]
+pub(crate) fn now_on_windows() -> windows::SystemTime {
+    shared().now_on_windows()
+}
+
+/// What a clock says for std, which can keep every time that one has.
+fn to_std(time: Time) -> SystemTime {
+    time.to_std().unwrap_or(UNIX_EPOCH)
+}
+
+/// The time of the system.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-fn system() -> i64 {
-    SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|time| i64::try_from(time.as_nanos()).ok())
-        .unwrap_or_default()
+fn system() -> Time {
+    Time::from_std(SystemTime::now()).unwrap_or(Time::UNIX_EPOCH)
 }
 
 /// There is no clock to read on `wasm32-unknown-unknown`, where
 /// `SystemTime::now` panics, so time there starts at the Unix epoch and only
-/// moves forward by a nanosecond with each change.
+/// moves forward by as little as there can be with each change.
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-fn system() -> i64 {
-    0
+fn system() -> Time {
+    Time::UNIX_EPOCH
 }

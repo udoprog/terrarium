@@ -29,10 +29,10 @@ use crate::unix::FilesystemExt;
 ///
 /// Times come from its [`Clock`], which to begin with goes by the time of the
 /// system. Every change gets a time later than the one before it, by a
-/// nanosecond if need be. Writing to a file moves when it was modified, and
-/// changing anything about it, such as its permission bits or names, moves
-/// when it was changed. A directory's times both move whenever something in it
-/// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
+/// nanosecond if need be, or 100 of them on Windows. Writing to a file moves
+/// when it was modified, and changing anything about it, such as its
+/// permission bits or names, moves when it was changed. A directory's times
+/// both move whenever something in it gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
 /// with [`Memory::set_clock`] to have time move only when a test moves it.
 ///
 /// # Examples

@@ -171,7 +171,7 @@ fn catch_up(clock: &Clock) {
     if let Some(now) = now
         && now > clock.time()
     {
-        // Setting a manual clock only fails some 292 years from the epoch.
+        // Setting a manual clock only fails for what the clock can't keep.
         let _ = clock.set(now);
     }
 }

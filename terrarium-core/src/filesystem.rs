@@ -3,8 +3,6 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows))]
 use std::string::String;
-#[cfg(any(unix, windows))]
-use std::time::SystemTime;
 
 #[cfg(any(unix, windows))]
 use alloc::vec::Vec;
@@ -17,9 +15,9 @@ use crate::metadata::Stat;
 use crate::native::{
     self, NativeDirBuilder, NativeFileTimes, NativeFilesystem, NativeMetadata, NativeOpenOptions,
 };
-use crate::time::Times;
 #[cfg(any(unix, windows))]
-use crate::time::nanos;
+use crate::time::SystemTime;
+use crate::time::Times;
 use crate::vtable::{FileVTable, LockVTable, call};
 #[cfg(any(unix, windows))]
 use crate::{Metadata, ReadDir};
@@ -332,9 +330,8 @@ impl File {
     /// # Errors
     ///
     /// Returns an error if they can't be set, such as on Windows if the file
-    /// is only open for reading, [`io::ErrorKind::InvalidInput`] if a time is
-    /// more than about 292 years from the Unix epoch, and
-    /// [`io::ErrorKind::Unsupported`] if one of them can't be set there.
+    /// is only open for reading, and [`io::ErrorKind::Unsupported`] if one of
+    /// them can't be set there.
     ///
     /// # Examples
     ///
@@ -354,7 +351,7 @@ impl File {
     /// ```
     #[cfg(any(unix, windows))]
     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
-        self.raw_set_times(times.times()?)
+        self.raw_set_times(times.native().times())
     }
 
     /// Set when the contents of the file were last modified, like
@@ -381,7 +378,7 @@ impl File {
     /// ```
     #[cfg(any(unix, windows))]
     #[inline]
-    pub fn set_modified(&self, time: SystemTime) -> io::Result<()> {
+    pub fn set_modified(&self, time: impl Into<SystemTime>) -> io::Result<()> {
         self.set_times(FileTimes::new().set_modified(time))
     }
 }
@@ -794,8 +791,8 @@ impl FileTimes {
     /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub const fn set_modified(mut self, time: SystemTime) -> Self {
-        self.modified = Some(time);
+    pub fn set_modified(mut self, time: impl Into<SystemTime>) -> Self {
+        self.modified = Some(time.into());
         self
     }
 
@@ -808,20 +805,19 @@ impl FileTimes {
     }
 
     #[doc(hidden)]
-    pub fn native(&self) -> io::Result<NativeFileTimes> {
-        self.times().map(NativeFileTimes::from_times)
-    }
+    pub fn native(&self) -> NativeFileTimes {
+        let mut times = NativeFileTimes::new();
 
-    /// The times in nanoseconds since the Unix epoch.
-    ///
-    /// # Errors
-    ///
-    /// With [`io::ErrorKind::InvalidInput`] if one is more than about 292
-    /// years from the epoch.
-    pub(crate) fn times(&self) -> io::Result<Times> {
-        Ok(Times::new()
-            .with_modified(self.modified.map(nanos).transpose()?)
-            .with_created(self.created.map(nanos).transpose()?))
+        if let Some(modified) = self.modified {
+            times = times.set_modified(modified.inner);
+        }
+
+        #[cfg(any(windows, target_vendor = "apple"))]
+        if let Some(created) = self.created {
+            times = times.set_created(created.inner);
+        }
+
+        times
     }
 }
 
@@ -1390,9 +1386,8 @@ impl Filesystem {
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed, with
-    /// [`io::ErrorKind::NotFound`] if nothing is there,
-    /// [`io::ErrorKind::InvalidInput`] if a time is more than about 292 years
-    /// from the Unix epoch, and [`io::ErrorKind::Unsupported`] if one of the
+    /// [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::Unsupported`] if one of the
     /// times can't be set there.
     ///
     /// # Examples
@@ -1412,7 +1407,7 @@ impl Filesystem {
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
         self.inner
-            .set_times(&*native::path(path.as_ref()), times.native()?)
+            .set_times(&*native::path(path.as_ref()), times.native())
     }
 
     /// Set the times of what is at a path, which is not followed if it is a
@@ -1442,7 +1437,7 @@ impl Filesystem {
     /// ```
     pub fn set_times_nofollow(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
         self.inner
-            .set_times_nofollow(&*native::path(path.as_ref()), times.native()?)
+            .set_times_nofollow(&*native::path(path.as_ref()), times.native())
     }
 
     /// Open a file for reading, following symbolic links.

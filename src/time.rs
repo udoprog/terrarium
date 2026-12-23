@@ -1,54 +1,50 @@
-//! Times as [`SystemTime`] and as what the filesystems of either platform
-//! keep, which is nanoseconds since the Unix epoch.
+//! Times, which are kept as what they are on Unix by the filesystems of either
+//! platform, and which of them to set.
 
 use std::io;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(any(unix, windows))]
+use std::time::SystemTime as StdSystemTime;
 
 use terrarium_core::backend;
 
 use crate::{unix, windows};
 
-/// When something was, from nanoseconds since the Unix epoch, which every one
-/// of them can be.
-pub(crate) fn system_time(nanos: i64) -> SystemTime {
-    let duration = Duration::from_nanos(nanos.unsigned_abs());
+/// A time the way that the filesystems of either platform keep it, which can
+/// be every one that there is on Windows as well.
+pub(crate) use crate::unix::SystemTime as Time;
 
-    let time = if nanos < 0 {
-        UNIX_EPOCH.checked_sub(duration)
-    } else {
-        UNIX_EPOCH.checked_add(duration)
-    };
-
-    time.unwrap_or(UNIX_EPOCH)
-}
-
-/// How many nanoseconds since the Unix epoch something was, which is
-/// [`system_time`] the other way.
-///
-/// # Errors
-///
-/// With [`io::ErrorKind::InvalidInput`] if it is too far from the epoch to
-/// be counted that way, which is more than about 292 years.
-#[cfg(any(feature = "memory", feature = "staged"))]
-pub(crate) fn nanos(time: SystemTime) -> io::Result<i64> {
-    let nanos = match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => i128::try_from(after.as_nanos()).ok(),
-        Err(before) => i128::try_from(before.duration().as_nanos())
-            .ok()
-            .and_then(i128::checked_neg),
-    };
-
-    nanos
-        .and_then(|nanos| i64::try_from(nanos).ok())
+/// The same time for std, which fails with [`io::ErrorKind::InvalidInput`] if
+/// it can't keep it on the platform that this is built for.
+#[cfg(any(unix, windows))]
+pub(crate) fn to_std(time: Time) -> io::Result<StdSystemTime> {
+    time.to_std()
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
-/// Which times to set on something, in nanoseconds since the Unix epoch,
-/// where those that are not there are left as they are.
+/// A time in seconds since the Unix epoch, to be shown.
+#[cfg(feature = "staged")]
+pub(crate) fn seconds(time: Time) -> impl core::fmt::Display {
+    let (sign, since) = match time.duration_since(Time::UNIX_EPOCH) {
+        Ok(after) => ("", after),
+        Err(before) => ("-", before.duration()),
+    };
+
+    core::fmt::from_fn(move |f| {
+        write!(f, "{sign}{}", since.as_secs())?;
+
+        match since.subsec_nanos() {
+            0 => Ok(()),
+            nanos => write!(f, ".{nanos:09}"),
+        }
+    })
+}
+
+/// Which times to set on something, where those that are not there are left as
+/// they are.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Times {
-    pub(crate) modified: Option<i64>,
-    pub(crate) created: Option<i64>,
+    pub(crate) modified: Option<Time>,
+    pub(crate) created: Option<Time>,
 }
 
 impl Times {
@@ -69,22 +65,37 @@ impl Times {
 
     /// Only those that are not already what `modified` and `created` are.
     #[cfg(feature = "staged")]
-    pub(crate) fn other_than(self, modified: i64, created: Option<i64>) -> Self {
+    pub(crate) fn other_than(self, modified: Time, created: Option<Time>) -> Self {
         Self {
             modified: self.modified.filter(|time| *time != modified),
             created: self.created.filter(|time| Some(*time) != created),
         }
     }
 
-    /// The same, in steps of 100 nanoseconds, which is what Windows keeps.
+    /// The same, as what Windows keeps, which fails for what it can't. The
+    /// first time that it has is taken to mean that a time is not to be
+    /// changed, so that can't be set either.
     #[cfg(any(feature = "memory", feature = "staged"))]
-    pub(crate) fn rounded(self) -> Self {
-        let round = |time: i64| time.div_euclid(100).saturating_mul(100);
+    pub(crate) fn for_windows(self) -> io::Result<Self> {
+        let round = |time: Time| {
+            let kept = windows::SystemTime::from_unix(time);
 
-        Self {
-            modified: self.modified.map(round),
-            created: self.created.map(round),
-        }
+            // Less is left out than what it can't tell apart.
+            let near = time
+                .duration_since(kept.to_unix())
+                .is_ok_and(|rest| rest.as_nanos() < 100);
+
+            if near && kept.filetime() > 0 {
+                Ok(kept.to_unix())
+            } else {
+                Err(io::Error::from(io::ErrorKind::InvalidInput))
+            }
+        };
+
+        Ok(Self {
+            modified: self.modified.map(round).transpose()?,
+            created: self.created.map(round).transpose()?,
+        })
     }
 }
 

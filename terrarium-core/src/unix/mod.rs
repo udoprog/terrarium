@@ -11,6 +11,7 @@ mod open_options;
 mod path;
 mod read_dir;
 pub(crate) mod rules;
+mod time;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;
@@ -21,11 +22,10 @@ pub use self::metadata::Metadata;
 pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
 pub use self::read_dir::{DirEntry, ReadDir};
+pub use self::time::SystemTime;
 
 #[cfg(unix)]
 use std::io;
-#[cfg(target_vendor = "apple")]
-use std::time::SystemTime;
 
 #[cfg(unix)]
 use crate::backend::unix::SealedFilesystem;
@@ -401,12 +401,12 @@ impl MetadataExt for crate::Metadata {
 
     #[inline]
     fn ctime(&self) -> i64 {
-        self.inner.changed().div_euclid(1_000_000_000)
+        self.inner.changed().secs()
     }
 
     #[inline]
     fn ctime_nsec(&self) -> i64 {
-        self.inner.changed().rem_euclid(1_000_000_000)
+        self.inner.changed().subsec_nanos().into()
     }
 }
 
@@ -682,14 +682,14 @@ pub trait FileTimesExt: ext::Sealed {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use = "it has to be given to `set_times` to do anything"]
-    fn set_created(self, time: SystemTime) -> Self;
+    fn set_created(self, time: impl Into<crate::SystemTime>) -> Self;
 }
 
 #[cfg(target_vendor = "apple")]
 impl FileTimesExt for crate::FileTimes {
     #[inline]
-    fn set_created(self, time: SystemTime) -> Self {
-        self.created(time)
+    fn set_created(self, time: impl Into<crate::SystemTime>) -> Self {
+        self.created(time.into())
     }
 }
 

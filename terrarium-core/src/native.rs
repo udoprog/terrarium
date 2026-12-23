@@ -18,12 +18,14 @@ pub(crate) use crate::unix::{
     DirBuilder as NativeDirBuilder, DirEntry as NativeDirEntry, FileTimes as NativeFileTimes,
     FileType as NativeFileType, Filesystem as NativeFilesystem, Metadata as NativeMetadata,
     OpenOptions as NativeOpenOptions, Path as NativePath, ReadDir as NativeReadDir,
+    SystemTime as NativeSystemTime,
 };
 #[cfg(windows)]
 pub(crate) use crate::windows::{
     DirBuilder as NativeDirBuilder, DirEntry as NativeDirEntry, FileTimes as NativeFileTimes,
     FileType as NativeFileType, Filesystem as NativeFilesystem, Metadata as NativeMetadata,
     OpenOptions as NativeOpenOptions, Path as NativePath, ReadDir as NativeReadDir,
+    SystemTime as NativeSystemTime,
 };
 
 /// What paths are made of on this platform.

@@ -46,7 +46,7 @@ static UNIX: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, 
             .with_case_sensitive(false)
             .with_set_created(true)
     })
-    .now(|_| 42)
+    .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))));
 
@@ -56,7 +56,7 @@ static WINDOWS_EMPTY: backend::windows::VTable =
 static WINDOWS: backend::windows::VTable =
     unsafe { backend::windows::VTable::new(clone, drop_value) }
         .rules(|_| backend::windows::Rules::new().with_nul(false))
-        .now(|_| 43)
+        .now(|_| windows::SystemTime::from_filetime(43))
         .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
         .rename(|_, _, _| Err(ErrorKind::CrossesDevices.into()))
         .open_with(|_, _, options| {
@@ -169,13 +169,13 @@ fn entries_that_are_there() {
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
     unsupported(fs.open("/a"));
-    assert_eq!(fs.now(), Some(42));
+    assert_eq!(fs.now(), Some(unix::SystemTime::from_secs(42)));
     let rules = fs.rules().unwrap();
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
     assert_eq!(fs.metadata(w(r"C:\a")).unwrap().kind(), Kind::Dir);
-    assert_eq!(fs.now(), Some(43));
+    assert_eq!(fs.now(), Some(windows::SystemTime::from_filetime(43)));
     let rules = fs.rules().unwrap();
     assert!(!rules.nul() && rules.open() && rules.typed());
 }
@@ -253,7 +253,7 @@ fn files() {
         })
         .metadata(|pointer| Ok(stat(unsafe { get(pointer) })))
         .set_times(|_, times| {
-            assert_eq!(times.modified(), Some(3));
+            assert_eq!(times.modified(), Some(unix::SystemTime::from_secs(3)));
             Ok(())
         });
 
@@ -276,7 +276,7 @@ fn files() {
     assert_eq!(file.read(&mut buf).unwrap(), 2);
     assert_eq!(buf, [1, 1]);
     assert_eq!(file.raw_metadata().unwrap().len(), 5);
-    file.raw_set_times(Times::new().with_modified(Some(3)))
+    file.raw_set_times(Times::new().with_modified(Some(unix::SystemTime::from_secs(3))))
         .unwrap();
     unsupported(file.write(b"a"));
     drop(file);

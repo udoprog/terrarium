@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 
 use crate::Capabilities;
 use crate::metadata::{Owner, Stat};
+use crate::time::Time;
 use crate::unix;
 use crate::unix::path::{self, Last};
 use crate::unix::{Path, PathBuf};
@@ -142,24 +143,19 @@ fn file_type(mode: libc::mode_t) -> unix::FileType {
     })
 }
 
-/// A time from nanoseconds since the Unix epoch.
+/// A time the way that the C library takes it.
 #[allow(
     clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions,
     reason = "what these are differs between platforms"
 )]
-fn timespec(nanos: i64) -> io::Result<libc::timespec> {
+fn timespec(time: Time) -> io::Result<libc::timespec> {
     // SAFETY: It is all integers, for which zero is a value, along with
     // padding on some platforms.
     let mut out = unsafe { core::mem::zeroed::<libc::timespec>() };
     let invalid = |_| io::Error::from(io::ErrorKind::InvalidInput);
-    out.tv_sec = nanos
-        .div_euclid(1_000_000_000)
-        .try_into()
-        .map_err(invalid)?;
-    out.tv_nsec = nanos
-        .rem_euclid(1_000_000_000)
-        .try_into()
-        .map_err(invalid)?;
+    out.tv_sec = time.secs().try_into().map_err(invalid)?;
+    out.tv_nsec = time.subsec_nanos().try_into().map_err(invalid)?;
     Ok(out)
 }
 
@@ -196,11 +192,11 @@ fn set_created(path: &Path, times: crate::time::Times, follow: bool) -> io::Resu
     let mut out = std::fs::FileTimes::new();
 
     if let Some(modified) = times.modified {
-        out = out.set_modified(crate::time::system_time(modified));
+        out = out.set_modified(crate::time::to_std(modified)?);
     }
 
     if let Some(created) = times.created {
-        out = out.set_created(crate::time::system_time(created));
+        out = out.set_created(crate::time::to_std(created)?);
     }
 
     let path = std::path::Path::new(OsStr::from_bytes(path.as_bytes()));
@@ -226,9 +222,9 @@ fn omitted() -> libc::timespec {
     out
 }
 
-/// Nanoseconds since the Unix epoch.
-fn nanos(seconds: i64, nanos: i64) -> i64 {
-    seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+/// A time from what the system says it is.
+fn time(seconds: i64, nanos: i64) -> Time {
+    Time::from_timespec(seconds, nanos.try_into().unwrap_or_default())
 }
 
 #[allow(
@@ -242,27 +238,24 @@ fn nanos(seconds: i64, nanos: i64) -> i64 {
 fn metadata(stat: &stat) -> unix::Metadata {
     #[cfg(not(target_os = "netbsd"))]
     let (changed, modified) = (
-        nanos(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
-        nanos(stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+        time(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+        time(stat.st_mtime as i64, stat.st_mtime_nsec as i64),
     );
 
     #[cfg(target_os = "netbsd")]
     let (changed, modified) = (
-        nanos(stat.st_ctime as i64, stat.st_ctimensec as i64),
-        nanos(stat.st_mtime as i64, stat.st_mtimensec as i64),
+        time(stat.st_ctime as i64, stat.st_ctimensec as i64),
+        time(stat.st_mtime as i64, stat.st_mtimensec as i64),
     );
 
     #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd"))]
-    let created = Some(nanos(
+    let created = Some(time(
         stat.st_birthtime as i64,
         stat.st_birthtime_nsec as i64,
     ));
 
     #[cfg(target_os = "netbsd")]
-    let created = Some(nanos(
-        stat.st_birthtime as i64,
-        stat.st_birthtimensec as i64,
-    ));
+    let created = Some(time(stat.st_birthtime as i64, stat.st_birthtimensec as i64));
 
     // Linux only says when something was created through `statx`.
     #[cfg(not(any(
@@ -304,9 +297,10 @@ mod statx {
 
     use crate::FileId;
     use crate::metadata::{Owner, Stat};
+    use crate::time::Time;
     use crate::unix;
 
-    use super::{cvt, kind, nanos};
+    use super::{cvt, kind};
 
     const UNKNOWN: u8 = 0;
     const PRESENT: u8 = 1;
@@ -380,7 +374,7 @@ mod statx {
         reason = "what these are differs between platforms, and this is what std does"
     )]
     fn from(out: &libc::statx) -> unix::Metadata {
-        let time = |t: libc::statx_timestamp| nanos(t.tv_sec, i64::from(t.tv_nsec));
+        let time = |t: libc::statx_timestamp| Time::from_timespec(t.tv_sec, t.tv_nsec);
         let mode = libc::mode_t::from(out.stx_mode);
         let dev = libc::makedev(out.stx_dev_major, out.stx_dev_minor);
 
