@@ -133,8 +133,8 @@ macro_rules! impl_dispatch {
                 $crate::native::NativeDispatch::open_with($inner, &$crate::native::path(path), options.native())
             }
 
-            fn create(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
-                $crate::native::NativeDispatch::create($inner, &$crate::native::path(path))
+            fn create_new(&$this, path: &std::path::Path) -> std::io::Result<$crate::File> {
+                $crate::native::NativeDispatch::create_new($inner, &$crate::native::path(path))
             }
 
             fn symlink(&$this, target: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {

@@ -45,7 +45,7 @@ pub(crate) trait Dispatch: Send + Sync + 'static {
 
     fn open_with(&self, path: &Path, options: &OpenOptions) -> io::Result<File>;
 
-    fn create(&self, path: &Path) -> io::Result<File>;
+    fn create_new(&self, path: &Path) -> io::Result<File>;
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 
@@ -120,7 +120,7 @@ macro_rules! impl_dispatch_api {
         $(#[$set_times_nofollow:meta])* set_times_nofollow;
         $(#[$open:meta])* open;
         $(#[$open_with:meta])* open_with;
-        $(#[$create:meta])* create;
+        $(#[$create_new:meta])* create_new;
         $(#[$symlink:meta])* symlink;
         $(#[$hard_link:meta])* hard_link;
         $(#[$copy:meta])* copy;
@@ -288,12 +288,12 @@ macro_rules! impl_dispatch_api {
                 $crate::filesystem::Dispatch::open_with(self, path.as_ref(), options)
             }
 
-            $(#[$create])*
-            pub fn create(
+            $(#[$create_new])*
+            pub fn create_new(
                 &self,
                 path: impl AsRef<std::path::Path>,
             ) -> std::io::Result<$crate::File> {
-                $crate::filesystem::Dispatch::create(self, path.as_ref())
+                $crate::filesystem::Dispatch::create_new(self, path.as_ref())
             }
 
             $(#[$symlink])*

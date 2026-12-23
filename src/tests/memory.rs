@@ -1,5 +1,4 @@
 use super::*;
-use crate::file::FileExt;
 
 #[test]
 fn waits_for_lock() {
@@ -75,7 +74,7 @@ fn fails() {
 #[test]
 fn resizing_fails() {
     let fs = Memory::new();
-    let mut file = fs.create(Path::new("/a")).unwrap();
+    let mut file = fs.create_new(Path::new("/a")).unwrap();
     file.write_all(b"a").unwrap();
 
     _ = fs.fail(0, 1);
@@ -95,7 +94,7 @@ fn resizing_fails() {
 fn resizing_drops_capabilities() {
     let fs = crate::unix::Memory::new();
     let path = b"/a";
-    let file = fs.create(path).unwrap();
+    let file = fs.create_new(path).unwrap();
     fs.set_capabilities(path, &["cap_net_raw"]).unwrap();
     file.set_len(0).unwrap();
     assert_eq!(fs.capabilities(path).unwrap(), crate::Capabilities::NONE);
@@ -151,7 +150,7 @@ fn case_sensitivity_is_configurable() {
 
     assert_eq!(fs.read(Path::new("/file")).unwrap(), b"hello");
     assert_eq!(
-        fs.create(Path::new("/FILE")).err().unwrap().kind(),
+        fs.create_new(Path::new("/FILE")).err().unwrap().kind(),
         AlreadyExists
     );
     assert_eq!(walked(fs.clone(), "/"), [native("/File")]);
@@ -404,7 +403,7 @@ mod windows {
     #[test]
     fn names_like_ntfs() {
         let fs = windows::Memory::default();
-        let kind = |path: &str| fs.create(w(path)).map(drop).unwrap_err().kind();
+        let kind = |path: &str| fs.create_new(w(path)).map(drop).unwrap_err().kind();
 
         // One dot at the end of a name on the way is left out, and all dots
         // and spaces at the end of the last.
@@ -438,7 +437,7 @@ mod windows {
 
         // A name is at most 255 units long, however long a path is.
         let long = "n".repeat(255);
-        fs.create(w(&format!(r"C:\{long}"))).unwrap();
+        fs.create_new(w(&format!(r"C:\{long}"))).unwrap();
         assert_eq!(kind(&format!(r"C:\{long}n")), InvalidFilename);
         let deep = format!(r"C:\dir\{long}\{long}\{long}");
         fs.create_dir_all(w(&deep)).unwrap();
@@ -630,7 +629,7 @@ mod windows {
         put(&fs, r"C:\file", b"");
 
         assert_eq!(read(&fs, r"C:\file\x").unwrap_err().kind(), NotFound);
-        let error = fs.create(w(r"C:\file\x")).err().unwrap();
+        let error = fs.create_new(w(r"C:\file\x")).err().unwrap();
         assert_eq!(error.kind(), NotFound);
         let error = fs.create_dir_all(w(r"C:\file\x")).unwrap_err();
         assert_eq!(error.kind(), AlreadyExists);
@@ -735,7 +734,7 @@ mod windows {
             assert_eq!(kind(fs.metadata(w(path)).map(drop)), NotADirectory);
             assert_eq!(kind(fs.symlink_metadata(w(path)).map(drop)), NotADirectory);
             assert_eq!(kind(fs.open(w(path)).map(drop)), NotADirectory);
-            assert_eq!(kind(fs.create(w(path)).map(drop)), NotADirectory);
+            assert_eq!(kind(fs.create_new(w(path)).map(drop)), NotADirectory);
             assert_eq!(kind(fs.remove_file(w(path))), NotADirectory);
             assert_eq!(kind(fs.rename(w(path), w(r"C:\moved"))), NotADirectory);
             assert_eq!(kind(fs.hard_link(w(path), w(r"C:\linked"))), NotADirectory);
@@ -744,7 +743,7 @@ mod windows {
         // Nothing but a directory can be made where nothing is either, but a
         // hard link can be.
         let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
-        assert_eq!(kind(fs.create(w(r"C:\new\")).map(drop)), NotADirectory);
+        assert_eq!(kind(fs.create_new(w(r"C:\new\")).map(drop)), NotADirectory);
         assert_eq!(kind(fs.symlink(w("file"), w(r"C:\new\"))), NotADirectory);
         assert_eq!(kind(fs.copy(w(r"C:\file"), w(r"C:\new\"))), NotADirectory);
         assert_eq!(kind(fs.copy(w(r"C:\file\"), w(r"C:\new"))), NotADirectory);
@@ -754,12 +753,15 @@ mod windows {
         // What is a directory is as it was.
         assert!(fs.metadata(w(r"C:\dir\")).unwrap().kind() == crate::Kind::Dir);
         assert!(fs.metadata(w(r"C:\to_dir\")).unwrap().kind() == crate::Kind::Dir);
-        assert_eq!(kind(fs.create(w(r"C:\dir\")).map(drop)), PermissionDenied);
+        assert_eq!(
+            kind(fs.create_new(w(r"C:\dir\")).map(drop)),
+            PermissionDenied
+        );
 
         // Unless the separator is ignored.
         fs.strict_trailing_separators(false);
         assert_eq!(fs.metadata(w(r"C:\file\")).unwrap().len(), 1);
-        fs.create(w(r"C:\new\")).unwrap();
+        fs.create_new(w(r"C:\new\")).unwrap();
         fs.rename(w(r"C:\new\"), w(r"C:\renamed")).unwrap();
         assert_eq!(
             windows_walked(fs.clone(), w(r"C:\")),
@@ -829,7 +831,7 @@ mod windows {
             drop(writer);
             assert_eq!(rename(r"C:\b", r"C:\c"), Ok(()));
 
-            let made = fs.create(w(r"C:\a")).unwrap();
+            let made = fs.create_new(w(r"C:\a")).unwrap();
             assert_eq!(rename(r"C:\c", r"C:\a"), Err(PermissionDenied));
             drop(made);
 
@@ -1024,7 +1026,7 @@ mod windows {
             r"\\.\NUL",
             r"\\?\NUL",
         ] {
-            fs.create(w(path)).unwrap().write_all(b"gone").unwrap();
+            fs.create_new(w(path)).unwrap().write_all(b"gone").unwrap();
             let options = OpenOptions::new().append(true).clone();
             fs.open_with(w(path), &options)
                 .unwrap()
@@ -1036,7 +1038,7 @@ mod windows {
         assert!(windows_walked(fs.clone(), w(r"C:\")).is_empty());
 
         // Not after `\\?\`, or before a separator.
-        fs.create(w(r"\\?\C:\dir\NUL"))
+        fs.create_new(w(r"\\?\C:\dir\NUL"))
             .unwrap()
             .write_all(b"kept")
             .unwrap();
@@ -1044,7 +1046,10 @@ mod windows {
         assert_eq!(fs.metadata(w(r"C:\NUL\")).unwrap_err().kind(), NotFound);
 
         fs.nul_device(false);
-        fs.create(w(r"C:\NUL")).unwrap().write_all(b"kept").unwrap();
+        fs.create_new(w(r"C:\NUL"))
+            .unwrap()
+            .write_all(b"kept")
+            .unwrap();
         assert_eq!(read(&fs, r"C:\nul").unwrap(), b"kept");
         assert_eq!(
             windows_walked(fs.clone(), w(r"C:\")),
@@ -1096,7 +1101,7 @@ fn clocks_reach_open_files() {
 
     let fs = Memory::new();
     let path = Path::new("/file");
-    let mut file = fs.create(path).unwrap();
+    let mut file = fs.create_new(path).unwrap();
 
     let clock = Clock::frozen();
     clock.set(UNIX_EPOCH + Duration::from_secs(5)).unwrap();
@@ -1217,7 +1222,7 @@ fn created_times() {
     let options = OpenOptions::new().write(true).truncate(true).clone();
     let mut file = staged.open_with(Path::new("/dir/moved"), &options).unwrap();
     file.write_all(b"staged").unwrap();
-    staged.create(Path::new("/dir/new")).unwrap();
+    staged.create_new(Path::new("/dir/new")).unwrap();
     assert_eq!(created(&staged, "/dir/moved"), UNIX_EPOCH);
     assert_eq!(created(&staged, "/dir/new"), later + Duration::from_secs(1));
 }
@@ -1241,7 +1246,7 @@ fn names_and_blocks() {
         assert_eq!(look(b"/file"), (1, blocks), "{len}");
     }
 
-    let mut open = fs.create(b"/open").unwrap();
+    let mut open = fs.create_new(b"/open").unwrap();
     fs.hard_link(b"/open", b"/dir/hard").unwrap();
     open.write_all(&[0; 513]).unwrap();
     assert_eq!(look(b"/dir/hard"), (2, 2));
@@ -1255,7 +1260,7 @@ fn names_and_blocks() {
     fs.rename(b"/open", b"/file").unwrap();
     assert_eq!(look(b"/file"), (1, 2));
     open.set_len(1).unwrap();
-    let metadata = open.stat().unwrap();
+    let metadata = crate::file::stat(&open).unwrap();
     assert_eq!((metadata.nlink, metadata.blocks), (Some(0), Some(1)));
 
     fs.symlink(b"file", b"/link").unwrap();

@@ -292,12 +292,13 @@ impl fmt::Debug for Clock {
     }
 }
 
-/// The [system](Clock::system) clock that is shared by everything that is not
-/// in memory, so that what is staged on top of any of them never goes back.
+/// The time that a change gets from the [system](Clock::system) clock that is
+/// shared by everything that is not in memory, so that what is staged on top of
+/// any of them never goes back.
 #[cfg(feature = "staged")]
-pub(crate) fn process() -> Clock {
+pub(crate) fn now() -> i64 {
     static CLOCK: std::sync::OnceLock<Clock> = std::sync::OnceLock::new();
-    CLOCK.get_or_init(Clock::system).clone()
+    CLOCK.get_or_init(Clock::system).now()
 }
 
 /// The time of the system, in nanoseconds since the Unix epoch.

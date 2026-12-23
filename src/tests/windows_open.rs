@@ -25,7 +25,7 @@ fn run(fs: &windows::Filesystem, settle: &dyn Fn(), script: &[&'static str]) -> 
 
         match words[0] {
             "settle" => settle(),
-            "write" => fs.create(path(1))?.write_all(words[2].as_bytes())?,
+            "write" => fs.create_new(path(1))?.write_all(words[2].as_bytes())?,
             "append" => fs
                 .open_with(path(1), windows::OpenOptions::new().append(true))?
                 .write_all(words[2].as_bytes())?,
@@ -369,7 +369,7 @@ pub(super) fn replaces(
     let (a, b) = (path("a"), path("b"));
 
     for (path, data) in [(&a, "hello"), (&b, "other")] {
-        let mut file = base.create(path.as_slice()).unwrap();
+        let mut file = base.create_new(path.as_slice()).unwrap();
         file.write_all(data.as_bytes()).unwrap();
     }
 

@@ -35,7 +35,7 @@ use super::common::{self, Diff, OperationKind, Source};
 /// use terrarium::{ChangeKind, Memory, Staged};
 ///
 /// let staged = Staged::new(Memory::new());
-/// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+/// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
 /// assert_eq!(staged.changes()?[0].change, ChangeKind::Created);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -64,7 +64,7 @@ pub enum ChangeKind<P = PathBuf> {
 /// use terrarium::{Memory, Staged};
 ///
 /// let staged = Staged::new(Memory::new());
-/// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+/// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
 /// let change = &staged.changes()?[0];
 /// assert_eq!(change.path, Path::new("/file"));
 /// assert!(change.before.is_none());
@@ -82,7 +82,7 @@ pub enum ChangeKind<P = PathBuf> {
 /// use terrarium::{Memory, Staged};
 ///
 /// let staged = Staged::new(Memory::new());
-/// staged.create(Path::new(r"C:\file"))?.write_all(b"hello")?;
+/// staged.create_new(Path::new(r"C:\file"))?.write_all(b"hello")?;
 /// let change = &staged.changes()?[0];
 /// assert_eq!(change.path, Path::new(r"C:\file"));
 /// assert!(change.before.is_none());
@@ -112,7 +112,7 @@ pub struct Change<P = PathBuf> {
 /// use terrarium::{Memory, Staged};
 ///
 /// let staged = Staged::new(Memory::new());
-/// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+/// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
 /// let contents = staged.changes()?[0].after.as_ref().unwrap().clone();
 /// assert_eq!(contents.metadata().len(), 5);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -543,7 +543,7 @@ impl Contents<PathBuf> {
     ///
     /// let base = Memory::new();
     /// let staged = Staged::new(base);
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind(), Kind::File);
     /// assert_eq!(metadata.len(), 5);
@@ -566,7 +566,7 @@ impl Contents<unix::PathBuf> {
     /// use terrarium::{Kind, unix};
     ///
     /// let staged = unix::Staged::new(unix::Memory::new());
-    /// drop(staged.create(b"/program")?);
+    /// drop(staged.create_new(b"/program")?);
     /// staged.set_mode(b"/program", 0o755)?;
     /// let metadata = staged.changes()?[0].after.as_ref().unwrap().metadata();
     /// assert_eq!(metadata.kind(), Kind::File);
@@ -618,7 +618,7 @@ impl<P> Contents<P> {
     ///
     /// let base = Memory::new();
     /// let staged = Staged::new(base);
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let mut file = staged.changes()?[0].after.as_ref().unwrap().open()?;
     /// let mut text = String::new();
     /// file.read_to_string(&mut text)?;
@@ -748,7 +748,7 @@ impl<P> Change<P> {
     ///
     /// let base = Memory::new();
     /// let staged = Staged::new(base);
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.changes()?[0].kind(), Some(Kind::File));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

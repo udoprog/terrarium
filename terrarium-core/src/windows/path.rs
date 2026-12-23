@@ -64,7 +64,7 @@ impl Path {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows;
+    /// use terrarium_core::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let units = w(r"C:\dir");
@@ -107,7 +107,7 @@ impl Path {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows;
+    /// use terrarium_core::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let units = w(r"C:\dir");
@@ -216,7 +216,7 @@ impl PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows;
+    /// use terrarium_core::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let units = w(r"C:\dir");
@@ -308,7 +308,7 @@ impl FromIterator<u16> for PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows;
+    /// use terrarium_core::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let units = w(r"C:\dir");
@@ -332,7 +332,7 @@ impl<'a> FromIterator<&'a u16> for PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::windows;
+    /// use terrarium_core::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let units = w(r"C:\dir");

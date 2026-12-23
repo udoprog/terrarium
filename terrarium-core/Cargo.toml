@@ -3,6 +3,7 @@ name = "terrarium-core"
 version = "1.0.0"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
+rust-version = "1.88"
 description = "The filesystem handle of terrarium, for libraries that work with any filesystem."
 documentation = "https://docs.rs/terrarium-core"
 readme = "README.md"
@@ -14,6 +15,11 @@ categories = ["filesystem"]
 
 [package.metadata.docs.rs]
 all-features = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
 
 [features]
 default = ["std", "alloc"]

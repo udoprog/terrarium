@@ -31,7 +31,7 @@ macro_rules! check {
         // Which might be in the layer below already.
         for path in ["/dir/a", "/dir/b", "/dir/c"] {
             if fs.symlink_metadata(&$units(path)).is_err() {
-                fs.create(&$units(path)).unwrap();
+                fs.create_new(&$units(path)).unwrap();
             }
         }
 
@@ -45,7 +45,7 @@ macro_rules! check {
         // What is removed before it is reached is not read, and what is
         // added after where it is up to is.
         fs.remove_file(&$units("/dir/b")).unwrap();
-        fs.create(&$units("/dir/d")).unwrap();
+        fs.create_new(&$units("/dir/d")).unwrap();
 
         let rest = entries
             .by_ref()
@@ -75,7 +75,7 @@ macro_rules! check {
         fs.remove_dir_all(&$units("/dir")).unwrap();
         assert!(entries.next().is_none());
         fs.create_dir_all(&$units("/dir")).unwrap();
-        fs.create(&$units("/dir/e")).unwrap();
+        fs.create_new(&$units("/dir/e")).unwrap();
         assert!(entries.next().is_none());
 
         assert_eq!(
@@ -125,7 +125,7 @@ fn staged_stacks_read_as_they_go() {
     base.create_dir_all(b"/dir").unwrap();
     base.put(b"/dir/a", b"").unwrap();
     let middle: unix::Filesystem = unix::Staged::new(base).into();
-    middle.create(b"/dir/b").unwrap();
+    middle.create_new(b"/dir/b").unwrap();
     check!(unix::Staged::new(middle), unix);
 }
 
@@ -133,8 +133,8 @@ fn staged_stacks_read_as_they_go() {
 fn dropping_part_way_releases_nothing_shared() {
     let fs: windows::Filesystem = windows::Memory::new().into();
     fs.create_dir_all(windows("/dir")).unwrap();
-    fs.create(windows("/dir/a")).unwrap();
-    fs.create(windows("/dir/b")).unwrap();
+    fs.create_new(windows("/dir/a")).unwrap();
+    fs.create_new(windows("/dir/b")).unwrap();
 
     let mut entries = fs.read_dir(windows("/dir")).unwrap();
     entries.next().unwrap().unwrap();
@@ -196,7 +196,7 @@ fn windows_links_are_to_directories_or_files() {
     // Where they are made in what is staged.
     let staged = windows::Staged::new(windows::Memory::new());
     staged.create_dir_all(windows("/dir")).unwrap();
-    staged.create(windows("/file")).unwrap();
+    staged.create_new(windows("/file")).unwrap();
     staged.symlink(windows("/dir"), windows("/to_dir")).unwrap();
     staged
         .symlink(windows("/file"), windows("/to_file"))

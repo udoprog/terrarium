@@ -2,12 +2,14 @@
 
 use std::io;
 
+use core::fmt;
 use core::ptr::NonNull;
 
 use alloc::vec::Vec;
 
 use crate::vtable::call;
 use crate::windows;
+use crate::windows::rules::Rules;
 use crate::windows::vtable::VTable;
 use crate::windows::{Path, PathBuf};
 use crate::{File, Kind, Lock};
@@ -60,23 +62,23 @@ impl Filesystem {
         Self { pointer, vtable }
     }
 
-    /// Ask what is erased for something that is only known to what made it,
-    /// which it does not have to have.
+    /// How it treats what platforms differ on, unless it does not say.
     #[doc(hidden)]
     #[must_use]
-    pub fn provide<T>(&self) -> Option<T>
-    where
-        T: 'static,
-    {
-        let mut slot = None::<T>;
+    pub fn rules(&self) -> Option<Rules> {
+        // SAFETY: The vtable is for what the pointer is to, which is kept
+        // alive by this.
+        self.vtable.rules.map(|f| unsafe { f(self.pointer) })
+    }
 
-        if let Some(provide) = self.vtable.provide {
-            // SAFETY: The vtable is for what the pointer is to, which is kept
-            // alive by this.
-            unsafe { provide(self.pointer, &mut slot) };
-        }
-
-        slot
+    /// The time that a change gets, in nanoseconds since the Unix epoch,
+    /// unless it does not say, in which case it is the time of the system.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn now(&self) -> Option<i64> {
+        // SAFETY: The vtable is for what the pointer is to, which is kept
+        // alive by this.
+        self.vtable.now.map(|f| unsafe { f(self.pointer) })
     }
 
     /// The current directory, which relative paths are from.
@@ -103,7 +105,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -127,7 +131,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, or if it is a
+    /// symbolic link that leads to nothing. It can fail for other reasons as
+    /// well.
     ///
     /// # Examples
     ///
@@ -153,7 +159,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -332,7 +339,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -354,7 +362,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -380,7 +389,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -407,7 +418,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is there that is not
+    /// a directory. Those that were made before something went wrong are left.
+    /// It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -523,8 +536,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed, or
-    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::PermissionDenied`] if it is a directory. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -550,7 +564,13 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there and the options do
+    /// not make it, [`io::ErrorKind::AlreadyExists`] if something is there and
+    /// they only make a new one, and [`io::ErrorKind::InvalidInput`] if they
+    /// make no sense, see [`OpenOptions`]. It can fail for other reasons as
+    /// well.
+    ///
+    /// [`OpenOptions`]: crate::windows::OpenOptions
     ///
     /// # Examples
     ///
@@ -579,7 +599,10 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is there, which is
+    /// [`io::ErrorKind::PermissionDenied`] if it is a directory, and
+    /// [`io::ErrorKind::NotFound`] if the directory that it is to be in is
+    /// not. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -589,21 +612,23 @@ impl Filesystem {
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let fs = windows::Filesystem::from(windows::Memory::new());
-    /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// fs.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
-    /// assert!(fs.create(&w(r"C:\file")).is_err());
+    /// assert!(fs.create_new(&w(r"C:\file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        call!(self.create(path))
+        call!(self.create_new(path))
     }
 
     /// Make a symbolic link at `path` that leads to `target`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is at `path`, and
+    /// [`io::ErrorKind::NotFound`] if the directory that it is to be in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -628,7 +653,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `original`, and
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `path`. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -653,7 +680,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `from`, and
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `to`, which is
+    /// never replaced. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -679,7 +708,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -735,7 +765,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -759,7 +790,10 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there,
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory, and
+    /// [`io::ErrorKind::DirectoryNotEmpty`] if there is something in it. It
+    /// can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -782,7 +816,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. What was removed
+    /// before something went wrong stays removed. It can fail for other
+    /// reasons as well.
     ///
     /// # Examples
     ///
@@ -807,7 +843,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -833,7 +870,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -858,7 +896,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -884,7 +923,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -934,7 +974,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is at `path`, and
+    /// [`io::ErrorKind::NotFound`] if the directory that it is to be in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -957,7 +999,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is at `path`, and
+    /// [`io::ErrorKind::NotFound`] if the directory that it is to be in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1052,6 +1096,12 @@ impl Drop for Filesystem {
     fn drop(&mut self) {
         // SAFETY: This gives back the strong reference that it holds.
         unsafe { (self.vtable.drop)(self.pointer) };
+    }
+}
+
+impl fmt::Debug for Filesystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filesystem").finish_non_exhaustive()
     }
 }
 

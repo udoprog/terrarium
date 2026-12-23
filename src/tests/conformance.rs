@@ -40,7 +40,7 @@ impl Profile {
     /// Find out how the filesystem that `root` is in behaves.
     fn of(fs: &Filesystem, root: &Path) -> Self {
         let probe = root.join("CaseProbe");
-        fs.create(&probe).unwrap();
+        fs.create_new(&probe).unwrap();
         let case_sensitive = fs.symlink_metadata(root.join("caseprobe")).is_err();
         fs.remove_file(&probe).unwrap();
         Self { case_sensitive }
@@ -62,7 +62,7 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
         let out = match words[0] {
             "mkdir" => fs.create_dir_all(path(1)).map(|()| String::new())?,
             "write" => {
-                let mut file = fs.create(path(1))?;
+                let mut file = fs.create_new(path(1))?;
                 file.write_all(words.get(2).unwrap_or(&"").as_bytes())?;
                 String::new()
             }

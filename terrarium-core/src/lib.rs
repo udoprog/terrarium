@@ -18,6 +18,22 @@
 //!
 //! <br>
 //!
+//! ## Usage
+//!
+//! A library depends on this, and on [terrarium] only to be tested:
+//!
+//! ```toml
+//! [dependencies]
+//! terrarium-core = "1.0.0"
+//!
+//! [dev-dependencies]
+//! terrarium = "0.10.0"
+//! ```
+//!
+//! This works with Rust 1.88 and later.
+//!
+//! <br>
+//!
 //! ## Examples
 //!
 //! A library only needs what is here:
@@ -58,6 +74,9 @@
 //! [`Filesystem`] here turns into the one in the module for the platform that
 //! this is built for, and back, with `From`.
 //!
+//! Where it is built for neither of them, such as for WebAssembly, there is no
+//! [`Filesystem`] here, and only the ones in [`unix`] and [`windows`].
+//!
 //! <br>
 //!
 //! ## Features
@@ -69,7 +88,7 @@
 
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![cfg_attr(docsrs, doc(auto_cfg))]
+#![cfg_attr(docsrs, doc(auto_cfg(hide(feature, values("std", "alloc")))))]
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
@@ -126,7 +145,7 @@ mod vtable;
 pub mod windows;
 
 #[cfg(all(feature = "std", feature = "alloc"))]
-pub use self::capabilities::Capabilities;
+pub use self::capabilities::{Capabilities, ParseCapabilitiesError};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 pub use self::file_type::FileType;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]

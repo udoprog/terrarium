@@ -9,6 +9,7 @@ use std::time::SystemTime;
 #[cfg(any(unix, windows))]
 use alloc::vec::Vec;
 
+use core::fmt;
 use core::ptr::NonNull;
 
 #[cfg(unix)]
@@ -109,7 +110,7 @@ const STAGED_DEVICE: u64 = u64::MAX;
 /// Files implement [`Read`], [`Write`], and [`Seek`], and so does `&File`, as
 /// with [`std::fs::File`]: there is one position where the next read or write
 /// happens, whichever way it is used. Files are obtained from
-/// [`Filesystem::open`], [`Filesystem::create`], and
+/// [`Filesystem::open`], [`Filesystem::create_new`], and
 /// [`Filesystem::open_with`].
 ///
 /// # Examples
@@ -120,7 +121,7 @@ const STAGED_DEVICE: u64 = u64::MAX;
 /// use terrarium::Memory;
 ///
 /// let fs = Memory::new();
-/// let mut file = fs.create(Path::new("/file"))?;
+/// let mut file = fs.create_new(Path::new("/file"))?;
 /// file.write_all(b"hello")?;
 /// drop(file);
 /// let mut text = String::new();
@@ -230,7 +231,7 @@ impl File {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.seek(std::io::SeekFrom::Start(1))?;
     /// assert_eq!(file.metadata()?.len(), 5);
@@ -262,7 +263,7 @@ impl File {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.sync_all()?;
     /// # Ok::<(), std::io::Error>(())
@@ -289,7 +290,7 @@ impl File {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.sync_data()?;
     /// # Ok::<(), std::io::Error>(())
@@ -316,7 +317,7 @@ impl File {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// file.set_len(2)?;
     /// assert_eq!(fs.read(Path::new("/file"))?, b"he");
@@ -346,7 +347,7 @@ impl File {
     /// use terrarium::{FileTimes, Memory};
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// file.set_times(FileTimes::new().set_modified(time))?;
@@ -374,7 +375,7 @@ impl File {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let file = fs.create(Path::new("/file"))?;
+    /// let file = fs.create_new(Path::new("/file"))?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// file.set_modified(time)?;
     /// assert_eq!(fs.metadata(Path::new("/file"))?.modified()?, time);
@@ -448,6 +449,12 @@ impl Drop for File {
     }
 }
 
+impl fmt::Debug for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("File").finish_non_exhaustive()
+    }
+}
+
 // SAFETY: What makes a vtable promises that it works from any thread, and from
 // several at once.
 unsafe impl Send for File {}
@@ -462,7 +469,7 @@ unsafe impl Sync for File {}
 /// appending, or if it asks to both truncate and append without `create_new`.
 ///
 /// On Unix, a file which is created gets the permission bits that
-/// [`Filesystem::create`] gives it.
+/// [`Filesystem::create_new`] gives it.
 ///
 /// [`InvalidInput`]: io::ErrorKind::InvalidInput
 ///
@@ -796,8 +803,8 @@ impl FileTimes {
 
     /// Set when it was created, which `windows::FileTimesExt` and
     /// `unix::FileTimesExt` do.
-    #[doc(hidden)]
-    pub const fn created(mut self, time: SystemTime) -> Self {
+    #[cfg(any(windows, target_vendor = "apple"))]
+    pub(crate) const fn created(mut self, time: SystemTime) -> Self {
         self.created = Some(time);
         self
     }
@@ -870,15 +877,23 @@ impl Drop for Lock {
     }
 }
 
+impl fmt::Debug for Lock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lock").finish_non_exhaustive()
+    }
+}
+
 // SAFETY: What is erased can be used from any thread, as the vtable says.
 unsafe impl Send for Lock {}
+// SAFETY: A shared reference gives other threads nothing to use it with.
+unsafe impl Sync for Lock {}
 
 /// What something in a filesystem is.
 ///
 /// # Examples
 ///
 /// ```
-/// use terrarium::Kind;
+/// use terrarium_core::Kind;
 ///
 /// assert_ne!(Kind::File, Kind::Dir);
 /// assert_ne!(Kind::Symlink, Kind::Other);
@@ -936,7 +951,7 @@ pub enum Kind {
 /// let fs = Memory::new();
 /// let path = Path::new("/hello.txt");
 /// fs.create_dir_all(Path::new("/"))?;
-/// fs.create(path)?.write_all(b"hello")?;
+/// fs.create_new(path)?.write_all(b"hello")?;
 /// assert_eq!(fs.read_to_string(path)?, "hello");
 ///
 /// // The same filesystem, which code that works with any of them can use.
@@ -948,6 +963,13 @@ pub enum Kind {
 #[derive(Clone)]
 pub struct Filesystem {
     inner: NativeFilesystem,
+}
+
+#[cfg(any(unix, windows))]
+impl fmt::Debug for Filesystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filesystem").finish_non_exhaustive()
+    }
 }
 
 /// The same filesystem, given paths.
@@ -993,7 +1015,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1034,7 +1058,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, or if it is a
+    /// symbolic link that leads to nothing. It can fail for other reasons as
+    /// well.
     ///
     /// # Examples
     ///
@@ -1058,7 +1084,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem entry cannot be looked up.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -1207,7 +1234,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::InvalidInput`] if it is not a symbolic link on Unix.
+    /// It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1230,7 +1259,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -1275,7 +1305,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1332,7 +1364,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is there that is not
+    /// a directory. Those that were made before something went wrong are left.
+    /// It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1474,9 +1508,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed, or
-    /// with [`io::ErrorKind::PermissionDenied`] if it is a directory on
-    /// Windows.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::PermissionDenied`] if it is a directory on Windows. It
+    /// can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1520,9 +1554,11 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed, or
-    /// with [`io::ErrorKind::InvalidInput`] if the options make no sense, see
-    /// [`OpenOptions`].
+    /// With [`io::ErrorKind::NotFound`] if nothing is there and the options do
+    /// not make it, [`io::ErrorKind::AlreadyExists`] if something is there and
+    /// they only make a new one, and [`io::ErrorKind::InvalidInput`] if they
+    /// make no sense, see [`OpenOptions`]. It can fail for other reasons as
+    /// well.
     ///
     /// # Examples
     ///
@@ -1556,7 +1592,10 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is there, which is
+    /// [`io::ErrorKind::PermissionDenied`] if it is a directory on Windows,
+    /// and [`io::ErrorKind::NotFound`] if the directory that it is to be in is
+    /// not. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1566,21 +1605,23 @@ impl Filesystem {
     /// use terrarium::{Filesystem, Memory};
     ///
     /// let fs = Filesystem::from(Memory::new());
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        self.inner.create(&*native::path(path.as_ref()))
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        self.inner.create_new(&*native::path(path.as_ref()))
     }
 
     /// Create a symbolic link at `path` which leads to `target`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::AlreadyExists`] if something is at `path`, and
+    /// [`io::ErrorKind::NotFound`] if the directory that it is to be in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1604,7 +1645,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `original`, and
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `path`. It can fail
+    /// for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1631,7 +1674,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `from`, and
+    /// [`io::ErrorKind::AlreadyExists`] if something is at `to`, which is
+    /// never replaced. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1655,7 +1700,10 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at `from`, and
+    /// [`io::ErrorKind::DirectoryNotEmpty`] if both are directories and there
+    /// is something in the one at `to` on Unix. It can fail for other reasons
+    /// as well.
     ///
     /// # Examples
     ///
@@ -1683,7 +1731,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is at one of them, and
+    /// [`io::ErrorKind::Unsupported`] where this can't be done, which includes
+    /// all of Windows. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1730,7 +1780,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. What it is for a
+    /// directory depends on the platform. It can fail for other reasons as
+    /// well.
     ///
     /// # Examples
     ///
@@ -1753,7 +1805,10 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there,
+    /// [`io::ErrorKind::NotADirectory`] if it is not a directory, and
+    /// [`io::ErrorKind::DirectoryNotEmpty`] if there is something in it. It
+    /// can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1775,7 +1830,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. What was removed
+    /// before something went wrong stays removed. It can fail for other
+    /// reasons as well.
     ///
     /// # Examples
     ///
@@ -1799,7 +1856,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1822,7 +1880,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1848,7 +1907,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1875,7 +1935,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not
+    /// there. It can fail for other reasons as well.
     ///
     /// # Examples
     ///
@@ -1900,7 +1961,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///
@@ -1924,7 +1986,9 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// Returns an error if the filesystem operation cannot be completed.
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::InvalidData`] if it is not UTF-8. It can fail for
+    /// other reasons as well.
     ///
     /// # Examples
     ///

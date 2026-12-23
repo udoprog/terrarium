@@ -17,8 +17,12 @@
 //!   added later has an entry of its own in the vtable, which is what is
 //!   called when it is set, and that fails with [`Unsupported`] where the
 //!   entry is not there rather than leave out what was asked for.
-//! * What only `terrarium` knows about is asked for with `provide`, by its
-//!   type, which nothing here has to name.
+//! * What takes one of them without going through a vtable, which is what is
+//!   called on a filesystem itself, asks its `check` first. That fails once it
+//!   asks for something that was not there when `check` was added.
+//! * A type here can get any method later, which is then what is called rather
+//!   than one of the same name in an extension trait. So nothing calls a
+//!   method on one of them that is not from here.
 //!
 //! The signature of an entry never changes. One that needs another is a new
 //! entry, which the old one is used in place of where it is not there.
@@ -37,10 +41,12 @@ pub use crate::vtable::{FileVTable, LockVTable};
 /// What a filesystem that behaves like on Unix is made with.
 pub mod unix {
     pub use crate::unix::file_type::RawKind;
+    pub use crate::unix::rules::Rules;
     pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable};
 }
 
 /// What a filesystem that behaves like on Windows is made with.
 pub mod windows {
+    pub use crate::windows::rules::Rules;
     pub use crate::windows::vtable::{Entry, ReadDirVTable, VTable};
 }

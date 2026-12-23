@@ -1,5 +1,8 @@
 use crate::capabilities::{ALL, Capabilities};
 
+use core::error::Error;
+
+use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -39,12 +42,30 @@ fn numbers() {
     }
 }
 
+/// One that was added after these were written is not lost.
 #[test]
-fn explains() {
-    let both = Capabilities::parse(["cap_net_raw", "cap_net_admin"]).unwrap();
-    let lines = both.explain();
-    assert!(lines[0].starts_with("cap_net_admin  change the settings of the network"));
-    assert!(lines[1].starts_with("cap_net_raw    see and send anything"));
+fn without_a_name() {
+    let raw = Capabilities::named("cap_net_raw").unwrap();
+    let later = Capabilities { bits: 1 << 41 };
+    let both = raw.union(later);
+    assert_eq!(later.to_string(), "41");
+    assert_eq!(both.argument(), "cap_net_raw,41");
+    assert_eq!(both.names().collect::<Vec<_>>(), ["cap_net_raw"]);
+    assert_eq!(Capabilities::parse(both.argument().split(',')), Ok(both));
+    assert_eq!(Capabilities::named("63").unwrap().to_string(), "63");
+
+    for name in ["64", "4294967296", "+13", "-1"] {
+        assert_eq!(Capabilities::named(name), None, "{name}");
+    }
+}
+
+/// What is wrong with a name is said, and can be used as an error.
+#[test]
+fn errors() {
+    let error = Capabilities::parse(["net_raw", "fly"]).unwrap_err();
+    assert!(error.to_string().starts_with("\"fly\" is not a capability"));
+    let error: Box<dyn Error + Send + Sync> = Capabilities::parse([]).unwrap_err().into();
+    assert_eq!(error.to_string(), "expected the name of a capability");
 }
 
 #[test]

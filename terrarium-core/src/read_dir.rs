@@ -156,6 +156,9 @@ impl DirEntry {
     ///
     /// [`Filesystem::symlink_metadata`]: crate::Filesystem::symlink_metadata
     ///
+    /// It is looked up by its path again, so one that was read from a relative
+    /// path is not found once the current directory is another one.
+    ///
     /// # Errors
     ///
     /// Returns an error if the entry can't be looked up, such as if it has
@@ -183,8 +186,9 @@ impl DirEntry {
     ///
     /// # Errors
     ///
-    /// This is known as the directory is read, so it does not fail, but it
-    /// returns a result like [`std::fs::DirEntry::file_type`] does.
+    /// This is usually known as the directory is read, and then it does not
+    /// fail. Where it is not, the entry is looked up, which fails like
+    /// [`Self::metadata`] does.
     ///
     /// # Examples
     ///

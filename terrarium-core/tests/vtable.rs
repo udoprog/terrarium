@@ -2,8 +2,8 @@
 //! that there are, which is what one looks like that was built before the
 //! others were added. Miri runs these.
 
-use std::any::Any;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -13,12 +13,6 @@ use terrarium_core::{File, FileId, Kind, Lock, unix, windows};
 /// What is erased, which is kept by as many as there are clones.
 struct Value {
     kind: Kind,
-}
-
-/// Something that only what makes a filesystem knows about.
-#[derive(Debug, PartialEq)]
-struct Rules {
-    value: u32,
 }
 
 unsafe fn get<'a>(pointer: NonNull<()>) -> &'a Value {
@@ -44,16 +38,15 @@ fn stat(value: &Value) -> Stat {
     Stat::new(value.kind, FileId::new(1, 2)).with_len(5)
 }
 
-unsafe fn provide(_: NonNull<()>, slot: &mut dyn Any) {
-    if let Some(slot) = slot.downcast_mut::<Option<Rules>>() {
-        *slot = Some(Rules { value: 42 });
-    }
-}
-
 static UNIX_EMPTY: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, drop_value) };
 
 static UNIX: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, drop_value) }
-    .provide(provide)
+    .rules(|_| {
+        backend::unix::Rules::new()
+            .with_case_sensitive(false)
+            .with_set_created(true)
+    })
+    .now(|_| 42)
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))));
 
@@ -62,6 +55,8 @@ static WINDOWS_EMPTY: backend::windows::VTable =
 
 static WINDOWS: backend::windows::VTable =
     unsafe { backend::windows::VTable::new(clone, drop_value) }
+        .rules(|_| backend::windows::Rules::new().with_nul(false))
+        .now(|_| 43)
         .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
         .rename(|_, _, _| Err(ErrorKind::CrossesDevices.into()))
         .open_with(|_, _, options| {
@@ -106,7 +101,7 @@ fn unix_entries_that_are_missing() {
     unsupported(fs.set_times_nofollow("/a", unix::FileTimes::new()));
     unsupported(fs.open("/a"));
     unsupported(fs.open_with("/a", unix::OpenOptions::new().read(true)));
-    unsupported(fs.create("/a"));
+    unsupported(fs.create_new("/a"));
     unsupported(fs.symlink("/a", "/b"));
     unsupported(fs.hard_link("/a", "/b"));
     unsupported(fs.copy("/a", "/b"));
@@ -120,7 +115,7 @@ fn unix_entries_that_are_missing() {
     unsupported(fs.try_lock_shared("/a"));
     unsupported(fs.lock_shared("/a"));
     assert!(!fs.exists("/a") && !fs.is_file("/a"));
-    assert_eq!(fs.provide::<Rules>(), None);
+    assert_eq!((fs.rules(), fs.now()), (None, None));
 }
 
 #[test]
@@ -144,7 +139,7 @@ fn windows_entries_that_are_missing() {
     unsupported(fs.set_times_nofollow(a, windows::FileTimes::new()));
     unsupported(fs.open(a));
     unsupported(fs.open_with(a, windows::OpenOptions::new().read(true)));
-    unsupported(fs.create(a));
+    unsupported(fs.create_new(a));
     unsupported(fs.symlink(a, b));
     unsupported(fs.hard_link(a, b));
     unsupported(fs.copy(a, b));
@@ -163,7 +158,7 @@ fn windows_entries_that_are_missing() {
     unsupported(fs.overwrite(a));
     unsupported(fs.set_only_read(a));
     unsupported(fs.replace(a, b));
-    assert_eq!(fs.provide::<Rules>(), None);
+    assert_eq!((fs.rules(), fs.now()), (None, None));
 }
 
 /// Those that are there are used, whatever else is not.
@@ -174,11 +169,15 @@ fn entries_that_are_there() {
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
     unsupported(fs.open("/a"));
-    assert_eq!(fs.provide::<Rules>(), Some(Rules { value: 42 }));
-    assert_eq!(fs.provide::<u32>(), None);
+    assert_eq!(fs.now(), Some(42));
+    let rules = fs.rules().unwrap();
+    assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
     assert_eq!(fs.metadata(w(r"C:\a")).unwrap().kind(), Kind::Dir);
+    assert_eq!(fs.now(), Some(43));
+    let rules = fs.rules().unwrap();
+    assert!(!rules.nul() && rules.open() && rules.typed());
 }
 
 /// One that was added later has something else used in its place where it is
@@ -418,6 +417,90 @@ fn locks() {
     let value = Arc::new(Value { kind: Kind::File });
     let lock = unsafe { Lock::from_raw(erase(&value), &VTABLE) };
     assert_eq!(Arc::strong_count(&value), 2);
+    assert_eq!(format!("{lock:?}"), "Lock { .. }");
     std::thread::spawn(move || drop(lock)).join().unwrap();
     assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// What can be done with the types from any thread, and after a panic, which
+/// what uses them relies on as well.
+#[test]
+fn auto_traits() {
+    fn all<T>()
+    where
+        T: Send + Sync + Unpin + UnwindSafe + RefUnwindSafe,
+    {
+    }
+
+    /// What is read from it can't be read by more than one thread at once.
+    fn moved<T>()
+    where
+        T: Send + Unpin + UnwindSafe + RefUnwindSafe,
+    {
+    }
+
+    all::<File>();
+    all::<Lock>();
+    all::<terrarium_core::Capabilities>();
+    all::<terrarium_core::ParseCapabilitiesError>();
+    all::<unix::Filesystem>();
+    all::<unix::Metadata>();
+    all::<unix::DirEntry>();
+    all::<unix::OpenOptions>();
+    all::<unix::DirBuilder>();
+    all::<unix::FileTimes>();
+    all::<unix::PathBuf>();
+    moved::<unix::ReadDir>();
+    all::<windows::Filesystem>();
+    all::<windows::Metadata>();
+    all::<windows::DirEntry>();
+    all::<windows::OpenOptions>();
+    all::<windows::DirBuilder>();
+    all::<windows::FileTimes>();
+    all::<windows::PathBuf>();
+    moved::<windows::ReadDir>();
+
+    #[cfg(any(unix, windows))]
+    {
+        all::<terrarium_core::Filesystem>();
+        all::<terrarium_core::Metadata>();
+        all::<terrarium_core::DirEntry>();
+        all::<terrarium_core::OpenOptions>();
+        all::<terrarium_core::DirBuilder>();
+        all::<terrarium_core::FileTimes>();
+        moved::<terrarium_core::ReadDir>();
+    }
+}
+
+/// None of these say what is erased, which can be anything.
+#[test]
+fn debug() {
+    let value = Arc::new(Value { kind: Kind::File });
+
+    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
+    assert_eq!(format!("{fs:?}"), "Filesystem { .. }");
+    let (pointer, dir) = (reader(&value, &["a"]), unix::Path::new("/dir"));
+    let mut entries = unsafe { unix::ReadDir::from_raw(pointer, &UNIX_READ_DIR, dir, fs) };
+    assert_eq!(format!("{entries:?}"), "ReadDir { .. }");
+    let entry = entries.next().unwrap().unwrap();
+    assert!(format!("{entry:?}").starts_with(r#"DirEntry { path: "/dir/a""#));
+    let file_type = entry.file_type().unwrap();
+    assert_eq!(format!("{file_type:?}"), "FileType(File)");
+
+    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
+    assert_eq!(format!("{fs:?}"), "Filesystem { .. }");
+    let (pointer, dir) = (reader(&value, &["a"]), w(r"C:\dir"));
+    let path = windows::Path::new(&dir);
+    let mut entries = unsafe { windows::ReadDir::from_raw(pointer, &WINDOWS_READ_DIR, path, fs) };
+    assert_eq!(format!("{entries:?}"), "ReadDir { .. }");
+    let entry = entries.next().unwrap().unwrap();
+    assert!(format!("{entry:?}").starts_with(r#"DirEntry { path: "C:\\dir\\a""#));
+    let file_type = windows::FileType::from_kind(Kind::Symlink).with_directory(true);
+    assert!(format!("{file_type:?}").contains("Symlink"));
+    let path = windows::PathBuf::from(dir.clone());
+    assert_eq!(format!("{path:?}"), r#""C:\\dir""#);
+
+    static EMPTY: FileVTable = unsafe { FileVTable::new(drop_value) };
+    let file = unsafe { File::from_raw(erase(&value), &EMPTY) };
+    assert_eq!(format!("{file:?}"), "File { .. }");
 }

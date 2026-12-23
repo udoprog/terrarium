@@ -50,9 +50,9 @@ use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::unix;
 use crate::unix::filesystem::Dispatch;
-use crate::unix::filesystem::sealed::Sealed as _;
+use crate::unix::filesystem::sealed::Sealed;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
-use crate::unix::path::{self, PathBufExt, PathExt};
+use crate::unix::path::{self};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
@@ -155,7 +155,7 @@ const OWNER_WRITES: u32 = 0o200;
 
 /// Write where something is as a path.
 fn write(loc: &[Name]) -> PathBuf {
-    PathBuf::from_names(loc)
+    path::from_names(loc)
 }
 
 /// Whether two places are written the same, which they can be found by
@@ -264,7 +264,7 @@ pub(crate) struct Staging {
 impl Staging {
     fn new(base: Paths) -> Self {
         Self {
-            rules: base.rules(),
+            rules: Sealed::rules(&base),
             base,
             seen: Vec::new(),
             nothing: Seen::new(None, Box::default(), Kind::File, None),
@@ -471,7 +471,7 @@ impl Lower for Staging {
     }
 
     fn now(&self) -> Option<i64> {
-        Some(self.base.clock().now())
+        Some(Sealed::now(&self.base))
     }
 
     fn root(&mut self, root: &[u8]) -> io::Result<Option<Found>> {
@@ -566,7 +566,7 @@ impl Lower for Staging {
             Rely::Touch(found) => {
                 if self.seen(found).kind != Kind::Dir {
                     let id = self.current(found)?.id();
-                    self.touched.insert(id, self.base.clock().now());
+                    self.touched.insert(id, Sealed::now(&self.base));
                 }
             }
             Rely::Listing(found) => {
@@ -684,7 +684,7 @@ impl Lower for Staging {
     fn set_mode(&mut self, node: Found, mode: u32) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, self.base.clock().now());
+        self.touched.insert(id, Sealed::now(&self.base));
         self.modes.insert(id, mode);
         Ok(())
     }
@@ -694,7 +694,7 @@ impl Lower for Staging {
     fn set_times(&mut self, node: Found, times: Times) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, self.base.clock().now());
+        self.touched.insert(id, Sealed::now(&self.base));
         let stamp = self.stamps.entry(id).or_default();
         *stamp = stamp.and(times);
         Ok(())
@@ -2632,7 +2632,7 @@ impl<'a> Apply<'a> {
                     && over.kind() != Kind::Dir
                     && stat(base.symlink_metadata(from))?.id() == over.id()
                 {
-                    let name = to.split_last().ok().map(|(_, name)| name);
+                    let name = path::split_last(to).ok().map(|(_, name)| name);
 
                     if self.state.lower.rules.case_sensitive
                         || base.file_name(to)?.as_slice() == name.unwrap_or_default()
@@ -2684,7 +2684,7 @@ impl<'a> Apply<'a> {
 ///
 /// let base = unix::Memory::new();
 /// let staged = unix::Staged::new(base.clone());
-/// staged.create(b"/file")?.write_all(b"hello")?;
+/// staged.create_new(b"/file")?.write_all(b"hello")?;
 /// assert!(base.metadata(b"/file").is_err());
 /// staged.apply()?;
 /// assert_eq!(base.metadata(b"/file")?.len(), 5);
@@ -2699,11 +2699,11 @@ pub struct Staged {
 
 impl crate::unix::filesystem::sealed::Sealed for Staged {
     fn rules(&self) -> Rules {
-        self.base.rules()
+        Sealed::rules(&self.base)
     }
 
-    fn clock(&self) -> crate::Clock {
-        self.base.clock()
+    fn now(&self) -> i64 {
+        Sealed::now(&self.base)
     }
 }
 
@@ -2725,7 +2725,7 @@ impl Staged {
         let base = base.into();
 
         Self {
-            memory: Upper::on(Staging::new(base.clone()), base.rules()),
+            memory: Upper::on(Staging::new(base.clone()), Sealed::rules(&base)),
             base,
             temporary_prefix: TEMPORARY_PREFIX.as_bytes().into(),
         }
@@ -2750,10 +2750,10 @@ impl Staged {
     /// use terrarium::unix;
     ///
     /// let base = unix::Memory::new();
-    /// base.create(b"/file")?;
+    /// base.create_new(b"/file")?;
     /// let staged = unix::Staged::new(base).with_temporary_prefix(b".example-")?;
     /// staged.remove_file(b"/file")?;
-    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// staged.create_new(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.operations()[0].path(), unix::Path::new("/.example-0"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2770,11 +2770,11 @@ impl Staged {
     /// Where a path is from the root, which is where the filesystem below is
     /// if it is relative.
     fn absolute<'p>(&self, path: &'p Path) -> io::Result<Cow<'p, Path>> {
-        if path.is_empty() {
+        if path::is_empty(path) {
             return error(ErrorKind::NotFound);
         }
 
-        if path.is_absolute() {
+        if path::is_absolute(path) {
             return Ok(Cow::Borrowed(path));
         }
 
@@ -2855,7 +2855,7 @@ impl Staged {
     /// use terrarium::unix;
     ///
     /// let staged = unix::Staged::new(unix::Memory::new());
-    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// staged.create_new(b"/file")?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, unix::Path::new("/file"));
     /// assert_eq!(changes[0].change, ChangeKind::Created);
@@ -2924,7 +2924,7 @@ impl Staged {
     ///
     /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
-    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// staged.create_new(b"/file")?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(b"/file")?.len(), 5);
     /// assert!(staged.operations().is_empty());
@@ -3412,7 +3412,7 @@ impl Staged {
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(&self.absolute(path)?, times.into(), true)
+            .set_times(&self.absolute(path)?, times.try_into()?, true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3445,7 +3445,7 @@ impl Staged {
     ) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(&self.absolute(path)?, times.into(), false)
+            .set_times(&self.absolute(path)?, times.try_into()?, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below. A
@@ -3522,14 +3522,14 @@ impl Staged {
     ///
     /// let base = unix::Memory::new();
     /// let staged = unix::Staged::new(base.clone());
-    /// staged.create(b"/file")?.write_all(b"hello")?;
+    /// staged.create_new(b"/file")?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(b"/file")?.len(), 5);
     /// assert!(base.metadata(b"/file").is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.create(&self.absolute(path)?)
+        self.memory.create_new(&self.absolute(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`, which does not have

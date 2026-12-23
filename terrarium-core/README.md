@@ -21,6 +21,22 @@ version that is not compatible with the last.
 
 <br>
 
+## Usage
+
+A library depends on this, and on [terrarium] only to be tested:
+
+```toml
+[dependencies]
+terrarium-core = "1.0.0"
+
+[dev-dependencies]
+terrarium = "0.10.0"
+```
+
+This works with Rust 1.88 and later.
+
+<br>
+
 ## Examples
 
 A library only needs what is here:
@@ -59,6 +75,9 @@ which is there on every other platform too, and whose paths are what they
 are made of there: bytes on Unix and 16-bit units on Windows. The
 [`Filesystem`] here turns into the one in the module for the platform that
 this is built for, and back, with `From`.
+
+Where it is built for neither of them, such as for WebAssembly, there is no
+[`Filesystem`] here, and only the ones in [`unix`] and [`windows`].
 
 <br>
 

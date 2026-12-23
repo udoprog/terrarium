@@ -36,7 +36,7 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std:
 /// let dir = tempfile::tempdir()?;
 /// let path = dir.path().join("file");
 /// let fs = Real;
-/// fs.create(&path)?.write_all(b"hello")?;
+/// fs.create_new(&path)?.write_all(b"hello")?;
 /// assert_eq!(fs.read(&path)?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -450,7 +450,7 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     open_with;
-    /// See [`Filesystem::create`](crate::Filesystem::create).
+    /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
     ///
     /// # Errors
     ///
@@ -464,13 +464,13 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let fs = Real;
-    /// let mut file = fs.create(dir.path().join("file"))?;
+    /// let mut file = fs.create_new(dir.path().join("file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
     /// assert_eq!(fs.read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create;
+    create_new;
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
     ///
     /// # Errors

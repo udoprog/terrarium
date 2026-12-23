@@ -40,7 +40,7 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 ///
 /// let base = Memory::new();
 /// let staged = Staged::new(base.clone());
-/// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+/// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
 /// assert!(base.read(Path::new("/file")).is_err());
 /// staged.apply()?;
 /// assert_eq!(base.read(Path::new("/file"))?, b"hello");
@@ -160,7 +160,7 @@ impl Staged {
     /// use terrarium::{Memory, Staged};
     ///
     /// let staged = Staged::new(Memory::new());
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
     /// # }
@@ -176,7 +176,7 @@ impl Staged {
     /// use terrarium::{Memory, Staged};
     ///
     /// let staged = Staged::new(Memory::new());
-    /// staged.create(Path::new(r"C:\file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new(r"C:\file"));
     /// # }
@@ -199,7 +199,7 @@ impl Staged {
     /// use terrarium::{Memory, Staged};
     ///
     /// let staged = Staged::new(Memory::new());
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let operations = staged.operations();
     /// assert_eq!(operations.len(), 1);
     /// assert_eq!(operations[0].name(), "create");
@@ -234,7 +234,7 @@ impl Staged {
     ///
     /// let base = Memory::new();
     /// let staged = Staged::new(base.clone());
-    /// staged.create(Path::new("/file"))?.write_all(b"hello")?;
+    /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.read(Path::new("/file"))?, b"hello");
     /// assert!(staged.operations().is_empty());
@@ -700,7 +700,7 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     open_with;
-    /// See [`Filesystem::create`](crate::Filesystem::create).
+    /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
     ///
     /// # Errors
     ///
@@ -714,13 +714,13 @@ crate::filesystem::impl_dispatch_api! {
     /// use terrarium::{Memory, Staged};
     ///
     /// let fs = Staged::new(Memory::new());
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create;
+    create_new;
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
     ///
     /// # Errors

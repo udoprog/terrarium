@@ -1,5 +1,5 @@
 //! The paths of each platform, which are borrowed from what they are made of
-//! by a cast, which is what Miri runs these for along with [`super::vtable`].
+//! by a cast, which is what Miri runs these for.
 
 use std::collections::HashSet;
 
@@ -161,4 +161,25 @@ fn are_paths_on_windows() {
     let path = PathBuf::from(windows::PathBuf::from(units.clone()));
     assert_eq!(path.as_os_str().encode_wide().collect::<Vec<_>>(), units);
     assert_eq!(windows::PathBuf::from(path).into_vec(), units);
+}
+
+/// A path is written out on the stack until it is too long, and is the same
+/// either way.
+#[test]
+#[cfg(windows)]
+fn written_out() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    for len in [0, 1, 255, 256, 257, 511, 512, 513, 2000] {
+        let mut units = (0..len).map(|n| 0x61 + n % 26).collect::<Vec<u16>>();
+
+        // Which is not valid on its own, and is kept anyway.
+        if let Some(last) = units.last_mut() {
+            *last = 0xd800;
+        }
+
+        let path = std::path::PathBuf::from(OsString::from_wide(&units));
+        assert_eq!(crate::native::path(&path).as_wide(), units, "{len}");
+    }
 }

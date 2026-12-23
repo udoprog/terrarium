@@ -67,8 +67,8 @@ fn builder(from: &native::DirBuilder) -> DirBuilder {
     builder
 }
 
-fn times(from: native::FileTimes) -> FileTimes {
-    let from = Times::from(from);
+fn times(from: native::FileTimes) -> io::Result<FileTimes> {
+    let from = Times::try_from(from)?;
     let mut times = FileTimes::new();
 
     if let Some(modified) = from.modified {
@@ -76,10 +76,25 @@ fn times(from: native::FileTimes) -> FileTimes {
     }
 
     if let Some(created) = from.created {
-        times = times.created(crate::time::system_time(created));
+        #[cfg(target_vendor = "apple")]
+        use crate::unix::FileTimesExt as _;
+        #[cfg(windows)]
+        use crate::windows::FileTimesExt as _;
+
+        #[cfg(any(windows, target_vendor = "apple"))]
+        {
+            times = times.set_created(crate::time::system_time(created));
+        }
+
+        // Which paths have no way to ask for elsewhere.
+        #[cfg(not(any(windows, target_vendor = "apple")))]
+        {
+            let _ = created;
+            return Err(io::ErrorKind::Unsupported.into());
+        }
     }
 
-    times
+    Ok(times)
 }
 
 /// Nothing is staged on top of these, so how they are does not matter.
@@ -203,19 +218,19 @@ where
     }
 
     fn set_times(&self, path: &native::Path, from: native::FileTimes) -> io::Result<()> {
-        self.inner.set_times(&std(path), times(from))
+        self.inner.set_times(&std(path), times(from)?)
     }
 
     fn set_times_nofollow(&self, path: &native::Path, from: native::FileTimes) -> io::Result<()> {
-        self.inner.set_times_nofollow(&std(path), times(from))
+        self.inner.set_times_nofollow(&std(path), times(from)?)
     }
 
     fn open(&self, path: &native::Path) -> io::Result<File> {
         self.inner.open(&std(path))
     }
 
-    fn create(&self, path: &native::Path) -> io::Result<File> {
-        self.inner.create(&std(path))
+    fn create_new(&self, path: &native::Path) -> io::Result<File> {
+        self.inner.create_new(&std(path))
     }
 
     fn open_with(&self, path: &native::Path, from: &native::OpenOptions) -> io::Result<File> {

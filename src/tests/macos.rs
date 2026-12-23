@@ -422,9 +422,9 @@ fn settings() {
     assert!(fs.metadata(b"/SS").is_err());
     assert!(fs.metadata("/ẞ".as_bytes()).is_ok());
 
-    assert_eq!(kind(fs.create(b"/g/").map(drop)), NotFound);
+    assert_eq!(kind(fs.create_new(b"/g/").map(drop)), NotFound);
     fs.trailing_separators(unix::TrailingSeparators::Linux);
-    assert_eq!(kind(fs.create(b"/g/").map(drop)), IsADirectory);
+    assert_eq!(kind(fs.create_new(b"/g/").map(drop)), IsADirectory);
 
     fs.rename(b"/f", b"/a").unwrap();
     assert!(unix_walked(fs.clone(), b"/").contains(&unix::PathBuf::from(b"/A".to_vec())));

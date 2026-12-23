@@ -45,10 +45,9 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::file::FileExt;
 use crate::metadata::Stat;
 use crate::windows;
-use crate::windows::path::PathExt;
+use crate::windows::path;
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 
@@ -248,7 +247,7 @@ fn verbatim(whole: &[u16]) -> Vec<u16> {
 /// a symbolic link there is followed.
 fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<()> {
     let time = |time: Option<i64>| time.map_or(Ok(0), file_time);
-    let times = crate::time::Times::from(times);
+    let times = crate::time::Times::try_from(times)?;
     let (modified, created) = (time(times.modified)?, time(times.created)?);
     let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
 
@@ -1102,7 +1101,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         // Which is denied for a directory, since that needs a flag that std
         // does not give either.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
-        Ok(File::new(StdFile::from(handle)))
+        Ok(crate::file::erase(StdFile::from(handle)))
     }
 
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
@@ -1138,12 +1137,12 @@ impl crate::windows::filesystem::Dispatch for Real {
         };
 
         let handle = open(path, access, disposition, flags)?;
-        Ok(File::new(StdFile::from(handle)))
+        Ok(crate::file::erase(StdFile::from(handle)))
     }
 
     #[cfg(feature = "staged")]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
-        Ok(File::new(StdFile::from(overwrite(path)?)))
+        Ok(crate::file::erase(StdFile::from(overwrite(path)?)))
     }
 
     #[cfg(feature = "staged")]
@@ -1156,15 +1155,15 @@ impl crate::windows::filesystem::Dispatch for Real {
         replace(from, to)
     }
 
-    fn create(&self, path: &Path) -> io::Result<File> {
+    fn create_new(&self, path: &Path) -> io::Result<File> {
         // A link is not followed, so that what is there is not written through.
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         let handle = open(path, GENERIC_WRITE, CREATE_NEW, flags)?;
-        Ok(File::new(StdFile::from(handle)))
+        Ok(crate::file::erase(StdFile::from(handle)))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
-        symlink(target, path, is_dir(&path.resolve(target)))
+        symlink(target, path, is_dir(&path::resolve(path, target)))
     }
 
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {

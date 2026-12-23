@@ -19,7 +19,6 @@ mod macos;
 mod memory;
 mod path;
 mod paths;
-mod platform_path;
 mod read_dir;
 mod staged;
 #[cfg(unix)]
@@ -136,7 +135,7 @@ impl<'a> Env<'a> {
 
     /// Create a file which can be executed if [`Self::executables`].
     fn executable_file(&self, path: &str) -> crate::File {
-        let file = self.fs.create(self.path(path)).unwrap();
+        let file = self.fs.create_new(self.path(path)).unwrap();
 
         if self.executables() {
             self.set_mode(&self.path(path), 0o755).unwrap();
@@ -149,7 +148,7 @@ impl<'a> Env<'a> {
     /// macOS.
     fn ignores_case(&self) -> bool {
         let probe = self.path("CaseProbe");
-        drop(self.fs.create(&probe).unwrap());
+        drop(self.fs.create_new(&probe).unwrap());
         let ignores = self.fs.symlink_metadata(self.path("caseprobe")).is_ok();
         self.fs.remove_file(&probe).unwrap();
         ignores
@@ -174,7 +173,7 @@ impl<'a> Env<'a> {
 
     fn write(&self, path: &str, data: &str) {
         let data = data.as_bytes();
-        let mut file = self.fs.create(self.path(path)).unwrap();
+        let mut file = self.fs.create_new(self.path(path)).unwrap();
         file.write_all(data).unwrap();
         file.flush().unwrap();
     }
@@ -401,6 +400,7 @@ tests!(
     directory_times,
     created_times,
     setting_times,
+    kinds_of_errors,
     setting_link_times,
     exchanging,
     removing,
@@ -592,10 +592,10 @@ fn files(env: &Env) {
     assert_eq!(env.kind("a/b"), Err(through));
 
     let path = env.path("a");
-    let error = env.fs.create(&path).err().unwrap();
+    let error = env.fs.create_new(&path).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
 
-    let error = env.fs.create(env.path("x/y")).err().unwrap();
+    let error = env.fs.create_new(env.path("x/y")).err().unwrap();
     assert_eq!(error.kind(), NotFound);
 
     let metadata = env.fs.metadata(&path).unwrap();
@@ -644,7 +644,7 @@ fn changes(env: &Env) {
     assert!(second > first);
     wait();
 
-    let mut file = env.fs.create(env.path("dir/b")).unwrap();
+    let mut file = env.fs.create_new(env.path("dir/b")).unwrap();
     let created = changed("dir/b");
     assert!(created > second);
     wait();
@@ -672,7 +672,7 @@ fn identity(env: &Env) {
     let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
-    let mut file = env.fs.create(env.path("a")).unwrap();
+    let mut file = env.fs.create_new(env.path("a")).unwrap();
     file.write_all(b"one").unwrap();
     file.flush().unwrap();
     env.write("other", "one");
@@ -1048,7 +1048,7 @@ fn links(env: &Env) {
 
     // Neither writes through a link, nor replaces it.
     for path in ["link", "dangling"] {
-        let error = env.fs.create(env.path(path)).err().unwrap();
+        let error = env.fs.create_new(env.path(path)).err().unwrap();
         assert_eq!(error.kind(), AlreadyExists);
     }
 
@@ -1128,6 +1128,68 @@ fn created_times(env: &Env) {
     assert!(look("dir").created().is_ok());
 }
 
+/// The kinds of errors that the documentation of [`Filesystem`] promises.
+fn kinds_of_errors(env: &Env) {
+    #[track_caller]
+    fn fails<T>(result: std::io::Result<T>, expected: ErrorKind) {
+        assert_eq!(result.map(drop).unwrap_err().kind(), expected);
+    }
+
+    let fs = &env.fs;
+    env.write("file", "one");
+    env.mkdir("dir").unwrap();
+    env.write("dir/file", "two");
+    let (file, dir) = (&env.path("file"), &env.path("dir"));
+    let (missing, inside) = (&env.path("missing"), &env.path("missing/file"));
+
+    fails(fs.set_current_dir(missing), NotFound);
+    // What is staged leaves this to what is below it, which has no file.
+    let error = fs.set_current_dir(file).unwrap_err();
+    assert!(matches!(error.kind(), NotADirectory | NotFound));
+    fails(fs.metadata(missing), NotFound);
+    fails(fs.symlink_metadata(missing), NotFound);
+    fails(fs.read_link(missing), NotFound);
+    fails(fs.canonicalize(missing), NotFound);
+    fails(fs.read_dir(missing), NotFound);
+    fails(fs.read_dir(file), NotADirectory);
+    fails(fs.create_dir_all(file), AlreadyExists);
+    fails(fs.open(missing), NotFound);
+    fails(fs.create_new(file), AlreadyExists);
+    fails(
+        fs.create_new(dir),
+        env.either(AlreadyExists, PermissionDenied),
+    );
+    fails(fs.create_new(inside), NotFound);
+    fails(fs.hard_link(missing, inside), NotFound);
+    fails(fs.hard_link(file, dir), AlreadyExists);
+    fails(fs.copy(missing, inside), NotFound);
+    fails(fs.copy(file, dir), AlreadyExists);
+    fails(fs.rename(missing, inside), NotFound);
+    fails(fs.remove_file(missing), NotFound);
+    fails(fs.remove_dir(missing), NotFound);
+    fails(fs.remove_dir(file), NotADirectory);
+    fails(fs.remove_dir(dir), DirectoryNotEmpty);
+    fails(fs.remove_dir_all(missing), NotFound);
+    fails(fs.try_lock(inside), NotFound);
+    fails(fs.lock(inside), NotFound);
+    fails(fs.try_lock_shared(inside), NotFound);
+    fails(fs.lock_shared(inside), NotFound);
+    fails(fs.read(missing), NotFound);
+    fails(fs.read_to_string(missing), NotFound);
+    fails(fs.write(inside, "one"), NotFound);
+
+    fs.write(env.path("bytes"), b"\xff").unwrap();
+    fails(fs.read_to_string(env.path("bytes")), InvalidData);
+
+    if !env.windows {
+        fails(fs.read_link(file), InvalidInput);
+        fails(fs.symlink("target", file), AlreadyExists);
+        env.mkdir("empty").unwrap();
+        fails(fs.rename(env.path("empty"), dir), DirectoryNotEmpty);
+        fs.rename(dir, env.path("empty")).unwrap();
+    }
+}
+
 /// Times can be set through a path or a file, and those that are not set are
 /// left as they are.
 fn setting_times(env: &Env) {
@@ -1176,7 +1238,16 @@ fn setting_times(env: &Env) {
     for path in ["a", "dir"] {
         let before = look(path);
 
-        match set(path, FileTimes::new().created(created)) {
+        // Paths can only ask for it on some platforms, and what is below them
+        // can on all of them.
+        let nanos = crate::time::nanos(created).unwrap();
+        #[cfg(unix)]
+        let times = unix::FileTimes::new().set_created(nanos);
+        #[cfg(windows)]
+        let times = windows::FileTimes::new().set_created(nanos);
+        let native = crate::native::NativeFilesystem::from(env.fs.clone());
+
+        match native.set_times(&*crate::native::path(&env.path(path)), times) {
             Ok(()) => {
                 assert_eq!(look(path).created().unwrap(), created, "{path}");
                 assert_eq!(modified(path), before.modified().unwrap(), "{path}");
@@ -1693,7 +1764,7 @@ fn locking_directories(env: &Env) {
 }
 
 fn syncing(env: &Env) {
-    let mut file = env.fs.create(env.path("a")).unwrap();
+    let mut file = env.fs.create_new(env.path("a")).unwrap();
     file.write_all(b"one").unwrap();
     file.sync_data().unwrap();
     file.write_all(b"two").unwrap();
@@ -1764,7 +1835,7 @@ fn opening_directories(env: &Env) {
 fn resizing(env: &Env) {
     let look = || env.fs.metadata(env.path("a")).unwrap();
 
-    let mut file = env.fs.create(env.path("a")).unwrap();
+    let mut file = env.fs.create_new(env.path("a")).unwrap();
     file.write_all(b"hello").unwrap();
     file.set_len(2).unwrap();
     assert_eq!(env.read("a").as_deref(), Ok("he"));
@@ -1793,7 +1864,7 @@ fn resizing(env: &Env) {
 
     let before = look().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let file = env.fs.create(env.path("b")).unwrap();
+    let file = env.fs.create_new(env.path("b")).unwrap();
     file.set_len(3).unwrap();
     drop(file);
     assert_eq!(env.read("b").as_deref(), Ok("\0\0\0"));
@@ -1819,7 +1890,7 @@ fn open_metadata(env: &Env) {
 
     let look = |path: &str| env.fs.metadata(env.path(path)).unwrap();
 
-    let mut file = env.fs.create(env.path("a")).unwrap();
+    let mut file = env.fs.create_new(env.path("a")).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 0);
     file.write_all(b"hello").unwrap();
     file.seek(SeekFrom::Start(1)).unwrap();
@@ -1964,7 +2035,7 @@ fn reading_and_writing(env: &Env) {
     drop((reader, writer));
 
     // What is created can be written anywhere as well.
-    let mut file = env.fs.create(env.path("b")).unwrap();
+    let mut file = env.fs.create_new(env.path("b")).unwrap();
     file.write_all(b"hello").unwrap();
     file.rewind().unwrap();
     file.write_all(b"J").unwrap();
@@ -2123,7 +2194,7 @@ fn opening_to_create(env: &Env) {
         .err()
         .unwrap();
     assert_eq!(error.kind(), in_the_way);
-    let error = env.fs.create(env.path("dir")).err().unwrap();
+    let error = env.fs.create_new(env.path("dir")).err().unwrap();
     assert_eq!(error.kind(), in_the_way);
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
 
@@ -2176,7 +2247,7 @@ fn creating_through_links(env: &Env) {
     env.symlink("x", "y");
 
     assert_eq!(open("link", &create_new).err(), Some(AlreadyExists));
-    let error = env.fs.create(env.path("link")).err().unwrap();
+    let error = env.fs.create_new(env.path("link")).err().unwrap();
     assert_eq!(error.kind(), AlreadyExists);
     assert_eq!(env.read("a"), Err(NotFound));
 
@@ -2330,7 +2401,7 @@ fn modes(env: &Env) {
     assert!(look("file").executable());
     assert_eq!(env.read("file").as_deref(), Ok("hello"));
 
-    drop(env.fs.create(env.path("secret")).unwrap());
+    drop(env.fs.create_new(env.path("secret")).unwrap());
     set("secret", 0o600).unwrap();
     assert_eq!(mode("secret"), 0o600);
 
@@ -2344,9 +2415,9 @@ fn modes(env: &Env) {
     assert_eq!(env.read("secret").as_deref(), Ok("hidden"));
     let create = OpenOptions::new().write(true).create(true).clone();
     drop(env.fs.open_with(env.path("opened"), &create).unwrap());
-    drop(env.fs.create(env.path("created")).unwrap());
+    drop(env.fs.create_new(env.path("created")).unwrap());
     assert_eq!(mode("opened"), mode("created"));
-    drop(env.fs.create(env.path("program")).unwrap());
+    drop(env.fs.create_new(env.path("program")).unwrap());
     set("program", 0o755).unwrap();
     assert!(look("program").executable());
 

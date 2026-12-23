@@ -152,7 +152,7 @@ impl Metadata {
     ///
     /// What is made in memory belongs to the effective user of this process,
     /// or to `0` when this is not built for Unix, until it is given to another
-    /// with `unix::Memory::set_owner`. What is staged says who has it once it
+    /// with [`unix::Memory::set_owner`](https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.set_owner). What is staged says who has it once it
     /// is applied: a file below that is written to is replaced by a new one,
     /// which belongs to this process.
     ///

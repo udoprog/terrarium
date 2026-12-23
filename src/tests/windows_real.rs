@@ -257,7 +257,7 @@ fn relative_paths_that_are_long_once_whole() {
         fs.create_dir_all(at(r"\sub\sub")).unwrap();
         assert!(there(r"\sub\sub"));
 
-        let mut file = fs.create(at(r"\file")).unwrap();
+        let mut file = fs.create_new(at(r"\file")).unwrap();
         file.write_all(b"hello").unwrap();
         drop(file);
         assert!(there(r"\file"));
@@ -425,7 +425,7 @@ fn locked_errors(fs: &windows::Filesystem, root: &[u16], shared: bool) -> [Optio
     let write = windows::OpenOptions::new().write(true).clone();
     let append = windows::OpenOptions::new().append(true).clone();
 
-    let mut file = fs.create(path("file")).unwrap();
+    let mut file = fs.create_new(path("file")).unwrap();
     file.write_all(b"hello").unwrap();
     drop(file);
 

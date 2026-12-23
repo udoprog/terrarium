@@ -1,6 +1,8 @@
 //! Options for creating directories in a filesystem that behaves like one on
 //! Unix.
 
+use std::io;
+
 /// Options for creating directories through [`Filesystem::create_dir_with`](crate::unix::Filesystem::create_dir_with),
 /// like [`std::fs::DirBuilder`]. They can be used on every host
 /// platform.
@@ -74,6 +76,20 @@ impl DirBuilder {
     pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
         self.recursive = recursive;
         self
+    }
+
+    /// Whether this asks for nothing but what [`Self::is_recursive`] and
+    /// [`Self::given_mode`] give,
+    /// which is all that something that only knows of that can do.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::Unsupported`] if it asks for anything else, which
+    /// there is nothing of yet.
+    #[doc(hidden)]
+    #[allow(clippy::unnecessary_wraps, reason = "it can fail once there is more")]
+    pub const fn check(&self) -> io::Result<()> {
+        Ok(())
     }
 
     #[doc(hidden)]

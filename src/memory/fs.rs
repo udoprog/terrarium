@@ -893,7 +893,7 @@ crate::filesystem::impl_dispatch_api! {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     open_with;
-    /// See [`Filesystem::create`](crate::Filesystem::create).
+    /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
     ///
     /// # Errors
     ///
@@ -907,13 +907,13 @@ crate::filesystem::impl_dispatch_api! {
     /// use terrarium::Memory;
     ///
     /// let fs = Memory::new();
-    /// let mut file = fs.create(Path::new("/file"))?;
+    /// let mut file = fs.create_new(Path::new("/file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
     /// assert_eq!(fs.read(Path::new("/file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    create;
+    create_new;
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
     ///
     /// # Errors

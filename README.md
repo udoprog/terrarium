@@ -60,7 +60,7 @@ use terrarium::{ChangeKind, Filesystem, Memory, Staged};
 fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
     fs.create_dir_all(dir)?;
 
-    let mut file = match fs.create(&dir.join("config.toml")) {
+    let mut file = match fs.create_new(&dir.join("config.toml")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
         Err(e) => return Err(e),

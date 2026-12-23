@@ -57,7 +57,7 @@
 //! fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
 //!     fs.create_dir_all(dir)?;
 //!
-//!     let mut file = match fs.create(&dir.join("config.toml")) {
+//!     let mut file = match fs.create_new(&dir.join("config.toml")) {
 //!         Ok(file) => file,
 //!         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
 //!         Err(e) => return Err(e),
@@ -148,7 +148,7 @@
 
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![cfg_attr(docsrs, doc(auto_cfg))]
+#![cfg_attr(docsrs, doc(auto_cfg(hide(feature, values("std", "alloc")))))]
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
@@ -253,7 +253,7 @@ pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Oper
 
 #[cfg(all(feature = "std", feature = "alloc"))]
 #[doc(inline)]
-pub use terrarium_core::{Capabilities, File, FileId, Kind, Lock};
+pub use terrarium_core::{Capabilities, File, FileId, Kind, Lock, ParseCapabilitiesError};
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use terrarium_core::{

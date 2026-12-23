@@ -3,8 +3,6 @@
 
 use std::io;
 
-#[cfg(feature = "staged")]
-use core::any::Any;
 use core::marker::PhantomData;
 
 use alloc::vec::Vec;
@@ -16,7 +14,7 @@ use crate::erased;
 use crate::unix;
 #[cfg(feature = "staged")]
 use crate::unix::memory::Rules;
-use crate::unix::path::PathExt;
+use crate::unix::path;
 use crate::unix::{Filesystem, Path, PathBuf};
 use crate::{File, Kind, Lock};
 
@@ -54,6 +52,8 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
     /// Create a directory as `builder` says, which is along with those that
     /// lead to it if it is recursive.
     fn create_dir_with(&self, path: &Path, builder: &unix::DirBuilder) -> io::Result<()> {
+        builder.check()?;
+
         if builder.is_recursive() {
             create_dirs(self, path, builder.given_mode())
         } else {
@@ -71,7 +71,7 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File>;
 
-    fn create(&self, path: &Path) -> io::Result<File>;
+    fn create_new(&self, path: &Path) -> io::Result<File>;
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 
@@ -113,7 +113,7 @@ fn create_dirs<F>(fs: &F, path: &Path, mode: u32) -> io::Result<()>
 where
     F: ?Sized + Dispatch,
 {
-    if path.is_empty() {
+    if path::is_empty(path) {
         return Ok(());
     }
 
@@ -129,7 +129,7 @@ where
         Err(e) => return Err(e),
     }
 
-    match path.parent() {
+    match path::parent(path) {
         Some(parent) => create_dirs(fs, parent, mode)?,
         None => return Err(io::Error::other("failed to create whole tree")),
     }
@@ -226,7 +226,7 @@ where
             })
             .open(|pointer, path| T::open(erased::get(pointer), path))
             .open_with(|pointer, path, options| T::open_with(erased::get(pointer), path, options))
-            .create(|pointer, path| T::create(erased::get(pointer), path))
+            .create_new(|pointer, path| T::create_new(erased::get(pointer), path))
             .symlink(|pointer, target, path| T::symlink(erased::get(pointer), target, path))
             .hard_link(|pointer, original, path| T::hard_link(erased::get(pointer), original, path))
             .copy(|pointer, from, to| T::copy(erased::get(pointer), from, to))
@@ -241,23 +241,12 @@ where
             .lock_shared(|pointer, path| T::lock_shared(erased::get(pointer), path));
 
         #[cfg(feature = "staged")]
-        let vtable = vtable.provide(|pointer, slot| provide::<T>(erased::get(pointer), slot));
+        let vtable = vtable
+            .rules(|pointer| erased::get::<T>(pointer).rules().into())
+            .now(|pointer| erased::get::<T>(pointer).now());
 
         vtable
     };
-}
-
-/// Answer what something that is staged on top of `fs` asks it for.
-#[cfg(feature = "staged")]
-fn provide<T>(fs: &T, slot: &mut dyn Any)
-where
-    T: Dispatch,
-{
-    if let Some(slot) = slot.downcast_mut::<Option<Rules>>() {
-        *slot = Some(fs.rules());
-    } else if let Some(slot) = slot.downcast_mut::<Option<crate::Clock>>() {
-        *slot = Some(fs.clock());
-    }
 }
 
 /// Erase `value` behind a pointer and the vtable for `T`.
@@ -270,20 +259,18 @@ where
     unsafe { Filesystem::from_raw(erased::into_raw(value), VTableOf::<T>::VTABLE) }
 }
 
-/// What is below something that is staged is only known by what it can be
-/// asked for. It has none of it if it is from another version of this crate,
-/// in which case it is taken to be like most are.
+/// What does not say how it is treated like most are.
 impl sealed::Sealed for Filesystem {
     #[cfg(feature = "staged")]
     #[inline]
     fn rules(&self) -> Rules {
-        self.provide::<Rules>().unwrap_or_default()
+        Filesystem::rules(self).unwrap_or_default().into()
     }
 
     #[cfg(feature = "staged")]
     #[inline]
-    fn clock(&self) -> crate::Clock {
-        self.provide().unwrap_or_else(crate::clock::process)
+    fn now(&self) -> i64 {
+        Filesystem::now(self).unwrap_or_else(crate::clock::now)
     }
 }
 
@@ -374,8 +361,8 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
-    fn create(&self, path: &Path) -> io::Result<File> {
-        Filesystem::create(self, path)
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        Filesystem::create_new(self, path)
     }
 
     #[inline]
@@ -942,7 +929,7 @@ impl unix::Real {
         Dispatch::open_with(self, path.as_ref(), options)
     }
 
-    /// See [`Filesystem::create`].
+    /// See [`Filesystem::create_new`].
     ///
     /// # Errors
     ///
@@ -957,12 +944,12 @@ impl unix::Real {
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
     /// let fs = unix::Real;
-    /// fs.create(path("file"))?.write_all(b"hello")?;
+    /// fs.create_new(path("file"))?.write_all(b"hello")?;
     /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        Dispatch::create(self, path.as_ref())
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        Dispatch::create_new(self, path.as_ref())
     }
 
     /// See [`Filesystem::symlink`].
@@ -1283,11 +1270,11 @@ pub(crate) mod sealed {
         #[cfg(feature = "staged")]
         fn rules(&self) -> crate::unix::memory::Rules;
 
-        /// Where what is staged on top of it gets the time from, which is the
-        /// time of the system unless it is in memory.
+        /// The time that a change to what is staged on top of it gets, which
+        /// is the time of the system unless it is in memory.
         #[cfg(feature = "staged")]
-        fn clock(&self) -> crate::Clock {
-            crate::clock::process()
+        fn now(&self) -> i64 {
+            crate::clock::now()
         }
     }
 }
@@ -1354,8 +1341,8 @@ impl Dispatch for unix::Memory {
         unix::Memory::open_with(self, path, options)
     }
 
-    fn create(&self, path: &Path) -> io::Result<File> {
-        unix::Memory::create(self, path)
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        unix::Memory::create_new(self, path)
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -1465,8 +1452,8 @@ impl Dispatch for unix::Staged {
         unix::Staged::open_with(self, path, options)
     }
 
-    fn create(&self, path: &Path) -> io::Result<File> {
-        unix::Staged::create(self, path)
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        unix::Staged::create_new(self, path)
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {

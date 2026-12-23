@@ -22,13 +22,15 @@ use core::iter::FusedIterator;
 use core::ops::Bound;
 
 use crate::clock::Clock;
-use crate::file::{FileExt, Io};
+use crate::file::Io;
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, filesystem_loop, guard};
 use crate::time::Times;
-use crate::windows::path::{self, Anchor, At, Cursor, PathExt, Volume};
+use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
+#[cfg(feature = "staged")]
+use terrarium_core::backend::windows::Rules as CoreRules;
 
 use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
@@ -241,6 +243,31 @@ impl Rules {
             nul: true,
             typed: true,
             open: true,
+        }
+    }
+}
+
+#[cfg(feature = "staged")]
+impl From<Rules> for CoreRules {
+    fn from(rules: Rules) -> Self {
+        Self::new()
+            .with_trailing(rules.trailing)
+            .with_errors(rules.errors)
+            .with_nul(rules.nul)
+            .with_typed(rules.typed)
+            .with_open(rules.open)
+    }
+}
+
+#[cfg(feature = "staged")]
+impl From<CoreRules> for Rules {
+    fn from(rules: CoreRules) -> Self {
+        Self {
+            trailing: rules.trailing(),
+            errors: rules.errors(),
+            nul: rules.nul(),
+            typed: rules.typed(),
+            open: rules.open(),
         }
     }
 }
@@ -1159,7 +1186,7 @@ where
             && let Some(current) = self.lower.current_dir_of(*drive)?
         {
             let current = Path::new(&current);
-            let (anchor, cursor) = current.read()?;
+            let (anchor, cursor) = path::read(current)?;
 
             // Anything else would be from a current directory in turn.
             let Anchor::Absolute(volume) = anchor else {
@@ -1273,7 +1300,7 @@ where
         path: &'p Path,
         trail: &mut impl Trail,
     ) -> io::Result<(NodeId, Walking<'p>)> {
-        let (anchor, cursor) = path.read()?;
+        let (anchor, cursor) = path::read(path)?;
         let ups = cursor.parents(path);
         let (root, current) = self.anchored(&anchor, ups, None, trail)?;
 
@@ -1301,7 +1328,7 @@ where
         steps: &mut Walking<'_>,
         trail: &mut impl Trail,
     ) -> io::Result<()> {
-        let (anchor, cursor) = target.read_target()?;
+        let (anchor, cursor) = path::read_target(&target)?;
 
         if anchor == Anchor::Relative {
             steps
@@ -1519,12 +1546,12 @@ where
 
     /// Whether a path is the null device.
     fn is_nul(&self, path: &Path) -> bool {
-        self.rules.nul && path.is_nul()
+        self.rules.nul && path::is_nul(path)
     }
 
     /// Whether what a path leads to has to be a directory, or a link to one.
     fn trailing(&self, path: &Path) -> bool {
-        self.rules.trailing && path.trailing()
+        self.rules.trailing && path::trailing(path)
     }
 
     /// Fails if a path has to lead to a directory, and `id` is not one.
@@ -1576,7 +1603,7 @@ where
 
     /// Where a path is, made whole, without looking at what is there.
     fn locate(&self, path: &Path) -> io::Result<Location> {
-        let (anchor, cursor) = path.read()?;
+        let (anchor, cursor) = path::read(path)?;
         self.locate_at(path, &anchor, cursor)
     }
 
@@ -2146,7 +2173,7 @@ impl Upper {
     }
 
     pub(crate) fn put(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        path.read()?;
+        path::read(path)?;
         self.change()?;
 
         let mut state = guard(&self.state);
@@ -2289,8 +2316,8 @@ where
         let fs = self.clone();
         let file = file::following(file, Platform::Windows, move || copied.get().cloned());
 
-        file.with_metadata(move |file| match guard(&fs.state).metadata(id) {
-            Err(e) if e.kind() == ErrorKind::NotFound => file.stat(),
+        crate::file::with_metadata(file, move |file| match guard(&fs.state).metadata(id) {
+            Err(e) if e.kind() == ErrorKind::NotFound => crate::file::stat(file),
             result => result,
         })
     }
@@ -2422,7 +2449,7 @@ where
 
     /// Create a directory by itself.
     pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
-        path.read()?;
+        path::read(path)?;
         self.change()?;
         guard(&self.state).create_dir(path)
     }
@@ -2442,7 +2469,7 @@ where
         state.faults.read()?;
 
         if state.is_nul(path) {
-            return Ok(File::new(Null));
+            return Ok(crate::file::erase(Null));
         }
 
         let (at, id) = state.resolve_traced(path, true)?;
@@ -2480,7 +2507,7 @@ where
         let mut state = guard(&self.state);
 
         if state.is_nul(path) {
-            return Ok(File::new(Null));
+            return Ok(crate::file::erase(Null));
         }
 
         let file = state.made(path, data)?;
@@ -2509,13 +2536,13 @@ where
             return self.open(path);
         }
 
-        path.read()?;
+        path::read(path)?;
         self.read()?;
         self.change()?;
         let mut state = guard(&self.state);
 
         if state.is_nul(path) {
-            return Ok(File::new(Null));
+            return Ok(crate::file::erase(Null));
         }
 
         let data = file::memory(Vec::new());
@@ -2575,7 +2602,7 @@ where
         (opened, copied)
     }
 
-    pub(crate) fn create(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn create_new(&self, path: &Path) -> io::Result<File> {
         self.create_with(path, file::memory(Vec::new()))
     }
 
@@ -2591,7 +2618,7 @@ where
     }
 
     fn symlink_with(&self, target: &Path, path: &Path, as_dir: Option<bool>) -> io::Result<()> {
-        let (anchor, cursor) = target.read_target()?;
+        let (anchor, cursor) = path::read_target(target)?;
         self.change()?;
         let mut state = guard(&self.state);
 
@@ -2601,7 +2628,7 @@ where
             Err(e)
                 if e.kind() == ErrorKind::AlreadyExists
                     && state.rules.errors
-                    && path.trailing() =>
+                    && path::trailing(path) =>
             {
                 return error(ErrorKind::PermissionDenied);
             }

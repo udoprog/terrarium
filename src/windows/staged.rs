@@ -28,7 +28,7 @@ use crate::shared::{Platform, error, guard};
 use crate::time::Times;
 use crate::windows;
 use crate::windows::filesystem::Dispatch;
-use crate::windows::filesystem::sealed::Sealed as _;
+use crate::windows::filesystem::sealed::Sealed;
 use crate::windows::memory::{Dir, Node, Overlay, Slot, Upper};
 use crate::windows::path::{self, fold, same_name};
 use crate::windows::{Path, PathBuf};
@@ -378,7 +378,7 @@ impl Lower for Staging {
     }
 
     fn now(&self) -> Option<i64> {
-        Some(self.base.clock().now())
+        Some(Sealed::now(&self.base))
     }
 
     fn root(&mut self, root: &[u16]) -> io::Result<Option<Found>> {
@@ -498,7 +498,7 @@ impl Lower for Staging {
             Rely::Touch(found) => {
                 if self.seen(found).kind == Kind::File {
                     let id = self.current(found)?.id();
-                    self.touched.insert(id, self.base.clock().now());
+                    self.touched.insert(id, Sealed::now(&self.base));
                 }
             }
             Rely::Listing(found) => {
@@ -568,7 +568,7 @@ impl Lower for Staging {
     fn set_times(&mut self, node: Found, times: Times) -> io::Result<()> {
         self.depend(node)?;
         let id = self.current(node)?.id();
-        self.touched.insert(id, self.base.clock().now());
+        self.touched.insert(id, Sealed::now(&self.base));
         let stamp = self.stamps.entry(id).or_default();
         *stamp = stamp.and(times);
         Ok(())
@@ -2302,7 +2302,7 @@ impl<'a> Apply<'a> {
         match (&step.action, &step.operation) {
             (Action::CreateDir, OperationKind::CreateDir { path, .. }) => base.create_dir_all(path),
             (Action::Create(file), OperationKind::Create { path, .. }) => {
-                let mut out = base.create(path)?;
+                let mut out = base.create_new(path)?;
                 common::write_out(file, &mut out)?;
                 drop(out);
 
@@ -2396,7 +2396,7 @@ impl<'a> Apply<'a> {
 /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
 /// let base = windows::Memory::new();
 /// let staged = windows::Staged::new(base.clone());
-/// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+/// staged.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
 /// assert!(base.metadata(&w(r"C:\file")).is_err());
 /// staged.apply()?;
 /// assert_eq!(base.metadata(&w(r"C:\file"))?.len(), 5);
@@ -2429,7 +2429,7 @@ impl Staged {
         let base = base.into();
 
         let memory = Upper::on(Staging::new(base.clone()));
-        let rules = base.rules();
+        let rules = Sealed::rules(&base);
         memory.rules(|own| *own = rules);
         let temporary_prefix = TEMPORARY_PREFIX.encode_utf16().collect::<Vec<_>>();
 
@@ -2461,10 +2461,10 @@ impl Staged {
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = windows::Memory::new();
-    /// base.create(&w(r"C:\file"))?;
+    /// base.create_new(&w(r"C:\file"))?;
     /// let staged = windows::Staged::new(base).with_temporary_prefix(&w(".example-"))?;
     /// staged.remove_file(&w(r"C:\file"))?;
-    /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// staged.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.operations()[0].path(), windows::Path::new(&w(r"C:\.example-0")));
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2561,7 +2561,7 @@ impl Staged {
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let staged = windows::Staged::new(windows::Memory::new());
-    /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// staged.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, windows::Path::new(&w(r"C:\file")));
     /// assert_eq!(changes[0].change, ChangeKind::Created);
@@ -2631,7 +2631,7 @@ impl Staged {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
-    /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// staged.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
     /// staged.apply()?;
     /// assert_eq!(base.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(staged.operations().is_empty());
@@ -2907,9 +2907,9 @@ impl Staged {
         self.memory.current_rules()
     }
 
-    /// Where the time comes from, which is the filesystem below.
-    pub(crate) fn base_clock(&self) -> crate::Clock {
-        self.base.clock()
+    /// The time that a change gets, which is from the filesystem below.
+    pub(crate) fn base_now(&self) -> i64 {
+        Sealed::now(&self.base)
     }
 
     /// Whether something is a symbolic link to a directory, see
@@ -3096,7 +3096,7 @@ impl Staged {
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(self.absolute(path)?, times.into(), true)
+            .set_times(self.absolute(path)?, times.try_into()?, true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3130,7 +3130,7 @@ impl Staged {
     ) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(self.absolute(path)?, times.into(), false)
+            .set_times(self.absolute(path)?, times.try_into()?, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below.
@@ -3210,14 +3210,14 @@ impl Staged {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let base = windows::Memory::new();
     /// let staged = windows::Staged::new(base.clone());
-    /// staged.create(&w(r"C:\file"))?.write_all(b"hello")?;
+    /// staged.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
     /// assert_eq!(staged.metadata(&w(r"C:\file"))?.len(), 5);
     /// assert!(base.metadata(&w(r"C:\file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+    pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.create(self.absolute(path)?)
+        self.memory.create_new(self.absolute(path)?)
     }
 
     pub(crate) fn set_only_read(&self, path: &Path) -> io::Result<()> {

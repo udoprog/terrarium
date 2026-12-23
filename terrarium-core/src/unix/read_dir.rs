@@ -171,6 +171,9 @@ impl DirEntry {
     /// What is known about the entry, without following it if it is a
     /// symbolic link.
     ///
+    /// It is looked up by its path again, so one that was read from a relative
+    /// path is not found once the current directory is another one.
+    ///
     /// # Errors
     ///
     /// Returns an error if the entry can't be looked up, such as if it

@@ -10,6 +10,7 @@ mod metadata;
 mod open_options;
 mod path;
 mod read_dir;
+pub(crate) mod rules;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;

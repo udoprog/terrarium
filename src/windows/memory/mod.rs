@@ -18,7 +18,7 @@ mod public {
 
     use crate::windows;
     use crate::windows::filesystem::Dispatch;
-    use crate::windows::path::{Anchor, PathExt, Volume};
+    use crate::windows::path::{self, Anchor, Volume};
     use crate::windows::{Path, PathBuf};
     use crate::{Clock, File, Lock};
 
@@ -196,7 +196,7 @@ mod public {
         /// ```
         pub fn add_root(&self, path: impl AsRef<Path>) -> io::Result<()> {
             let path = path.as_ref();
-            let (Anchor::Absolute(volume), _) = path.read()? else {
+            let (Anchor::Absolute(volume), _) = path::read(path)? else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the path does not start from a volume",
@@ -392,11 +392,11 @@ mod public {
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new_ntfs();
-        /// fs.create(&w(r"C:\nul"))?.write_all(b"gone")?;
+        /// fs.create_new(&w(r"C:\nul"))?.write_all(b"gone")?;
         /// assert!(fs.read_dir(&w(r"C:\"))?.next().is_none());
         ///
         /// fs.nul_device(false);
-        /// fs.create(&w(r"C:\nul"))?.write_all(b"kept")?;
+        /// fs.create_new(&w(r"C:\nul"))?.write_all(b"kept")?;
         /// let mut entries = fs.read_dir(&w(r"C:\"))?;
         /// assert_eq!(entries.next().unwrap()?.file_name(), w("nul"));
         /// assert!(entries.next().is_none());
@@ -1031,7 +1031,7 @@ mod public {
             times: windows::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.into(), true)
+            self.inner.set_times(path, times.try_into()?, true)
         }
 
         /// Set the times of what is at a path, which is not followed if it
@@ -1062,7 +1062,7 @@ mod public {
             times: windows::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.into(), false)
+            self.inner.set_times(path, times.try_into()?, false)
         }
 
         /// Open a file to read it, which reads what is in it at the time.
@@ -1135,14 +1135,14 @@ mod public {
         ///
         /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
         /// let fs = windows::Memory::new();
-        /// fs.create(&w(r"C:\file"))?.write_all(b"hello")?;
+        /// fs.create_new(&w(r"C:\file"))?.write_all(b"hello")?;
         /// assert_eq!(fs.metadata(&w(r"C:\file"))?.len(), 5);
-        /// assert!(fs.create(&w(r"C:\file")).is_err());
+        /// assert!(fs.create_new(&w(r"C:\file")).is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
             let path = path.as_ref();
-            self.inner.create(path)
+            self.inner.create_new(path)
         }
 
         #[cfg(feature = "staged")]

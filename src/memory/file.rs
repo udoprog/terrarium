@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::file::{FileExt, Io, Source, read_slice, seek};
+use crate::file::{Io, Source, read_slice, seek};
 use crate::metadata::{Owner, Stat, blocks};
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
@@ -260,13 +260,15 @@ pub(crate) fn open<L: Lower>(
         MemoryData::Base(origin, _) => {
             let (file, shared) = (file.clone(), file.clone());
             let below = lower.open(origin)?;
-            Ok(following(below, platform, move || ready(&shared))
-                .with_metadata(move |_| Ok(file_metadata(&file))))
+            Ok(crate::file::with_metadata(
+                following(below, platform, move || ready(&shared)),
+                move |_| Ok(file_metadata(&file)),
+            ))
         }
         MemoryData::Elsewhere(read, _) => {
             let (file, shared) = (file.clone(), file.clone());
             let metadata = move || Ok(file_metadata(&file));
-            let elsewhere = File::from_reader(read()?, platform, metadata);
+            let elsewhere = crate::file::from_reader(read()?, platform, metadata);
             Ok(following(elsewhere, platform, move || ready(&shared)))
         }
     }
@@ -278,7 +280,7 @@ pub(crate) fn directory<M>(metadata: M) -> File
 where
     M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
 {
-    File::from_reader(Directory, Platform::Unix, metadata)
+    crate::file::from_reader(Directory, Platform::Unix, metadata)
 }
 
 struct Directory;
@@ -300,7 +302,7 @@ pub(crate) fn checked<C>(file: File, check: C) -> File
 where
     C: Fn(usize) -> io::Result<()> + Send + Sync + 'static,
 {
-    File::new(Checked { file, check })
+    crate::file::erase(Checked { file, check })
 }
 
 struct Checked<C> {
@@ -348,11 +350,11 @@ where
 
     /// Which is not a read, like looking up a path is not.
     fn metadata(&self) -> io::Result<Stat> {
-        self.file.stat()
+        crate::file::stat(&self.file)
     }
 
     fn set_times(&self, times: Times) -> io::Result<()> {
-        self.file.stamp(times)
+        crate::file::stamp(&self.file, times)
     }
 }
 
@@ -439,7 +441,7 @@ where
     O: Send + 'static,
     M: Fn() -> Option<SharedFile<O>> + Send + Sync + 'static,
 {
-    File::new(Following {
+    crate::file::erase(Following {
         file,
         position: Mutex::new(None),
         platform,
@@ -534,12 +536,12 @@ where
     fn metadata(&self) -> io::Result<Stat> {
         match (self.memory)() {
             Some(memory) => Ok(file_metadata(&memory)),
-            None => self.file.stat(),
+            None => crate::file::stat(&self.file),
         }
     }
 
     fn set_times(&self, times: Times) -> io::Result<()> {
-        self.file.stamp(times)
+        crate::file::stamp(&self.file, times)
     }
 }
 
@@ -547,7 +549,7 @@ where
 fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     let shared = file.clone();
     let metadata = move || Ok(file_metadata(&shared));
-    File::from_reader(Shared { file }, platform, metadata)
+    crate::file::from_reader(Shared { file }, platform, metadata)
 }
 
 /// What is done with what is in a file.
@@ -609,7 +611,7 @@ pub(crate) fn handle<B: Backing>(
         _ = ready.set(file);
     }
 
-    File::new(Handle {
+    crate::file::erase(Handle {
         file: ready,
         cursor: Mutex::new(Cursor {
             position: 0,

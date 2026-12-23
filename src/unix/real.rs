@@ -17,10 +17,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Capabilities;
-use crate::file::FileExt;
 use crate::metadata::{Owner, Stat};
 use crate::unix;
-use crate::unix::path::{Last, PathExt};
+use crate::unix::path::{self, Last};
 use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock};
 use terrarium_core::backend::unix::RawKind;
@@ -480,7 +479,7 @@ fn open_path(path: &Path, flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
 
 fn create(path: &Path, mode: c_uint) -> io::Result<File> {
     let fd = open_path(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode)?;
-    Ok(File::new(StdFile::from(fd)))
+    Ok(crate::file::erase(StdFile::from(fd)))
 }
 
 fn try_lock(path: &Path, access: c_int, how: c_int) -> io::Result<Option<Lock>> {
@@ -923,12 +922,12 @@ fn rules() -> crate::unix::memory::Rules {
 
 /// What the last name of a path is called in its directory.
 fn file_name(path: &Path) -> io::Result<Vec<u8>> {
-    let (_, Last::Name(name), _) = path.last()? else {
+    let (_, Last::Name(name), _) = path::last(path)? else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
 
     // Without what comes after the name, which would follow a link.
-    let path = path.trim_end_separators();
+    let path = path::trim_end_separators(path);
     stat_path(path, false)?;
     stored_name(path, name.to_vec())
 }
@@ -1101,16 +1100,16 @@ impl crate::unix::filesystem::Dispatch for Real {
     }
 
     fn set_times(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
-        set_times(path, times.into(), true)
+        set_times(path, times.try_into()?, true)
     }
 
     fn set_times_nofollow(&self, path: &Path, times: unix::FileTimes) -> io::Result<()> {
-        set_times(path, times.into(), false)
+        set_times(path, times.try_into()?, false)
     }
 
     fn open(&self, path: &Path) -> io::Result<File> {
         let fd = open_path(path, libc::O_RDONLY, 0)?;
-        Ok(File::new(StdFile::from(fd)))
+        Ok(crate::file::erase(StdFile::from(fd)))
     }
 
     fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
@@ -1143,10 +1142,10 @@ impl crate::unix::filesystem::Dispatch for Real {
         }
 
         let fd = open_path(path, flags, mode(permissions(options.given_mode())?))?;
-        Ok(File::new(StdFile::from(fd)))
+        Ok(crate::file::erase(StdFile::from(fd)))
     }
 
-    fn create(&self, path: &Path) -> io::Result<File> {
+    fn create_new(&self, path: &Path) -> io::Result<File> {
         create(path, 0o666)
     }
 

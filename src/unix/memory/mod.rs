@@ -80,8 +80,8 @@ mod public {
         }
 
         #[cfg(feature = "staged")]
-        fn clock(&self) -> crate::Clock {
-            self.inner.clock()
+        fn now(&self) -> i64 {
+            self.inner.clock().now()
         }
     }
 
@@ -1013,7 +1013,7 @@ mod public {
         /// ```
         pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.into(), true)
+            self.inner.set_times(path, times.try_into()?, true)
         }
 
         /// Set the times of what is at a path, which is not followed if it
@@ -1043,7 +1043,7 @@ mod public {
             times: unix::FileTimes,
         ) -> io::Result<()> {
             let path = path.as_ref();
-            self.inner.set_times(path, times.into(), false)
+            self.inner.set_times(path, times.try_into()?, false)
         }
 
         /// Open a file to read it, which reads what is in it at the time. A
@@ -1113,14 +1113,14 @@ mod public {
         /// use std::io::Write;
         ///
         /// let fs = unix::Memory::new();
-        /// fs.create(b"/file")?.write_all(b"hello")?;
+        /// fs.create_new(b"/file")?.write_all(b"hello")?;
         /// assert_eq!(fs.metadata(b"/file")?.len(), 5);
-        /// assert!(fs.create(b"/file").is_err());
+        /// assert!(fs.create_new(b"/file").is_err());
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
             let path = path.as_ref();
-            self.inner.create(path)
+            self.inner.create_new(path)
         }
 
         /// Make a symbolic link at `path` that leads to `target`, which does not have

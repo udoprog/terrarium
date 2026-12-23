@@ -3,133 +3,57 @@
 //! They belong to the file of a program, and only root can give them to one.
 //! Writing to the file takes them away, and so does replacing it.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::vec::Vec;
 use std::string::String;
 
+use core::error::Error;
 use core::fmt;
 
-/// Every capability by its number, with what it lets a program do.
-pub(crate) const ALL: &[(&str, &str)] = &[
-    ("cap_chown", "change who owns any file"),
-    (
-        "cap_dac_override",
-        "read, write and run any file, whatever its permissions are",
-    ),
-    (
-        "cap_dac_read_search",
-        "read any file and look in any directory",
-    ),
-    (
-        "cap_fowner",
-        "change the permissions of files that belong to others",
-    ),
-    (
-        "cap_fsetid",
-        "keep files running as their owner or group after changing them",
-    ),
-    ("cap_kill", "stop or signal programs of any user"),
-    (
-        "cap_setgid",
-        "become any group, which is as good as being root",
-    ),
-    (
-        "cap_setuid",
-        "become any user, which is as good as being root",
-    ),
-    (
-        "cap_setpcap",
-        "change which capabilities it can pass on to other programs",
-    ),
-    (
-        "cap_linux_immutable",
-        "change files that are marked as not possible to change",
-    ),
-    (
-        "cap_net_bind_service",
-        "listen on the ports below 1024, like web servers do",
-    ),
-    (
-        "cap_net_broadcast",
-        "send to and receive from everything on the local network at once",
-    ),
-    (
-        "cap_net_admin",
-        "change the settings of the network, such as interfaces, routes and the firewall",
-    ),
-    (
-        "cap_net_raw",
-        "see and send anything on the network, including the traffic of other programs",
-    ),
-    (
-        "cap_ipc_lock",
-        "keep any amount of memory from being swapped out",
-    ),
-    (
-        "cap_ipc_owner",
-        "use the memory that programs of other users share between them",
-    ),
-    (
-        "cap_sys_module",
-        "load code into the kernel, which is as good as being root",
-    ),
-    (
-        "cap_sys_rawio",
-        "use hardware and memory directly, which is as good as being root",
-    ),
-    (
-        "cap_sys_chroot",
-        "change what it sees as the root directory",
-    ),
-    (
-        "cap_sys_ptrace",
-        "look into and change any running program, which is as good as being root",
-    ),
-    ("cap_sys_pacct", "record every program that is run"),
-    (
-        "cap_sys_admin",
-        "manage most of the system, which is as good as being root",
-    ),
-    ("cap_sys_boot", "restart the computer"),
-    (
-        "cap_sys_nice",
-        "give itself and other programs a higher priority",
-    ),
-    ("cap_sys_resource", "go past the limits of what it can use"),
-    ("cap_sys_time", "set the clock"),
-    ("cap_sys_tty_config", "change the settings of any terminal"),
-    ("cap_mknod", "create devices"),
-    ("cap_lease", "be told before others open any file"),
-    ("cap_audit_write", "add to the security log"),
-    ("cap_audit_control", "change what is in the security log"),
-    (
-        "cap_setfcap",
-        "give any capability to any program, which is as good as being root",
-    ),
-    (
-        "cap_mac_override",
-        "ignore the security policy of the system",
-    ),
-    ("cap_mac_admin", "change the security policy of the system"),
-    ("cap_syslog", "read and clear the log of the kernel"),
-    (
-        "cap_wake_alarm",
-        "wake the computer up when it is suspended",
-    ),
-    (
-        "cap_block_suspend",
-        "keep the computer from being suspended",
-    ),
-    ("cap_audit_read", "read the security log"),
-    (
-        "cap_perfmon",
-        "measure what every program and the kernel is doing",
-    ),
-    ("cap_bpf", "run code of some kinds in the kernel"),
-    (
-        "cap_checkpoint_restore",
-        "save and restore programs while they are running",
-    ),
+/// The name of every capability, by its number.
+pub(crate) const ALL: &[&str] = &[
+    "cap_chown",
+    "cap_dac_override",
+    "cap_dac_read_search",
+    "cap_fowner",
+    "cap_fsetid",
+    "cap_kill",
+    "cap_setgid",
+    "cap_setuid",
+    "cap_setpcap",
+    "cap_linux_immutable",
+    "cap_net_bind_service",
+    "cap_net_broadcast",
+    "cap_net_admin",
+    "cap_net_raw",
+    "cap_ipc_lock",
+    "cap_ipc_owner",
+    "cap_sys_module",
+    "cap_sys_rawio",
+    "cap_sys_chroot",
+    "cap_sys_ptrace",
+    "cap_sys_pacct",
+    "cap_sys_admin",
+    "cap_sys_boot",
+    "cap_sys_nice",
+    "cap_sys_resource",
+    "cap_sys_time",
+    "cap_sys_tty_config",
+    "cap_mknod",
+    "cap_lease",
+    "cap_audit_write",
+    "cap_audit_control",
+    "cap_setfcap",
+    "cap_mac_override",
+    "cap_mac_admin",
+    "cap_syslog",
+    "cap_wake_alarm",
+    "cap_block_suspend",
+    "cap_audit_read",
+    "cap_perfmon",
+    "cap_bpf",
+    "cap_checkpoint_restore",
 ];
 
 /// A set of Linux process capabilities.
@@ -137,7 +61,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
 /// # Examples
 ///
 /// ```
-/// use terrarium::Capabilities;
+/// use terrarium_core::Capabilities;
 ///
 /// let capabilities = Capabilities::parse(["net_raw", "sys_admin"])?;
 /// assert!(capabilities.has(Capabilities::named("cap_net_raw").unwrap()));
@@ -145,9 +69,9 @@ pub(crate) const ALL: &[(&str, &str)] = &[
 ///     capabilities.argument(),
 ///     "cap_net_raw,cap_sys_admin",
 /// );
-/// # Ok::<(), std::string::String>(())
+/// # Ok::<(), terrarium_core::ParseCapabilitiesError>(())
 /// ```
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Capabilities {
     pub(crate) bits: u64,
 }
@@ -158,20 +82,22 @@ impl Capabilities {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// assert!(Capabilities::NONE.is_empty());
     /// ```
     pub const NONE: Self = Self { bits: 0 };
 
-    /// Parse the name of a capability, with or without `cap_` first.
+    /// The capability with a name, with or without `cap_` first, or with a
+    /// number below 64, which is how one without a name here is written.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// assert!(Capabilities::named("CAP_NET_RAW").is_some());
+    /// assert_eq!(Capabilities::named("13"), Capabilities::named("net_raw"));
     /// assert!(Capabilities::named("not_a_capability").is_none());
     /// ```
     #[must_use]
@@ -179,42 +105,52 @@ impl Capabilities {
         let text = text.trim().to_ascii_lowercase();
         let short = text.strip_prefix("cap_").unwrap_or(&text);
 
-        let number = ALL
-            .iter()
-            .position(|(name, _)| name.strip_prefix("cap_") == Some(short))?;
+        let number = match short.parse::<u32>() {
+            Ok(number) if short.bytes().all(|byte| byte.is_ascii_digit()) => number,
+            _ => {
+                let number = ALL
+                    .iter()
+                    .position(|name| name.strip_prefix("cap_") == Some(short))?;
+                u32::try_from(number).ok()?
+            }
+        };
 
         Some(Self {
-            bits: 1_u64.checked_shl(u32::try_from(number).ok()?)?,
+            bits: 1_u64.checked_shl(number)?,
         })
     }
 
     /// Parse the names of any number of them, which has to be at least one.
+    /// Each is read like [`Self::named`] does.
+    ///
+    /// # Errors
+    ///
+    /// If one of them is not the name of a capability, or if there are none.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// let capabilities = Capabilities::parse(["net_raw", "cap_sys_admin"])?;
     /// assert_eq!(capabilities.names().count(), 2);
-    /// # Ok::<(), std::string::String>(())
+    /// # Ok::<(), terrarium_core::ParseCapabilitiesError>(())
     /// ```
-    /// # Errors
-    ///
-    /// Returns an error if a name is unknown or no names are supplied.
-    pub fn parse<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
+    pub fn parse<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ParseCapabilitiesError> {
         let mut out = Self::NONE;
 
         for name in names {
-            let found = Self::named(name).ok_or_else(|| {
-                format!("{name:?} is not a capability, see `man capabilities` for what there is")
+            let found = Self::named(name).ok_or_else(|| ParseCapabilitiesError {
+                unknown: Some(name.into()),
             })?;
 
-            out = out.and(found);
+            out = out.union(found);
         }
 
         if out.is_empty() {
-            return Err(String::from("expected the name of a capability"));
+            return Err(ParseCapabilitiesError { unknown: None });
         }
 
         Ok(out)
@@ -228,7 +164,7 @@ impl Capabilities {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// assert_eq!(Capabilities::from_file(&[]), Capabilities::NONE);
     /// ```
@@ -263,7 +199,7 @@ impl Capabilities {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// assert!(Capabilities::NONE.is_empty());
     /// assert!(!Capabilities::named("net_raw").unwrap().is_empty());
@@ -278,14 +214,14 @@ impl Capabilities {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// let raw = Capabilities::named("net_raw").unwrap();
     /// let admin = Capabilities::named("net_admin").unwrap();
-    /// assert_eq!(raw.and(admin).names().count(), 2);
+    /// assert_eq!(raw.union(admin).names().count(), 2);
     /// ```
     #[must_use]
-    pub fn and(self, other: Self) -> Self {
+    pub fn union(self, other: Self) -> Self {
         Self {
             bits: self.bits | other.bits,
         }
@@ -296,7 +232,7 @@ impl Capabilities {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// let all = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
     /// let raw = Capabilities::named("net_raw").unwrap();
@@ -305,22 +241,29 @@ impl Capabilities {
     /// ```
     #[must_use]
     pub fn has(self, other: Self) -> bool {
-        self.and(other) == self
+        self.union(other) == self
     }
 
-    fn iter(self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-        let all = ALL.iter().enumerate();
-
-        all.filter(move |(number, _)| self.bits >> number & 1 == 1)
-            .map(|(_, capability)| capability)
+    /// The number of each of them.
+    fn numbers(self) -> impl Iterator<Item = u32> {
+        (0..u64::BITS).filter(move |number| self.bits >> number & 1 == 1)
     }
 
-    /// Iterate over the canonical names in this set.
+    /// How each of them is written, which is its number if it has no name here.
+    fn written(self) -> impl Iterator<Item = Cow<'static, str>> {
+        self.numbers().map(|number| match name(number) {
+            Some(name) => Cow::Borrowed(name),
+            None => Cow::Owned(format!("{number}")),
+        })
+    }
+
+    /// Iterate over the canonical names in this set. One that was added to
+    /// Linux after this was written has none, and is left out.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// let capabilities = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
     /// assert_eq!(
@@ -329,41 +272,23 @@ impl Capabilities {
     /// );
     /// ```
     pub fn names(self) -> impl Iterator<Item = &'static str> {
-        self.iter().map(|(name, _)| *name)
+        self.numbers().filter_map(name)
     }
 
-    /// The names the way that they are written in commands.
+    /// The names the way that they are written in commands. One without a name
+    /// here is written as its number.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::Capabilities;
+    /// use terrarium_core::Capabilities;
     ///
     /// let capabilities = Capabilities::parse(["net_raw", "net_admin"]).unwrap();
     /// assert_eq!(capabilities.argument(), "cap_net_admin,cap_net_raw");
     /// ```
     #[must_use]
     pub fn argument(self) -> String {
-        self.names().collect::<Vec<_>>().join(",")
-    }
-
-    /// Explain what each of them is for, on a line of its own.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::Capabilities;
-    ///
-    /// let explanations = Capabilities::named("net_raw").unwrap().explain();
-    /// assert_eq!(explanations.len(), 1);
-    /// assert!(explanations[0].contains("cap_net_raw"));
-    /// ```
-    pub fn explain(self) -> Vec<String> {
-        let width = self.names().map(str::len).max().unwrap_or_default();
-
-        self.iter()
-            .map(|(name, about)| format!("{name:<width$}  {about}"))
-            .collect()
+        self.written().collect::<Vec<_>>().join(",")
     }
 }
 
@@ -372,6 +297,44 @@ impl fmt::Display for Capabilities {
         if self.is_empty() {
             return f.write_str("none");
         }
-        f.write_str(&self.names().collect::<Vec<_>>().join(", "))
+        f.write_str(&self.written().collect::<Vec<_>>().join(", "))
     }
 }
+
+/// The name of a capability by its number, if it has one here.
+fn name(number: u32) -> Option<&'static str> {
+    ALL.get(usize::try_from(number).ok()?).copied()
+}
+
+/// What is wrong with the names given to [`Capabilities::parse`].
+///
+/// # Examples
+///
+/// ```
+/// use terrarium_core::Capabilities;
+///
+/// let error = Capabilities::parse(["net_raw", "fly"]).unwrap_err();
+/// assert_eq!(
+///     error.to_string(),
+///     "\"fly\" is not a capability, see `man capabilities` for what there is",
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseCapabilitiesError {
+    /// What is not the name of one, unless there were no names at all.
+    unknown: Option<String>,
+}
+
+impl fmt::Display for ParseCapabilitiesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.unknown {
+            Some(name) => write!(
+                f,
+                "{name:?} is not a capability, see `man capabilities` for what there is"
+            ),
+            None => f.write_str("expected the name of a capability"),
+        }
+    }
+}
+
+impl Error for ParseCapabilitiesError {}

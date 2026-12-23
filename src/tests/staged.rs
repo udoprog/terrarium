@@ -8,7 +8,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-use crate::file::{FileExt, Io};
+use crate::file::Io;
 use crate::filesystem::Dispatch;
 use crate::metadata::Stat;
 use crate::staged::map_changes;
@@ -389,11 +389,11 @@ impl Io for Writing {
     }
 
     fn metadata(&self) -> io::Result<Stat> {
-        self.file.stat()
+        crate::file::stat(&self.file)
     }
 
     fn set_times(&self, times: Times) -> io::Result<()> {
-        self.file.stamp(times)
+        crate::file::stamp(&self.file, times)
     }
 }
 
@@ -464,13 +464,13 @@ impl<S: Staging> Dispatch for Stepwise<S> {
         }
 
         let _open = self.open.clone();
-        Ok(File::new(Writing { file, _open }))
+        Ok(crate::file::erase(Writing { file, _open }))
     }
 
-    fn create(&self, path: &Path) -> io::Result<File> {
-        let file = self.fs().create(path)?;
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        let file = self.fs().create_new(path)?;
         let _open = self.open.clone();
-        Ok(File::new(Writing { file, _open }))
+        Ok(crate::file::erase(Writing { file, _open }))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
@@ -563,7 +563,7 @@ fn changes<S: Staging>(fs: &S) -> Vec<String> {
 }
 
 fn write(fs: &impl Dispatch, path: &str, data: &str) {
-    let mut file = fs.create(p(path)).unwrap();
+    let mut file = fs.create_new(p(path)).unwrap();
     file.write_all(data.as_bytes()).unwrap();
     file.flush().unwrap();
 }
@@ -739,7 +739,7 @@ fn reads_from_elsewhere() {
 #[test]
 fn replaces_at_once() {
     fn stage(fs: &Staged) -> File {
-        let mut a = fs.create(p("/dir/tmp")).unwrap();
+        let mut a = fs.create_new(p("/dir/tmp")).unwrap();
         a.write_all(b"one").unwrap();
         a.write_all(b"two").unwrap();
         fs.rename(p("/dir/tmp"), p("/dir/a")).unwrap();
@@ -827,14 +827,14 @@ fn temporary_names_take_a_prefix() {
 #[test]
 fn unix_temporary_names_take_a_prefix() {
     let base = unix::Memory::new();
-    base.create(b"/a").unwrap();
-    base.create(b"/.own\xff0").unwrap();
+    base.create_new(b"/a").unwrap();
+    base.create_new(b"/.own\xff0").unwrap();
 
     let staged = unix::Staged::new(base.clone())
         .with_temporary_prefix(b".own\xff")
         .unwrap();
     staged.remove_file(b"/a").unwrap();
-    staged.create(b"/a").unwrap().write_all(b"new").unwrap();
+    staged.create_new(b"/a").unwrap().write_all(b"new").unwrap();
 
     let operations = staged.operations();
     assert_eq!(operations[0].path().as_bytes(), b"/.own\xff1");
@@ -863,15 +863,15 @@ fn windows_temporary_names_take_a_prefix() {
     let numbered = |n: &str| [w(r"C:\"), prefix.to_vec(), w(n)].concat();
 
     let base = windows::Memory::new();
-    base.create(w(r"C:\a")).unwrap();
-    base.create(numbered("0")).unwrap();
+    base.create_new(w(r"C:\a")).unwrap();
+    base.create_new(numbered("0")).unwrap();
 
     let staged = windows::Staged::new(base.clone())
         .with_temporary_prefix(prefix)
         .unwrap();
     staged.remove_file(w(r"C:\a")).unwrap();
     staged
-        .create(w(r"C:\a"))
+        .create_new(w(r"C:\a"))
         .unwrap()
         .write_all(b"new")
         .unwrap();
@@ -1133,7 +1133,10 @@ fn stages_modified_times() {
     fs.set_times(b"/dir/a", unix::FileTimes::new().set_modified(T))
         .unwrap();
     fs.set_mode(b"/dir/a", 0o600).unwrap();
-    fs.create(b"/dir/new").unwrap().write_all(b"new").unwrap();
+    fs.create_new(b"/dir/new")
+        .unwrap()
+        .write_all(b"new")
+        .unwrap();
     fs.set_times(b"/dir", unix::FileTimes::new().set_modified(2 * T))
         .unwrap();
     fs.rename(b"/b", b"/moved").unwrap();
@@ -1142,13 +1145,16 @@ fn stages_modified_times() {
     fs.copy(b"/c", b"/copy").unwrap();
     fs.set_times(b"/copy", unix::FileTimes::new().set_modified(4 * T))
         .unwrap();
-    fs.create(b"/made").unwrap().write_all(b"made").unwrap();
+    fs.create_new(b"/made").unwrap().write_all(b"made").unwrap();
     fs.set_times(b"/made", unix::FileTimes::new().set_modified(5 * T))
         .unwrap();
     fs.create_dir_all(b"/sub").unwrap();
     fs.set_times(b"/sub", unix::FileTimes::new().set_modified(6 * T))
         .unwrap();
-    fs.create(b"/sub/file").unwrap().write_all(b"file").unwrap();
+    fs.create_new(b"/sub/file")
+        .unwrap()
+        .write_all(b"file")
+        .unwrap();
     fs.create_dir_all(b"/stamped/deeper").unwrap();
     fs.set_times(b"/stamped", unix::FileTimes::new().set_modified(7 * T))
         .unwrap();
@@ -1271,7 +1277,7 @@ fn stages_windows_modified_times() {
     let fs = windows::Staged::new(base.clone());
     fs.set_times(w(r"C:\dir\a"), windows::FileTimes::new().set_modified(T))
         .unwrap();
-    fs.create(w(r"C:\dir\new"))
+    fs.create_new(w(r"C:\dir\new"))
         .unwrap()
         .write_all(b"new")
         .unwrap();
@@ -1286,7 +1292,7 @@ fn stages_windows_modified_times() {
     fs.copy(w(r"C:\c"), w(r"C:\copy")).unwrap();
     fs.set_times(w(r"C:\copy"), windows::FileTimes::new().set_modified(4 * T))
         .unwrap();
-    fs.create(w(r"C:\made"))
+    fs.create_new(w(r"C:\made"))
         .unwrap()
         .write_all(b"made")
         .unwrap();
@@ -1363,11 +1369,14 @@ fn applies_private_things_privately() {
 
     let base = unix::Memory::new();
     let fs = unix::Staged::new(base.clone());
-    fs.create(b"/secret").unwrap().write_all(b"hidden").unwrap();
+    fs.create_new(b"/secret")
+        .unwrap()
+        .write_all(b"hidden")
+        .unwrap();
     fs.set_mode(b"/secret", 0o600).unwrap();
     fs.create_dir_all(b"/private").unwrap();
     fs.set_mode(b"/private", 0o700).unwrap();
-    fs.create(b"/private/file")
+    fs.create_new(b"/private/file")
         .unwrap()
         .write_all(b"hidden")
         .unwrap();
@@ -1503,9 +1512,9 @@ fn stages_modes() {
     fs.set_mode(b"/private", 0o700).unwrap();
     fs.set_mode(b"/private/deeper", 0o700).unwrap();
     fs.create_dir_all(b"/plain").unwrap();
-    drop(fs.create(b"/secret").unwrap());
+    drop(fs.create_new(b"/secret").unwrap());
     fs.set_mode(b"/secret", 0o600).unwrap();
-    drop(fs.create(b"/other").unwrap());
+    drop(fs.create_new(b"/other").unwrap());
     fs.set_mode(b"/other", 0o604).unwrap();
 
     assert_eq!(base.metadata(b"/dir/a").unwrap().mode(), 0o644);
@@ -1725,7 +1734,7 @@ fn identifies_names_in_base() {
 fn dropping_does_nothing() {
     let (base, fs) = with(&["/dir/a", "/b"]);
     let before = look(&base, p("/"));
-    let mut file = fs.create(p("/new")).unwrap();
+    let mut file = fs.create_new(p("/new")).unwrap();
     fs.remove_dir_all(p("/dir")).unwrap();
     fs.rename(p("/b"), p("/c")).unwrap();
     drop(fs);
@@ -1836,7 +1845,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
     let result = match what {
         0 | 1 => fs.create_dir_all(&x),
         2..=4 => (|| {
-            let mut file = fs.create(&x)?;
+            let mut file = fs.create_new(&x)?;
             if b.len() == 1 && env.executables() {
                 env.set_mode(&x, 0o755)?;
             }
@@ -2419,27 +2428,27 @@ fn counts_names_below() {
     assert_eq!(look(staged.clone(), &["/b", "/c", "/dir/d"]), [(3, 2); 3]);
     staged.hard_link(b"/b", b"/e").unwrap();
     assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
-    assert_eq!(open.stat().unwrap().nlink, Some(4));
+    assert_eq!(crate::file::stat(&open).unwrap().nlink, Some(4));
 
     // It is the same file by every name that it has.
     let mut file = staged.open_with(b"/e", &append).unwrap();
     assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 2); 3]);
     file.write_all(&[0; 500]).unwrap();
-    assert_eq!(file.stat().unwrap().nlink, Some(4));
+    assert_eq!(crate::file::stat(&file).unwrap().nlink, Some(4));
     assert_eq!(look(staged.clone(), &["/b", "/c", "/e"]), [(4, 3); 3]);
     assert_eq!(look(staged.clone(), &["/dir/d"]), [(4, 3)]);
 
     staged.rename(b"/other", b"/c").unwrap();
     assert_eq!(look(staged.clone(), &["/c", "/dir/d"]), [(1, 1), (3, 3)]);
     staged.remove_dir_all(b"/dir").unwrap();
-    assert_eq!(open.stat().unwrap().nlink, Some(2));
+    assert_eq!(crate::file::stat(&open).unwrap().nlink, Some(2));
     assert_eq!(look(base.clone(), &["/a", "/other"]), [(4, 2), (1, 1)]);
 
     staged.apply().unwrap();
     let expected = [(2, 3), (1, 1), (2, 3)];
     assert_eq!(look(staged, &["/b", "/c", "/e"]), expected);
     assert_eq!(look(base, &["/b", "/c", "/e"]), expected);
-    assert_eq!(open.stat().unwrap().nlink, Some(2));
+    assert_eq!(crate::file::stat(&open).unwrap().nlink, Some(2));
 }
 
 /// A file that has more than one name below is written to where it is, so that
@@ -2620,12 +2629,12 @@ fn what_is_read_is_read_only() {
     };
 
     let unix = unix::Staged::new(unix::Memory::new());
-    unix.create(b"/a").unwrap();
+    unix.create_new(b"/a").unwrap();
     unix.create_from(b"/b", 4, read.clone()).unwrap();
 
     let windows = windows::Staged::new(windows::Memory::new());
     let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
-    windows.create(w(r"C:\a")).unwrap();
+    windows.create_new(w(r"C:\a")).unwrap();
     windows.create_from(w(r"C:\b"), 4, read).unwrap();
 
     for file in [unix.open(b"/a"), unix.open(b"/b")] {
@@ -2666,7 +2675,7 @@ fn open_files_are_known_as_staged() {
 
     for path in paths {
         let file = fs.open(path).unwrap();
-        assert_eq!(file.stat().unwrap(), look(path));
+        assert_eq!(crate::file::stat(&file).unwrap(), look(path));
     }
 
     assert_eq!(look(b"/moded").mode, Some(0o600));
@@ -2674,13 +2683,13 @@ fn open_files_are_known_as_staged() {
     for change in fs.changes().unwrap() {
         let after = change.after.unwrap();
         let stat = Stat::from(after.metadata());
-        assert_eq!(after.open().unwrap().stat().unwrap(), stat);
+        assert_eq!(crate::file::stat(&after.open().unwrap()).unwrap(), stat);
     }
 
     let file = fs.open(b"/below").unwrap();
     let before = look(b"/below");
     fs.remove_file(b"/below").unwrap();
-    let after = file.stat().unwrap();
+    let after = crate::file::stat(&file).unwrap();
     assert_eq!((after.id(), after.len()), (before.id(), before.len()));
 }
 
@@ -2822,7 +2831,7 @@ fn windows_names_like_below() {
     staged.metadata(w(r"C:\dir")).unwrap();
     _ = base.looked();
     staged
-        .create(w(r"C:\dir\NUL"))
+        .create_new(w(r"C:\dir\NUL"))
         .unwrap()
         .write_all(b"x")
         .unwrap();
@@ -2839,7 +2848,7 @@ fn windows_names_like_below() {
     let stat = |path: &str| kind(staged.metadata(w(path)).map(drop));
     assert_eq!(stat(r"C:\dir\file\"), ErrorKind::NotADirectory);
     assert_eq!(
-        kind(staged.create(w(r"C:\dir\new\")).map(drop)),
+        kind(staged.create_new(w(r"C:\dir\new\")).map(drop)),
         ErrorKind::NotADirectory
     );
     assert_eq!(
@@ -2999,8 +3008,8 @@ impl windows::filesystem::Dispatch for ShortName {
         self.inner.open_with(self.long(path), options)
     }
 
-    fn create(&self, path: &windows::Path) -> io::Result<File> {
-        self.inner.create(self.long(path))
+    fn create_new(&self, path: &windows::Path) -> io::Result<File> {
+        self.inner.create_new(self.long(path))
     }
 
     fn symlink(&self, target: &windows::Path, path: &windows::Path) -> io::Result<()> {
@@ -3115,7 +3124,7 @@ fn windows_current_directories_of_drives() {
     };
 
     let write = |fs: &windows::Staged, path: &str| {
-        fs.create(w(path)).unwrap().write_all(b"made").unwrap();
+        fs.create_new(w(path)).unwrap().write_all(b"made").unwrap();
     };
 
     let base = windows::Memory::new();
@@ -3170,7 +3179,10 @@ fn staged_devices() {
     let base = unix::Memory::new();
     base.put(b"/below", b"hello").unwrap();
     let fs = unix::Staged::new(base.clone());
-    fs.create(b"/file").unwrap().write_all(b"hello").unwrap();
+    fs.create_new(b"/file")
+        .unwrap()
+        .write_all(b"hello")
+        .unwrap();
     fs.hard_link(b"/file", b"/link").unwrap();
 
     let below = base.metadata(b"/below").unwrap();
@@ -3550,7 +3562,7 @@ fn what_is_opened_is_not_remembered() {
     let base = unix::Memory::new();
     base.put(b"/below", b"a").unwrap();
     let staged = unix::Staged::new(base.clone());
-    staged.create(b"/staged").unwrap();
+    staged.create_new(b"/staged").unwrap();
 
     for path in ["/below", "/staged", "/below"] {
         staged.open(path.as_bytes()).unwrap();
@@ -3564,7 +3576,7 @@ fn what_is_opened_is_not_remembered() {
     upper.add_volume(windows::path::Volume::Drive(b'C'));
     let path = r"C:\file".encode_utf16().collect::<Vec<_>>();
     let path = windows::Path::new(&path);
-    upper.create(path).unwrap();
+    upper.create_new(path).unwrap();
     upper.open(path).unwrap();
     assert!(upper.opened().is_empty());
 }

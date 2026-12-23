@@ -1,4 +1,4 @@
-//! What files are made from: [`Io`], which [`FileExt::new`] erases as a
+//! What files are made from: [`Io`], which [`erase`] erases as a
 //! [`File`], and what reads from something that is not a file.
 
 use std::io::{self, Read, Seek, Write};
@@ -149,7 +149,7 @@ where
     }
 
     // SAFETY: Each entry is only called with a pointer to the `T` that was
-    // leaked in `FileExt::new`, which is alive until `drop` is called with it,
+    // leaked in `erase`, which is alive until `drop` is called with it,
     // and which can be used from any thread and several at once, as `Io` says.
     const VTABLE: &'static FileVTable = &unsafe {
         FileVTable::new(|pointer| drop(Box::from_raw(pointer.cast::<T>().as_ptr())))
@@ -166,99 +166,62 @@ where
     };
 }
 
-/// How the filesystems here make files and use them.
-pub(crate) trait FileExt: Sized {
-    /// Wrap a value which does what a file does as a file.
-    fn new<T>(file: T) -> Self
-    where
-        T: Io + 'static;
-
-    /// Wrap what is read from as a read-only file, which behaves like one on
-    /// `platform`, and which `metadata` says what is known about.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn from_reader<S, M>(source: S, platform: Platform, metadata: M) -> Self
-    where
-        S: Source + 'static,
-        M: Fn() -> io::Result<Stat> + Send + Sync + 'static;
-
-    /// The same file, but what is known about it is what `metadata` says,
-    /// which is given the file.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn with_metadata<M>(self, metadata: M) -> Self
-    where
-        M: Fn(&File) -> io::Result<Stat> + Send + Sync + 'static;
-
-    /// The same file, but its times are set by `set_times`.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn with_times<T>(self, set_times: T) -> Self
-    where
-        T: Fn(Times) -> io::Result<()> + Send + Sync + 'static;
-
-    /// What is known about the file, the way that the filesystems go by.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn stat(&self) -> io::Result<Stat>;
-
-    /// Set the times of the file.
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn stamp(&self, times: Times) -> io::Result<()>;
+/// Wrap a value which does what a file does as a file.
+pub(crate) fn erase<T>(file: T) -> File
+where
+    T: Io + 'static,
+{
+    let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
+    // SAFETY: The vtable is the one for what was just leaked, which only
+    // the file has the pointer to.
+    unsafe { File::from_raw(pointer, VTableOf::<T>::VTABLE) }
 }
 
-impl FileExt for File {
-    fn new<T>(file: T) -> Self
-    where
-        T: Io + 'static,
-    {
-        let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
-        // SAFETY: The vtable is the one for what was just leaked, which only
-        // the file has the pointer to.
-        unsafe { File::from_raw(pointer, VTableOf::<T>::VTABLE) }
-    }
+/// Wrap what is read from as a read-only file, which behaves like one on
+/// `platform`, and which `metadata` says what is known about.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn from_reader<S, M>(source: S, platform: Platform, metadata: M) -> File
+where
+    S: Source + 'static,
+    M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
+{
+    erase(Reader {
+        source,
+        position: Mutex::new(0),
+        platform,
+        metadata,
+    })
+}
 
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn from_reader<S, M>(source: S, platform: Platform, metadata: M) -> Self
-    where
-        S: Source + 'static,
-        M: Fn() -> io::Result<Stat> + Send + Sync + 'static,
-    {
-        Self::new(Reader {
-            source,
-            position: Mutex::new(0),
-            platform,
-            metadata,
-        })
-    }
+/// The same file, but what is known about it is what `metadata` says,
+/// which is given the file.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn with_metadata<M>(file: File, metadata: M) -> File
+where
+    M: Fn(&File) -> io::Result<Stat> + Send + Sync + 'static,
+{
+    erase(Described { file, metadata })
+}
 
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn with_metadata<M>(self, metadata: M) -> Self
-    where
-        M: Fn(&File) -> io::Result<Stat> + Send + Sync + 'static,
-    {
-        Self::new(Described {
-            file: self,
-            metadata,
-        })
-    }
+/// The same file, but its times are set by `set_times`.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn with_times<T>(file: File, set_times: T) -> File
+where
+    T: Fn(Times) -> io::Result<()> + Send + Sync + 'static,
+{
+    erase(Timed { file, set_times })
+}
 
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn with_times<T>(self, set_times: T) -> Self
-    where
-        T: Fn(Times) -> io::Result<()> + Send + Sync + 'static,
-    {
-        Self::new(Timed {
-            file: self,
-            set_times,
-        })
-    }
+/// What is known about the file, the way that the filesystems go by.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn stat(file: &File) -> io::Result<Stat> {
+    file.raw_metadata().map(Stat::from)
+}
 
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn stat(&self) -> io::Result<Stat> {
-        self.raw_metadata().map(Stat::from)
-    }
-
-    #[cfg(any(feature = "memory", feature = "staged"))]
-    fn stamp(&self, times: Times) -> io::Result<()> {
-        self.raw_set_times(times.into())
-    }
+/// Set the times of the file.
+#[cfg(any(feature = "memory", feature = "staged"))]
+pub(crate) fn stamp(file: &File, times: Times) -> io::Result<()> {
+    file.raw_set_times(times.into())
 }
 
 /// What a read-only file reads from.
@@ -413,7 +376,7 @@ where
     }
 
     /// Which a file that is only open to read can't do, unless it is
-    /// made to with [`FileExt::with_times`].
+    /// made to with [`with_times`].
     fn set_times(&self, _: Times) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
@@ -477,7 +440,7 @@ where
     }
 
     /// Never on the file itself, which is somewhere else than where it is
-    /// known to be, unless it is made to with [`FileExt::with_times`].
+    /// known to be, unless it is made to with [`with_times`].
     fn set_times(&self, _: Times) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
@@ -537,7 +500,7 @@ where
 
     #[inline]
     fn metadata(&self) -> io::Result<Stat> {
-        self.file.stat()
+        crate::file::stat(&self.file)
     }
 
     #[inline]

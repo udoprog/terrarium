@@ -2,6 +2,9 @@
 //! differ on, which [`Memory`](super::Memory) is told and which is what
 //! [`Staged`](crate::unix::Staged) finds in the filesystem below it.
 
+#[cfg(feature = "staged")]
+use terrarium_core::backend::unix::Rules as CoreRules;
+
 /// How names are compared where names that differ only by case are the same
 /// name, see [`Memory::case_folding`].
 ///
@@ -130,6 +133,43 @@ impl Default for Rules {
             reject_renaming_dots: false,
             trailing_separators: TrailingSeparators::Linux,
             set_created: false,
+        }
+    }
+}
+
+#[cfg(feature = "staged")]
+impl From<Rules> for CoreRules {
+    fn from(rules: Rules) -> Self {
+        Self::new()
+            .with_case_sensitive(rules.case_sensitive)
+            .with_full_case_folding(rules.case_folding == CaseFolding::Full)
+            .with_keep_replaced_case(rules.keep_replaced_case)
+            .with_deny_unlinking_dirs(rules.deny_unlinking_dirs)
+            .with_reject_renaming_dots(rules.reject_renaming_dots)
+            .with_follow_trailing_separators(rules.trailing_separators == TrailingSeparators::MacOs)
+            .with_set_created(rules.set_created)
+    }
+}
+
+#[cfg(feature = "staged")]
+impl From<CoreRules> for Rules {
+    fn from(rules: CoreRules) -> Self {
+        Self {
+            case_sensitive: rules.case_sensitive(),
+            case_folding: if rules.full_case_folding() {
+                CaseFolding::Full
+            } else {
+                CaseFolding::Lowercase
+            },
+            keep_replaced_case: rules.keep_replaced_case(),
+            deny_unlinking_dirs: rules.deny_unlinking_dirs(),
+            reject_renaming_dots: rules.reject_renaming_dots(),
+            trailing_separators: if rules.follow_trailing_separators() {
+                TrailingSeparators::MacOs
+            } else {
+                TrailingSeparators::Linux
+            },
+            set_created: rules.set_created(),
         }
     }
 }

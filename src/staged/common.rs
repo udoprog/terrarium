@@ -7,7 +7,6 @@ use std::io::{self, ErrorKind, Read, Write};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::file::FileExt;
 use crate::memory::file::{MemoryData, SharedFile};
 use crate::metadata::Stat;
 use crate::shared::{Platform, error, guard};
@@ -259,9 +258,9 @@ pub(crate) fn open<P>(
     match (&contents.source, contents.metadata.kind()) {
         (_, Kind::Dir) => error(ErrorKind::IsADirectory),
         (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
-        (Source::Memory(data), _) => Ok(File::from_reader(data.clone(), platform, metadata)),
-        (Source::Elsewhere(read), _) => Ok(File::from_reader(read()?, platform, metadata)),
-        (Source::Base(path), _) => Ok(base(path)?.with_metadata(move |_| metadata())),
+        (Source::Memory(data), _) => Ok(crate::file::from_reader(data.clone(), platform, metadata)),
+        (Source::Elsewhere(read), _) => Ok(crate::file::from_reader(read()?, platform, metadata)),
+        (Source::Base(path), _) => Ok(crate::file::with_metadata(base(path)?, move |_| metadata())),
         _ => error(ErrorKind::InvalidInput),
     }
 }

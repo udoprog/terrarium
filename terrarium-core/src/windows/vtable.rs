@@ -4,12 +4,12 @@
 
 use std::io;
 
-use core::any::Any;
 use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::windows::rules::Rules;
 use crate::windows::{
     DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, ReadDir,
 };
@@ -30,7 +30,8 @@ use crate::{File, Lock};
 pub struct VTable {
     pub(crate) clone: unsafe fn(NonNull<()>) -> NonNull<()>,
     pub(crate) drop: unsafe fn(NonNull<()>),
-    pub(crate) provide: Option<unsafe fn(NonNull<()>, &mut dyn Any)>,
+    pub(crate) rules: Option<unsafe fn(NonNull<()>) -> Rules>,
+    pub(crate) now: Option<unsafe fn(NonNull<()>) -> i64>,
     pub(crate) current_dir: Option<unsafe fn(NonNull<()>) -> io::Result<PathBuf>>,
     pub(crate) current_dir_of: Option<unsafe fn(NonNull<()>, u8) -> io::Result<PathBuf>>,
     pub(crate) set_current_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
@@ -47,7 +48,7 @@ pub struct VTable {
         Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
     pub(crate) open: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
     pub(crate) open_with: Option<unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>>,
-    pub(crate) create: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    pub(crate) create_new: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
     pub(crate) symlink: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     pub(crate) hard_link: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     pub(crate) copy: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
@@ -92,7 +93,8 @@ impl VTable {
         Self {
             clone,
             drop,
-            provide: None,
+            rules: None,
+            now: None,
             current_dir: None,
             current_dir_of: None,
             set_current_dir: None,
@@ -107,7 +109,7 @@ impl VTable {
             set_times_nofollow: None,
             open: None,
             open_with: None,
-            create: None,
+            create_new: None,
             symlink: None,
             hard_link: None,
             copy: None,
@@ -129,13 +131,17 @@ impl VTable {
         }
     }
 
-    /// Set what answers [`Filesystem::provide`], by filling in the `Option`
-    /// that it is given if it is of something that it has.
-    ///
-    /// [`Filesystem::provide`]: crate::windows::Filesystem::provide
     #[must_use]
-    pub const fn provide(mut self, f: unsafe fn(NonNull<()>, &mut dyn Any)) -> Self {
-        self.provide = Some(f);
+    pub const fn rules(mut self, f: unsafe fn(NonNull<()>) -> Rules) -> Self {
+        self.rules = Some(f);
+        self
+    }
+
+    /// Set what gives the time that a change gets, in nanoseconds since the
+    /// Unix epoch, which is later than any that it gave before.
+    #[must_use]
+    pub const fn now(mut self, f: unsafe fn(NonNull<()>) -> i64) -> Self {
+        self.now = Some(f);
         self
     }
 
@@ -260,8 +266,11 @@ impl VTable {
     }
 
     #[must_use]
-    pub const fn create(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>) -> Self {
-        self.create = Some(f);
+    pub const fn create_new(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<File>,
+    ) -> Self {
+        self.create_new = Some(f);
         self
     }
 

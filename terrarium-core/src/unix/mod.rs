@@ -10,6 +10,7 @@ mod metadata;
 mod open_options;
 mod path;
 mod read_dir;
+pub(crate) mod rules;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;
@@ -75,7 +76,7 @@ pub trait MetadataExt: ext::Sealed {
     /// use terrarium::unix::MetadataExt;
     ///
     /// let fs = Memory::new();
-    /// drop(fs.create(Path::new("/program"))?);
+    /// drop(fs.create_new(Path::new("/program"))?);
     /// fs.set_mode(Path::new("/program"), 0o755)?;
     /// assert!(fs.metadata(Path::new("/program"))?.executable());
     /// # Ok::<(), std::io::Error>(())
@@ -570,8 +571,9 @@ impl DirBuilderExt for crate::DirBuilder {
 pub trait FileTimesExt: ext::Sealed {
     /// Set when it was created, like
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]. Only APFS-like
-    /// filesystems can, see [`Memory::set_created`].
+    /// filesystems can, see [`unix::Memory::new_apfs`].
     ///
+    /// [`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]: https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html#tymethod.set_created
     ///
     /// # Examples

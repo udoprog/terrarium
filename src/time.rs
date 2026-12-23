@@ -1,7 +1,6 @@
 //! Times as [`SystemTime`] and as what the filesystems of either platform
 //! keep, which is nanoseconds since the Unix epoch.
 
-#[cfg(any(feature = "memory", feature = "staged"))]
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -106,9 +105,13 @@ impl From<Times> for backend::Times {
     }
 }
 
-impl From<unix::FileTimes> for Times {
-    fn from(times: unix::FileTimes) -> Self {
-        Self::from(times.times())
+impl TryFrom<unix::FileTimes> for Times {
+    type Error = io::Error;
+
+    /// Fails if it asks for more than there is in this.
+    fn try_from(times: unix::FileTimes) -> io::Result<Self> {
+        times.check()?;
+        Ok(Self::from(times.times()))
     }
 }
 
@@ -118,9 +121,13 @@ impl From<Times> for unix::FileTimes {
     }
 }
 
-impl From<windows::FileTimes> for Times {
-    fn from(times: windows::FileTimes) -> Self {
-        Self::from(times.times())
+impl TryFrom<windows::FileTimes> for Times {
+    type Error = io::Error;
+
+    /// Fails if it asks for more than there is in this.
+    fn try_from(times: windows::FileTimes) -> io::Result<Self> {
+        times.check()?;
+        Ok(Self::from(times.times()))
     }
 }
 

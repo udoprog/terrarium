@@ -375,235 +375,205 @@ impl Cursor {
     }
 }
 
-/// How the filesystems here read a path.
-pub(crate) trait PathExt {
-    /// Read where a path starts, and where its steps start after that, which is
-    /// made whole first.
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
-    fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)>;
+/// Read where a path starts, and where its steps start after that, which is
+/// made whole first.
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn read(path: &Path) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+    let path = path.as_wide();
 
-    /// Read what a symbolic link leads to. Only a backslash separates names in
-    /// one that is relative, and nothing else is changed in it but going up.
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
-    fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)>;
+    if path.is_empty() || path.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
 
-    /// Read a path, which is made whole first. See [`Self::read`].
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
-    #[cfg(test)]
-    fn parse(&self) -> io::Result<Parsed>;
+    if let Some(rest) = strip(path, r"\\?\") {
+        return verbatim(path, rest);
+    }
 
-    /// Read what a symbolic link leads to. See [`Self::read_target`].
-    ///
-    /// # Errors
-    ///
-    /// If it is not a path at all, like an empty one.
-    #[cfg(test)]
-    fn parse_target(&self) -> io::Result<Parsed>;
+    let (anchor, rest) = anchor(path)?;
+    let trailing = path.last().is_some_and(|unit| is_separator(*unit));
 
-    /// Whether a path ends with a separator, which says that what it leads to is
-    /// a directory. Only a backslash is one after `\\?\`.
-    fn trailing(&self) -> bool;
+    let form = Form {
+        slash: true,
+        literal: false,
+        trim: !trailing,
+        dot: true,
+        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
+    };
 
-    /// What leads to the last part of the path, like
-    /// [`std::path::Path::parent`] on Windows: without separators that come
-    /// after it or are doubled, or `.` other than at the start unless the path
-    /// starts with `\\?\`. A drive, a share or a device that it starts from is
-    /// kept, and leads nowhere by itself, like the root and the empty path.
-    fn parent(&self) -> Option<&Self>;
-
-    /// Where a link at this path leads to, which is `target` unless that is
-    /// relative. A link at `C:link` is in the current directory of the drive,
-    /// and what it leads to is from there.
-    #[cfg(any(windows, test))]
-    fn resolve(&self, target: &Self) -> PathBuf;
-
-    /// Where a relative `target` leads from a link at this path, which starts
-    /// with `\\?\`. Windows would take `..` after that as a name, so it is gone
-    /// up from here, which stops at the root.
-    #[cfg(any(windows, test))]
-    fn resolve_verbatim(&self, target: &Self) -> Option<PathBuf>;
-
-    /// Whether a path starts with `\\?\`, after which it is taken as it is.
-    fn is_verbatim(&self) -> bool;
-
-    /// Whether a path is the null device, which `NUL` is in any directory and in
-    /// any case, unless the path starts with `\\?\` or ends with a separator.
-    /// `\\.\NUL` and `\\?\NUL` are it too.
-    fn is_nul(&self) -> bool;
+    Ok((anchor, cursor(path, rest, form)))
 }
 
-impl PathExt for Path {
-    fn read(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
-        let path = self.as_wide();
+/// Read what a symbolic link leads to. Only a backslash separates names in
+/// one that is relative, and nothing else is changed in it but going up.
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn read_target(path: &Path) -> io::Result<(Anchor<&[u16]>, Cursor)> {
+    let target = path.as_wide();
 
-        if path.is_empty() || path.contains(&0) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-
-        if let Some(rest) = strip(path, r"\\?\") {
-            return verbatim(path, rest);
-        }
-
-        let (anchor, rest) = anchor(path)?;
-        let trailing = path.last().is_some_and(|unit| is_separator(*unit));
-
-        let form = Form {
-            slash: true,
-            literal: false,
-            trim: !trailing,
-            dot: true,
-            rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
-        };
-
-        Ok((anchor, cursor(path, rest, form)))
+    if target.is_empty() || target.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
     }
 
-    fn read_target(&self) -> io::Result<(Anchor<&[u16]>, Cursor)> {
-        let target = self.as_wide();
-
-        if target.is_empty() || target.contains(&0) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-
-        if let Some(rest) = strip(target, r"\\?\") {
-            return verbatim(target, rest);
-        }
-
-        let (anchor, rest) = anchor(target)?;
-
-        let form = Form {
-            slash: anchor != Anchor::Relative,
-            literal: false,
-            trim: false,
-            dot: false,
-            rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
-        };
-
-        Ok((anchor, cursor(target, rest, form)))
+    if let Some(rest) = strip(target, r"\\?\") {
+        return verbatim(target, rest);
     }
 
-    #[cfg(test)]
-    fn parse(&self) -> io::Result<Parsed> {
-        let (anchor, cursor) = self.read()?;
-        Ok(parsed(self, &anchor, cursor))
+    let (anchor, rest) = anchor(target)?;
+
+    let form = Form {
+        slash: anchor != Anchor::Relative,
+        literal: false,
+        trim: false,
+        dot: false,
+        rooted: matches!(anchor, Anchor::Absolute(..) | Anchor::Root),
+    };
+
+    Ok((anchor, cursor(target, rest, form)))
+}
+
+/// Read a path, which is made whole first. See [`read`].
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+#[cfg(test)]
+pub(crate) fn parse(path: &Path) -> io::Result<Parsed> {
+    let (anchor, cursor) = read(path)?;
+    Ok(parsed(path, &anchor, cursor))
+}
+
+/// Read what a symbolic link leads to. See [`read_target`].
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+#[cfg(test)]
+pub(crate) fn parse_target(path: &Path) -> io::Result<Parsed> {
+    let (anchor, cursor) = read_target(path)?;
+    Ok(parsed(path, &anchor, cursor))
+}
+
+/// Whether a path ends with a separator, which says that what it leads to is
+/// a directory. Only a backslash is one after `\\?\`.
+pub(crate) fn trailing(path: &Path) -> bool {
+    let verbatim = is_verbatim(path);
+    let path = path.as_wide();
+
+    path.last()
+        .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
+}
+
+/// What leads to the last part of the path, like
+/// [`std::path::Path::parent`] on Windows: without separators that come
+/// after it or are doubled, or `.` other than at the start unless the path
+/// starts with `\\?\`. A drive, a share or a device that it starts from is
+/// kept, and leads nowhere by itself, like the root and the empty path.
+pub(crate) fn parent(path: &Path) -> Option<&Path> {
+    let path = path.as_wide();
+    let (prefix, verbatim, drive) = std_prefix(path).unwrap_or((0, false, false));
+    let separator = move |unit| unit == BACKSLASH || (!verbatim && unit == SLASH);
+
+    // A separator after the prefix is the root whether or not the path is
+    // verbatim, and every prefix but a drive has one anyway.
+    let root = path.get(prefix).is_some_and(|unit| is_separator(*unit));
+    let rooted = root || (prefix > 0 && !drive);
+    let start = prefix.saturating_add(usize::from(root));
+    let rest = path.get(start..)?;
+    let dot = !rooted
+        && matches!(rest, [DOT] | [DOT, ..] if rest.get(1).is_none_or(|unit| separator(*unit)));
+
+    let before = start.saturating_add(usize::from(dot));
+    let current = (dot && prefix == 0).then_some(0);
+    let len = crate::platform_path::parent(path, before, current, DOT, separator, verbatim)?;
+    path.get(..len).map(Path::new)
+}
+
+/// Where a link at this path leads to, which is `target` unless that is
+/// relative. A link at `C:link` is in the current directory of the drive,
+/// and what it leads to is from there.
+#[cfg(any(windows, test))]
+pub(crate) fn resolve(path: &Path, target: &Path) -> PathBuf {
+    let units = target.as_wide();
+    let absolute = units.first().copied().is_some_and(is_separator)
+        || units.get(1).is_some_and(|unit| *unit == COLON);
+
+    if absolute {
+        return target.to_path_buf();
     }
 
-    #[cfg(test)]
-    fn parse_target(&self) -> io::Result<Parsed> {
-        let (anchor, cursor) = self.read_target()?;
-        Ok(parsed(self, &anchor, cursor))
+    if is_verbatim(path)
+        && let Some(path) = resolve_verbatim(path, target)
+    {
+        return path;
     }
 
-    fn trailing(&self) -> bool {
-        let verbatim = self.is_verbatim();
-        let path = self.as_wide();
+    parent(path).map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
+}
 
-        path.last()
-            .is_some_and(|unit| *unit == BACKSLASH || (!verbatim && *unit == SLASH))
-    }
+/// Where a relative `target` leads from a link at this path, which starts
+/// with `\\?\`. Windows would take `..` after that as a name, so it is gone
+/// up from here, which stops at the root.
+#[cfg(any(windows, test))]
+pub(crate) fn resolve_verbatim(path: &Path, target: &Path) -> Option<PathBuf> {
+    let (Anchor::Absolute(volume), mut cursor) = read(path).ok()? else {
+        return None;
+    };
 
-    fn parent(&self) -> Option<&Self> {
-        let path = self.as_wide();
-        let (prefix, verbatim, drive) = std_prefix(path).unwrap_or((0, false, false));
-        let separator = move |unit| unit == BACKSLASH || (!verbatim && unit == SLASH);
+    let mut names = Vec::new();
 
-        // A separator after the prefix is the root whether or not the path is
-        // verbatim, and every prefix but a drive has one anyway.
-        let root = path.get(prefix).is_some_and(|unit| is_separator(*unit));
-        let rooted = root || (prefix > 0 && !drive);
-        let start = prefix.saturating_add(usize::from(root));
-        let rest = path.get(start..)?;
-        let dot = !rooted
-            && matches!(rest, [DOT] | [DOT, ..] if rest.get(1).is_none_or(|unit| separator(*unit)));
-
-        let before = start.saturating_add(usize::from(dot));
-        let current = (dot && prefix == 0).then_some(0);
-        let len = crate::platform_path::parent(path, before, current, DOT, separator, verbatim)?;
-        path.get(..len).map(Self::new)
-    }
-
-    #[cfg(any(windows, test))]
-    fn resolve(&self, target: &Self) -> PathBuf {
-        let units = target.as_wide();
-        let absolute = units.first().copied().is_some_and(is_separator)
-            || units.get(1).is_some_and(|unit| *unit == COLON);
-
-        if absolute {
-            return target.to_path_buf();
+    while let Some(at) = cursor.next(path) {
+        if let At::Name(start, end) = at {
+            names.push(path.as_wide().get(start..end)?);
         }
-
-        if self.is_verbatim()
-            && let Some(path) = self.resolve_verbatim(target)
-        {
-            return path;
-        }
-
-        self.parent()
-            .map_or_else(|| target.to_path_buf(), |dir| dir.join_name(units))
     }
 
-    #[cfg(any(windows, test))]
-    fn resolve_verbatim(&self, target: &Self) -> Option<PathBuf> {
-        let (Anchor::Absolute(volume), mut cursor) = self.read().ok()? else {
-            return None;
-        };
+    // The link itself.
+    names.pop();
 
-        let mut names = Vec::new();
+    let (_, mut cursor) = crate::windows::path::read_target(target).ok()?;
 
-        while let Some(at) = cursor.next(self) {
-            if let At::Name(start, end) = at {
-                names.push(self.as_wide().get(start..end)?);
-            }
+    while let Some(at) = cursor.next(target) {
+        match at {
+            At::Name(start, end) => names.push(target.as_wide().get(start..end)?),
+            At::Parent => drop(names.pop()),
         }
-
-        // The link itself.
-        names.pop();
-
-        let (_, mut cursor) = target.read_target().ok()?;
-
-        while let Some(at) = cursor.next(target) {
-            match at {
-                At::Name(start, end) => names.push(target.as_wide().get(start..end)?),
-                At::Parent => drop(names.pop()),
-            }
-        }
-
-        Some(volume.canonical(&names))
     }
 
-    fn is_verbatim(&self) -> bool {
-        strip(self.as_wide(), r"\\?\").is_some()
+    Some(volume.canonical(&names))
+}
+
+/// Whether a path starts with `\\?\`, after which it is taken as it is.
+pub(crate) fn is_verbatim(path: &Path) -> bool {
+    strip(path.as_wide(), r"\\?\").is_some()
+}
+
+/// Whether a path is the null device, which `NUL` is in any directory and in
+/// any case, unless the path starts with `\\?\` or ends with a separator.
+/// `\\.\NUL` and `\\?\NUL` are it too.
+pub(crate) fn is_nul(path: &Path) -> bool {
+    let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
+
+    let Ok((anchor, mut cursor)) = read(path) else {
+        return false;
+    };
+
+    let mut last = None;
+
+    while let Some(at) = cursor.next(path) {
+        last = Some(at);
     }
 
-    fn is_nul(&self) -> bool {
-        let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
-
-        let Ok((anchor, mut cursor)) = self.read() else {
-            return false;
-        };
-
-        let mut last = None;
-
-        while let Some(at) = cursor.next(self) {
-            last = Some(at);
+    match (anchor, last) {
+        (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
+        (_, Some(At::Name(start, end))) if !cursor.form.literal && !trailing(path) => {
+            path.as_wide().get(start..end).is_some_and(nul)
         }
-
-        match (anchor, last) {
-            (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
-            (_, Some(At::Name(start, end))) if !cursor.form.literal && !self.trailing() => {
-                self.as_wide().get(start..end).is_some_and(nul)
-            }
-            _ => false,
-        }
+        _ => false,
     }
 }
 

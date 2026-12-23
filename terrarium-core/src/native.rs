@@ -5,6 +5,7 @@
 //!
 //! [`OsStr`]: std::ffi::OsStr
 
+use core::ops::Deref;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -37,7 +38,7 @@ type Unit = u16;
 #[cfg(unix)]
 #[doc(hidden)]
 #[must_use]
-pub fn path(path: &Path) -> impl core::ops::Deref<Target = NativePath> + '_ {
+pub fn path(path: &Path) -> impl Deref<Target = NativePath> + '_ {
     use std::os::unix::ffi::OsStrExt;
     NativePath::new(path.as_os_str().as_bytes())
 }
@@ -47,7 +48,7 @@ pub fn path(path: &Path) -> impl core::ops::Deref<Target = NativePath> + '_ {
 #[cfg(windows)]
 #[doc(hidden)]
 #[must_use]
-pub fn path(path: &Path) -> impl core::ops::Deref<Target = NativePath> + use<> {
+pub fn path(path: &Path) -> impl Deref<Target = NativePath> + use<> {
     use std::os::windows::ffi::OsStrExt;
 
     let mut out = Wide::Inline(0, [0; INLINE]);
@@ -96,7 +97,7 @@ impl Wide {
 }
 
 #[cfg(windows)]
-impl core::ops::Deref for Wide {
+impl Deref for Wide {
     type Target = NativePath;
 
     fn deref(&self) -> &NativePath {

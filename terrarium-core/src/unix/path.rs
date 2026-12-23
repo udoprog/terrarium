@@ -51,7 +51,7 @@ impl Path {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium_core::unix;
     ///
     /// let units = b"/dir".to_vec();
     /// let path = unix::Path::new(&units);
@@ -92,7 +92,7 @@ impl Path {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium_core::unix;
     ///
     /// let units = b"/dir".to_vec();
     /// let owned: unix::PathBuf = unix::Path::new(&units).to_path_buf();
@@ -209,7 +209,7 @@ impl PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium_core::unix;
     ///
     /// let units = b"/dir".to_vec();
     /// let owned = unix::PathBuf::from(units.clone());
@@ -299,7 +299,7 @@ impl FromIterator<u8> for PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium_core::unix;
     ///
     /// let units = b"/dir".to_vec();
     /// let path = units.clone().into_iter().collect::<unix::PathBuf>();
@@ -322,7 +322,7 @@ impl<'a> FromIterator<&'a u8> for PathBuf {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix;
+    /// use terrarium_core::unix;
     ///
     /// let units = b"/dir".to_vec();
     /// let path = units.iter().collect::<unix::PathBuf>();

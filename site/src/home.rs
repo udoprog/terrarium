@@ -21,7 +21,7 @@ use terrarium::Filesystem;
 fn install(fs: &Filesystem, dir: &Path) -> io::Result<()> {
     fs.create_dir_all(dir)?;
 
-    match fs.create(&dir.join("config.toml")) {
+    match fs.create_new(&dir.join("config.toml")) {
         Ok(mut file) => file.write_all(b"verbose = true\n"),
         Err(e) if e.kind() == AlreadyExists => Ok(()),
         Err(e) => Err(e),

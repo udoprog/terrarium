@@ -237,11 +237,11 @@ macro_rules! paths {
             }
 
             fn set_times(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.inner.set_times(&$units(path)?, Times::from(times.native()?).into())
+                self.inner.set_times(&$units(path)?, Times::try_from(times.native()?)?.into())
             }
 
             fn set_times_nofollow(&self, path: &Path, times: crate::FileTimes) -> io::Result<()> {
-                self.inner.set_times_nofollow(&$units(path)?, Times::from(times.native()?).into())
+                self.inner.set_times_nofollow(&$units(path)?, Times::try_from(times.native()?)?.into())
             }
 
             fn open(&self, path: &Path) -> io::Result<File> {
@@ -252,8 +252,8 @@ macro_rules! paths {
                 self.inner.open_with(&$units(path)?, &$options(options))
             }
 
-            fn create(&self, path: &Path) -> io::Result<File> {
-                self.inner.create(&$units(path)?)
+            fn create_new(&self, path: &Path) -> io::Result<File> {
+                self.inner.create_new(&$units(path)?)
             }
 
             fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
