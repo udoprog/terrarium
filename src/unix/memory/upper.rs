@@ -120,6 +120,11 @@ where
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
     names: HashMap<NodeId, u64>,
+    /// How many names lead to each node, other than the root.
+    named: HashMap<NodeId, usize>,
+    /// What has lost its last name since it was last pruned, which can have
+    /// another one by now.
+    unnamed: Vec<NodeId>,
     /// What each of the names of a file that has more than one in the lower
     /// layer is here, by what the file is known as there. It is in memory either
     /// by all of them or by none.
@@ -465,6 +470,8 @@ where
             current_id: root,
             locks: HashMap::new(),
             names: HashMap::new(),
+            named: HashMap::new(),
+            unnamed: Vec::new(),
             shared: HashMap::new(),
             held: HashMap::new(),
             faults: Faults::default(),
@@ -581,6 +588,17 @@ where
     /// directory has by a name that differs only by case where case does not
     /// matter, so that it is written like this from now on.
     fn name(&mut self, dir: NodeId, name: Name, id: NodeId) -> io::Result<()> {
+        let result = self.try_name(dir, name, id);
+
+        // Something new that did not get its name has none.
+        if result.is_err() && !self.named.contains_key(&id) {
+            self.unnamed.push(id);
+        }
+
+        result
+    }
+
+    fn try_name(&mut self, dir: NodeId, name: Name, id: NodeId) -> io::Result<()> {
         let found = self.dir(dir)?;
         let had = self.entry_of(found, &name);
         let had = had.map(|(had, slot)| (had.clone(), slot));
@@ -594,13 +612,11 @@ where
             }
         }
 
-        let entries = &mut self.dir_mut(dir)?.entries;
-
         if let Some((had, _)) = &had {
-            entries.remove(had);
+            self.take(dir, had)?;
         }
 
-        entries.insert(name.clone(), Slot::At(id));
+        self.put(dir, name.clone(), Slot::At(id))?;
         self.linked(id, 1);
 
         if let Some((_, Slot::At(replaced))) = had {
@@ -628,7 +644,7 @@ where
             Some(origin) => {
                 self.lower.rely(Rely::Inside(origin))?;
                 let name = self.stored(dir, name)?;
-                self.dir_mut(dir)?.entries.insert(name, Slot::Gone);
+                self.put(dir, name, Slot::Gone)?;
             }
             None => self.forget(dir, name)?,
         }
@@ -674,18 +690,51 @@ where
         Ok(())
     }
 
-    /// Take away what a directory has by a name.
+    /// Take away what a directory has by a name, which can be written with
+    /// another case than it has there.
     fn forget(&mut self, dir: NodeId, name: &[u8]) -> io::Result<()> {
-        let folding = self.rules.folding();
-        let entries = &mut self.dir_mut(dir)?.entries;
+        let name = self.stored(dir, name)?;
+        self.take(dir, &name)
+    }
 
-        if entries.remove(name).is_none()
-            && let Some(folding) = folding
-        {
-            entries.retain(|entry, _| !path::same_name(entry, name, folding));
+    /// Set what a directory has by a name, which has to be written like it is
+    /// there if it is.
+    fn put(&mut self, dir: NodeId, name: Name, slot: Slot) -> io::Result<()> {
+        let had = self.dir_mut(dir)?.entries.insert(name, slot);
+
+        if let Slot::At(id) = slot {
+            let named = self.named.entry(id).or_default();
+            *named = named.saturating_add(1);
+        }
+
+        if let Some(Slot::At(id)) = had {
+            self.unnamed(id);
         }
 
         Ok(())
+    }
+
+    /// Take away what a directory has by a name, written like it is there.
+    fn take(&mut self, dir: NodeId, name: &[u8]) -> io::Result<()> {
+        let had = self.dir_mut(dir)?.entries.remove(name);
+
+        if let Some(Slot::At(id)) = had {
+            self.unnamed(id);
+        }
+
+        Ok(())
+    }
+
+    /// Has to come after something has lost a name.
+    fn unnamed(&mut self, id: NodeId) {
+        if let Some(named) = self.named.get_mut(&id) {
+            *named = named.saturating_sub(1);
+
+            if *named == 0 {
+                self.named.remove(&id);
+                self.unnamed.push(id);
+            }
+        }
     }
 
     /// What something is called in a directory, which can differ by case from
@@ -770,7 +819,7 @@ where
                     Fresh::Other(origin, kind) => {
                         let id = self.below(dir, origin, kind);
                         let name = self.stored(dir, name)?;
-                        self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+                        self.put(dir, name, Slot::At(id))?;
                         self.join(id)?;
                         Ok(Some(id))
                     }
@@ -789,7 +838,7 @@ where
                 // looked up by.
                 let name = self.lower.name(origin).unwrap_or(name).into();
                 let id = self.below(dir, origin, kind);
-                self.dir_mut(dir)?.entries.insert(name, Slot::At(id));
+                self.put(dir, name, Slot::At(id))?;
                 self.join(id)?;
                 Ok(Some(id))
             }
@@ -918,7 +967,7 @@ where
             .collect::<Vec<_>>();
 
         for name in gone {
-            self.dir_mut(dir)?.entries.remove(&name);
+            self.take(dir, &name)?;
         }
 
         for (name, kind) in listing {
@@ -938,13 +987,12 @@ where
             if stale {
                 let origin = self.lower.found(inside, &name, kind);
                 let id = self.below(dir, origin, kind);
-                let entries = &mut self.dir_mut(dir)?.entries;
 
                 if let Some(had) = had {
-                    entries.remove(&had);
+                    self.take(dir, &had)?;
                 }
 
-                entries.insert(name, Slot::At(id));
+                self.put(dir, name, Slot::At(id))?;
             }
         }
 
@@ -1329,36 +1377,73 @@ where
         live
     }
 
-    /// Forget everything that has no name, unless it is open. What nothing
-    /// relies on in the lower layer has not lost its name here but there,
-    /// where something else can have it by now.
+    /// Forget everything that has lost its last name, unless it is open. What
+    /// nothing relies on in the lower layer has not lost its name here but
+    /// there, where something else can have it by now.
     fn prune(&mut self) {
-        let live = self.live();
-        let Self {
-            nodes, held, lower, ..
-        } = self;
-
-        nodes.retain(|id, node| {
-            if live.contains(id) {
-                return true;
+        while let Some(id) = self.unnamed.pop() {
+            if self.named.contains_key(&id) {
+                continue;
             }
 
-            let Some(held) = held.get_mut(id) else {
-                return false;
-            };
+            self.locks.remove(&id);
 
-            held.removed = true;
-            node.origin().is_none_or(|origin| lower.kept(origin))
-        });
+            // What is in a directory goes along with it.
+            if let Some(Node::Dir(dir)) = self.nodes.get_mut(&id) {
+                let mut inside = Vec::new();
 
-        self.locks.retain(|id, _| live.contains(id));
+                dir.entries.retain(|_, slot| match slot {
+                    Slot::At(id) => {
+                        inside.push(*id);
+                        false
+                    }
+                    Slot::Gone => true,
+                });
 
-        let nodes = &self.nodes;
-        self.names.retain(|id, _| nodes.contains_key(id));
-        self.shared.retain(|_, names| {
-            names.retain(|id| nodes.contains_key(id));
-            !names.is_empty()
-        });
+                for id in inside {
+                    self.unnamed(id);
+                }
+            }
+
+            if let Some(held) = self.held.get_mut(&id) {
+                held.removed = true;
+                let origin = self.nodes.get(&id).and_then(Node::origin);
+
+                if origin.is_none_or(|origin| self.lower.kept(origin)) {
+                    continue;
+                }
+            }
+
+            self.drop_node(id);
+        }
+    }
+
+    fn drop_node(&mut self, id: NodeId) {
+        self.names.remove(&id);
+
+        if let Some(node) = self.nodes.remove(&id) {
+            self.unshare(id, &node);
+        }
+    }
+
+    /// Forget what a file in the lower layer that has more than one name there
+    /// is by one of them.
+    fn unshare(&mut self, id: NodeId, node: &Node<L::Origin>) {
+        let origin = match node {
+            Node::File(_, origin) => *origin,
+            Node::Below(_, origin, _) => Some(*origin),
+            _ => None,
+        };
+
+        if let Some(shared) = origin.and_then(|origin| self.lower.shared(origin))
+            && let Some(names) = self.shared.get_mut(&shared)
+        {
+            names.remove(&id);
+
+            if names.is_empty() {
+                self.shared.remove(&shared);
+            }
+        }
     }
 
     /// Keep something for as long as it is open, which is until it is
@@ -1381,8 +1466,7 @@ where
         }
 
         if held.removed {
-            self.nodes.remove(&id);
-            self.names.remove(&id);
+            self.drop_node(id);
         }
 
         self.held.remove(&id);
