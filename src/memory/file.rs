@@ -1,6 +1,7 @@
 //! Files in memory, where what is in them is in memory, in the lower layer of
 //! an overlay, or somewhere else.
 
+use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -341,6 +342,77 @@ where
 
     fn set_times(&self, times: Times) -> io::Result<()> {
         self.file.stamp(times)
+    }
+}
+
+/// The file in memory that something in the lower layer has become since it was
+/// opened, which what has it open to read shares, so that it is not looked up
+/// for each read, and is still known once everything has started over.
+pub(crate) type Copied<O> = Arc<OnceLock<SharedFile<O>>>;
+
+/// What is open, which stays for as long as it is, even without a name.
+pub(crate) struct Held<O>(HashMap<NodeId, Handles<O>>);
+
+struct Handles<O> {
+    /// How many have it open.
+    count: usize,
+    /// Whether it has lost its last name.
+    removed: bool,
+    copied: Copied<O>,
+}
+
+impl<O> Held<O> {
+    pub(crate) fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    /// Keep something until it is released as many times.
+    pub(crate) fn hold(&mut self, id: NodeId) -> Copied<O> {
+        let handles = self.0.entry(id).or_insert_with(|| Handles {
+            count: 0,
+            removed: false,
+            copied: Arc::default(),
+        });
+
+        handles.count = handles.count.saturating_add(1);
+        handles.copied.clone()
+    }
+
+    /// Whether it was only kept since it was open, and no longer is.
+    pub(crate) fn release(&mut self, id: NodeId) -> bool {
+        // Which it is not if everything has started over since.
+        let Some(handles) = self.0.get_mut(&id) else {
+            return false;
+        };
+
+        handles.count = handles.count.saturating_sub(1);
+
+        if handles.count > 0 {
+            return false;
+        }
+
+        let removed = handles.removed;
+        self.0.remove(&id);
+        removed
+    }
+
+    /// Has to come after something has lost its last name. Whether it is open,
+    /// and is to be kept.
+    pub(crate) fn remove(&mut self, id: NodeId) -> bool {
+        let handles = self.0.get_mut(&id);
+        handles.map(|handles| handles.removed = true).is_some()
+    }
+
+    /// Whether something is only there since it is open.
+    pub(crate) fn removed(&self, id: NodeId) -> bool {
+        self.0.get(&id).is_some_and(|handles| handles.removed)
+    }
+
+    /// Have what is open be a file in memory from here on.
+    pub(crate) fn copied(&self, id: NodeId, file: &SharedFile<O>) {
+        if let Some(handles) = self.0.get(&id) {
+            _ = handles.copied.set(file.clone());
+        }
     }
 }
 

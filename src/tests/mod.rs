@@ -25,6 +25,8 @@ mod staged;
 #[cfg(unix)]
 mod unix_real;
 mod vtable;
+#[cfg(all(feature = "memory", feature = "staged"))]
+mod windows_open;
 #[cfg(windows)]
 mod windows_real;
 

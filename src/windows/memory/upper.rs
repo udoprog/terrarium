@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -31,7 +31,7 @@ use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
 
 use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
-use crate::memory::file::{self, Access, MemoryData, SharedFile};
+use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 type Name = Box<[u16]>;
@@ -179,6 +179,8 @@ where
     /// layer is here, by what the file is known as there. It is in memory either
     /// by all of them or by none.
     shared: HashMap<FileId, HashSet<NodeId>>,
+    /// What is open, which stays for as long as it is, even without a name.
+    held: Held<L::Origin>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it, if that is kept, which it
     /// only is where it can be taken again.
@@ -568,6 +570,7 @@ where
             unnamed: Vec::new(),
             lost: Vec::new(),
             shared: HashMap::new(),
+            held: Held::new(),
             faults: Faults::default(),
             opened: None,
             looked: 0,
@@ -985,8 +988,15 @@ where
         file: SharedFile<L::Origin>,
     ) -> io::Result<()> {
         self.lower.rely(Rely::Node(origin))?;
-        self.nodes.insert(id, Node::File(file, Some(origin)));
+        self.copied(id, file, Some(origin));
         Ok(())
+    }
+
+    /// Have something in the lower layer be a file in memory from here on, also
+    /// for what has it open.
+    fn copied(&mut self, id: NodeId, file: SharedFile<L::Origin>, origin: Option<L::Origin>) {
+        self.held.copied(id, &file);
+        self.nodes.insert(id, Node::File(file, origin));
     }
 
     /// Put a file that has more than one name in the lower layer, where it is
@@ -1631,7 +1641,7 @@ where
         Ok(())
     }
 
-    /// Forget everything that has lost its last name.
+    /// Forget everything that has lost its last name, unless it is open.
     fn prune(&mut self) {
         while let Some(id) = self.unnamed.pop() {
             if self.named.contains_key(&id) {
@@ -1640,6 +1650,10 @@ where
 
             self.locks.remove(&id);
             self.names.remove(&id);
+
+            if self.held.remove(id) {
+                continue;
+            }
 
             let Some(node) = self.nodes.remove(&id) else {
                 continue;
@@ -1666,6 +1680,14 @@ where
             if !there {
                 self.closed(dir, &name);
             }
+        }
+    }
+
+    fn release(&mut self, id: NodeId) {
+        if self.held.release(id)
+            && let Some(node) = self.nodes.remove(&id)
+        {
+            self.unshare(id, &node);
         }
     }
 
@@ -1864,7 +1886,7 @@ where
             _ => return error(ErrorKind::PermissionDenied),
         };
 
-        self.nodes.insert(id, Node::File(file.clone(), None));
+        self.copied(id, file.clone(), None);
         Ok(file)
     }
 
@@ -2048,12 +2070,15 @@ where
         self.0.metadata(id)
     }
 
-    /// Every file that is in it.
+    /// Every file that is in it, which one that is only still open is not.
     pub(crate) fn files(self) -> impl Iterator<Item = &'a SharedFile<L::Origin>> + use<'a, L> {
-        self.0.nodes.values().filter_map(|node| match node {
-            Node::File(file, _) => Some(file),
-            _ => None,
-        })
+        self.0
+            .nodes
+            .iter()
+            .filter_map(move |(id, node)| match node {
+                Node::File(file, _) if !self.0.held.removed(*id) => Some(file),
+                _ => None,
+            })
     }
 }
 
@@ -2235,10 +2260,12 @@ where
         guard(&self.state).faults.read()
     }
 
-    /// A file in the lower layer, which is known about as what it is here
-    /// while it is still here, and as what it is there once it is not.
-    fn below(&self, file: File, id: NodeId) -> File {
+    /// A file in the lower layer, until it is written to and is the one in memory
+    /// that it is `copied` to. It is known about as what it is here while it is
+    /// still here, and as what it was last read from once it is not.
+    fn below(&self, file: File, id: NodeId, copied: Copied<L::Origin>) -> File {
         let fs = self.clone();
+        let file = file::following(file, Platform::Windows, move || copied.get().cloned());
 
         file.with_metadata(move |file| match guard(&fs.state).metadata(id) {
             Err(e) if e.kind() == ErrorKind::NotFound => file.stat(),
@@ -2254,19 +2281,17 @@ where
 
     /// Like [`Upper::checked`], for one that is only open to read it, which
     /// also fails while it is locked.
-    fn checked_unlocked(&self, file: File, locked: Arc<Locked>, open: Open) -> File {
+    fn checked_unlocked(&self, file: File, opened: Opened<L>) -> File {
         let fs = self.clone();
 
         file::checked(file, move |len| {
-            // Which is kept along with this.
-            let _ = &open;
             fs.read()?;
 
             if len == 0 {
                 return Ok(());
             }
 
-            guard(&fs.state).unlocked(&locked, Access::Read)
+            file::Backing::access(&opened, Access::Read)
         })
     }
 
@@ -2399,10 +2424,14 @@ where
         }
 
         let (at, id) = state.resolve_traced(path, true)?;
+        let mut below = false;
 
         let file = match state.find(id)? {
             Node::File(file, _) => file::open(file, &state.lower, Platform::Windows)?,
-            Node::Below(_, origin, Kind::File) => self.below(state.lower.open(*origin)?, id),
+            Node::Below(_, origin, Kind::File) => {
+                below = true;
+                state.lower.open(*origin)?
+            }
             _ => return error(ErrorKind::PermissionDenied),
         };
 
@@ -2412,9 +2441,15 @@ where
             opened.push(at);
         }
 
-        let locked = state.lock_of(id);
-        drop(state);
-        Ok(self.checked_unlocked(file, locked, open))
+        let (opened, copied) = self.opening(state, id, open);
+
+        let file = if below {
+            self.below(file, id, copied)
+        } else {
+            file
+        };
+
+        Ok(self.checked_unlocked(file, opened))
     }
 
     /// Create a file with something in it, which can be written to after.
@@ -2428,15 +2463,14 @@ where
 
         let file = state.made(path, data)?;
         let id = file::file_id(&file);
-        let locked = state.lock_of(id);
         let open = state.open_name(path)?;
-        drop(state);
+        let (backing, _) = self.opening(state, id, open);
         Ok(file::handle(
             Some(file),
             false,
             false,
             Platform::Windows,
-            self.backing(id, locked, open),
+            backing,
         ))
     }
 
@@ -2485,10 +2519,8 @@ where
             Err(id) => (id, state.ready(id)?),
         };
 
-        let locked = state.lock_of(id);
         let open = state.open_name(path)?;
-        drop(state);
-        let backing = self.backing(id, locked, open);
+        let (backing, _) = self.opening(state, id, open);
         let file = file::handle(
             file,
             options.reads(),
@@ -2499,14 +2531,26 @@ where
         Ok(self.checked(file))
     }
 
-    /// What a file that is open to write to is in.
-    fn backing(&self, id: NodeId, locked: Arc<Locked>, open: Open) -> Opened<L> {
-        Opened {
+    /// Open a file for as long as what is returned is kept. That locks the
+    /// filesystem when it is dropped, so it takes the lock that is held.
+    fn opening(
+        &self,
+        mut state: MutexGuard<'_, State<L>>,
+        id: NodeId,
+        open: Open,
+    ) -> (Opened<L>, Copied<L::Origin>) {
+        let locked = state.lock_of(id);
+        let copied = state.held.hold(id);
+        drop(state);
+
+        let opened = Opened {
             fs: self.clone(),
             id,
             locked,
             _open: open,
-        }
+        };
+
+        (opened, copied)
     }
 
     pub(crate) fn create(&self, path: &Path) -> io::Result<File> {
@@ -2764,7 +2808,8 @@ where
     }
 }
 
-/// A file that is open to write to, by what it is in a filesystem.
+/// A file that is open, by what it is in a filesystem, which keeps it even if it
+/// loses its name, see [`Held`].
 struct Opened<L>
 where
     L: Lower<Unit = u16>,
@@ -2774,6 +2819,15 @@ where
     /// Kept since the file can be open for longer than it has a name.
     locked: Arc<Locked>,
     _open: Open,
+}
+
+impl<L> Drop for Opened<L>
+where
+    L: Lower<Unit = u16>,
+{
+    fn drop(&mut self) {
+        guard(&self.fs.state).release(self.id);
+    }
 }
 
 impl<L> file::Backing for Opened<L>

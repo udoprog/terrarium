@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -28,7 +28,7 @@ use crate::unix::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, unix};
 
 use crate::memory::common::{self, Faults, Hold, LinkTimes, Locked, NodeId};
-use crate::memory::file::{self, Access, MemoryData, SharedFile};
+use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 use super::rules::{Rules, TrailingSeparators};
@@ -130,7 +130,7 @@ where
     /// by all of them or by none.
     shared: HashMap<FileId, HashSet<NodeId>>,
     /// What is open, which stays for as long as it is, even without a name.
-    held: HashMap<NodeId, Held<L::Origin>>,
+    held: Held<L::Origin>,
     faults: Faults<Upper<L>>,
     /// Every file that has been opened to read it, if that is kept, which it
     /// only is where it can be taken again.
@@ -144,29 +144,6 @@ where
     /// Where the time comes from, unless the lower layer has a clock.
     clock: Clock,
     lower: L,
-}
-
-struct Held<O> {
-    /// How many have it open.
-    count: usize,
-    /// Whether it has lost its last name.
-    removed: bool,
-    /// The file in memory that a [`Node::Below`] has become since it was opened,
-    /// which what has it open to read shares, so that it is not looked up for
-    /// each read, and is still known once everything has started over.
-    copied: Copied<O>,
-}
-
-type Copied<O> = Arc<OnceLock<SharedFile<O>>>;
-
-impl<O> Default for Held<O> {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            removed: false,
-            copied: Arc::default(),
-        }
-    }
 }
 
 /// Something that has a name, where `O` is what something in the lower layer
@@ -473,7 +450,7 @@ where
             named: HashMap::new(),
             unnamed: Vec::new(),
             shared: HashMap::new(),
-            held: HashMap::new(),
+            held: Held::new(),
             faults: Faults::default(),
             opened: None,
             looked: 0,
@@ -890,10 +867,7 @@ where
     /// Have something in the lower layer be a file in memory from here on, also
     /// for what has it open.
     fn copied(&mut self, id: NodeId, file: SharedFile<L::Origin>, origin: Option<L::Origin>) {
-        if let Some(held) = self.held.get(&id) {
-            _ = held.copied.set(file.clone());
-        }
-
+        self.held.copied(id, &file);
         self.nodes.insert(id, Node::File(file, origin));
     }
 
@@ -1405,8 +1379,7 @@ where
                 }
             }
 
-            if let Some(held) = self.held.get_mut(&id) {
-                held.removed = true;
+            if self.held.remove(id) {
                 let origin = self.nodes.get(&id).and_then(Node::origin);
 
                 if origin.is_none_or(|origin| self.lower.kept(origin)) {
@@ -1446,30 +1419,10 @@ where
         }
     }
 
-    /// Keep something for as long as it is open, which is until it is
-    /// released as many times.
-    fn hold(&mut self, id: NodeId) {
-        let held = self.held.entry(id).or_default();
-        held.count = held.count.saturating_add(1);
-    }
-
     fn release(&mut self, id: NodeId) {
-        // Which it is not if everything has started over since.
-        let Some(held) = self.held.get_mut(&id) else {
-            return;
-        };
-
-        held.count = held.count.saturating_sub(1);
-
-        if held.count > 0 {
-            return;
-        }
-
-        if held.removed {
+        if self.held.release(id) {
             self.drop_node(id);
         }
-
-        self.held.remove(&id);
     }
 
     /// Has to come after a directory has been renamed, which the current one
@@ -1836,13 +1789,11 @@ where
 
     /// Every file that is in it, which one that is only still open is not.
     pub(crate) fn files(self) -> impl Iterator<Item = &'a SharedFile<L::Origin>> + use<'a, L> {
-        let removed = |id| self.0.held.get(id).is_some_and(|held| held.removed);
-
         self.0
             .nodes
             .iter()
             .filter_map(move |(id, node)| match node {
-                Node::File(file, _) if !removed(id) => Some(file),
+                Node::File(file, _) if !self.0.held.removed(*id) => Some(file),
                 _ => None,
             })
     }
@@ -2183,13 +2134,13 @@ where
         let mut state = guard(&self.state);
         state.faults.read()?;
         let (at, id) = state.resolve_traced(path, true)?;
+        let mut below = false;
 
         let file = match state.find(id)? {
             Node::File(file, _) => file::open(file, &state.lower, Platform::Unix)?,
             Node::Below(_, origin, Kind::File) => {
-                let file = state.lower.open(*origin)?;
-                let copied = state.held.entry(id).or_default().copied.clone();
-                self.below(file, id, copied)
+                below = true;
+                state.lower.open(*origin)?
             }
             Node::Dir(..) => self.directory(state.metadata(id)?, id),
             _ => return error(ErrorKind::IsADirectory),
@@ -2199,7 +2150,13 @@ where
             opened.push(at.rooted());
         }
 
-        let opened = self.opening(state, id);
+        let (opened, copied) = self.opening(state, id);
+
+        let file = if below {
+            self.below(file, id, copied)
+        } else {
+            file
+        };
 
         // Which can be done to what is only open to read on Unix, since that
         // is up to who owns it.
@@ -2216,7 +2173,7 @@ where
 
         guard(&file).mode = Some(mode::FILE);
 
-        let backing = self.opening(state, file::file_id(&file));
+        let (backing, _) = self.opening(state, file::file_id(&file));
         Ok(file::handle(
             Some(file),
             false,
@@ -2266,7 +2223,7 @@ where
             Err(id) => (id, state.ready(id)?),
         };
 
-        let backing = self.opening(state, id);
+        let (backing, _) = self.opening(state, id);
         let file = file::handle(
             file,
             options.reads(),
@@ -2279,14 +2236,20 @@ where
 
     /// Open something for as long as what is returned is kept. That locks the
     /// filesystem when it is dropped, so it takes the lock that is held.
-    fn opening(&self, mut state: MutexGuard<'_, State<L>>, id: NodeId) -> Opened<L> {
-        state.hold(id);
+    fn opening(
+        &self,
+        mut state: MutexGuard<'_, State<L>>,
+        id: NodeId,
+    ) -> (Opened<L>, Copied<L::Origin>) {
+        let copied = state.held.hold(id);
         drop(state);
 
-        Opened {
+        let opened = Opened {
             fs: self.clone(),
             id,
-        }
+        };
+
+        (opened, copied)
     }
 
     pub(crate) fn create(&self, path: &Path) -> io::Result<File> {
@@ -2605,7 +2568,7 @@ where
 }
 
 /// Something that is open, by what it is in a filesystem, which keeps it even
-/// if it loses its name, see [`State::hold`].
+/// if it loses its name, see [`Held`].
 struct Opened<L>
 where
     L: Lower<Unit = u8>,

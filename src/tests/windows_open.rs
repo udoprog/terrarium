@@ -1,0 +1,301 @@
+//! What is open by a name in a filesystem that behaves like Windows, which has
+//! to do the same in what is staged as in what it is staged on.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::{File, windows};
+
+/// What each step of a script does to `fs`. What is opened stays open by the
+/// name that it was opened by, until it is closed or the script ends.
+fn run(fs: &windows::Filesystem, settle: &dyn Fn(), script: &[&'static str]) -> Vec<String> {
+    let mut open = HashMap::<&str, File>::new();
+
+    let mut step = |line: &'static str| -> io::Result<String> {
+        let words = line.split(' ').collect::<Vec<_>>();
+        let path = |n: usize| {
+            let path = format!(r"C:\{}", words[n]);
+            path.encode_utf16().collect::<Vec<_>>()
+        };
+
+        match words[0] {
+            "settle" => settle(),
+            "write" => fs.create(path(1))?.write_all(words[2].as_bytes())?,
+            "append" => fs
+                .open_with(path(1), windows::OpenOptions::new().append(true))?
+                .write_all(words[2].as_bytes())?,
+            "truncate" => {
+                let options = windows::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .clone();
+                fs.open_with(path(1), &options)?;
+            }
+            "link" => fs.hard_link(path(1), path(2))?,
+            "cp" => fs.copy(path(1), path(2))?,
+            "rm" => fs.remove_file(path(1))?,
+            "mv" => fs.rename(path(1), path(2))?,
+            "reader" => _ = open.insert(words[1], fs.open(path(1))?),
+            "writer" => {
+                let options = windows::OpenOptions::new().read(true).write(true).clone();
+                open.insert(words[1], fs.open_with(path(1), &options)?);
+            }
+            "close" => _ = open.remove(words[1]),
+            "over" => {
+                let mut file = &open[words[1]];
+                file.seek(SeekFrom::Start(0))?;
+                file.write_all(words[2].as_bytes())?;
+            }
+            "resize" => open[words[1]].set_len(words[2].parse().unwrap())?,
+            "next" => {
+                let mut buf = vec![0; words[2].parse().unwrap()];
+                let count = (&open[words[1]]).read(&mut buf)?;
+                return Ok(String::from_utf8_lossy(&buf[..count]).into_owned());
+            }
+            "all" => {
+                let mut file = &open[words[1]];
+                let mut data = String::new();
+                file.seek(SeekFrom::Start(0))?;
+                file.read_to_string(&mut data)?;
+                return Ok(data);
+            }
+            "tell" => return Ok((&open[words[1]]).stream_position()?.to_string()),
+            "len" => return Ok(open[words[1]].metadata()?.len().to_string()),
+            "cat" => {
+                let mut data = String::new();
+                fs.open(path(1))?.read_to_string(&mut data)?;
+                return Ok(data);
+            }
+            other => panic!("there is no step called {other}"),
+        }
+
+        Ok(String::new())
+    };
+
+    let steps = script.iter().map(|line| match step(line) {
+        Ok(out) => format!("{line}: {out}"),
+        Err(error) => format!("{line}: {:?}", error.kind()),
+    });
+
+    steps.collect()
+}
+
+/// Check that each script does the same in what is staged as in memory, where
+/// what is staged is applied by each `settle`.
+fn check(scripts: &[(&str, &[&'static str])]) {
+    let mut wrong = Vec::new();
+
+    for (name, script) in scripts {
+        let memory = windows::Memory::new_ntfs();
+        let expected = run(&memory.into(), &|| {}, script);
+
+        let staged = windows::Staged::new(windows::Memory::new_ntfs());
+        let settle = || staged.apply().unwrap();
+        let actual = run(&staged.clone().into(), &settle, script);
+
+        if expected != actual {
+            wrong.push(format!("{name}:\n  {expected:?}\n  {actual:?}"));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is open to read shows what is written to it, also where it was opened
+/// before it was put in memory to be written to.
+#[test]
+fn written_while_read() {
+    check(&[
+        (
+            "by path",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "next f 2",
+                "append f !",
+                "tell f",
+                "next f 9",
+                "len f",
+                "next f 9",
+            ],
+        ),
+        (
+            "through another handle",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "writer F",
+                "over F J",
+                "all f",
+                "resize F 3",
+                "all f",
+                "close F",
+                "all f",
+            ],
+        ),
+        (
+            "truncated",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "next f 2",
+                "truncate f",
+                "next f 5",
+                "append f abc",
+                "next f 5",
+                "all f",
+            ],
+        ),
+        (
+            "removed",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "writer F",
+                "rm f",
+                "all f",
+                "over F J",
+                "all f",
+                "len f",
+            ],
+        ),
+        (
+            "removed and made again",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "rm f",
+                "write f x",
+                "all f",
+                "cat f",
+            ],
+        ),
+        (
+            "moved",
+            &[
+                "write f hello",
+                "settle",
+                "reader f",
+                "mv f g",
+                "append g !",
+                "all f",
+            ],
+        ),
+        (
+            "by another name",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "reader g",
+                "append f !",
+                "all g",
+            ],
+        ),
+        (
+            "by another name once it is removed",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "reader g",
+                "rm g",
+                "append f !",
+                "all g",
+            ],
+        ),
+        (
+            "a copy",
+            &[
+                "write f hello",
+                "settle",
+                "cp f g",
+                "reader g",
+                "next g 2",
+                "append g !",
+                "next g 9",
+                "append f ?",
+                "all g",
+            ],
+        ),
+    ]);
+}
+
+/// What was opened to write to can still be written to once it is removed.
+#[test]
+fn written_once_removed() {
+    check(&[
+        (
+            "its only name",
+            &[
+                "write f hello",
+                "settle",
+                "writer f",
+                "rm f",
+                "over f J",
+                "all f",
+                "len f",
+                "close f",
+                "settle",
+                "cat f",
+            ],
+        ),
+        (
+            "each of its names",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "writer f",
+                "writer g",
+                "rm f",
+                "rm g",
+                "over f J",
+                "all g",
+                "close f",
+                "over g C",
+                "all g",
+                "settle",
+                "cat f",
+                "cat g",
+            ],
+        ),
+        (
+            "one of its names",
+            &[
+                "write f hello",
+                "link f g",
+                "settle",
+                "writer f",
+                "rm f",
+                "over f J",
+                "cat g",
+                "settle",
+                "cat g",
+            ],
+        ),
+        (
+            "while it is replaced by something new",
+            &[
+                "write f hello",
+                "settle",
+                "writer f",
+                "rm f",
+                "write f x",
+                "over f J",
+                "settle",
+                "cat f",
+            ],
+        ),
+    ]);
+}

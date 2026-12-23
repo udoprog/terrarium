@@ -1868,7 +1868,6 @@ fn writing_to_linked() {
                     "ls .",
                 ],
             ),
-            #[cfg(unix)]
             (
                 "by one that is removed after",
                 &[
@@ -1978,7 +1977,6 @@ fn writing_to_linked() {
 
 /// What is open to read shows what is written to it, also where it was opened
 /// before it was put in memory to be written to.
-#[cfg(unix)]
 #[test]
 fn written_while_read() {
     check_kept(
@@ -2054,6 +2052,7 @@ fn written_while_read() {
                     "read f 5",
                 ],
             ),
+            #[cfg(unix)]
             (
                 "removed",
                 &[
@@ -2126,6 +2125,7 @@ fn written_while_read() {
                     "read g 6",
                 ],
             ),
+            #[cfg(unix)]
             (
                 "and applied",
                 &[
