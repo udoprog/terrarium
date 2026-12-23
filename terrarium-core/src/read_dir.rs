@@ -77,7 +77,7 @@ impl Iterator for ReadDir {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        Some(self.entries.next()?.map(DirEntry))
+        Some(self.entries.next()?.map(|inner| DirEntry { inner }))
     }
 }
 
@@ -107,7 +107,9 @@ impl FusedIterator for ReadDir {}
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(any(unix, windows))]
-pub struct DirEntry(NativeDirEntry);
+pub struct DirEntry {
+    inner: NativeDirEntry,
+}
 
 #[cfg(any(unix, windows))]
 impl DirEntry {
@@ -128,7 +130,7 @@ impl DirEntry {
     /// ```
     #[must_use]
     pub fn path(&self) -> PathBuf {
-        PathBuf::from(self.0.path())
+        PathBuf::from(self.inner.path())
     }
 
     /// The name of the entry, without the directory it is in.
@@ -147,7 +149,7 @@ impl DirEntry {
     /// ```
     #[must_use]
     pub fn file_name(&self) -> OsString {
-        native::name(self.0.file_name().into())
+        native::name(self.inner.file_name().into())
     }
 
     /// What is known about the entry, without following it if it is a
@@ -175,7 +177,7 @@ impl DirEntry {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self) -> io::Result<Metadata> {
-        self.0.metadata().map(Metadata)
+        self.inner.metadata().map(Metadata::from_native)
     }
 
     /// What type the entry is, without following it if it is a symbolic link.
@@ -198,7 +200,7 @@ impl DirEntry {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_type(&self) -> io::Result<FileType> {
-        self.0.file_type().map(FileType)
+        self.inner.file_type().map(|inner| FileType { inner })
     }
 }
 

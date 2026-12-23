@@ -32,7 +32,9 @@ use crate::native::NativeFileType;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileType(pub(crate) NativeFileType);
+pub struct FileType {
+    pub(crate) inner: NativeFileType,
+}
 
 impl FileType {
     /// Whether it is a directory, which a symbolic link is not.
@@ -51,7 +53,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_dir(&self) -> bool {
-        self.0.is_dir()
+        self.inner.is_dir()
     }
 
     /// Whether it is a regular file, which a symbolic link is not.
@@ -70,7 +72,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_file(&self) -> bool {
-        self.0.is_file()
+        self.inner.is_file()
     }
 
     /// Whether it is a symbolic link, which is not followed.
@@ -93,12 +95,12 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
-        self.0.is_symlink()
+        self.inner.is_symlink()
     }
 }
 
 impl fmt::Debug for FileType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.inner.fmt(f)
     }
 }

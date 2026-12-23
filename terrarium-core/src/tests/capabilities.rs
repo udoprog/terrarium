@@ -32,7 +32,10 @@ fn numbers() {
         ("cap_syslog", 34),
         ("cap_checkpoint_restore", 40),
     ] {
-        assert_eq!(Capabilities::named(name), Some(Capabilities(1 << number)));
+        assert_eq!(
+            Capabilities::named(name),
+            Some(Capabilities { bits: 1 << number })
+        );
     }
 }
 

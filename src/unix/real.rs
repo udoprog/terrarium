@@ -518,7 +518,9 @@ fn grow(mut f: impl FnMut(&mut Vec<u8>) -> io::Result<Option<usize>>) -> io::Res
 }
 
 /// A directory that is being read.
-struct Dir(NonNull<libc::DIR>);
+struct Dir {
+    stream: NonNull<libc::DIR>,
+}
 
 // SAFETY: The directory owns its stream, has no thread affinity, and only
 // advances it through an exclusive reference. Shared access only reads its fd.
@@ -527,13 +529,15 @@ unsafe impl Sync for Dir {}
 
 /// A directory stream that is read as entries are asked for, which is closed
 /// once it has ended or failed to be read.
-struct ReadDir(Option<Dir>);
+struct ReadDir {
+    dir: Option<Dir>,
+}
 
 impl Iterator for ReadDir {
     type Item = io::Result<(Box<[u8]>, unix::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let dir = self.0.as_mut()?;
+        let dir = self.dir.as_mut()?;
         let fd = dir.fd();
 
         let entry = match dir.next() {
@@ -542,11 +546,11 @@ impl Iterator for ReadDir {
             // Reading on after the stream failed could fail the same way for
             // ever, which is why it ends like std does.
             Ok(None) => {
-                self.0 = None;
+                self.dir = None;
                 return None;
             }
             Err(error) => {
-                self.0 = None;
+                self.dir = None;
                 Err(error)
             }
         };
@@ -579,7 +583,7 @@ impl Dir {
             // SAFETY: The path is ended.
             let dir = unsafe { libc::opendir(path) };
             NonNull::new(dir)
-                .map(Self)
+                .map(|stream| Self { stream })
                 .ok_or_else(io::Error::last_os_error)
         })
     }
@@ -590,12 +594,12 @@ impl Dir {
         let dir = unsafe { libc::fdopendir(fd.as_raw_fd()) };
         let dir = NonNull::new(dir).ok_or_else(io::Error::last_os_error)?;
         _ = fd.into_raw_fd();
-        Ok(Self(dir))
+        Ok(Self { stream: dir })
     }
 
     fn fd(&self) -> RawFd {
         // SAFETY: The directory is open.
-        unsafe { libc::dirfd(self.0.as_ptr()) }
+        unsafe { libc::dirfd(self.stream.as_ptr()) }
     }
 
     /// What is next in the directory, other than `.` and `..`.
@@ -604,7 +608,7 @@ impl Dir {
             let cleared = clear_errno();
 
             // SAFETY: The directory is open, and only this reads from it.
-            let entry = unsafe { readdir(self.0.as_ptr()) };
+            let entry = unsafe { readdir(self.stream.as_ptr()) };
 
             let Some(entry) = NonNull::new(entry) else {
                 let e = io::Error::last_os_error();
@@ -646,7 +650,7 @@ impl Dir {
 impl Drop for Dir {
     fn drop(&mut self) {
         // SAFETY: It is open, and is not used again.
-        unsafe { libc::closedir(self.0.as_ptr()) };
+        unsafe { libc::closedir(self.stream.as_ptr()) };
     }
 }
 
@@ -1072,7 +1076,9 @@ impl crate::unix::filesystem::Dispatch for Real {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<unix::ReadDir> {
-        let entries = ReadDir(Some(Dir::open(path)?));
+        let entries = ReadDir {
+            dir: Some(Dir::open(path)?),
+        };
         Ok(unix::ReadDir::new(path, entries, Self.into()))
     }
 

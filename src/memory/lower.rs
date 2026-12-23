@@ -229,11 +229,13 @@ pub(crate) enum Rely<O, U> {
 }
 
 /// The lower layer of a filesystem that is not on top of anything.
-pub(crate) struct NoLower<U>(PhantomData<fn() -> U>);
+pub(crate) struct NoLower<U> {
+    _unit: PhantomData<fn() -> U>,
+}
 
 impl<U> Default for NoLower<U> {
     fn default() -> Self {
-        Self(PhantomData)
+        Self { _unit: PhantomData }
     }
 }
 
@@ -245,7 +247,7 @@ where
     type Unit = U;
 
     fn made(&self, id: NodeId) -> FileId {
-        FileId::new(0, id.0)
+        FileId::new(0, id.number)
     }
 
     fn root(&mut self, _: &[U]) -> io::Result<Option<Infallible>> {

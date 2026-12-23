@@ -66,7 +66,10 @@ impl Subject for unix::Filesystem {
     const WINDOWS: bool = false;
 
     fn paths(&self) -> Filesystem {
-        paths::Unix(self.clone()).into()
+        paths::Unix {
+            inner: self.clone(),
+        }
+        .into()
     }
 
     fn unix(&self) -> Option<unix::Filesystem> {
@@ -78,7 +81,10 @@ impl Subject for windows::Filesystem {
     const WINDOWS: bool = true;
 
     fn paths(&self) -> Filesystem {
-        paths::Windows(self.clone()).into()
+        paths::Windows {
+            inner: self.clone(),
+        }
+        .into()
     }
 
     fn unix(&self) -> Option<unix::Filesystem> {

@@ -98,12 +98,12 @@ pub trait FileTypeExt: ext::Sealed {
 impl FileTypeExt for crate::FileType {
     #[inline]
     fn is_symlink_dir(&self) -> bool {
-        self.0.is_symlink_dir()
+        self.inner.is_symlink_dir()
     }
 
     #[inline]
     fn is_symlink_file(&self) -> bool {
-        self.0.is_symlink_file()
+        self.inner.is_symlink_file()
     }
 }
 

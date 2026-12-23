@@ -148,7 +148,9 @@ pub(crate) const ALL: &[(&str, &str)] = &[
 /// # Ok::<(), std::string::String>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Capabilities(pub(crate) u64);
+pub struct Capabilities {
+    pub(crate) bits: u64,
+}
 
 impl Capabilities {
     /// An empty capability set.
@@ -160,7 +162,7 @@ impl Capabilities {
     ///
     /// assert!(Capabilities::NONE.is_empty());
     /// ```
-    pub const NONE: Self = Self(0);
+    pub const NONE: Self = Self { bits: 0 };
 
     /// Parse the name of a capability, with or without `cap_` first.
     ///
@@ -181,7 +183,9 @@ impl Capabilities {
             .iter()
             .position(|(name, _)| name.strip_prefix("cap_") == Some(short))?;
 
-        Some(Self(1_u64.checked_shl(u32::try_from(number).ok()?)?))
+        Some(Self {
+            bits: 1_u64.checked_shl(u32::try_from(number).ok()?)?,
+        })
     }
 
     /// Parse the names of any number of them, which has to be at least one.
@@ -249,7 +253,9 @@ impl Capabilities {
         // What it can inherit comes after each half of what it is given.
         let low = words.next().unwrap_or_default();
         let high = words.nth(1).unwrap_or_default();
-        Self(u64::from(high) << 32 | u64::from(low))
+        Self {
+            bits: u64::from(high) << 32 | u64::from(low),
+        }
     }
 
     /// Whether this set contains no capabilities.
@@ -280,7 +286,9 @@ impl Capabilities {
     /// ```
     #[must_use]
     pub fn and(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+        Self {
+            bits: self.bits | other.bits,
+        }
     }
 
     /// Whether everything in `other` is in here.
@@ -303,7 +311,7 @@ impl Capabilities {
     fn iter(self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         let all = ALL.iter().enumerate();
 
-        all.filter(move |(number, _)| self.0 >> number & 1 == 1)
+        all.filter(move |(number, _)| self.bits >> number & 1 == 1)
             .map(|(_, capability)| capability)
     }
 

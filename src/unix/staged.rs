@@ -196,7 +196,9 @@ type Paths = unix::Filesystem;
 
 /// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Found(usize);
+pub(crate) struct Found {
+    index: usize,
+}
 
 /// What was found below, and where. This is what the filesystem below is
 /// compared to when applying.
@@ -274,7 +276,7 @@ impl Staging {
     }
 
     fn seen(&self, found: Found) -> &Seen {
-        self.seen.get(found.0).unwrap_or(&self.nothing)
+        self.seen.get(found.index).unwrap_or(&self.nothing)
     }
 
     /// A name in where something is, which is the same as any that differs
@@ -332,7 +334,7 @@ impl Staging {
     }
 
     fn seen_mut(&mut self, found: Found) -> &mut Seen {
-        self.seen.get_mut(found.0).unwrap_or(&mut self.nothing)
+        self.seen.get_mut(found.index).unwrap_or(&mut self.nothing)
     }
 
     /// Remember something that was found.
@@ -343,7 +345,9 @@ impl Staging {
         kind: Kind,
         metadata: Option<Stat>,
     ) -> Found {
-        let found = Found(self.seen.len());
+        let found = Found {
+            index: self.seen.len(),
+        };
         self.seen.push(Seen::new(parent, name, kind, metadata));
         found
     }
@@ -463,7 +467,7 @@ impl Lower for Staging {
     type Unit = u8;
 
     fn made(&self, id: NodeId) -> FileId {
-        FileId::new_staged(id.0)
+        FileId::new_staged(id.number)
     }
 
     fn now(&self) -> Option<i64> {
@@ -1294,7 +1298,7 @@ fn plan(state: &State<'_>, temporary_prefix: &[u8]) -> Vec<Planned> {
 
     for (index, seen) in state.seen.iter().enumerate() {
         if seen.depended {
-            let found = Found(index);
+            let found = Found { index };
 
             planner
                 .registry
@@ -2458,9 +2462,9 @@ impl<'a> Apply<'a> {
                 continue;
             }
 
-            let loc = self.state.base_path(Found(index));
+            let loc = self.state.base_path(Found { index });
 
-            if matches!(self.check(&loc, Found(index)), Err(Reason::Changed(..))) {
+            if matches!(self.check(&loc, Found { index }), Err(Reason::Changed(..))) {
                 changed.push(loc.clone());
             }
 

@@ -130,7 +130,9 @@ impl Io for std::fs::File {
 }
 
 /// The vtable of a `T`, of which there is only the one.
-struct VTableOf<T>(PhantomData<T>);
+struct VTableOf<T> {
+    _value: PhantomData<T>,
+}
 
 impl<T> VTableOf<T>
 where

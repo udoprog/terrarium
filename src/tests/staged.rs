@@ -1770,15 +1770,17 @@ fn steps() -> usize {
 }
 
 /// Tells how to run a seed again if anything fails while it is around.
-struct Seed(u64);
+struct Seed {
+    seed: u64,
+}
 
 impl Drop for Seed {
     fn drop(&mut self) {
         if std::thread::panicking() {
             std::eprintln!(
                 "run it again with TERRARIUM_SEEDS={}..{}",
-                self.0,
-                self.0 + 1
+                self.seed,
+                self.seed + 1
             );
         }
     }
@@ -2154,7 +2156,7 @@ fn meanwhile_with<S: Staging>(names: &'static [&'static str], base: Fresh<S::Bas
     let count = seeds.end.saturating_sub(seeds.start);
 
     for seed in seeds {
-        let _seed = Seed(seed);
+        let _seed = Seed { seed };
 
         base(&mut |fs, root| {
             let mut random = Random::new(seed, names);

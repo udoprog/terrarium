@@ -767,7 +767,9 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Closes a directory search when its iterator is dropped.
-struct Find(HANDLE);
+struct Find {
+    handle: HANDLE,
+}
 
 // SAFETY: The search owns its handle, which has no thread affinity. Advancing
 // the search requires an exclusive reference, and shared access does not use it.
@@ -777,7 +779,7 @@ unsafe impl Sync for Find {}
 impl Drop for Find {
     fn drop(&mut self) {
         // SAFETY: It is open, and only closed here.
-        unsafe { FindClose(self.0) };
+        unsafe { FindClose(self.handle) };
     }
 }
 
@@ -804,7 +806,7 @@ impl Iterator for ReadDir {
 
                 // SAFETY: The search is open and exclusively accessed, and the
                 // output has the layout that FindNextFileW writes.
-                if unsafe { FindNextFileW(find.0, &raw mut data) } == 0 {
+                if unsafe { FindNextFileW(find.handle, &raw mut data) } == 0 {
                     let error = io::Error::last_os_error();
                     // Going on after a search failed could fail the same way
                     // for ever, which is why it ends like std does.
@@ -880,7 +882,7 @@ fn read_dir(path: &Path) -> io::Result<ReadDir> {
             return last_error();
         }
 
-        Ok(Find(handle))
+        Ok(Find { handle })
     });
 
     let find = match find {
@@ -938,7 +940,7 @@ fn file_name(path: &Path) -> io::Result<Vec<u16>> {
             return last_error();
         }
 
-        Ok(Find(handle))
+        Ok(Find { handle })
     })?;
 
     let len = data

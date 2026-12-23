@@ -16,11 +16,15 @@ use crate::time::Times;
 use crate::{FileId, Kind, Lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct NodeId(pub(crate) u64);
+pub(crate) struct NodeId {
+    pub(crate) number: u64,
+}
 
 pub(crate) fn next_id() -> NodeId {
     static COUNT: AtomicU64 = AtomicU64::new(1);
-    NodeId(COUNT.fetch_add(1, Ordering::Relaxed))
+    NodeId {
+        number: COUNT.fetch_add(1, Ordering::Relaxed),
+    }
 }
 
 /// What is known about a directory, which has permission bits, an owner, one
@@ -166,7 +170,7 @@ pub(crate) fn try_lock(locked: Arc<Locked>, hold: Hold) -> Option<Lock> {
         *holders = holders.with(hold)?;
     }
 
-    Some(Lock::new(Held(locked)))
+    Some(Lock::new(Held { locked }))
 }
 
 /// Take a lock once nothing else that holds it is in the way.
@@ -187,19 +191,21 @@ pub(crate) fn lock(locked: Arc<Locked>, hold: Hold) -> Lock {
         }
     }
 
-    Lock::new(Held(locked))
+    Lock::new(Held { locked })
 }
 
 /// Unlocks when dropped.
-struct Held(Arc<Locked>);
+struct Held {
+    locked: Arc<Locked>,
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let mut holders = guard(&self.0.holders);
+        let mut holders = guard(&self.locked.holders);
         *holders = holders.without();
         drop(holders);
         // More than one can go on if they share it.
-        self.0.released.notify_all();
+        self.locked.released.notify_all();
     }
 }
 

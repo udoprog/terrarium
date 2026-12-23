@@ -204,20 +204,22 @@ impl Stat {
 /// ```
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Metadata(pub(crate) NativeMetadata);
+pub struct Metadata {
+    pub(crate) inner: NativeMetadata,
+}
 
 #[cfg(any(unix, windows))]
 impl Metadata {
     #[doc(hidden)]
     #[must_use]
     pub const fn from_native(metadata: NativeMetadata) -> Self {
-        Self(metadata)
+        Self { inner: metadata }
     }
 
     #[doc(hidden)]
     #[must_use]
     pub const fn into_native(self) -> NativeMetadata {
-        self.0
+        self.inner
     }
 
     /// What it is.
@@ -235,7 +237,7 @@ impl Metadata {
     /// ```
     #[must_use]
     pub const fn kind(&self) -> Kind {
-        self.0.kind()
+        self.inner.kind()
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which
@@ -258,7 +260,7 @@ impl Metadata {
         reason = "like std::fs::Metadata, it is the length of what it is about"
     )]
     pub const fn len(&self) -> u64 {
-        self.0.len()
+        self.inner.len()
     }
 
     /// When the contents of a file were last changed, like
@@ -288,7 +290,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn modified(&self) -> io::Result<SystemTime> {
-        Ok(time::system_time(self.0.modified()))
+        Ok(time::system_time(self.inner.modified()))
     }
 
     /// When it was created, like [`std::fs::Metadata::created`].
@@ -315,7 +317,7 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn created(&self) -> io::Result<SystemTime> {
-        match self.0.created() {
+        match self.inner.created() {
             Some(created) => Ok(time::system_time(created)),
             None => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -342,6 +344,6 @@ impl Metadata {
     /// ```
     #[must_use]
     pub const fn id(&self) -> FileId {
-        self.0.id()
+        self.inner.id()
     }
 }

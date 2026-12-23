@@ -17,7 +17,9 @@ struct Value {
 
 /// Something that only what makes a filesystem knows about.
 #[derive(Debug, PartialEq)]
-struct Rules(u32);
+struct Rules {
+    value: u32,
+}
 
 unsafe fn get<'a>(pointer: NonNull<()>) -> &'a Value {
     unsafe { pointer.cast::<Value>().as_ref() }
@@ -44,7 +46,7 @@ fn stat(value: &Value) -> Stat {
 
 unsafe fn provide(_: NonNull<()>, slot: &mut dyn Any) {
     if let Some(slot) = slot.downcast_mut::<Option<Rules>>() {
-        *slot = Some(Rules(42));
+        *slot = Some(Rules { value: 42 });
     }
 }
 
@@ -172,7 +174,7 @@ fn entries_that_are_there() {
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
     unsupported(fs.open("/a"));
-    assert_eq!(fs.provide::<Rules>(), Some(Rules(42)));
+    assert_eq!(fs.provide::<Rules>(), Some(Rules { value: 42 }));
     assert_eq!(fs.provide::<u32>(), None);
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };

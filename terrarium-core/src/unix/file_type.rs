@@ -43,13 +43,15 @@ pub enum RawKind {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileType(RawKind);
+pub struct FileType {
+    kind: RawKind,
+}
 
 impl FileType {
     #[doc(hidden)]
     #[must_use]
     pub const fn new(kind: RawKind) -> Self {
-        Self(kind)
+        Self { kind }
     }
 
     /// The type of something of `kind`, which is none of those that only
@@ -57,12 +59,14 @@ impl FileType {
     #[doc(hidden)]
     #[must_use]
     pub const fn from_kind(kind: Kind) -> Self {
-        Self(match kind {
-            Kind::File => RawKind::File,
-            Kind::Dir => RawKind::Dir,
-            Kind::Symlink => RawKind::Symlink,
-            Kind::Other => RawKind::Other,
-        })
+        Self {
+            kind: match kind {
+                Kind::File => RawKind::File,
+                Kind::Dir => RawKind::Dir,
+                Kind::Symlink => RawKind::Symlink,
+                Kind::Other => RawKind::Other,
+            },
+        }
     }
 
     /// What kind of thing it is, where everything that only Unix has is
@@ -70,7 +74,7 @@ impl FileType {
     #[doc(hidden)]
     #[must_use]
     pub const fn kind(self) -> Kind {
-        match self.0 {
+        match self.kind {
             RawKind::File => Kind::File,
             RawKind::Dir => Kind::Dir,
             RawKind::Symlink => Kind::Symlink,
@@ -104,7 +108,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_dir(&self) -> bool {
-        matches!(self.0, RawKind::Dir)
+        matches!(self.kind, RawKind::Dir)
     }
 
     /// Whether it is a regular file, which a symbolic link is not.
@@ -133,7 +137,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_file(&self) -> bool {
-        matches!(self.0, RawKind::File)
+        matches!(self.kind, RawKind::File)
     }
 
     /// Whether it is a symbolic link, which is not followed.
@@ -162,7 +166,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_symlink(&self) -> bool {
-        matches!(self.0, RawKind::Symlink)
+        matches!(self.kind, RawKind::Symlink)
     }
 
     /// Whether it is a block device.
@@ -182,7 +186,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_block_device(&self) -> bool {
-        matches!(self.0, RawKind::BlockDevice)
+        matches!(self.kind, RawKind::BlockDevice)
     }
 
     /// Whether it is a character device.
@@ -203,7 +207,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_char_device(&self) -> bool {
-        matches!(self.0, RawKind::CharDevice)
+        matches!(self.kind, RawKind::CharDevice)
     }
 
     /// Whether it is a named pipe.
@@ -223,7 +227,7 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_fifo(&self) -> bool {
-        matches!(self.0, RawKind::Fifo)
+        matches!(self.kind, RawKind::Fifo)
     }
 
     /// Whether it is a socket.
@@ -247,12 +251,12 @@ impl FileType {
     /// ```
     #[must_use]
     pub const fn is_socket(&self) -> bool {
-        matches!(self.0, RawKind::Socket)
+        matches!(self.kind, RawKind::Socket)
     }
 }
 
 impl fmt::Debug for FileType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FileType").field(&self.0).finish()
+        f.debug_tuple("FileType").field(&self.kind).finish()
     }
 }

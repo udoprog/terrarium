@@ -52,17 +52,19 @@ type Units = Box<[u16]>;
 /// only by case, since that is how Windows finds things. How it is written is
 /// kept, which is how it is called when anything is done to it.
 #[derive(Clone, Debug)]
-struct Name(Units);
+struct Name {
+    units: Units,
+}
 
 impl Name {
     fn folded(&self) -> impl Iterator<Item = u16> + '_ {
-        self.0.iter().map(|unit| fold(*unit))
+        self.units.iter().map(|unit| fold(*unit))
     }
 }
 
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
-        same_name(&self.0, &other.0)
+        same_name(&self.units, &other.units)
     }
 }
 
@@ -82,7 +84,7 @@ impl Ord for Name {
 
 impl Hash for Name {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_usize(self.0.len());
+        state.write_usize(self.units.len());
 
         for unit in self.folded() {
             state.write_u16(unit);
@@ -94,7 +96,7 @@ impl Deref for Name {
     type Target = [u16];
 
     fn deref(&self) -> &[u16] {
-        &self.0
+        &self.units
     }
 }
 
@@ -134,7 +136,7 @@ fn write(loc: &[Name]) -> PathBuf {
 /// Something in a directory.
 fn join(loc: &[Name], name: &[u16]) -> Loc {
     let mut out = loc.to_vec();
-    out.push(Name(name.into()));
+    out.push(Name { units: name.into() });
     out
 }
 
@@ -146,7 +148,7 @@ fn ancestors(loc: &[Name]) -> impl Iterator<Item = &[Name]> {
 /// Whether two places are written the same, which they can be found by
 /// without being.
 fn spelled(a: &[Name], b: &[Name]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0)
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.units == b.units)
 }
 
 /// What a directory has by a name, which can be written with another case.
@@ -197,7 +199,9 @@ fn is_dir_like(base: &Paths, path: &Path, metadata: &Stat) -> bool {
 
 /// Something that has been found below, see [`Seen`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Found(usize);
+pub(crate) struct Found {
+    index: usize,
+}
 
 /// What was found below, and where. This is what the filesystem below is
 /// compared to when applying.
@@ -273,11 +277,11 @@ impl Staging {
     }
 
     fn seen(&self, found: Found) -> &Seen {
-        self.seen.get(found.0).unwrap_or(&self.nothing)
+        self.seen.get(found.index).unwrap_or(&self.nothing)
     }
 
     fn seen_mut(&mut self, found: Found) -> &mut Seen {
-        self.seen.get_mut(found.0).unwrap_or(&mut self.nothing)
+        self.seen.get_mut(found.index).unwrap_or(&mut self.nothing)
     }
 
     /// Remember something that was found.
@@ -288,7 +292,9 @@ impl Staging {
         kind: Kind,
         metadata: Option<Stat>,
     ) -> Found {
-        let found = Found(self.seen.len());
+        let found = Found {
+            index: self.seen.len(),
+        };
         self.seen.push(Seen::new(parent, name, kind, metadata));
         found
     }
@@ -301,7 +307,9 @@ impl Staging {
 
         while let Some(found) = at {
             let seen = self.seen(found);
-            names.push(Name(seen.name.clone()));
+            names.push(Name {
+                units: seen.name.clone(),
+            });
             at = seen.parent;
         }
 
@@ -366,7 +374,7 @@ impl Lower for Staging {
     type Unit = u16;
 
     fn made(&self, id: NodeId) -> FileId {
-        FileId::new_staged(id.0)
+        FileId::new_staged(id.number)
     }
 
     fn now(&self) -> Option<i64> {
@@ -601,7 +609,12 @@ impl<'a> State<'a> {
             .roots()
             .filter_map(|(_, key)| {
                 let origin = overlay.node(key).and_then(Node::origin)?;
-                Some((Name(lower.seen(origin).name.clone()), key))
+                Some((
+                    Name {
+                        units: lower.seen(origin).name.clone(),
+                    },
+                    key,
+                ))
             })
             .collect();
 
@@ -642,7 +655,7 @@ impl<'a> State<'a> {
         if let (Ok(name), Some(last)) = (name, loc.last_mut())
             && same_name(&name, last)
         {
-            *last = Name(name.into());
+            *last = Name { units: name.into() };
         }
 
         loc
@@ -1074,12 +1087,12 @@ type Out = (
 
 /// The names of a place as they are written.
 fn written(loc: &[Name]) -> impl Iterator<Item = &Units> {
-    loc.iter().map(|name| &name.0)
+    loc.iter().map(|name| &name.units)
 }
 
 /// Whether the last names of two places are written the same.
 fn same_last(a: &[Name], b: &[Name]) -> bool {
-    a.last().map(|name| &name.0) == b.last().map(|name| &name.0)
+    a.last().map(|name| &name.units) == b.last().map(|name| &name.units)
 }
 
 /// What is in the base somewhere.
@@ -1164,7 +1177,7 @@ fn plan(state: &State<'_>, temporary_prefix: &[u16]) -> Vec<Planned> {
 
     for (index, seen) in state.seen.iter().enumerate() {
         if seen.depended {
-            let found = Found(index);
+            let found = Found { index };
 
             planner
                 .registry
@@ -2157,9 +2170,9 @@ impl<'a> Apply<'a> {
                 continue;
             }
 
-            let loc = self.state.base_path(Found(index));
+            let loc = self.state.base_path(Found { index });
 
-            if matches!(self.check(&loc, Found(index)), Err(Reason::Changed(..))) {
+            if matches!(self.check(&loc, Found { index }), Err(Reason::Changed(..))) {
                 changed.push(loc.clone());
             }
 

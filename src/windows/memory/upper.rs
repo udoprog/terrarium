@@ -2050,9 +2050,12 @@ where
 }
 
 /// What is in the upper layer, to compare to the lower one.
-pub(crate) struct Overlay<'a, L>(&'a State<L>)
+pub(crate) struct Overlay<'a, L>
 where
-    L: Lower<Unit = u16>;
+    L: Lower<Unit = u16>,
+{
+    state: &'a State<L>,
+}
 
 impl<L> Clone for Overlay<'_, L>
 where
@@ -2071,28 +2074,28 @@ where
 {
     /// The root of each volume that has been looked at.
     pub(crate) fn roots(self) -> impl Iterator<Item = (&'a Volume, NodeId)> + use<'a, L> {
-        self.0.roots.iter().map(|(volume, id)| (volume, *id))
+        self.state.roots.iter().map(|(volume, id)| (volume, *id))
     }
 
     pub(crate) fn node(self, id: NodeId) -> Option<&'a Node<L::Origin>> {
-        self.0.nodes.get(&id)
+        self.state.nodes.get(&id)
     }
 
     pub(crate) fn lower(self) -> &'a L {
-        &self.0.lower
+        &self.state.lower
     }
 
     pub(crate) fn metadata(self, id: NodeId) -> io::Result<Stat> {
-        self.0.metadata(id)
+        self.state.metadata(id)
     }
 
     /// Every file that is in it, which one that is only still open is not.
     pub(crate) fn files(self) -> impl Iterator<Item = &'a SharedFile<L::Origin>> + use<'a, L> {
-        self.0
+        self.state
             .nodes
             .iter()
             .filter_map(move |(id, node)| match node {
-                Node::File(file, _) if !self.0.held.removed(*id) => Some(file),
+                Node::File(file, _) if !self.state.held.removed(*id) => Some(file),
                 _ => None,
             })
     }
@@ -2245,7 +2248,9 @@ where
 
     /// Look at what is in it, along with the lower layer.
     pub(crate) fn inspect<R>(&self, f: impl FnOnce(Overlay<'_, L>) -> R) -> R {
-        f(Overlay(&guard(&self.state)))
+        f(Overlay {
+            state: &guard(&self.state),
+        })
     }
 
     /// Start over on top of `lower`, and look at what was in it before anyone
@@ -2257,7 +2262,7 @@ where
         let before = core::mem::replace(&mut *state, State::new(lower));
         state.current = current;
         state.rules = rules;
-        f(Overlay(&before))
+        f(Overlay { state: &before })
     }
 
     /// Has to come before anything is changed.

@@ -25,18 +25,20 @@ use crate::time::Times;
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[must_use = "it has to be given to `set_times` to do anything"]
-pub struct FileTimes(Times);
+pub struct FileTimes {
+    times: Times,
+}
 
 impl FileTimes {
     #[doc(hidden)]
     pub const fn from_times(times: Times) -> Self {
-        Self(times)
+        Self { times }
     }
 
     #[doc(hidden)]
     #[must_use]
     pub const fn times(&self) -> Times {
-        self.0
+        self.times
     }
 
     /// Set none of the times, so that nothing is changed.
@@ -50,7 +52,9 @@ impl FileTimes {
     /// assert_eq!(times, unix::FileTimes::default());
     /// ```
     pub const fn new() -> Self {
-        Self(Times::new())
+        Self {
+            times: Times::new(),
+        }
     }
 
     /// Set when the contents were last modified, which is what
@@ -67,7 +71,7 @@ impl FileTimes {
     /// assert_ne!(times, unix::FileTimes::new());
     /// ```
     pub const fn set_modified(mut self, modified: i64) -> Self {
-        self.0 = self.0.with_modified(Some(modified));
+        self.times = self.times.with_modified(Some(modified));
         self
     }
 
@@ -91,7 +95,7 @@ impl FileTimes {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn set_created(mut self, created: i64) -> Self {
-        self.0 = self.0.with_created(Some(created));
+        self.times = self.times.with_created(Some(created));
         self
     }
 }

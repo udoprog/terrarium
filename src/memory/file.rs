@@ -147,7 +147,9 @@ pub(crate) fn memory<O>(data: Vec<u8>) -> MemoryData<O> {
 
 /// The node that a file is.
 pub(crate) fn file_id<O>(file: &SharedFile<O>) -> NodeId {
-    NodeId(guard(file).id.file())
+    NodeId {
+        number: guard(file).id.file(),
+    }
 }
 
 /// Replace what is in a file.
@@ -360,7 +362,9 @@ where
 pub(crate) type Copied<O> = Arc<OnceLock<SharedFile<O>>>;
 
 /// What is open, which stays for as long as it is, even without a name.
-pub(crate) struct Held<O>(HashMap<NodeId, Handles<O>>);
+pub(crate) struct Held<O> {
+    handles: HashMap<NodeId, Handles<O>>,
+}
 
 struct Handles<O> {
     /// How many have it open.
@@ -372,12 +376,14 @@ struct Handles<O> {
 
 impl<O> Held<O> {
     pub(crate) fn new() -> Self {
-        Self(HashMap::new())
+        Self {
+            handles: HashMap::new(),
+        }
     }
 
     /// Keep something until it is released as many times.
     pub(crate) fn hold(&mut self, id: NodeId) -> Copied<O> {
-        let handles = self.0.entry(id).or_insert_with(|| Handles {
+        let handles = self.handles.entry(id).or_insert_with(|| Handles {
             count: 0,
             removed: false,
             copied: Arc::default(),
@@ -390,7 +396,7 @@ impl<O> Held<O> {
     /// Whether it was only kept since it was open, and no longer is.
     pub(crate) fn release(&mut self, id: NodeId) -> bool {
         // Which it is not if everything has started over since.
-        let Some(handles) = self.0.get_mut(&id) else {
+        let Some(handles) = self.handles.get_mut(&id) else {
             return false;
         };
 
@@ -401,25 +407,25 @@ impl<O> Held<O> {
         }
 
         let removed = handles.removed;
-        self.0.remove(&id);
+        self.handles.remove(&id);
         removed
     }
 
     /// Has to come after something has lost its last name. Whether it is open,
     /// and is to be kept.
     pub(crate) fn remove(&mut self, id: NodeId) -> bool {
-        let handles = self.0.get_mut(&id);
+        let handles = self.handles.get_mut(&id);
         handles.map(|handles| handles.removed = true).is_some()
     }
 
     /// Whether something is only there since it is open.
     pub(crate) fn removed(&self, id: NodeId) -> bool {
-        self.0.get(&id).is_some_and(|handles| handles.removed)
+        self.handles.get(&id).is_some_and(|handles| handles.removed)
     }
 
     /// Have what is open be a file in memory from here on.
     pub(crate) fn copied(&self, id: NodeId, file: &SharedFile<O>) {
-        if let Some(handles) = self.0.get(&id) {
+        if let Some(handles) = self.handles.get(&id) {
             _ = handles.copied.set(file.clone());
         }
     }
@@ -472,7 +478,7 @@ where
         };
 
         let at = self.position(*position)?;
-        let count = Shared(memory).read_at(buf, at)?;
+        let count = Shared { file: memory }.read_at(buf, at)?;
         *position = Some(at.saturating_add(count as u64));
         Ok(count)
     }
@@ -482,7 +488,7 @@ where
             return self.file.read_at(buf, offset);
         };
 
-        let count = Shared(memory).read_at(buf, offset)?;
+        let count = Shared { file: memory }.read_at(buf, offset)?;
 
         if let Platform::Windows = self.platform {
             *guard(&self.position) = Some(offset.saturating_add(count as u64));
@@ -506,7 +512,9 @@ where
             return (&self.file).seek(from);
         };
 
-        let at = seek(self.position(*position)?, from, || Shared(memory).size())?;
+        let at = seek(self.position(*position)?, from, || {
+            Shared { file: memory }.size()
+        })?;
         *position = Some(at);
         Ok(at)
     }
@@ -539,7 +547,7 @@ where
 fn reader<O: Send + 'static>(file: SharedFile<O>, platform: Platform) -> File {
     let shared = file.clone();
     let metadata = move || Ok(file_metadata(&shared));
-    File::from_reader(Shared(file), platform, metadata)
+    File::from_reader(Shared { file }, platform, metadata)
 }
 
 /// What is done with what is in a file.
@@ -695,11 +703,13 @@ fn applied() -> io::Error {
     io::Error::other("the file has already been applied")
 }
 
-struct Shared<O>(SharedFile<O>);
+struct Shared<O> {
+    file: SharedFile<O>,
+}
 
 impl<O: Send> Source for Shared<O> {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let file = guard(&self.0);
+        let file = guard(&self.file);
 
         let MemoryData::Memory(data) = &file.data else {
             return error(ErrorKind::InvalidInput);
@@ -709,7 +719,7 @@ impl<O: Send> Source for Shared<O> {
     }
 
     fn size(&self) -> io::Result<u64> {
-        Ok(guard(&self.0).len())
+        Ok(guard(&self.file).len())
     }
 }
 

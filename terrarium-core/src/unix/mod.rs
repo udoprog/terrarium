@@ -270,52 +270,52 @@ pub trait MetadataExt: ext::Sealed {
 impl MetadataExt for crate::Metadata {
     #[inline]
     fn mode(&self) -> u32 {
-        self.0.mode()
+        self.inner.mode()
     }
 
     #[inline]
     fn executable(&self) -> bool {
-        self.0.executable()
+        self.inner.executable()
     }
 
     #[inline]
     fn uid(&self) -> u32 {
-        self.0.uid()
+        self.inner.uid()
     }
 
     #[inline]
     fn gid(&self) -> u32 {
-        self.0.gid()
+        self.inner.gid()
     }
 
     #[inline]
     fn dev(&self) -> u64 {
-        self.0.dev()
+        self.inner.dev()
     }
 
     #[inline]
     fn ino(&self) -> u64 {
-        self.0.ino()
+        self.inner.ino()
     }
 
     #[inline]
     fn nlink(&self) -> u64 {
-        self.0.nlink()
+        self.inner.nlink()
     }
 
     #[inline]
     fn blocks(&self) -> u64 {
-        self.0.blocks()
+        self.inner.blocks()
     }
 
     #[inline]
     fn ctime(&self) -> i64 {
-        self.0.changed().div_euclid(1_000_000_000)
+        self.inner.changed().div_euclid(1_000_000_000)
     }
 
     #[inline]
     fn ctime_nsec(&self) -> i64 {
-        self.0.changed().rem_euclid(1_000_000_000)
+        self.inner.changed().rem_euclid(1_000_000_000)
     }
 }
 
@@ -423,22 +423,22 @@ pub trait FileTypeExt: ext::Sealed {
 impl FileTypeExt for crate::FileType {
     #[inline]
     fn is_block_device(&self) -> bool {
-        self.0.is_block_device()
+        self.inner.is_block_device()
     }
 
     #[inline]
     fn is_char_device(&self) -> bool {
-        self.0.is_char_device()
+        self.inner.is_char_device()
     }
 
     #[inline]
     fn is_fifo(&self) -> bool {
-        self.0.is_fifo()
+        self.inner.is_fifo()
     }
 
     #[inline]
     fn is_socket(&self) -> bool {
-        self.0.is_socket()
+        self.inner.is_socket()
     }
 }
 
@@ -491,7 +491,7 @@ pub trait OpenOptionsExt: ext::Sealed {
 impl OpenOptionsExt for crate::OpenOptions {
     #[inline]
     fn mode(&mut self, mode: u32) -> &mut Self {
-        self.0.mode(mode);
+        self.inner.mode(mode);
         self
     }
 }
@@ -539,7 +539,7 @@ pub trait DirBuilderExt: ext::Sealed {
 impl DirBuilderExt for crate::DirBuilder {
     #[inline]
     fn mode(&mut self, mode: u32) -> &mut Self {
-        self.0.mode(mode);
+        self.inner.mode(mode);
         self
     }
 }

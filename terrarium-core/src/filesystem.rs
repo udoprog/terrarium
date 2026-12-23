@@ -243,7 +243,7 @@ impl File {
     #[inline]
     pub fn metadata(&self) -> io::Result<Metadata> {
         let stat = self.raw_metadata()?;
-        Ok(Metadata(NativeMetadata::from_stat(stat)))
+        Ok(Metadata::from_native(NativeMetadata::from_stat(stat)))
     }
 
     /// Wait until the contents and metadata of the file are on disk, like
@@ -487,14 +487,16 @@ unsafe impl Sync for File {}
 /// ```
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OpenOptions(pub(crate) NativeOpenOptions);
+pub struct OpenOptions {
+    pub(crate) inner: NativeOpenOptions,
+}
 
 #[cfg(any(unix, windows))]
 impl OpenOptions {
     #[doc(hidden)]
     #[must_use]
     pub const fn native(&self) -> &NativeOpenOptions {
-        &self.0
+        &self.inner
     }
 
     /// Options which ask for nothing, see [`std::fs::OpenOptions::new`].
@@ -513,7 +515,9 @@ impl OpenOptions {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self(NativeOpenOptions::new())
+        Self {
+            inner: NativeOpenOptions::new(),
+        }
     }
 
     /// Whether the file can be read from.
@@ -534,7 +538,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn read(&mut self, read: bool) -> &mut Self {
-        self.0.read(read);
+        self.inner.read(read);
         self
     }
 
@@ -555,7 +559,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn write(&mut self, write: bool) -> &mut Self {
-        self.0.write(write);
+        self.inner.write(write);
         self
     }
 
@@ -577,7 +581,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn append(&mut self, append: bool) -> &mut Self {
-        self.0.append(append);
+        self.inner.append(append);
         self
     }
 
@@ -596,7 +600,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn truncate(&mut self, truncate: bool) -> &mut Self {
-        self.0.truncate(truncate);
+        self.inner.truncate(truncate);
         self
     }
 
@@ -614,7 +618,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn create(&mut self, create: bool) -> &mut Self {
-        self.0.create(create);
+        self.inner.create(create);
         self
     }
 
@@ -635,7 +639,7 @@ impl OpenOptions {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn create_new(&mut self, create_new: bool) -> &mut Self {
-        self.0.create_new(create_new);
+        self.inner.create_new(create_new);
         self
     }
 }
@@ -658,14 +662,16 @@ impl OpenOptions {
 /// ```
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DirBuilder(pub(crate) NativeDirBuilder);
+pub struct DirBuilder {
+    pub(crate) inner: NativeDirBuilder,
+}
 
 #[cfg(any(unix, windows))]
 impl DirBuilder {
     #[doc(hidden)]
     #[must_use]
     pub const fn native(&self) -> &NativeDirBuilder {
-        &self.0
+        &self.inner
     }
 
     /// Options which create one directory, whose parent has to be there, see
@@ -684,7 +690,9 @@ impl DirBuilder {
     /// ```
     #[must_use]
     pub const fn new() -> Self {
-        Self(NativeDirBuilder::new())
+        Self {
+            inner: NativeDirBuilder::new(),
+        }
     }
 
     /// Whether the directories that lead to it are created too if they are
@@ -705,7 +713,7 @@ impl DirBuilder {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub const fn recursive(&mut self, recursive: bool) -> &mut Self {
-        self.0.recursive(recursive);
+        self.inner.recursive(recursive);
         self
     }
 }
@@ -945,14 +953,16 @@ pub enum Kind {
 /// ```
 #[cfg(any(unix, windows))]
 #[derive(Clone)]
-pub struct Filesystem(NativeFilesystem);
+pub struct Filesystem {
+    inner: NativeFilesystem,
+}
 
 /// The same filesystem, given paths.
 #[cfg(any(unix, windows))]
 impl From<NativeFilesystem> for Filesystem {
     #[inline]
     fn from(value: NativeFilesystem) -> Self {
-        Self(value)
+        Self { inner: value }
     }
 }
 
@@ -961,7 +971,7 @@ impl From<NativeFilesystem> for Filesystem {
 impl From<Filesystem> for NativeFilesystem {
     #[inline]
     fn from(value: Filesystem) -> Self {
-        value.0
+        value.inner
     }
 }
 
@@ -983,7 +993,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
-        self.0.current_dir().map(PathBuf::from)
+        self.inner.current_dir().map(PathBuf::from)
     }
 
     /// Set the process-style current directory used to resolve relative paths.
@@ -1024,7 +1034,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.set_current_dir(&*native::path(path.as_ref()))
+        self.inner.set_current_dir(&*native::path(path.as_ref()))
     }
 
     /// Look up what is at a path, following symbolic links.
@@ -1046,7 +1056,9 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
-        self.0.metadata(&*native::path(path.as_ref())).map(Metadata)
+        self.inner
+            .metadata(&*native::path(path.as_ref()))
+            .map(Metadata::from_native)
     }
 
     /// Look up what is at a path without following the final symbolic link.
@@ -1070,9 +1082,9 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
-        self.0
+        self.inner
             .symlink_metadata(&*native::path(path.as_ref()))
-            .map(Metadata)
+            .map(Metadata::from_native)
     }
 
     /// Whether a path leads to a regular file, following symbolic links, like
@@ -1216,7 +1228,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        self.0
+        self.inner
             .read_link(&*native::path(path.as_ref()))
             .map(PathBuf::from)
     }
@@ -1259,7 +1271,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        self.0
+        self.inner
             .canonicalize(&*native::path(path.as_ref()))
             .map(PathBuf::from)
     }
@@ -1286,7 +1298,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<ReadDir> {
-        self.0
+        self.inner
             .read_dir(&*native::path(path.as_ref()))
             .map(ReadDir::from_native)
     }
@@ -1314,7 +1326,7 @@ impl Filesystem {
     /// ```
     #[cfg(unix)]
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        self.0.capabilities(&*native::path(path.as_ref()))
+        self.inner.capabilities(&*native::path(path.as_ref()))
     }
 
     /// Create a directory and all missing parent directories.
@@ -1341,7 +1353,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.create_dir_all(&*native::path(path.as_ref()))
+        self.inner.create_dir_all(&*native::path(path.as_ref()))
     }
 
     /// Create a directory as `builder` says, like [`std::fs::DirBuilder::create`].
@@ -1368,7 +1380,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
-        self.0
+        self.inner
             .create_dir_with(&*native::path(path.as_ref()), builder.native())
     }
 
@@ -1395,7 +1407,7 @@ impl Filesystem {
     /// ```
     #[cfg(unix)]
     pub fn set_mode(&self, path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-        self.0.set_mode(&*native::path(path.as_ref()), mode)
+        self.inner.set_mode(&*native::path(path.as_ref()), mode)
     }
 
     /// Set the times of what a path leads to, following symbolic links, like
@@ -1426,7 +1438,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
-        self.0
+        self.inner
             .set_times(&*native::path(path.as_ref()), times.native()?)
     }
 
@@ -1456,7 +1468,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
-        self.0
+        self.inner
             .set_times_nofollow(&*native::path(path.as_ref()), times.native()?)
     }
 
@@ -1505,7 +1517,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        self.0.open(&*native::path(path.as_ref()))
+        self.inner.open(&*native::path(path.as_ref()))
     }
 
     /// Open a file to read it, write to it, or append to it, which is created
@@ -1540,7 +1552,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
-        self.0
+        self.inner
             .open_with(&*native::path(path.as_ref()), options.native())
     }
 
@@ -1568,7 +1580,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        self.0.create(&*native::path(path.as_ref()))
+        self.inner.create(&*native::path(path.as_ref()))
     }
 
     /// Create a symbolic link at `path` which leads to `target`.
@@ -1589,7 +1601,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.symlink(
+        self.inner.symlink(
             &*native::path(target.as_ref()),
             &*native::path(path.as_ref()),
         )
@@ -1615,7 +1627,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.hard_link(
+        self.inner.hard_link(
             &*native::path(original.as_ref()),
             &*native::path(path.as_ref()),
         )
@@ -1642,7 +1654,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        self.0
+        self.inner
             .copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
@@ -1667,7 +1679,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        self.0
+        self.inner
             .rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
@@ -1717,7 +1729,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        self.0
+        self.inner
             .exchange(&*native::path(a.as_ref()), &*native::path(b.as_ref()))
     }
 
@@ -1741,7 +1753,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.remove_file(&*native::path(path.as_ref()))
+        self.inner.remove_file(&*native::path(path.as_ref()))
     }
 
     /// Remove an empty directory.
@@ -1763,7 +1775,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.remove_dir(&*native::path(path.as_ref()))
+        self.inner.remove_dir(&*native::path(path.as_ref()))
     }
 
     /// Remove a directory and everything in it.
@@ -1786,7 +1798,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        self.0.remove_dir_all(&*native::path(path.as_ref()))
+        self.inner.remove_dir_all(&*native::path(path.as_ref()))
     }
 
     /// Lock a file, which is created if it is missing. This is `None` if it is
@@ -1810,7 +1822,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        self.0.try_lock(&*native::path(path.as_ref()))
+        self.inner.try_lock(&*native::path(path.as_ref()))
     }
 
     /// Lock a file, waiting for as long as it takes.
@@ -1832,7 +1844,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        self.0.lock(&*native::path(path.as_ref()))
+        self.inner.lock(&*native::path(path.as_ref()))
     }
 
     /// Share a lock on a file, which is made if it is not there, unless something
@@ -1859,7 +1871,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        self.0.try_lock_shared(&*native::path(path.as_ref()))
+        self.inner.try_lock_shared(&*native::path(path.as_ref()))
     }
 
     /// Share a lock on a file, which is made if it is not there, waiting until
@@ -1888,7 +1900,7 @@ impl Filesystem {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        self.0.lock_shared(&*native::path(path.as_ref()))
+        self.inner.lock_shared(&*native::path(path.as_ref()))
     }
 
     /// Read an entire file.
@@ -1982,6 +1994,6 @@ impl Filesystem {
     /// ```
     #[must_use]
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
-        NativeFilesystem::ptr_eq(&this.0, &other.0)
+        NativeFilesystem::ptr_eq(&this.inner, &other.inner)
     }
 }

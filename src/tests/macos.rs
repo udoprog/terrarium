@@ -27,9 +27,17 @@ fn subjects() -> Vec<(&'static str, Filesystem)> {
     Vec::from([
         (
             "memory",
-            Filesystem::from(paths::Unix(unix::Memory::new_apfs().into())),
+            Filesystem::from(paths::Unix {
+                inner: unix::Memory::new_apfs().into(),
+            }),
         ),
-        ("staged", paths::Unix(staged.into()).into()),
+        (
+            "staged",
+            paths::Unix {
+                inner: staged.into(),
+            }
+            .into(),
+        ),
     ])
 }
 

@@ -30,9 +30,15 @@ fn w(path: &str) -> Vec<u16> {
 /// rather than by a bridge.
 fn erased() -> Filesystem {
     #[cfg(unix)]
-    return paths::Unix(unix::Memory::new().into()).into();
+    return paths::Unix {
+        inner: unix::Memory::new().into(),
+    }
+    .into();
     #[cfg(windows)]
-    return paths::Windows(windows::Memory::new().into()).into();
+    return paths::Windows {
+        inner: windows::Memory::new().into(),
+    }
+    .into();
 }
 
 /// Go through every entry of the vtable of `fs` once.
