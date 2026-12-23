@@ -35,7 +35,7 @@ pub struct Metadata {
     only_read: bool,
     changed: SystemTime,
     modified: SystemTime,
-    created: Option<SystemTime>,
+    created: SystemTime,
     id: FileId,
 }
 
@@ -50,7 +50,9 @@ impl Metadata {
             only_read: stat.only_read(),
             changed: SystemTime::from_unix(stat.changed()),
             modified: SystemTime::from_unix(stat.modified()),
-            created: stat.created().map(SystemTime::from_unix),
+            created: stat
+                .created()
+                .map_or(SystemTime::UNIX_EPOCH, SystemTime::from_unix),
             id: stat.id(),
         }
     }
@@ -65,7 +67,7 @@ impl Metadata {
             .with_only_read(self.only_read)
             .with_changed(self.changed.to_unix())
             .with_modified(self.modified.to_unix())
-            .with_created(self.created.map(SystemTime::to_unix))
+            .with_created(Some(self.created.to_unix()))
     }
 
     /// What type it is, like [`std::fs::Metadata::file_type`].
@@ -226,11 +228,11 @@ impl Metadata {
     /// let fs = windows::Memory::new();
     /// fs.set_clock(Clock::frozen());
     /// fs.put(&w(r"C:\file"), b"hello")?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(windows::SystemTime::UNIX_EPOCH));
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), windows::SystemTime::UNIX_EPOCH);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn created(&self) -> Option<SystemTime> {
+    pub const fn created(&self) -> SystemTime {
         self.created
     }
 

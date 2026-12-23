@@ -110,7 +110,7 @@ impl FileTimes {
     /// let fs = windows::Memory::new();
     /// fs.put(&w(r"C:\file"), b"hello")?;
     /// fs.set_times(&w(r"C:\file"), windows::FileTimes::new().set_created(windows::SystemTime::UNIX_EPOCH))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), Some(windows::SystemTime::UNIX_EPOCH));
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.created(), windows::SystemTime::UNIX_EPOCH);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_created(mut self, created: SystemTime) -> Self {

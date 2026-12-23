@@ -3883,7 +3883,7 @@ fn windows_staged_names_on_top_of_staged() {
         for name in [r"C:\a", r"C:\b"] {
             let metadata = below.metadata(w(name)).unwrap();
             assert_eq!(metadata.len(), found.len());
-            assert_eq!(metadata.created(), created.or(was.created()));
+            assert_eq!(metadata.created(), created.unwrap_or(was.created()));
             assert_eq!(metadata.stat().nlink(), Some(2));
         }
     }
@@ -3937,4 +3937,44 @@ fn windows_link_types() {
     check(&staged.into());
     check(&base.clone().into());
     check(&windows::Staged::new(base).into());
+}
+
+/// Everything on Windows says when it was created, even what nothing made.
+#[test]
+fn windows_always_created() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    let base = windows::Memory::new();
+    base.put(w(r"C:\dir\file"), b"hello").unwrap();
+    base.symlink(w("dir"), w(r"C:\link")).unwrap();
+    let staged = windows::Staged::new(base.clone());
+    staged.create_dir_all(w(r"C:\made\sub")).unwrap();
+    drop(staged.create_new(w(r"C:\new")).unwrap());
+    staged.symlink(w("new"), w(r"C:\to-new")).unwrap();
+
+    for (fs, paths) in [
+        (
+            windows::Filesystem::from(base),
+            &[r"C:\", r"C:\dir", r"C:\dir\file", r"C:\link"][..],
+        ),
+        (
+            staged.into(),
+            &[
+                r"C:\",
+                r"C:\dir",
+                r"C:\dir\file",
+                r"C:\link",
+                r"C:\made\sub",
+                r"C:\new",
+                r"C:\to-new",
+            ],
+        ),
+    ] {
+        for path in paths {
+            let created = fs.symlink_metadata(w(path)).unwrap().created();
+            assert!(created > windows::SystemTime::UNIX_EPOCH, "{path}");
+        }
+    }
 }

@@ -1,14 +1,12 @@
-//! What type something is in a filesystem that behaves like
-//! one on Unix.
+//! What type something is in a filesystem that behaves like one on Unix.
 
 use core::fmt;
 
 use crate::kind::Kind;
 
-/// What type something is in a filesystem that behaves like
-/// one on Unix, like [`std::fs::FileType`] with what
-/// [`std::os::unix::fs::FileTypeExt`] adds. It can be used on every host
-/// platform.
+/// What type something is in a filesystem that behaves like one on Unix,
+/// like [`std::fs::FileType`] with what [`std::os::unix::fs::FileTypeExt`]
+/// adds. It can be used on every host platform.
 ///
 /// [`std::os::unix::fs::FileTypeExt`]: https://doc.rust-lang.org/std/os/unix/fs/trait.FileTypeExt.html
 ///

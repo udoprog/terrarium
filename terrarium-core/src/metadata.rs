@@ -389,7 +389,13 @@ impl Metadata {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn created(&self) -> io::Result<SystemTime> {
-        match self.inner.created() {
+        // Which everything has there.
+        #[cfg(windows)]
+        let created = Some(self.inner.created());
+        #[cfg(unix)]
+        let created = self.inner.created();
+
+        match created {
             Some(created) => Ok(SystemTime::from_native(created)),
             None => Err(io::Error::new(
                 io::ErrorKind::Unsupported,

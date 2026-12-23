@@ -490,7 +490,7 @@ impl Filesystem {
     /// fs.set_times(&w(r"C:\file"), times)?;
     /// let metadata = fs.metadata(&w(r"C:\file"))?;
     /// assert_eq!(metadata.modified(), time);
-    /// assert_eq!(metadata.created(), Some(time));
+    /// assert_eq!(metadata.created(), time);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {

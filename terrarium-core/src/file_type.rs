@@ -1,5 +1,5 @@
-//! What type something is on the platform that this is built
-//! for, like [`std::fs::FileType`]. Each platform has its own in its module,
+//! What type something is on the platform that this is built for, like
+//! [`std::fs::FileType`]. Each platform has its own in its module,
 //! [`unix::FileType`] and [`windows::FileType`].
 //!
 //! [`unix::FileType`]: crate::unix::FileType
@@ -9,9 +9,9 @@ use core::fmt;
 
 use crate::native::NativeFileType;
 
-/// What type something is, like [`std::fs::FileType`]. It is
-/// what a [`unix::FileType`] or a [`windows::FileType`] is, whichever this is
-/// built for, and what only one platform can say is there through
+/// What type something is, like [`std::fs::FileType`]. It is what a
+/// [`unix::FileType`] or a [`windows::FileType`] is, whichever this is built
+/// for, and what only one platform can say is there through
 /// `unix::FileTypeExt` or `windows::FileTypeExt`, like it is with std.
 ///
 /// [`unix::FileType`]: crate::unix::FileType

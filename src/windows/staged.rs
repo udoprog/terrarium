@@ -3085,10 +3085,10 @@ impl Staged {
     /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     /// let times = windows::FileTimes::new().set_created(time);
     /// staged.set_times(&w(r"C:\file"), times)?;
-    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), Some(time));
-    /// assert_ne!(base.metadata(&w(r"C:\file"))?.created(), Some(time));
+    /// assert_eq!(staged.metadata(&w(r"C:\file"))?.created(), time);
+    /// assert_ne!(base.metadata(&w(r"C:\file"))?.created(), time);
     /// staged.apply()?;
-    /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), Some(time));
+    /// assert_eq!(base.metadata(&w(r"C:\file"))?.created(), time);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {

@@ -1,14 +1,12 @@
-//! What type something is in a filesystem that behaves like
-//! one on Windows.
+//! What type something is in a filesystem that behaves like one on Windows.
 
 use core::fmt;
 
 use crate::kind::Kind;
 
-/// What type something is in a filesystem that behaves like
-/// one on Windows, like [`std::fs::FileType`] with what
-/// `std::os::windows::fs::FileTypeExt` adds. It can be used on every host
-/// platform.
+/// What type something is in a filesystem that behaves like one on Windows,
+/// like [`std::fs::FileType`] with what `std::os::windows::fs::FileTypeExt`
+/// adds. It can be used on every host platform.
 ///
 /// A symbolic link on Windows is made to be to a directory or to a file, and
 /// is either way not a directory or a file itself.
