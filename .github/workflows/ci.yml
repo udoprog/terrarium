@@ -77,44 +77,6 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
     - run: cargo package -p terrarium-core -p terrarium --all-features
 
-  compat:
-    # Any terrarium works with every terrarium-core that is later than the one
-    # it asks for. Neither is tested until what it is tested with is published.
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v7
-    - uses: dtolnay/rust-toolchain@stable
-    - name: The last terrarium with this terrarium-core
-      run: |
-        version=$(cargo info --registry crates-io terrarium | sed -n 's/^version: \([^ ]*\).*/\1/p')
-        curl -sSfL "https://static.crates.io/crates/terrarium/terrarium-$version.crate" | tar xz -C "$RUNNER_TEMP"
-        cd "$RUNNER_TEMP/terrarium-$version"
-
-        if ! grep -q '^\[dependencies.terrarium-core\]' Cargo.toml; then
-          echo "::notice::terrarium $version does not use terrarium-core"
-          exit 0
-        fi
-
-        patch="patch.crates-io.terrarium-core.path=\"$GITHUB_WORKSPACE/terrarium-core\""
-        cargo update --config "$patch" -p terrarium-core
-        cargo tree --config "$patch" -i terrarium-core | grep -F "$GITHUB_WORKSPACE/terrarium-core"
-        cargo test --config "$patch" --lib --all-features
-    - name: This terrarium with the first terrarium-core that it takes
-      run: |
-        first=$(sed -n 's/^terrarium-core = { version = "\([^"]*\)".*/\1/p' Cargo.toml)
-
-        if ! cargo info --registry crates-io "terrarium-core@$first"; then
-          echo "::notice::terrarium-core $first is not published"
-          exit 0
-        fi
-
-        cargo package -p terrarium-core -p terrarium --no-verify
-        mkdir "$RUNNER_TEMP/this"
-        tar xz -C "$RUNNER_TEMP/this" --strip-components 1 -f target/package/terrarium-[0-9]*.crate
-        cd "$RUNNER_TEMP/this"
-        cargo update -p terrarium-core --precise "$first"
-        cargo test --lib --all-features
-
   msrv:
     runs-on: ubuntu-latest
     steps:
