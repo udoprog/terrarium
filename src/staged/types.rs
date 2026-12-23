@@ -57,8 +57,8 @@ pub enum ChangeKind<P = PathBuf> {
 ///
 /// On Unix:
 ///
-/// ```
-/// # #[cfg(unix)] {
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
 /// use std::io::Write;
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
@@ -69,14 +69,13 @@ pub enum ChangeKind<P = PathBuf> {
 /// assert_eq!(change.path, Path::new("/file"));
 /// assert!(change.before.is_none());
 /// assert!(change.after.is_some());
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// On Windows:
 ///
-/// ```
-/// # #[cfg(windows)] {
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
 /// use std::io::Write;
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
@@ -87,7 +86,6 @@ pub enum ChangeKind<P = PathBuf> {
 /// assert_eq!(change.path, Path::new(r"C:\file"));
 /// assert!(change.before.is_none());
 /// assert!(change.after.is_some());
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Change<P = PathBuf> {
@@ -203,8 +201,8 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 ///
 /// On Unix:
 ///
-/// ```
-/// # #[cfg(unix)] {
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
 ///
@@ -212,14 +210,13 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 /// staged.create_dir_all(Path::new("/dir"))?;
 /// assert_eq!(staged.operations()[0].name(), "create_dir");
 /// assert_eq!(staged.operations()[0].path(), Path::new("/dir"));
-/// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
 /// On Windows:
 ///
-/// ```
-/// # #[cfg(windows)] {
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
 ///
@@ -227,7 +224,6 @@ pub(crate) fn map_changes<P: 'static, Q: 'static>(
 /// staged.create_dir_all(Path::new(r"C:\dir"))?;
 /// assert_eq!(staged.operations()[0].name(), "create_dir");
 /// assert_eq!(staged.operations()[0].path(), Path::new(r"C:\dir"));
-/// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,8 +398,8 @@ impl<P> Operation<P> {
 ///
 /// On Unix:
 ///
-/// ```
-/// # #[cfg(unix)] {
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
 ///
@@ -415,14 +411,13 @@ impl<P> Operation<P> {
 /// let error = staged.apply().unwrap_err();
 /// assert_eq!(error.operation.name(), "remove_file");
 /// assert_eq!(error.operation.path(), Path::new("/file"));
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// On Windows:
 ///
-/// ```
-/// # #[cfg(windows)] {
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Staged};
 ///
@@ -434,7 +429,6 @@ impl<P> Operation<P> {
 /// let error = staged.apply().unwrap_err();
 /// assert_eq!(error.operation.name(), "remove_file");
 /// assert_eq!(error.operation.path(), Path::new(r"C:\file"));
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
@@ -483,8 +477,8 @@ impl<P> ApplyError<P> {
 ///
 /// On Unix:
 ///
-/// ```
-/// # #[cfg(unix)] {
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Reason, Staged};
 ///
@@ -498,14 +492,13 @@ impl<P> ApplyError<P> {
 ///     error.reason,
 ///     Reason::Changed(path) if path == Path::new("/file")
 /// ));
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// On Windows:
 ///
-/// ```
-/// # #[cfg(windows)] {
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
 /// use std::path::Path;
 /// use terrarium::{Memory, Reason, Staged};
 ///
@@ -519,7 +512,6 @@ impl<P> ApplyError<P> {
 ///     error.reason,
 ///     Reason::Changed(path) if path == Path::new(r"C:\file")
 /// ));
-/// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]

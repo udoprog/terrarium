@@ -917,15 +917,14 @@ pub enum Kind {
 /// [`windows::Filesystem`](crate::windows::Filesystem) on Windows, which it
 /// turns into and is made from with `From`, as the same filesystem.
 ///
-/// ```
-/// # #[cfg(unix)] {
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
 /// use terrarium::{Filesystem, unix};
 ///
 /// let fs = Filesystem::from(unix::Filesystem::from(unix::Memory::new_apfs()));
 /// fs.create_dir_all("/Dir")?;
 /// let fs = unix::Filesystem::from(fs);
 /// assert!(fs.metadata("/dir").is_ok());
-/// # }
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
@@ -1017,8 +1016,8 @@ impl Filesystem {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1026,14 +1025,13 @@ impl Filesystem {
     /// fs.create_dir_all(Path::new("/work"))?;
     /// fs.set_current_dir(Path::new("/work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new("/work"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1041,7 +1039,6 @@ impl Filesystem {
     /// fs.create_dir_all(Path::new(r"C:\work"))?;
     /// fs.set_current_dir(Path::new(r"C:\work"))?;
     /// assert_eq!(fs.current_dir()?, Path::new(r"C:\work"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
@@ -1260,8 +1257,8 @@ impl Filesystem {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1269,14 +1266,13 @@ impl Filesystem {
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows, where the result is a verbatim path:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1284,7 +1280,6 @@ impl Filesystem {
     /// fs.create_dir_all(Path::new(r"C:\dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
     /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
@@ -1471,8 +1466,8 @@ impl Filesystem {
     ///
     /// Making a rename durable on Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1481,7 +1476,6 @@ impl Filesystem {
     /// let fs = Filesystem::from(memory);
     /// fs.rename(Path::new("/dir/new"), Path::new("/dir/file"))?;
     /// fs.open(Path::new("/dir"))?.sync_all()?;
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
@@ -1680,8 +1674,8 @@ impl Filesystem {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
     ///
@@ -1691,14 +1685,13 @@ impl Filesystem {
     /// let fs = Filesystem::from(memory);
     /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
     /// assert_eq!(fs.read(Path::new("/a"))?, b"b");
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows, which cannot do this:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::io::ErrorKind;
     /// use std::path::Path;
     /// use terrarium::{Filesystem, Memory};
@@ -1709,7 +1702,6 @@ impl Filesystem {
     /// let fs = Filesystem::from(memory);
     /// let error = fs.exchange(Path::new(r"C:\a"), Path::new(r"C:\b")).unwrap_err();
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {

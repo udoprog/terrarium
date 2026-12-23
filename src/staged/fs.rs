@@ -162,8 +162,8 @@ impl Staged {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::io::Write;
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
@@ -172,14 +172,13 @@ impl Staged {
     /// staged.create_new(Path::new("/file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new("/file"));
-    /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// On Windows:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::io::Write;
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
@@ -188,7 +187,6 @@ impl Staged {
     /// staged.create_new(Path::new(r"C:\file"))?.write_all(b"hello")?;
     /// let changes = staged.changes()?;
     /// assert_eq!(changes[0].path, Path::new(r"C:\file"));
-    /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn changes(&self) -> io::Result<Vec<Change>> {
@@ -291,8 +289,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -301,14 +299,13 @@ crate::filesystem::impl_dispatch_api! {
     /// let fs = Staged::new(memory.clone());
     /// fs.set_current_dir(Path::new("/work"))?;
     /// assert_eq!(memory.current_dir()?, Path::new("/work"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -317,7 +314,6 @@ crate::filesystem::impl_dispatch_api! {
     /// let fs = Staged::new(memory.clone());
     /// fs.set_current_dir(Path::new(r"C:\work"))?;
     /// assert_eq!(memory.current_dir()?, Path::new(r"C:\work"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     set_current_dir;
@@ -472,8 +468,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -481,14 +477,13 @@ crate::filesystem::impl_dispatch_api! {
     /// fs.create_dir_all(Path::new("/dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new("/link"))?;
     /// assert_eq!(fs.canonicalize(Path::new("/link"))?, Path::new("/dir"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows, where the result is a verbatim path:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -496,7 +491,6 @@ crate::filesystem::impl_dispatch_api! {
     /// fs.create_dir_all(Path::new(r"C:\dir"))?;
     /// fs.symlink(Path::new("dir"), Path::new(r"C:\link"))?;
     /// assert_eq!(fs.canonicalize(Path::new(r"C:\link"))?, Path::new(r"\\?\C:\dir"));
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     canonicalize;
@@ -628,8 +622,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// Making a rename durable on Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -638,7 +632,6 @@ crate::filesystem::impl_dispatch_api! {
     /// let fs = Staged::new(memory);
     /// fs.rename(Path::new("/dir/new"), Path::new("/dir/file"))?;
     /// fs.open(Path::new("/dir"))?.sync_all()?;
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     open;
@@ -779,8 +772,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
     ///
@@ -790,14 +783,13 @@ crate::filesystem::impl_dispatch_api! {
     /// let fs = Staged::new(memory);
     /// fs.exchange(Path::new("/a"), Path::new("/b"))?;
     /// assert_eq!(fs.read(Path::new("/a"))?, b"b");
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows, which cannot do this:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::io::ErrorKind;
     /// use std::path::Path;
     /// use terrarium::{Memory, Staged};
@@ -808,7 +800,6 @@ crate::filesystem::impl_dispatch_api! {
     /// let fs = Staged::new(memory);
     /// let error = fs.exchange(Path::new(r"C:\a"), Path::new(r"C:\b")).unwrap_err();
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     exchange;

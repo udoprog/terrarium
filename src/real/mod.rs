@@ -382,8 +382,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// Making a rename durable on Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -391,7 +391,6 @@ crate::filesystem::impl_dispatch_api! {
     /// std::fs::write(dir.path().join("new"), b"hello")?;
     /// fs.rename(dir.path().join("new"), dir.path().join("file"))?;
     /// fs.open(dir.path())?.sync_all()?;
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     open;
@@ -529,8 +528,8 @@ crate::filesystem::impl_dispatch_api! {
     ///
     /// On Unix:
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
@@ -539,14 +538,13 @@ crate::filesystem::impl_dispatch_api! {
     /// std::fs::write(dir.path().join("b"), b"b")?;
     /// fs.exchange(dir.path().join("a"), dir.path().join("b"))?;
     /// assert_eq!(fs.read(dir.path().join("a"))?, b"b");
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// On Windows, which cannot do this:
     ///
-    /// ```
-    /// # #[cfg(windows)] {
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
     /// use std::io::ErrorKind;
     /// use terrarium::Real;
     ///
@@ -556,7 +554,6 @@ crate::filesystem::impl_dispatch_api! {
     /// std::fs::write(dir.path().join("b"), b"b")?;
     /// let error = fs.exchange(dir.path().join("a"), dir.path().join("b")).unwrap_err();
     /// assert_eq!(error.kind(), ErrorKind::Unsupported);
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     exchange;

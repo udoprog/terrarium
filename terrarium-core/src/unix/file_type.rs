@@ -193,8 +193,8 @@ impl FileType {
     ///
     /// # Examples
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use terrarium::unix;
     ///
     /// let null = unix::Real
@@ -202,7 +202,6 @@ impl FileType {
     ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == b"null"))
     ///     .unwrap()?;
     /// assert!(null.file_type()?.is_char_device());
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -234,8 +233,8 @@ impl FileType {
     ///
     /// # Examples
     ///
-    /// ```
-    /// # #[cfg(unix)] {
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use std::os::unix::net::UnixListener;
     /// use terrarium::unix;
     ///
@@ -246,7 +245,6 @@ impl FileType {
     ///     .next()
     ///     .unwrap()?;
     /// assert!(entry.file_type()?.is_socket());
-    /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
