@@ -28,7 +28,7 @@ pub use self::time::SystemTime;
 use std::io;
 
 #[cfg(unix)]
-use crate::backend::unix::SealedFilesystem;
+use crate::backend::unix::Sealed;
 #[cfg(unix)]
 use crate::{Capabilities, native};
 
@@ -50,7 +50,7 @@ use crate::{Capabilities, native};
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
-pub trait FilesystemExt: SealedFilesystem {
+pub trait FilesystemExt: Sealed {
     /// The capabilities that a file gives what runs it, following symbolic
     /// links. A filesystem that has no such thing gives
     /// [`Capabilities::NONE`], and so does any platform but Linux.
@@ -111,7 +111,7 @@ impl FilesystemExt for crate::Filesystem {
 }
 
 #[cfg(unix)]
-impl SealedFilesystem for crate::Filesystem {}
+impl Sealed for crate::Filesystem {}
 
 /// What only Unix has about [`Metadata`](crate::Metadata), such as its
 /// permission bits, its device and inode number, and how many names it has, like
@@ -131,7 +131,7 @@ impl SealedFilesystem for crate::Filesystem {}
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
-pub trait MetadataExt: ext::Sealed {
+pub trait MetadataExt: sealed::Sealed {
     /// The permission bits (`0o7777`), like [`PermissionsExt::mode`] without
     /// the kind. They are kept in memory, but nothing is denied by them
     /// there.
@@ -431,7 +431,7 @@ impl MetadataExt for crate::Metadata {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
-pub trait FileTypeExt: ext::Sealed {
+pub trait FileTypeExt: sealed::Sealed {
     /// Whether it is a block device.
     ///
     /// # Examples
@@ -556,7 +556,7 @@ impl FileTypeExt for crate::FileType {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
-pub trait OpenOptionsExt: ext::Sealed {
+pub trait OpenOptionsExt: sealed::Sealed {
     /// The permission bits (`0o7777`) that a file which is created gets, less
     /// what the umask takes away, see [`OpenOptions::mode`].
     ///
@@ -607,7 +607,7 @@ impl OpenOptionsExt for crate::OpenOptions {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(unix)]
-pub trait DirBuilderExt: ext::Sealed {
+pub trait DirBuilderExt: sealed::Sealed {
     /// The permission bits (`0o7777`) that each directory which is created
     /// gets, less what the umask takes away, see [`DirBuilder::mode`].
     ///
@@ -658,7 +658,7 @@ impl DirBuilderExt for crate::DirBuilder {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(target_vendor = "apple")]
-pub trait FileTimesExt: ext::Sealed {
+pub trait FileTimesExt: sealed::Sealed {
     /// Set when it was created, like
     /// [`std::os::darwin::fs::FileTimesExt::set_created`]. Only APFS-like
     /// filesystems can, see [`unix::Memory::new_apfs`].
@@ -694,7 +694,7 @@ impl FileTimesExt for crate::FileTimes {
 }
 
 #[cfg(unix)]
-mod ext {
+mod sealed {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::Metadata {}

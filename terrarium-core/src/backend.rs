@@ -50,7 +50,7 @@ pub mod unix {
     /// What only the filesystems here and in `terrarium` implement, which is
     /// what [`FilesystemExt`](crate::unix::FilesystemExt) needs.
     #[cfg(unix)]
-    pub trait SealedFilesystem {}
+    pub trait Sealed {}
 }
 
 /// What a filesystem that behaves like on Windows is made with.

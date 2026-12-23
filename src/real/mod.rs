@@ -3,7 +3,7 @@
 //! which is the one for this platform with paths.
 
 #[cfg(unix)]
-use terrarium_core::backend::unix::SealedFilesystem;
+use terrarium_core::backend::unix::Sealed;
 
 #[cfg(unix)]
 use crate::Capabilities;
@@ -758,7 +758,7 @@ impl From<Real> for crate::Filesystem {
 }
 
 #[cfg(unix)]
-impl SealedFilesystem for Real {}
+impl Sealed for Real {}
 
 #[cfg(unix)]
 #[cfg_attr(docsrs, doc(cfg(unix)))]

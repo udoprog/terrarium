@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 #[cfg(unix)]
-use terrarium_core::backend::unix::SealedFilesystem;
+use terrarium_core::backend::unix::Sealed;
 
 #[cfg(unix)]
 use crate::Capabilities;
@@ -1144,7 +1144,7 @@ impl From<Memory> for crate::Filesystem {
 }
 
 #[cfg(unix)]
-impl SealedFilesystem for Memory {}
+impl Sealed for Memory {}
 
 #[cfg(unix)]
 #[cfg_attr(docsrs, doc(cfg(all(unix, feature = "memory"))))]

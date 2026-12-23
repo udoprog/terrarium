@@ -48,7 +48,7 @@ pub use self::time::SystemTime;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(windows)]
-pub trait FileTypeExt: ext::Sealed {
+pub trait FileTypeExt: sealed::Sealed {
     /// Whether it is a symbolic link that is made to be to a directory.
     ///
     /// # Examples
@@ -129,7 +129,7 @@ impl FileTypeExt for crate::FileType {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[cfg(windows)]
-pub trait FileTimesExt: ext::Sealed {
+pub trait FileTimesExt: sealed::Sealed {
     /// Set when it was created, like
     /// [`std::os::windows::fs::FileTimesExt::set_created`], which is kept in
     /// steps of 100 nanoseconds.
@@ -164,7 +164,7 @@ impl FileTimesExt for crate::FileTimes {
 }
 
 #[cfg(windows)]
-mod ext {
+mod sealed {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::FileType {}

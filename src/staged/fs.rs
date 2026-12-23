@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::vec::Vec;
 
 #[cfg(unix)]
-use terrarium_core::backend::unix::SealedFilesystem;
+use terrarium_core::backend::unix::Sealed;
 
 #[cfg(unix)]
 use crate::Capabilities;
@@ -1013,7 +1013,7 @@ impl From<Staged> for Filesystem {
 }
 
 #[cfg(unix)]
-impl SealedFilesystem for Staged {}
+impl Sealed for Staged {}
 
 #[cfg(unix)]
 #[cfg_attr(docsrs, doc(cfg(all(unix, feature = "staged"))))]
