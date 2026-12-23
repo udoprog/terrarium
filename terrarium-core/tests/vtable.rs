@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use terrarium_core::backend::{self, FileVTable, Stat, Times};
+use terrarium_core::backend::{self, FileVTable, LockVTable, Stat, Times};
 use terrarium_core::{File, FileId, Kind, Lock, unix, windows};
 
 /// What is erased, which is kept by as many as there are clones.
@@ -410,12 +410,14 @@ fn types_of_entries() {
     assert!(read(&link, &LINKS).unwrap() == expected);
 }
 
-/// A lock is what it was made with, until it is dropped.
+/// A lock is what it was made with, until it is dropped, on any thread.
 #[test]
 fn locks() {
+    static VTABLE: LockVTable = unsafe { LockVTable::new(drop_value) };
+
     let value = Arc::new(Value { kind: Kind::File });
-    let lock = Lock::new(value.clone());
+    let lock = unsafe { Lock::from_raw(erase(&value), &VTABLE) };
     assert_eq!(Arc::strong_count(&value), 2);
-    drop(lock);
+    std::thread::spawn(move || drop(lock)).join().unwrap();
     assert_eq!(Arc::strong_count(&value), 1);
 }

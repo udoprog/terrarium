@@ -194,6 +194,12 @@ mod erased;
 mod file;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod filesystem;
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
+mod lock;
 #[cfg(any(feature = "memory", feature = "staged"))]
 mod memory;
 #[cfg(all(

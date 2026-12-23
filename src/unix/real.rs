@@ -495,7 +495,7 @@ fn lock(path: &Path, access: c_int, how: c_int) -> io::Result<Lock> {
     let fd = open_path(path, access | libc::O_CREAT, 0o666)?;
     // SAFETY: The descriptor is open.
     cvt_r(|| unsafe { libc::flock(fd.as_raw_fd(), how) })?;
-    Ok(Lock::new(StdFile::from(fd)))
+    Ok(crate::lock::erase(StdFile::from(fd)))
 }
 
 /// Read what the C library writes into a buffer which it says is too small by

@@ -971,7 +971,7 @@ fn lock_file(path: &Path) -> io::Result<StdFile> {
 /// What trying to lock a file came to.
 fn tried(file: StdFile, result: Result<(), TryLockError>) -> io::Result<Option<Lock>> {
     match result {
-        Ok(()) => Ok(Some(Lock::new(file))),
+        Ok(()) => Ok(Some(crate::lock::erase(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -1255,7 +1255,7 @@ impl crate::windows::filesystem::Dispatch for Real {
     fn lock(&self, path: &Path) -> io::Result<Lock> {
         let file = lock_file(path)?;
         file.lock()?;
-        Ok(Lock::new(file))
+        Ok(crate::lock::erase(file))
     }
 
     fn try_lock_shared(&self, path: &Path) -> io::Result<Option<Lock>> {
@@ -1267,7 +1267,7 @@ impl crate::windows::filesystem::Dispatch for Real {
     fn lock_shared(&self, path: &Path) -> io::Result<Lock> {
         let file = lock_file(path)?;
         file.lock_shared()?;
-        Ok(Lock::new(file))
+        Ok(crate::lock::erase(file))
     }
 
     fn is_symlink_dir(&self, path: &Path) -> io::Result<bool> {

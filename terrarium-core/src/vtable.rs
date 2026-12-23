@@ -1,5 +1,5 @@
-//! What a [`File`](crate::File) does with what it has erased, and what every
-//! vtable shares.
+//! What a [`File`](crate::File) and a [`Lock`](crate::Lock) do with what they
+//! have erased, and what every vtable shares.
 
 use std::io;
 
@@ -147,5 +147,30 @@ impl FileVTable {
     pub const fn set_times(mut self, f: unsafe fn(NonNull<()>, Times) -> io::Result<()>) -> Self {
         self.set_times = Some(f);
         self
+    }
+}
+
+/// What a lock is held with, which is built with [`LockVTable::new`].
+///
+/// All that a lock has to do is to be released when it is dropped. Any entry
+/// that is added later can be missing, like those of a [`FileVTable`].
+#[doc(hidden)]
+pub struct LockVTable {
+    pub(crate) drop: unsafe fn(NonNull<()>),
+}
+
+impl LockVTable {
+    /// A vtable with nothing but how to drop what is erased, which releases
+    /// the lock.
+    ///
+    /// # Safety
+    ///
+    /// This must work with each pointer that is given to [`Lock::from_raw`]
+    /// along with this, from any thread but only ever one at a time.
+    ///
+    /// [`Lock::from_raw`]: crate::Lock::from_raw
+    #[must_use]
+    pub const unsafe fn new(drop: unsafe fn(NonNull<()>)) -> Self {
+        Self { drop }
     }
 }

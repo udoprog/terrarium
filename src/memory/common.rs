@@ -170,7 +170,7 @@ pub(crate) fn try_lock(locked: Arc<Locked>, hold: Hold) -> Option<Lock> {
         *holders = holders.with(hold)?;
     }
 
-    Some(Lock::new(Held { locked }))
+    Some(crate::lock::erase(Held { locked }))
 }
 
 /// Take a lock once nothing else that holds it is in the way.
@@ -191,7 +191,7 @@ pub(crate) fn lock(locked: Arc<Locked>, hold: Hold) -> Lock {
         }
     }
 
-    Lock::new(Held { locked })
+    crate::lock::erase(Held { locked })
 }
 
 /// Unlocks when dropped.

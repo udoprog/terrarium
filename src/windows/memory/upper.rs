@@ -2192,12 +2192,12 @@ impl Upper {
 
     fn try_hold(&self, path: &Path, hold: Hold) -> io::Result<Option<Lock>> {
         let (locked, open) = self.locked(path)?;
-        Ok(common::try_lock(locked, hold).map(|lock| Lock::new((lock, open))))
+        Ok(common::try_lock(locked, hold).map(|lock| crate::lock::erase((lock, open))))
     }
 
     fn hold(&self, path: &Path, hold: Hold) -> io::Result<Lock> {
         let (locked, open) = self.locked(path)?;
-        Ok(Lock::new((common::lock(locked, hold), open)))
+        Ok(crate::lock::erase((common::lock(locked, hold), open)))
     }
 
     pub(crate) fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {

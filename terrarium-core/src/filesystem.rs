@@ -6,7 +6,6 @@ use std::string::String;
 #[cfg(any(unix, windows))]
 use std::time::SystemTime;
 
-use alloc::boxed::Box;
 #[cfg(any(unix, windows))]
 use alloc::vec::Vec;
 
@@ -22,7 +21,7 @@ use crate::native::{
 use crate::time::Times;
 #[cfg(any(unix, windows))]
 use crate::time::nanos;
-use crate::vtable::{FileVTable, call};
+use crate::vtable::{FileVTable, LockVTable, call};
 #[cfg(any(unix, windows))]
 use crate::{Metadata, ReadDir};
 
@@ -827,8 +826,7 @@ impl FileTimes {
 /// not even what holds the lock, except that it can be read while the lock is
 /// shared. On Unix only other locks are kept out.
 ///
-/// The wrapped value is dropped with the [`Lock`], allowing its destructor to
-/// release whichever lock it represents.
+/// Dropping the [`Lock`] releases it.
 ///
 /// # Examples
 ///
@@ -845,39 +843,34 @@ impl FileTimes {
 /// ```
 pub struct Lock {
     pointer: NonNull<()>,
-    drop: unsafe fn(NonNull<()>),
+    vtable: &'static LockVTable,
 }
 
 impl Lock {
-    /// Wrap a value whose lifetime represents a held lock.
+    /// The lock that `pointer` and `vtable` are, which takes over what
+    /// `pointer` is to.
+    ///
+    /// # Safety
+    ///
+    /// `vtable` must be for what `pointer` is to, see [`LockVTable::new`],
+    /// and nothing else may use `pointer` after this.
     #[doc(hidden)]
-    pub fn new<T>(lock: T) -> Self
-    where
-        T: Send + 'static,
-    {
-        let pointer = NonNull::from(Box::leak(Box::new(lock))).cast();
-
-        Self {
-            pointer,
-            // SAFETY: The pointer is the box that was leaked above, which is
-            // only dropped here, once.
-            drop: |pointer| unsafe {
-                drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
-            },
-        }
+    #[must_use]
+    pub const unsafe fn from_raw(pointer: NonNull<()>, vtable: &'static LockVTable) -> Self {
+        Self { pointer, vtable }
     }
 }
 
 impl Drop for Lock {
     #[inline]
     fn drop(&mut self) {
-        // SAFETY: This is what the pointer was made with, which nothing uses
+        // SAFETY: The vtable is for what the pointer is to, which nothing uses
         // after this.
-        unsafe { (self.drop)(self.pointer) };
+        unsafe { (self.vtable.drop)(self.pointer) };
     }
 }
 
-// SAFETY: The erased value is required to be `Send` by the constructor.
+// SAFETY: What is erased can be used from any thread, as the vtable says.
 unsafe impl Send for Lock {}
 
 /// What something in a filesystem is.
