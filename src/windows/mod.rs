@@ -44,6 +44,8 @@ pub(crate) mod filesystem;
 pub(crate) mod memory;
 #[cfg(any(windows, feature = "memory", feature = "staged"))]
 pub(crate) mod path;
+#[cfg(any(windows, feature = "memory", feature = "staged"))]
+pub(crate) mod read_dir;
 #[cfg(windows)]
 pub(crate) mod real;
 #[cfg(feature = "staged")]

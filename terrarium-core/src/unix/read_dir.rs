@@ -2,14 +2,15 @@
 
 use core::fmt;
 use core::iter::FusedIterator;
+use core::ptr::NonNull;
 use std::io;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use crate::Kind;
-use crate::read_dir::{Directory, Entries};
+use crate::read_dir::Directory;
 
+use super::vtable::{Entry, ReadDirVTable};
 use super::{FileType, Filesystem, Metadata, Path, PathBuf};
 
 /// Directory entries returned by [`Filesystem`](crate::unix::Filesystem).
@@ -32,21 +33,31 @@ use super::{FileType, Filesystem, Metadata, Path, PathBuf};
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct ReadDir {
-    entries: Entries<u8, FileType>,
+    pointer: NonNull<()>,
+    vtable: &'static ReadDirVTable,
     dir: Arc<Directory<PathBuf, Filesystem>>,
 }
 
 impl ReadDir {
-    /// Read the directory at `path` with `entries`, which ends for
-    /// good once it has ended. What is known about each entry is
+    /// What `pointer` and `vtable` read of the directory at `path`, which
+    /// takes over what `pointer` is to. What is known about each entry is
     /// looked up in `fs`.
+    ///
+    /// # Safety
+    ///
+    /// `vtable` must be for what `pointer` is to, see [`ReadDirVTable::new`],
+    /// and nothing else may use `pointer` after this.
     #[doc(hidden)]
-    pub fn new<T>(path: &Path, entries: T, fs: Filesystem) -> Self
-    where
-        T: FusedIterator<Item = io::Result<(Box<[u8]>, FileType)>> + Send + 'static,
-    {
+    #[must_use]
+    pub unsafe fn from_raw(
+        pointer: NonNull<()>,
+        vtable: &'static ReadDirVTable,
+        path: &Path,
+        fs: Filesystem,
+    ) -> Self {
         Self {
-            entries: Entries::new(entries),
+            pointer,
+            vtable,
             dir: Arc::new(Directory {
                 path: path.to_path_buf(),
                 fs,
@@ -60,17 +71,33 @@ impl Iterator for ReadDir {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let entry = self.entries.next()?.map(|(name, file_type)| DirEntry {
-            dir: self.dir.clone(),
-            name,
-            file_type,
-        });
+        // SAFETY: The vtable is for what the pointer is to, which is only
+        // reached through this exclusive reference.
+        let entry = unsafe { (self.vtable.next)(self.pointer) }?;
 
-        Some(entry)
+        Some(entry.map(|entry| DirEntry {
+            dir: self.dir.clone(),
+            entry,
+        }))
     }
 }
 
 impl FusedIterator for ReadDir {}
+
+impl Drop for ReadDir {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: The vtable is for what the pointer is to, which is not used
+        // again after this.
+        unsafe { (self.vtable.drop)(self.pointer) };
+    }
+}
+
+// SAFETY: What is erased can be used from any thread, as the vtable says, and
+// is only reached through an exclusive reference, so a shared reference gives
+// other threads nothing to use it with.
+unsafe impl Send for ReadDir {}
+unsafe impl Sync for ReadDir {}
 
 impl fmt::Debug for ReadDir {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -100,8 +127,7 @@ impl fmt::Debug for ReadDir {
 /// ```
 pub struct DirEntry {
     dir: Arc<Directory<PathBuf, Filesystem>>,
-    name: Box<[u8]>,
-    file_type: FileType,
+    entry: Entry,
 }
 
 impl DirEntry {
@@ -121,7 +147,7 @@ impl DirEntry {
     /// ```
     #[must_use]
     pub fn path(&self) -> PathBuf {
-        self.dir.path.join_name(&self.name)
+        self.dir.path.join_name(&self.entry.name)
     }
 
     /// The name of the entry, without the directory it is in.
@@ -139,7 +165,7 @@ impl DirEntry {
     /// ```
     #[must_use]
     pub fn file_name(&self) -> &[u8] {
-        &self.name
+        &self.entry.name
     }
 
     /// What is known about the entry, without following it if it is a
@@ -171,8 +197,9 @@ impl DirEntry {
     ///
     /// # Errors
     ///
-    /// This is known as the directory is read, so it does not fail, but
-    /// it returns a result like [`std::fs::DirEntry::file_type`] does.
+    /// This is usually known as the directory is read, in which case it does
+    /// not fail. Where it is not, it is looked up like [`DirEntry::metadata`]
+    /// and fails if that does.
     ///
     /// # Examples
     ///
@@ -187,14 +214,18 @@ impl DirEntry {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn file_type(&self) -> io::Result<FileType> {
-        Ok(self.file_type)
+        if let Some(file_type) = self.entry.file_type {
+            return Ok(file_type);
+        }
+
+        Ok(FileType::from_kind(self.metadata()?.kind()))
     }
 
-    /// The name and kind of the entry.
+    /// The name of the entry, without a copy of it.
     #[doc(hidden)]
     #[must_use]
-    pub fn into_parts(self) -> (Box<[u8]>, Kind) {
-        (self.name, self.file_type.kind())
+    pub fn into_file_name(self) -> Box<[u8]> {
+        self.entry.name
     }
 }
 
@@ -202,7 +233,7 @@ impl fmt::Debug for DirEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirEntry")
             .field("path", &self.path())
-            .field("file_type", &self.file_type)
+            .field("file_type", &self.entry.file_type)
             .finish_non_exhaustive()
     }
 }

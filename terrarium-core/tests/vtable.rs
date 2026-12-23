@@ -284,25 +284,136 @@ fn files() {
     assert_eq!(Arc::strong_count(&value), 1);
 }
 
-/// What is read from a directory is looked up in what it was read from, which
-/// it keeps, and a lock is what it was made with.
-#[test]
-fn directories_and_locks() {
-    let value = Arc::new(Value { kind: Kind::File });
-    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
-    let names = [b"a", b"b"].map(|name| {
-        let name = name.to_vec().into_boxed_slice();
-        Ok((name, unix::FileType::from_kind(Kind::File)))
-    });
+/// What reads a directory, whose names are those that are left.
+struct Reader {
+    names: Vec<&'static str>,
+    _value: Arc<Value>,
+}
 
-    let mut entries = unix::ReadDir::new(unix::Path::new("/dir"), names.into_iter(), fs);
+unsafe fn drop_reader(pointer: NonNull<()>) {
+    drop(unsafe { Box::from_raw(pointer.cast::<Reader>().as_ptr()) });
+}
+
+unsafe fn next_name(pointer: NonNull<()>) -> Option<&'static str> {
+    unsafe { pointer.cast::<Reader>().as_mut() }.names.pop()
+}
+
+static UNIX_READ_DIR: backend::unix::ReadDirVTable = unsafe {
+    backend::unix::ReadDirVTable::new(drop_reader, |pointer| {
+        let name = next_name(pointer)?;
+
+        if name.is_empty() {
+            return Some(Err(ErrorKind::PermissionDenied.into()));
+        }
+
+        let entry = backend::unix::Entry::new(name.as_bytes().into());
+
+        // One that is read without what type it is.
+        if name == "c" {
+            return Some(Ok(entry));
+        }
+
+        Some(Ok(
+            entry.with_file_type(unix::FileType::from_kind(Kind::File))
+        ))
+    })
+};
+
+static WINDOWS_READ_DIR: backend::windows::ReadDirVTable = unsafe {
+    backend::windows::ReadDirVTable::new(drop_reader, |pointer| {
+        let name = w(next_name(pointer)?).into_boxed_slice();
+        Some(Ok(backend::windows::Entry::new(name)))
+    })
+};
+
+fn reader(value: &Arc<Value>, names: &[&'static str]) -> NonNull<()> {
+    let reader = Reader {
+        names: names.to_vec(),
+        _value: value.clone(),
+    };
+
+    NonNull::from(Box::leak(Box::new(reader))).cast()
+}
+
+/// What is read from a directory is looked up in what it was read from, which
+/// it keeps for longer than what it was read with.
+#[test]
+fn directories() {
+    let value = Arc::new(Value { kind: Kind::File });
+
+    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
+    let pointer = reader(&value, &["c", "", "a"]);
+    let mut entries =
+        unsafe { unix::ReadDir::from_raw(pointer, &UNIX_READ_DIR, unix::Path::new("/dir"), fs) };
     let entry = entries.next().unwrap().unwrap();
+    let error = entries.next().unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(Arc::strong_count(&value), 3);
     drop(entries);
+    assert_eq!(Arc::strong_count(&value), 2);
     assert_eq!(entry.path(), unix::Path::new("/dir/a"));
     assert_eq!(entry.metadata().unwrap().len(), 5);
     drop(entry);
     assert_eq!(Arc::strong_count(&value), 1);
 
+    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
+    let (pointer, dir) = (reader(&value, &["b", "a"]), w(r"C:\dir"));
+    let entries = unsafe {
+        windows::ReadDir::from_raw(pointer, &WINDOWS_READ_DIR, windows::Path::new(&dir), fs)
+    };
+    let names = std::thread::spawn(move || {
+        entries
+            .map(|entry| entry.unwrap().file_name().to_vec())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names.join().unwrap(), [w("a"), w("b")]);
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// The type of an entry is what was read, and is looked up if it was not.
+#[test]
+fn types_of_entries() {
+    static LINKS: backend::windows::VTable = unsafe {
+        backend::windows::VTable::new(clone, drop_value)
+            .symlink_metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(get(pointer)))))
+            .is_symlink_dir(|_, _| Ok(true))
+    };
+
+    let value = Arc::new(Value { kind: Kind::Dir });
+
+    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
+    let pointer = reader(&value, &["c", "a"]);
+    let entries =
+        unsafe { unix::ReadDir::from_raw(pointer, &UNIX_READ_DIR, unix::Path::new("/dir"), fs) };
+    let types = entries
+        .map(|entry| entry.unwrap().file_type().unwrap().is_dir())
+        .collect::<Vec<_>>();
+    assert_eq!(types, [false, true]);
+
+    let dir = w(r"C:\dir");
+    let read = |value: &Arc<Value>, vtable: &'static backend::windows::VTable| {
+        let fs = unsafe { windows::Filesystem::from_raw(erase(value), vtable) };
+        let pointer = reader(value, &["a"]);
+        let path = windows::Path::new(&dir);
+        let mut entries =
+            unsafe { windows::ReadDir::from_raw(pointer, &WINDOWS_READ_DIR, path, fs) };
+        entries.next().unwrap().unwrap().file_type()
+    };
+
+    assert!(read(&value, &LINKS).unwrap().is_dir());
+    unsupported(read(&value, &WINDOWS_EMPTY));
+
+    let link = Arc::new(Value {
+        kind: Kind::Symlink,
+    });
+    let expected = windows::FileType::from_kind(Kind::Symlink).with_directory(true);
+    assert!(read(&link, &LINKS).unwrap() == expected);
+}
+
+/// A lock is what it was made with, until it is dropped.
+#[test]
+fn locks() {
+    let value = Arc::new(Value { kind: Kind::File });
     let lock = Lock::new(value.clone());
     assert_eq!(Arc::strong_count(&value), 2);
     drop(lock);

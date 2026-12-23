@@ -41,15 +41,23 @@ pub struct FileType {
 }
 
 impl FileType {
-    /// The type of something of `kind`, which is a link to a directory if
-    /// `directory` is set.
+    /// The type of something of `kind`, which is to a file if it is a link.
     #[doc(hidden)]
     #[must_use]
-    pub const fn new(kind: Kind, directory: bool) -> Self {
+    pub const fn from_kind(kind: Kind) -> Self {
         Self {
             kind,
-            directory: directory || matches!(kind, Kind::Dir),
+            directory: matches!(kind, Kind::Dir),
         }
+    }
+
+    /// Set whether it is to a directory if it is a link. A directory is always
+    /// one.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_directory(mut self, directory: bool) -> Self {
+        self.directory = directory || matches!(self.kind, Kind::Dir);
+        self
     }
 
     /// What kind of thing it is.

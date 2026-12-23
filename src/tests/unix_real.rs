@@ -76,7 +76,7 @@ fn long_paths() {
     let names = fs
         .read_dir(&path)
         .unwrap()
-        .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
+        .map(|entry| entry.and_then(crate::unix::read_dir::parts))
         .collect::<std::io::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(names, [(b"file"[..].into(), Kind::File)]);
@@ -186,7 +186,7 @@ fn read_dir_kinds() {
     let mut names = fs
         .read_dir(&root)
         .unwrap()
-        .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
+        .map(|entry| entry.and_then(crate::unix::read_dir::parts))
         .collect::<std::io::Result<Vec<_>>>()
         .unwrap();
     names.sort_by(|a, b| a.0.cmp(&b.0));

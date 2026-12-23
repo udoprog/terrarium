@@ -1113,7 +1113,8 @@ where
             .find_map(|(name, slot)| match slot {
                 Slot::At(id) => {
                     let kind = self.nodes.get(id)?.kind();
-                    let file_type = crate::windows::FileType::new(kind, self.is_dir_like(*id));
+                    let file_type = crate::windows::FileType::from_kind(kind)
+                        .with_directory(self.is_dir_like(*id));
                     Some((name.clone(), file_type))
                 }
                 Slot::Gone => None,

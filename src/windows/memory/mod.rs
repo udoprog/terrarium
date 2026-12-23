@@ -927,7 +927,11 @@ mod public {
         pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
             let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
-            Ok(windows::ReadDir::new(path, entries, self.clone().into()))
+            Ok(crate::windows::read_dir::erase(
+                path,
+                entries,
+                self.clone().into(),
+            ))
         }
 
         /// Create a directory along with those that lead to it, unless it is already

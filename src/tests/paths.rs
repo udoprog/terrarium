@@ -320,9 +320,10 @@ paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
     #[cfg(not(unix))]
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
         let entries = self.inner.read_dir(&unix_units(path)?)?.map(|entry| {
-            let (name, kind) = entry?.into_parts();
-            let name = unix_path(name.into_vec())?;
-            let file_type = crate::windows::FileType::new(kind, false);
+            let entry = entry?;
+            let kind = entry.file_type()?.kind();
+            let name = unix_path(entry.into_file_name().into_vec())?;
+            let file_type = crate::windows::FileType::from_kind(kind);
             let name = crate::native::path(&name);
             Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
         });
@@ -331,7 +332,7 @@ paths!(Unix, unix_units, unix_path, unix_options, unix_builder, {
             inner: self.inner.clone(),
         })
         .into();
-        let entries = windows::ReadDir::new(&crate::native::path(path), entries, fs);
+        let entries = crate::windows::read_dir::erase(&crate::native::path(path), entries, fs);
         Ok(ReadDir::from_native(entries))
     }
 
@@ -364,8 +365,9 @@ paths!(
         #[cfg(not(windows))]
         fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
             let entries = self.inner.read_dir(&windows_units(path)?)?.map(|entry| {
-                let (name, kind) = entry?.into_parts();
-                let name = windows_path(name.into_vec())?;
+                let entry = entry?;
+                let kind = entry.file_type()?.kind();
+                let name = windows_path(entry.into_file_name().into_vec())?;
                 let file_type = crate::unix::FileType::from_kind(kind);
                 let name = crate::native::path(&name);
                 Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
@@ -375,7 +377,7 @@ paths!(
                 inner: self.inner.clone(),
             })
             .into();
-            let entries = unix::ReadDir::new(&crate::native::path(path), entries, fs);
+            let entries = crate::unix::read_dir::erase(&crate::native::path(path), entries, fs);
             Ok(ReadDir::from_native(entries))
         }
 

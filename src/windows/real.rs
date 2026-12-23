@@ -835,10 +835,9 @@ impl Iterator for ReadDir {
 
             // A link is to a directory if it was made to be one, which is
             // what its attributes say, like std reads it.
-            let file_type = windows::FileType::new(
-                kind(data.dwFileAttributes, data.dwReserved0),
-                data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-            );
+            let file_type =
+                windows::FileType::from_kind(kind(data.dwFileAttributes, data.dwReserved0))
+                    .with_directory(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0);
 
             return Some(Ok((Box::from(name), file_type)));
         }
@@ -1076,7 +1075,11 @@ impl crate::windows::filesystem::Dispatch for Real {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
-        Ok(windows::ReadDir::new(path, read_dir(path)?, Self.into()))
+        Ok(crate::windows::read_dir::erase(
+            path,
+            read_dir(path)?,
+            Self.into(),
+        ))
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {

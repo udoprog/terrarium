@@ -11,15 +11,15 @@
 
 #[cfg(any(unix, windows))]
 use std::ffi::OsString;
+#[cfg(any(unix, windows))]
 use std::io;
 #[cfg(any(unix, windows))]
 use std::path::PathBuf;
 
-use alloc::boxed::Box;
 #[cfg(any(unix, windows))]
 use core::fmt;
+#[cfg(any(unix, windows))]
 use core::iter::FusedIterator;
-use core::ptr::NonNull;
 
 #[cfg(any(unix, windows))]
 use crate::native::{self, NativeDirEntry, NativeReadDir};
@@ -209,64 +209,6 @@ impl fmt::Debug for DirEntry {
         f.debug_tuple("DirEntry").field(&self.path()).finish()
     }
 }
-
-/// The name of an entry in a directory, made of `U`, and its type `F`.
-pub(crate) type Entry<U, F> = io::Result<(Box<[U]>, F)>;
-
-struct EntriesVTable<U, F> {
-    drop: fn(NonNull<()>),
-    next: fn(NonNull<()>) -> Option<Entry<U, F>>,
-}
-
-/// The name and kind of each entry in a directory, read by whatever the
-/// filesystem reads it with.
-pub(crate) struct Entries<U, F> {
-    pointer: NonNull<()>,
-    vtable: EntriesVTable<U, F>,
-}
-
-impl<U, F> Entries<U, F> {
-    pub(crate) fn new<T>(entries: T) -> Self
-    where
-        T: FusedIterator<Item = Entry<U, F>> + Send + 'static,
-    {
-        let pointer = NonNull::from(Box::leak(Box::new(entries))).cast();
-
-        let vtable = EntriesVTable {
-            // SAFETY: The pointer is the box that was leaked above, which is
-            // only dropped here, once.
-            drop: |pointer| unsafe {
-                drop(Box::from_raw(pointer.cast::<T>().as_ptr()));
-            },
-            next: |pointer| {
-                // SAFETY: The pointer is to a `T` which is live until it is
-                // dropped, and is only reached through `&mut Entries`.
-                let entries = unsafe { pointer.cast::<T>().as_mut() };
-                entries.next()
-            },
-        };
-
-        Self { pointer, vtable }
-    }
-
-    #[inline]
-    pub(crate) fn next(&mut self) -> Option<Entry<U, F>> {
-        (self.vtable.next)(self.pointer)
-    }
-}
-
-impl<U, F> Drop for Entries<U, F> {
-    #[inline]
-    fn drop(&mut self) {
-        (self.vtable.drop)(self.pointer);
-    }
-}
-
-// SAFETY: The erased value is required to be `Send` by its constructor, and is
-// only reached through an exclusive reference, so a shared reference to it
-// gives other threads nothing to use it with.
-unsafe impl<U, F> Send for Entries<U, F> {}
-unsafe impl<U, F> Sync for Entries<U, F> {}
 
 /// The directory that entries were read from, which they share.
 pub(crate) struct Directory<P, F> {

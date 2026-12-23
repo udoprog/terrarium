@@ -1,4 +1,4 @@
-//! What a [`Filesystem`] does with what it has erased.
+//! What a [`Filesystem`] and a [`ReadDir`] do with what they have erased.
 //!
 //! [`Filesystem`]: crate::windows::Filesystem
 
@@ -7,9 +7,12 @@ use std::io;
 use core::any::Any;
 use core::ptr::NonNull;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::windows::{DirBuilder, FileTimes, Metadata, OpenOptions, Path, PathBuf, ReadDir};
+use crate::windows::{
+    DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, ReadDir,
+};
 use crate::{File, Lock};
 
 /// What can be done with a filesystem that behaves like on Windows, which is
@@ -406,6 +409,64 @@ impl VTable {
         f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     ) -> Self {
         self.replace = Some(f);
+        self
+    }
+}
+
+/// What a directory is read with, which is built with [`ReadDirVTable::new`].
+///
+/// There is no reading without `next`, so it has to be there. Any entry that
+/// is added later can be missing, like those of a [`VTable`].
+#[doc(hidden)]
+pub struct ReadDirVTable {
+    pub(crate) drop: unsafe fn(NonNull<()>),
+    pub(crate) next: unsafe fn(NonNull<()>) -> Option<io::Result<Entry>>,
+}
+
+impl ReadDirVTable {
+    /// A vtable with how to drop what is erased, and how to read the next
+    /// entry with it, which there is none of ever again once it has given
+    /// `None`.
+    ///
+    /// # Safety
+    ///
+    /// These must work with each pointer that is given to
+    /// [`ReadDir::from_raw`] along with this, from any thread but only ever
+    /// one at a time.
+    #[must_use]
+    pub const unsafe fn new(
+        drop: unsafe fn(NonNull<()>),
+        next: unsafe fn(NonNull<()>) -> Option<io::Result<Entry>>,
+    ) -> Self {
+        Self { drop, next }
+    }
+}
+
+/// What is read about something in a directory, which is built with
+/// [`Entry::new`] and what sets each thing that is known about it.
+///
+/// Only the name is always known. Anything else is an `Option`, which is
+/// looked up in the filesystem where it is missing, so what is added later is
+/// missing from those that do not know of it.
+#[doc(hidden)]
+pub struct Entry {
+    pub(crate) name: Box<[u16]>,
+    pub(crate) file_type: Option<FileType>,
+}
+
+impl Entry {
+    /// An entry with nothing known about it but its name.
+    #[must_use]
+    pub const fn new(name: Box<[u16]>) -> Self {
+        Self {
+            name,
+            file_type: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_file_type(mut self, file_type: FileType) -> Self {
+        self.file_type = Some(file_type);
         self
     }
 }

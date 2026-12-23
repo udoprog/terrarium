@@ -50,10 +50,9 @@ macro_rules! check {
         let rest = entries
             .by_ref()
             .map(|entry| {
-                entry.map(|entry| {
-                    let (name, kind) = entry.into_parts();
-                    (name.into_vec(), kind)
-                })
+                let entry = entry?;
+                let kind = entry.file_type()?.kind();
+                Ok((entry.into_file_name().into_vec(), kind))
             })
             .collect::<io::Result<Vec<_>>>()
             .unwrap();

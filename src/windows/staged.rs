@@ -180,7 +180,7 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Units>> {
     let entries = base.read_dir(write(dir))?;
     entries
-        .map(|entry| entry.map(|entry| entry.into_parts().0))
+        .map(|entry| entry.map(crate::windows::DirEntry::into_file_name))
         .collect()
 }
 
@@ -436,7 +436,7 @@ impl Lower for Staging {
         let path = write(&self.base_path(dir));
         match absent(self.base.read_dir(&path))? {
             Some(entries) => entries
-                .map(|entry| entry.map(crate::windows::DirEntry::into_parts))
+                .map(|entry| entry.and_then(crate::windows::read_dir::parts))
                 .collect(),
             None => Ok(Vec::new()),
         }
@@ -2998,7 +2998,11 @@ impl Staged {
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
         let path = path.as_ref();
         let entries = self.memory.read_dir(self.absolute(path)?)?;
-        Ok(windows::ReadDir::new(path, entries, self.clone().into()))
+        Ok(crate::windows::read_dir::erase(
+            path,
+            entries,
+            self.clone().into(),
+        ))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

@@ -187,7 +187,7 @@ fn parent(loc: &[Name]) -> Option<&[Name]> {
 fn names(base: &Paths, dir: &[Name]) -> io::Result<BTreeSet<Units>> {
     let entries = base.read_dir(write(dir))?;
     entries
-        .map(|entry| entry.map(|entry| entry.into_parts().0))
+        .map(|entry| entry.map(crate::unix::DirEntry::into_file_name))
         .collect()
 }
 
@@ -514,7 +514,7 @@ impl Lower for Staging {
         let path = self.written(dir, None);
         match absent(self.base.read_dir(&path))? {
             Some(entries) => entries
-                .map(|entry| entry.map(crate::unix::DirEntry::into_parts))
+                .map(|entry| entry.and_then(crate::unix::read_dir::parts))
                 .collect(),
             None => Ok(Vec::new()),
         }
@@ -3284,7 +3284,11 @@ impl Staged {
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         let path = path.as_ref();
         let entries = self.memory.read_dir(&self.absolute(path)?)?;
-        Ok(unix::ReadDir::new(path, entries, self.clone().into()))
+        Ok(crate::unix::read_dir::erase(
+            path,
+            entries,
+            self.clone().into(),
+        ))
     }
 
     /// Stage a directory along with those that lead to it, unless it is already

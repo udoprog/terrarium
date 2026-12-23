@@ -869,7 +869,11 @@ mod public {
         pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
             let path = path.as_ref();
             let entries = self.inner.read_dir(path)?;
-            Ok(unix::ReadDir::new(path, entries, self.clone().into()))
+            Ok(crate::unix::read_dir::erase(
+                path,
+                entries,
+                self.clone().into(),
+            ))
         }
 
         /// The capabilities that a file gives what runs it.

@@ -1079,7 +1079,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         let entries = ReadDir {
             dir: Some(Dir::open(path)?),
         };
-        Ok(unix::ReadDir::new(path, entries, Self.into()))
+        Ok(crate::unix::read_dir::erase(path, entries, Self.into()))
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
