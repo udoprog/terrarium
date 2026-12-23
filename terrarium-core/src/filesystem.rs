@@ -161,7 +161,7 @@ impl File {
     ///
     /// # Safety
     ///
-    /// `vtable` must be for what `pointer` is to, see [`FileVTable::new`],
+    /// `vtable` must be for what `pointer` is to, see [`FileVTable::builder`],
     /// and nothing else may use `pointer` after this.
     #[doc(hidden)]
     #[must_use]

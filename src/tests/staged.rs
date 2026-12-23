@@ -3116,8 +3116,8 @@ impl ShortName {
 }
 
 impl crate::windows::filesystem::sealed::Sealed for ShortName {
-    fn rules(&self) -> crate::windows::memory::Rules {
-        self.inner.current_rules()
+    fn rules(&self) -> terrarium_core::backend::windows::Rules {
+        self.inner.current_rules().into()
     }
 }
 

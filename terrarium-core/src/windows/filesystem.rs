@@ -55,7 +55,7 @@ impl Filesystem {
     ///
     /// # Safety
     ///
-    /// `vtable` must be for what `pointer` is to, see [`VTable::new`], and
+    /// `vtable` must be for what `pointer` is to, see [`VTable::builder`], and
     /// its reference must not be given back by anything else.
     #[doc(hidden)]
     #[must_use]
@@ -63,23 +63,18 @@ impl Filesystem {
         Self { pointer, vtable }
     }
 
-    /// How it treats what platforms differ on, unless it does not say.
+    /// What it does the way Windows does it.
     #[doc(hidden)]
     #[must_use]
-    pub fn rules(&self) -> Option<Rules> {
-        // SAFETY: The vtable is for what the pointer is to, which is kept
-        // alive by this.
-        self.vtable.rules.map(|f| unsafe { f(self.pointer) })
+    pub fn rules(&self) -> Rules {
+        call!(self.rules())
     }
 
-    /// The time that a change gets, unless it does not say, in which case it is
-    /// the time of the system.
+    /// The time that a change gets.
     #[doc(hidden)]
     #[must_use]
-    pub fn now(&self) -> Option<SystemTime> {
-        // SAFETY: The vtable is for what the pointer is to, which is kept
-        // alive by this.
-        self.vtable.now.map(|f| unsafe { f(self.pointer) })
+    pub fn now(&self) -> SystemTime {
+        call!(self.now())
     }
 
     /// The current directory, which relative paths are from.
@@ -1065,11 +1060,6 @@ impl Filesystem {
     #[doc(hidden)]
     pub fn overwrite(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-
-        if self.vtable.overwrite.is_none() {
-            return self.open_with(path, windows::OpenOptions::new().write(true));
-        }
-
         call!(self.overwrite(path))
     }
 
@@ -1078,11 +1068,6 @@ impl Filesystem {
     #[doc(hidden)]
     pub fn replace(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let (from, to) = (from.as_ref(), to.as_ref());
-
-        if self.vtable.replace.is_none() {
-            return self.rename(from, to);
-        }
-
         call!(self.replace(from, to))
     }
 

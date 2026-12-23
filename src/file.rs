@@ -152,7 +152,7 @@ where
     // leaked in `erase`, which is alive until `drop` is called with it,
     // and which can be used from any thread and several at once, as `Io` says.
     const VTABLE: &'static FileVTable = &unsafe {
-        FileVTable::new(|pointer| drop(Box::from_raw(pointer.cast::<T>().as_ptr())))
+        FileVTable::builder(|pointer| drop(Box::from_raw(pointer.cast::<T>().as_ptr())))
             .read(|pointer, buf| Self::get(pointer).read(buf))
             .read_at(|pointer, buf, offset| Self::get(pointer).read_at(buf, offset))
             .write(|pointer, buf| Self::get(pointer).write(buf))
@@ -163,6 +163,7 @@ where
             .set_len(|pointer, size| Self::get(pointer).set_len(size))
             .metadata(|pointer| Self::get(pointer).metadata().map(Stat::into))
             .set_times(|pointer, times| Self::get(pointer).set_times(times.into()))
+            .build()
     };
 }
 

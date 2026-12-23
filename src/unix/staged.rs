@@ -264,7 +264,7 @@ pub(crate) struct Staging {
 impl Staging {
     fn new(base: Paths) -> Self {
         Self {
-            rules: Sealed::rules(&base),
+            rules: Sealed::rules(&base).into(),
             base,
             seen: Vec::new(),
             nothing: Seen::new(None, Box::default(), Kind::File, None),
@@ -2700,7 +2700,7 @@ pub struct Staged {
 }
 
 impl crate::unix::filesystem::sealed::Sealed for Staged {
-    fn rules(&self) -> Rules {
+    fn rules(&self) -> terrarium_core::backend::unix::Rules {
         Sealed::rules(&self.base)
     }
 
@@ -2727,7 +2727,7 @@ impl Staged {
         let base = base.into();
 
         Self {
-            memory: Upper::on(Staging::new(base.clone()), Sealed::rules(&base)),
+            memory: Upper::on(Staging::new(base.clone()), Sealed::rules(&base).into()),
             base,
             temporary_prefix: TEMPORARY_PREFIX.as_bytes().into(),
         }

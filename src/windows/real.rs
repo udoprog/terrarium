@@ -14,7 +14,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-#[cfg(feature = "staged")]
 use core::mem::offset_of;
 use core::mem::{MaybeUninit, size_of};
 use core::ptr;
@@ -40,7 +39,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS,
     WIN32_FIND_DATAW,
 };
-#[cfg(feature = "staged")]
 use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx};
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -337,15 +335,12 @@ fn or_normal(attributes: u32) -> u32 {
 }
 
 /// Flags of [`FileRenameInfoEx`], which are only among those for drivers.
-#[cfg(feature = "staged")]
 const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x1;
-#[cfg(feature = "staged")]
 const FILE_RENAME_IGNORE_READONLY_ATTRIBUTE: u32 = 0x40;
 
 /// Rename something over a file, also if that can only be read, which is
 /// otherwise denied. Other names of that file still can only be read, and it is
 /// still not replaced while it is open.
-#[cfg(feature = "staged")]
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
     let error = match rename(from, to) {
         Err(e) if is_error(&e, ERROR_ACCESS_DENIED) => e,
@@ -418,7 +413,6 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
 /// Open a file that is there to write to it, also if it can only be read. It
 /// then can be written to for as long as it takes to open it, since what is
 /// open stays open for what it was opened for.
-#[cfg(feature = "staged")]
 fn overwrite(path: &Path) -> io::Result<OwnedHandle> {
     let write = || open(path, GENERIC_WRITE, OPEN_EXISTING, 0);
 
@@ -1141,7 +1135,6 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(crate::file::erase(StdFile::from(handle)))
     }
 
-    #[cfg(feature = "staged")]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         Ok(crate::file::erase(StdFile::from(overwrite(path)?)))
     }
@@ -1150,7 +1143,6 @@ impl crate::windows::filesystem::Dispatch for Real {
         set_permissions(path, permissions)
     }
 
-    #[cfg(feature = "staged")]
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         replace(from, to)
     }

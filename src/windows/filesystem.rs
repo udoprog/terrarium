@@ -7,12 +7,10 @@ use core::marker::PhantomData;
 
 use alloc::vec::Vec;
 
-use terrarium_core::backend::windows::VTable;
+use terrarium_core::backend::windows::{Rules, VTable};
 
 use crate::erased;
 use crate::windows;
-#[cfg(feature = "staged")]
-use crate::windows::memory::Rules;
 use crate::windows::path;
 use crate::windows::{Filesystem, Path, PathBuf};
 use crate::{File, Lock};
@@ -75,14 +73,12 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     /// Open a file that is there to replace what is in it, which has to work for
     /// one that can only be read as well.
-    #[cfg(feature = "staged")]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         self.open_with(path, windows::OpenOptions::new().write(true))
     }
 
     /// Rename something over a file, which has to work for one that can only be
     /// read as well.
-    #[cfg(feature = "staged")]
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename(from, to)
     }
@@ -222,7 +218,7 @@ where
     // which can be used from any thread and several at once, as `Dispatch`
     // says.
     const VTABLE: &'static VTable = &unsafe {
-        let vtable = VTable::new(erased::clone::<T>, erased::drop::<T>)
+        VTable::builder(erased::clone::<T>, erased::drop::<T>)
             .current_dir(|pointer| T::current_dir(erased::get(pointer)))
             .current_dir_of(|pointer, drive| T::current_dir_of(erased::get(pointer), drive))
             .set_current_dir(|pointer, path| T::set_current_dir(erased::get(pointer), path))
@@ -261,16 +257,12 @@ where
             .symlink_dir(|pointer, target, path| T::symlink_dir(erased::get(pointer), target, path))
             .symlink_file(|pointer, target, path| {
                 T::symlink_file(erased::get(pointer), target, path)
-            });
-
-        #[cfg(feature = "staged")]
-        let vtable = vtable
-            .rules(|pointer| erased::get::<T>(pointer).rules().into())
+            })
+            .rules(|pointer| erased::get::<T>(pointer).rules())
             .now(|pointer| erased::get::<T>(pointer).now())
             .overwrite(|pointer, path| T::overwrite(erased::get(pointer), path))
-            .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to));
-
-        vtable
+            .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to))
+            .build()
     };
 }
 
@@ -284,18 +276,15 @@ where
     unsafe { Filesystem::from_raw(erased::into_raw(value), VTableOf::<T>::VTABLE) }
 }
 
-/// What does not say how it is treated like most are.
 impl sealed::Sealed for Filesystem {
-    #[cfg(feature = "staged")]
     #[inline]
     fn rules(&self) -> Rules {
-        Filesystem::rules(self).unwrap_or_default().into()
+        Filesystem::rules(self)
     }
 
-    #[cfg(feature = "staged")]
     #[inline]
     fn now(&self) -> crate::windows::SystemTime {
-        Filesystem::now(self).unwrap_or_else(crate::clock::now_on_windows)
+        Filesystem::now(self)
     }
 }
 
@@ -385,13 +374,11 @@ impl Dispatch for Filesystem {
         Filesystem::open_with(self, path, options)
     }
 
-    #[cfg(feature = "staged")]
     #[inline]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         Filesystem::overwrite(self, path)
     }
 
-    #[cfg(feature = "staged")]
     #[inline]
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         Filesystem::replace(self, from, to)
@@ -1514,14 +1501,12 @@ pub(crate) mod sealed {
     pub trait Sealed {
         /// What it does the way Windows does it, which what is staged on top
         /// of it does as well. What is real does all of it.
-        #[cfg(feature = "staged")]
-        fn rules(&self) -> crate::windows::memory::Rules {
-            crate::windows::memory::Rules::ntfs()
+        fn rules(&self) -> terrarium_core::backend::windows::Rules {
+            terrarium_core::backend::windows::Rules::new()
         }
 
         /// The time that a change to what is staged on top of it gets, which
         /// is the time of the system unless it is in memory.
-        #[cfg(feature = "staged")]
         fn now(&self) -> crate::windows::SystemTime {
             crate::clock::now_on_windows()
         }
@@ -1530,12 +1515,10 @@ pub(crate) mod sealed {
 
 #[cfg(feature = "memory")]
 impl sealed::Sealed for windows::Memory {
-    #[cfg(feature = "staged")]
-    fn rules(&self) -> crate::windows::memory::Rules {
-        self.current_rules()
+    fn rules(&self) -> terrarium_core::backend::windows::Rules {
+        self.current_rules().into()
     }
 
-    #[cfg(feature = "staged")]
     fn now(&self) -> crate::windows::SystemTime {
         windows::Memory::clock(self).now_on_windows()
     }
@@ -1547,12 +1530,10 @@ impl Dispatch for windows::Memory {
         windows::Memory::set_permissions(self, path, permissions)
     }
 
-    #[cfg(feature = "staged")]
     fn overwrite(&self, path: &Path) -> io::Result<File> {
         windows::Memory::overwrite(self, path)
     }
 
-    #[cfg(feature = "staged")]
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         windows::Memory::replace(self, from, to)
     }
@@ -1676,8 +1657,8 @@ impl Dispatch for windows::Memory {
 
 #[cfg(feature = "staged")]
 impl sealed::Sealed for windows::Staged {
-    fn rules(&self) -> crate::windows::memory::Rules {
-        self.current_rules()
+    fn rules(&self) -> terrarium_core::backend::windows::Rules {
+        self.current_rules().into()
     }
 
     fn now(&self) -> crate::windows::SystemTime {

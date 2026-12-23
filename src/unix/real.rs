@@ -16,6 +16,8 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use terrarium_core::backend::unix::Rules;
+
 use crate::Capabilities;
 use crate::metadata::{Owner, Stat};
 use crate::time::Time;
@@ -897,21 +899,25 @@ fn capabilities(_: &Path) -> io::Result<Capabilities> {
 
 /// How macOS treats what platforms differ on, where the filesystem at the
 /// root ignores case as APFS and HFS+ do unless they are made not to.
-#[cfg(all(target_vendor = "apple", feature = "staged"))]
-fn rules() -> crate::unix::memory::Rules {
+#[cfg(target_vendor = "apple")]
+fn rules() -> Rules {
     // SAFETY: the path is a C string.
     let sensitive = unsafe { libc::pathconf(c"/".as_ptr(), libc::_PC_CASE_SENSITIVE) };
 
-    crate::unix::memory::Rules {
-        case_sensitive: sensitive != 0,
-        ..crate::unix::memory::Rules::APFS
-    }
+    Rules::new()
+        .with_case_sensitive(sensitive != 0)
+        .with_full_case_folding(true)
+        .with_keep_replaced_case(true)
+        .with_deny_unlinking_dirs(true)
+        .with_reject_renaming_dots(true)
+        .with_follow_trailing_separators(true)
+        .with_set_created(true)
 }
 
 /// Elsewhere it is how Linux does.
-#[cfg(all(not(target_vendor = "apple"), feature = "staged"))]
-fn rules() -> crate::unix::memory::Rules {
-    crate::unix::memory::Rules::default()
+#[cfg(not(target_vendor = "apple"))]
+fn rules() -> Rules {
+    Rules::new()
 }
 
 /// What the last name of a path is called in its directory.
@@ -980,8 +986,7 @@ fn stored_name(_: &Path, name: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 impl crate::unix::filesystem::sealed::Sealed for Real {
-    #[cfg(feature = "staged")]
-    fn rules(&self) -> crate::unix::memory::Rules {
+    fn rules(&self) -> Rules {
         rules()
     }
 }

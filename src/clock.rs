@@ -324,20 +324,17 @@ impl fmt::Debug for Clock {
 
 /// The [system](Clock::system) clock that is shared by everything that is not
 /// in memory, so that what is staged on top of any of them never goes back.
-#[cfg(feature = "staged")]
 fn shared() -> &'static Clock {
     static CLOCK: std::sync::OnceLock<Clock> = std::sync::OnceLock::new();
     CLOCK.get_or_init(Clock::system)
 }
 
 /// The time that a change gets from the clock that is [`shared`].
-#[cfg(feature = "staged")]
 pub(crate) fn now() -> Time {
     shared().now()
 }
 
 /// The time that a change gets on Windows from the clock that is [`shared`].
-#[cfg(feature = "staged")]
 pub(crate) fn now_on_windows() -> windows::SystemTime {
     shared().now_on_windows()
 }

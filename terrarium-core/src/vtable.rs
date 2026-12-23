@@ -8,31 +8,23 @@ use core::ptr::NonNull;
 use crate::metadata::Stat;
 use crate::time::Times;
 
-/// What something that a vtable has no entry for does.
-pub(crate) fn missing<T>() -> io::Result<T> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-/// Call an entry of the vtable of something that has erased what it is, which
-/// fails if the entry is not there.
+/// Call an entry that has to be there of the vtable of something that has erased
+/// what it is.
 macro_rules! call {
     ($this:ident.$name:ident($($arg:ident),*)) => {
-        match $this.vtable.$name {
-            // SAFETY: The vtable is for what the pointer is to, which is kept
-            // alive for as long as there is something to call this on.
-            Some(f) => unsafe { f($this.pointer $(, $arg)*) },
-            None => $crate::vtable::missing(),
-        }
+        // SAFETY: The vtable is for what the pointer is to, which is kept
+        // alive for as long as there is something to call this on.
+        unsafe { ($this.vtable.$name)($this.pointer $(, $arg)*) }
     };
 }
 
 pub(crate) use call;
 
 /// What can be done with an open file, which is built with
-/// [`FileVTable::new`] and what sets each entry.
+/// [`FileVTable::builder`].
 ///
-/// Every entry but `drop` can be missing, in which case what it is for fails
-/// with [`io::ErrorKind::Unsupported`], like for a filesystem.
+/// Every entry has to be there. One that is added after 1.0 is an `Option`,
+/// like for a filesystem.
 #[doc(hidden)]
 #[allow(
     clippy::type_complexity,
@@ -40,24 +32,20 @@ pub(crate) use call;
 )]
 pub struct FileVTable {
     pub(crate) drop: unsafe fn(NonNull<()>),
-    pub(crate) read: Option<unsafe fn(NonNull<()>, &mut [u8]) -> io::Result<usize>>,
-    pub(crate) read_at: Option<unsafe fn(NonNull<()>, &mut [u8], u64) -> io::Result<usize>>,
-    pub(crate) write: Option<unsafe fn(NonNull<()>, &[u8]) -> io::Result<usize>>,
-    pub(crate) flush: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
-    pub(crate) seek: Option<unsafe fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>>,
-    pub(crate) sync_all: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
-    pub(crate) sync_data: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
-    pub(crate) set_len: Option<unsafe fn(NonNull<()>, u64) -> io::Result<()>>,
-    pub(crate) metadata: Option<unsafe fn(NonNull<()>) -> io::Result<Stat>>,
-    pub(crate) set_times: Option<unsafe fn(NonNull<()>, Times) -> io::Result<()>>,
+    pub(crate) read: unsafe fn(NonNull<()>, &mut [u8]) -> io::Result<usize>,
+    pub(crate) read_at: unsafe fn(NonNull<()>, &mut [u8], u64) -> io::Result<usize>,
+    pub(crate) write: unsafe fn(NonNull<()>, &[u8]) -> io::Result<usize>,
+    pub(crate) flush: unsafe fn(NonNull<()>) -> io::Result<()>,
+    pub(crate) seek: unsafe fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>,
+    pub(crate) sync_all: unsafe fn(NonNull<()>) -> io::Result<()>,
+    pub(crate) sync_data: unsafe fn(NonNull<()>) -> io::Result<()>,
+    pub(crate) set_len: unsafe fn(NonNull<()>, u64) -> io::Result<()>,
+    pub(crate) metadata: unsafe fn(NonNull<()>) -> io::Result<Stat>,
+    pub(crate) set_times: unsafe fn(NonNull<()>, Times) -> io::Result<()>,
 }
 
-#[allow(
-    clippy::type_complexity,
-    reason = "each entry is the method it stands for"
-)]
 impl FileVTable {
-    /// A vtable with nothing but how to drop what is erased.
+    /// What builds a vtable, with nothing but how to drop what is erased.
     ///
     /// # Safety
     ///
@@ -67,8 +55,8 @@ impl FileVTable {
     ///
     /// [`File::from_raw`]: crate::File::from_raw
     #[must_use]
-    pub const unsafe fn new(drop: unsafe fn(NonNull<()>)) -> Self {
-        Self {
+    pub const unsafe fn builder(drop: unsafe fn(NonNull<()>)) -> FileVTableBuilder {
+        FileVTableBuilder {
             drop,
             read: None,
             read_at: None,
@@ -82,7 +70,33 @@ impl FileVTable {
             set_times: None,
         }
     }
+}
 
+/// What a [`FileVTable`] is built with, see [`FileVTable::builder`].
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+pub struct FileVTableBuilder {
+    drop: unsafe fn(NonNull<()>),
+    read: Option<unsafe fn(NonNull<()>, &mut [u8]) -> io::Result<usize>>,
+    read_at: Option<unsafe fn(NonNull<()>, &mut [u8], u64) -> io::Result<usize>>,
+    write: Option<unsafe fn(NonNull<()>, &[u8]) -> io::Result<usize>>,
+    flush: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
+    seek: Option<unsafe fn(NonNull<()>, io::SeekFrom) -> io::Result<u64>>,
+    sync_all: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
+    sync_data: Option<unsafe fn(NonNull<()>) -> io::Result<()>>,
+    set_len: Option<unsafe fn(NonNull<()>, u64) -> io::Result<()>>,
+    metadata: Option<unsafe fn(NonNull<()>) -> io::Result<Stat>>,
+    set_times: Option<unsafe fn(NonNull<()>, Times) -> io::Result<()>>,
+}
+
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+impl FileVTableBuilder {
     #[must_use]
     pub const fn read(mut self, f: unsafe fn(NonNull<()>, &mut [u8]) -> io::Result<usize>) -> Self {
         self.read = Some(f);
@@ -148,12 +162,45 @@ impl FileVTable {
         self.set_times = Some(f);
         self
     }
+
+    /// The vtable, which is to be built in a `const` or a `static`, where one
+    /// that something is missing from does not compile.
+    ///
+    /// # Panics
+    ///
+    /// If an entry that has to be there is not set.
+    ///
+    /// ```compile_fail,E0080
+    /// use terrarium_core::backend::FileVTable;
+    ///
+    /// static VTABLE: FileVTable = unsafe { FileVTable::builder(|_| ()) }.build();
+    /// ```
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "it is built where that is an error when compiling"
+    )]
+    pub const fn build(self) -> FileVTable {
+        FileVTable {
+            drop: self.drop,
+            read: self.read.expect("`read` is not set"),
+            read_at: self.read_at.expect("`read_at` is not set"),
+            write: self.write.expect("`write` is not set"),
+            flush: self.flush.expect("`flush` is not set"),
+            seek: self.seek.expect("`seek` is not set"),
+            sync_all: self.sync_all.expect("`sync_all` is not set"),
+            sync_data: self.sync_data.expect("`sync_data` is not set"),
+            set_len: self.set_len.expect("`set_len` is not set"),
+            metadata: self.metadata.expect("`metadata` is not set"),
+            set_times: self.set_times.expect("`set_times` is not set"),
+        }
+    }
 }
 
 /// What a lock is held with, which is built with [`LockVTable::new`].
 ///
 /// All that a lock has to do is to be released when it is dropped. Any entry
-/// that is added later can be missing, like those of a [`FileVTable`].
+/// that is added later is an `Option`, like for a [`FileVTable`].
 #[doc(hidden)]
 pub struct LockVTable {
     pub(crate) drop: unsafe fn(NonNull<()>),

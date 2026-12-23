@@ -74,12 +74,10 @@ mod public {
     }
 
     impl crate::unix::filesystem::sealed::Sealed for Memory {
-        #[cfg(feature = "staged")]
-        fn rules(&self) -> super::Rules {
-            self.inner.rules()
+        fn rules(&self) -> terrarium_core::backend::unix::Rules {
+            self.inner.rules().into()
         }
 
-        #[cfg(feature = "staged")]
         fn now(&self) -> crate::unix::SystemTime {
             self.inner.clock().now()
         }

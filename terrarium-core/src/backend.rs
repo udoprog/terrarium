@@ -5,8 +5,9 @@
 //! `1.x`, and more than one of them can be used at once. So this only ever
 //! grows, even if it is hidden:
 //!
-//! * A vtable has private fields and is built with a `const` builder. A new
-//!   operation is one more `Option`, along with what sets it, and calling it
+//! * A vtable has private fields and is built with a `const` builder, which
+//!   does not compile unless every operation that was there in 1.0 is set. A
+//!   new operation is an `Option`, along with what sets it, and calling it
 //!   where it is not there falls back on something else or fails with
 //!   [`Unsupported`].
 //! * What is known about something, like a [`Stat`], [`Times`] or an entry in
@@ -40,12 +41,12 @@ pub use crate::metadata::Stat;
 #[cfg(any(unix, windows))]
 pub use crate::native::path;
 pub use crate::time::Times;
-pub use crate::vtable::{FileVTable, LockVTable};
+pub use crate::vtable::{FileVTable, FileVTableBuilder, LockVTable};
 
 /// What a filesystem that behaves like on Unix is made with.
 pub mod unix {
     pub use crate::unix::rules::Rules;
-    pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable};
+    pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable, VTableBuilder};
 
     /// What only the filesystems here and in `terrarium` implement, which is
     /// what [`FilesystemExt`](crate::unix::FilesystemExt) needs.
@@ -56,5 +57,5 @@ pub mod unix {
 /// What a filesystem that behaves like on Windows is made with.
 pub mod windows {
     pub use crate::windows::rules::Rules;
-    pub use crate::windows::vtable::{Entry, ReadDirVTable, VTable};
+    pub use crate::windows::vtable::{Entry, ReadDirVTable, VTable, VTableBuilder};
 }

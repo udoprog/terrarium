@@ -2539,7 +2539,7 @@ impl Staged {
         let base = base.into();
 
         let memory = Upper::on(Staging::new(base.clone()));
-        let rules = Sealed::rules(&base);
+        let rules = Sealed::rules(&base).into();
         memory.rules(|own| *own = rules);
         let temporary_prefix = TEMPORARY_PREFIX.encode_utf16().collect::<Vec<_>>();
 

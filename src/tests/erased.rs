@@ -163,8 +163,8 @@ where
     T: Dispatch,
 {
     #[cfg(unix)]
-    fn rules(&self) -> crate::unix::memory::Rules {
-        crate::unix::memory::Rules::default()
+    fn rules(&self) -> terrarium_core::backend::unix::Rules {
+        terrarium_core::backend::unix::Rules::new()
     }
 }
 

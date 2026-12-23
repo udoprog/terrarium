@@ -180,7 +180,15 @@ compile_error!("The alloc crate is required.");
 
 // What is in these is shown where it is re-exported, along with what it needs.
 // The modules that it is in need something else, which would be shown as well.
-#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
+#[cfg_attr(
+    not(any(feature = "memory", feature = "staged")),
+    allow(dead_code, reason = "only what is real goes by it")
+)]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod clock;
 #[cfg(all(
@@ -227,7 +235,15 @@ mod platform_path;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod real;
-#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg(all(
+    feature = "std",
+    feature = "alloc",
+    any(unix, windows, feature = "memory", feature = "staged")
+))]
+#[cfg_attr(
+    not(any(feature = "memory", feature = "staged")),
+    allow(dead_code, reason = "only what is real goes by it")
+)]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod shared;
 #[cfg(feature = "staged")]

@@ -7,13 +7,11 @@ use core::marker::PhantomData;
 
 use alloc::vec::Vec;
 
-use terrarium_core::backend::unix::VTable;
+use terrarium_core::backend::unix::{Rules, VTable};
 
 use crate::Capabilities;
 use crate::erased;
 use crate::unix;
-#[cfg(feature = "staged")]
-use crate::unix::memory::Rules;
 use crate::unix::path;
 use crate::unix::{Filesystem, Path, PathBuf};
 use crate::{File, Lock};
@@ -203,7 +201,7 @@ where
     // which can be used from any thread and several at once, as `Dispatch`
     // says.
     const VTABLE: &'static VTable = &unsafe {
-        let vtable = VTable::new(erased::clone::<T>, erased::drop::<T>)
+        VTable::builder(erased::clone::<T>, erased::drop::<T>)
             .current_dir(|pointer| T::current_dir(erased::get(pointer)))
             .set_current_dir(|pointer, path| T::set_current_dir(erased::get(pointer), path))
             .metadata(|pointer, path| T::metadata(erased::get(pointer), path))
@@ -237,14 +235,10 @@ where
             .try_lock(|pointer, path| T::try_lock(erased::get(pointer), path))
             .lock(|pointer, path| T::lock(erased::get(pointer), path))
             .try_lock_shared(|pointer, path| T::try_lock_shared(erased::get(pointer), path))
-            .lock_shared(|pointer, path| T::lock_shared(erased::get(pointer), path));
-
-        #[cfg(feature = "staged")]
-        let vtable = vtable
-            .rules(|pointer| erased::get::<T>(pointer).rules().into())
-            .now(|pointer| erased::get::<T>(pointer).now());
-
-        vtable
+            .lock_shared(|pointer, path| T::lock_shared(erased::get(pointer), path))
+            .rules(|pointer| erased::get::<T>(pointer).rules())
+            .now(|pointer| erased::get::<T>(pointer).now())
+            .build()
     };
 }
 
@@ -258,18 +252,15 @@ where
     unsafe { Filesystem::from_raw(erased::into_raw(value), VTableOf::<T>::VTABLE) }
 }
 
-/// What does not say how it is treated like most are.
 impl sealed::Sealed for Filesystem {
-    #[cfg(feature = "staged")]
     #[inline]
     fn rules(&self) -> Rules {
-        Filesystem::rules(self).unwrap_or_default().into()
+        Filesystem::rules(self)
     }
 
-    #[cfg(feature = "staged")]
     #[inline]
     fn now(&self) -> crate::unix::SystemTime {
-        Filesystem::now(self).unwrap_or_else(crate::clock::now)
+        Filesystem::now(self)
     }
 }
 
@@ -1270,12 +1261,10 @@ pub(crate) mod sealed {
     pub trait Sealed {
         /// How it treats what platforms differ on, like whether names in a
         /// directory that differ only by case are the same name, as on macOS.
-        #[cfg(feature = "staged")]
-        fn rules(&self) -> crate::unix::memory::Rules;
+        fn rules(&self) -> terrarium_core::backend::unix::Rules;
 
         /// The time that a change to what is staged on top of it gets, which
         /// is the time of the system unless it is in memory.
-        #[cfg(feature = "staged")]
         fn now(&self) -> crate::unix::SystemTime {
             crate::clock::now()
         }

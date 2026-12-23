@@ -2,7 +2,6 @@
 //! differ on, which [`Memory`](super::Memory) is told and which is what
 //! [`Staged`](crate::unix::Staged) finds in the filesystem below it.
 
-#[cfg(feature = "staged")]
 use terrarium_core::backend::unix::Rules as CoreRules;
 
 /// How names are compared where names that differ only by case are the same
@@ -137,7 +136,6 @@ impl Default for Rules {
     }
 }
 
-#[cfg(feature = "staged")]
 impl From<Rules> for CoreRules {
     fn from(rules: Rules) -> Self {
         Self::new()

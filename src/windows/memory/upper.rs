@@ -29,7 +29,6 @@ use crate::time::{Time, Times};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
-#[cfg(feature = "staged")]
 use terrarium_core::backend::windows::Rules as CoreRules;
 
 use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
@@ -247,7 +246,6 @@ impl Rules {
     }
 }
 
-#[cfg(feature = "staged")]
 impl From<Rules> for CoreRules {
     fn from(rules: Rules) -> Self {
         Self::new()
@@ -2604,7 +2602,6 @@ where
     }
 
     /// Open a file that is there to write to it, also if it can only be read.
-    #[cfg(feature = "staged")]
     pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
         self.open_as(path, windows::OpenOptions::new().write(true), true)
     }
@@ -2836,7 +2833,6 @@ where
     }
 
     /// Rename something over a file, also if that can only be read.
-    #[cfg(feature = "staged")]
     pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename_as(from, to, true)
     }

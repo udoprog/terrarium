@@ -17,12 +17,11 @@ use crate::windows::{
 use crate::{File, Lock};
 
 /// What can be done with a filesystem that behaves like on Windows, which is
-/// built with [`VTable::new`] and what sets each entry.
+/// built with [`VTable::builder`].
 ///
-/// Every entry but `clone` and `drop` can be missing, in which case what it is
-/// for fails with [`io::ErrorKind::Unsupported`], unless something else can be
-/// used in its place. One that is added later is missing from those that were
-/// built before it was, which is why nothing can see which entries there are.
+/// Every entry has to be there. One that is added after 1.0 is an `Option`,
+/// since it is missing from what was built before it was, and something else is
+/// used in its place or it fails with [`io::ErrorKind::Unsupported`].
 #[doc(hidden)]
 #[allow(
     clippy::type_complexity,
@@ -31,52 +30,45 @@ use crate::{File, Lock};
 pub struct VTable {
     pub(crate) clone: unsafe fn(NonNull<()>) -> NonNull<()>,
     pub(crate) drop: unsafe fn(NonNull<()>),
-    pub(crate) rules: Option<unsafe fn(NonNull<()>) -> Rules>,
-    pub(crate) now: Option<unsafe fn(NonNull<()>) -> SystemTime>,
-    pub(crate) current_dir: Option<unsafe fn(NonNull<()>) -> io::Result<PathBuf>>,
-    pub(crate) current_dir_of: Option<unsafe fn(NonNull<()>, u8) -> io::Result<PathBuf>>,
-    pub(crate) set_current_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
-    pub(crate) metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
-    pub(crate) symlink_metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
-    pub(crate) file_name: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Vec<u16>>>,
-    pub(crate) read_link: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
-    pub(crate) canonicalize: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
-    pub(crate) read_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>>,
-    pub(crate) create_dir_with:
-        Option<unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>>,
-    pub(crate) set_permissions:
-        Option<unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>>,
-    pub(crate) set_times: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
-    pub(crate) set_times_nofollow:
-        Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
-    pub(crate) open: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
-    pub(crate) open_with: Option<unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>>,
-    pub(crate) create_new: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
-    pub(crate) symlink: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) hard_link: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) copy: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) rename: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) exchange: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) remove_file: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
-    pub(crate) remove_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
-    pub(crate) remove_dir_all: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
-    pub(crate) try_lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
-    pub(crate) lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
-    pub(crate) try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
-    pub(crate) lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
-    pub(crate) is_symlink_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<bool>>,
-    pub(crate) symlink_dir: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) symlink_file: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
-    pub(crate) overwrite: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
-    pub(crate) replace: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    pub(crate) rules: unsafe fn(NonNull<()>) -> Rules,
+    pub(crate) now: unsafe fn(NonNull<()>) -> SystemTime,
+    pub(crate) current_dir: unsafe fn(NonNull<()>) -> io::Result<PathBuf>,
+    pub(crate) current_dir_of: unsafe fn(NonNull<()>, u8) -> io::Result<PathBuf>,
+    pub(crate) set_current_dir: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    pub(crate) metadata: unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>,
+    pub(crate) symlink_metadata: unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>,
+    pub(crate) file_name: unsafe fn(NonNull<()>, &Path) -> io::Result<Vec<u16>>,
+    pub(crate) read_link: unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    pub(crate) canonicalize: unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>,
+    pub(crate) read_dir: unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>,
+    pub(crate) create_dir_with: unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>,
+    pub(crate) set_permissions: unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>,
+    pub(crate) set_times: unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>,
+    pub(crate) set_times_nofollow: unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>,
+    pub(crate) open: unsafe fn(NonNull<()>, &Path) -> io::Result<File>,
+    pub(crate) open_with: unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>,
+    pub(crate) create_new: unsafe fn(NonNull<()>, &Path) -> io::Result<File>,
+    pub(crate) symlink: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) hard_link: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) copy: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) rename: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) exchange: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) remove_file: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    pub(crate) remove_dir: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    pub(crate) remove_dir_all: unsafe fn(NonNull<()>, &Path) -> io::Result<()>,
+    pub(crate) try_lock: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    pub(crate) lock: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    pub(crate) try_lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
+    pub(crate) lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    pub(crate) is_symlink_dir: unsafe fn(NonNull<()>, &Path) -> io::Result<bool>,
+    pub(crate) symlink_dir: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) symlink_file: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    pub(crate) overwrite: unsafe fn(NonNull<()>, &Path) -> io::Result<File>,
+    pub(crate) replace: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
 }
 
-#[allow(
-    clippy::type_complexity,
-    reason = "each entry is the method it stands for"
-)]
 impl VTable {
-    /// A vtable with nothing but how to take another reference to what is
+    /// What builds a vtable, with nothing but how to take another reference to what is
     /// erased, and how to give one back.
     ///
     /// # Safety
@@ -88,11 +80,11 @@ impl VTable {
     ///
     /// [`Filesystem::from_raw`]: crate::windows::Filesystem::from_raw
     #[must_use]
-    pub const unsafe fn new(
+    pub const unsafe fn builder(
         clone: unsafe fn(NonNull<()>) -> NonNull<()>,
         drop: unsafe fn(NonNull<()>),
-    ) -> Self {
-        Self {
+    ) -> VTableBuilder {
+        VTableBuilder {
             clone,
             drop,
             rules: None,
@@ -132,7 +124,59 @@ impl VTable {
             replace: None,
         }
     }
+}
 
+/// What a [`VTable`] is built with, see [`VTable::builder`].
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+pub struct VTableBuilder {
+    clone: unsafe fn(NonNull<()>) -> NonNull<()>,
+    drop: unsafe fn(NonNull<()>),
+    rules: Option<unsafe fn(NonNull<()>) -> Rules>,
+    now: Option<unsafe fn(NonNull<()>) -> SystemTime>,
+    current_dir: Option<unsafe fn(NonNull<()>) -> io::Result<PathBuf>>,
+    current_dir_of: Option<unsafe fn(NonNull<()>, u8) -> io::Result<PathBuf>>,
+    set_current_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
+    symlink_metadata: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Metadata>>,
+    file_name: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Vec<u16>>>,
+    read_link: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    canonicalize: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    read_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<ReadDir>>,
+    create_dir_with: Option<unsafe fn(NonNull<()>, &Path, &DirBuilder) -> io::Result<()>>,
+    set_permissions: Option<unsafe fn(NonNull<()>, &Path, Permissions) -> io::Result<()>>,
+    set_times: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
+    set_times_nofollow: Option<unsafe fn(NonNull<()>, &Path, FileTimes) -> io::Result<()>>,
+    open: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    open_with: Option<unsafe fn(NonNull<()>, &Path, &OpenOptions) -> io::Result<File>>,
+    create_new: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    symlink: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    hard_link: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    copy: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    rename: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    exchange: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    remove_file: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    remove_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    remove_dir_all: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<()>>,
+    try_lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
+    lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
+    try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
+    lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
+    is_symlink_dir: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<bool>>,
+    symlink_dir: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    symlink_file: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+    overwrite: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<File>>,
+    replace: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
+}
+
+#[allow(
+    clippy::type_complexity,
+    reason = "each entry is the method it stands for"
+)]
+impl VTableBuilder {
     #[must_use]
     pub const fn rules(mut self, f: unsafe fn(NonNull<()>) -> Rules) -> Self {
         self.rules = Some(f);
@@ -421,12 +465,75 @@ impl VTable {
         self.replace = Some(f);
         self
     }
+
+    /// The vtable, which is to be built in a `const` or a `static`, where one
+    /// that something is missing from does not compile.
+    ///
+    /// # Panics
+    ///
+    /// If an entry that has to be there is not set.
+    ///
+    /// ```compile_fail,E0080
+    /// use terrarium_core::backend::windows::VTable;
+    ///
+    /// static VTABLE: VTable = unsafe { VTable::builder(|pointer| pointer, |_| ()) }.build();
+    /// ```
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "it is built where that is an error when compiling"
+    )]
+    pub const fn build(self) -> VTable {
+        VTable {
+            clone: self.clone,
+            drop: self.drop,
+            rules: self.rules.expect("`rules` is not set"),
+            now: self.now.expect("`now` is not set"),
+            current_dir: self.current_dir.expect("`current_dir` is not set"),
+            current_dir_of: self.current_dir_of.expect("`current_dir_of` is not set"),
+            set_current_dir: self.set_current_dir.expect("`set_current_dir` is not set"),
+            metadata: self.metadata.expect("`metadata` is not set"),
+            symlink_metadata: self
+                .symlink_metadata
+                .expect("`symlink_metadata` is not set"),
+            file_name: self.file_name.expect("`file_name` is not set"),
+            read_link: self.read_link.expect("`read_link` is not set"),
+            canonicalize: self.canonicalize.expect("`canonicalize` is not set"),
+            read_dir: self.read_dir.expect("`read_dir` is not set"),
+            create_dir_with: self.create_dir_with.expect("`create_dir_with` is not set"),
+            set_permissions: self.set_permissions.expect("`set_permissions` is not set"),
+            set_times: self.set_times.expect("`set_times` is not set"),
+            set_times_nofollow: self
+                .set_times_nofollow
+                .expect("`set_times_nofollow` is not set"),
+            open: self.open.expect("`open` is not set"),
+            open_with: self.open_with.expect("`open_with` is not set"),
+            create_new: self.create_new.expect("`create_new` is not set"),
+            symlink: self.symlink.expect("`symlink` is not set"),
+            hard_link: self.hard_link.expect("`hard_link` is not set"),
+            copy: self.copy.expect("`copy` is not set"),
+            rename: self.rename.expect("`rename` is not set"),
+            exchange: self.exchange.expect("`exchange` is not set"),
+            remove_file: self.remove_file.expect("`remove_file` is not set"),
+            remove_dir: self.remove_dir.expect("`remove_dir` is not set"),
+            remove_dir_all: self.remove_dir_all.expect("`remove_dir_all` is not set"),
+            try_lock: self.try_lock.expect("`try_lock` is not set"),
+            lock: self.lock.expect("`lock` is not set"),
+            try_lock_shared: self.try_lock_shared.expect("`try_lock_shared` is not set"),
+            lock_shared: self.lock_shared.expect("`lock_shared` is not set"),
+            is_symlink_dir: self.is_symlink_dir.expect("`is_symlink_dir` is not set"),
+            symlink_dir: self.symlink_dir.expect("`symlink_dir` is not set"),
+            symlink_file: self.symlink_file.expect("`symlink_file` is not set"),
+            overwrite: self.overwrite.expect("`overwrite` is not set"),
+            replace: self.replace.expect("`replace` is not set"),
+        }
+    }
 }
 
 /// What a directory is read with, which is built with [`ReadDirVTable::new`].
 ///
 /// There is no reading without `next`, so it has to be there. Any entry that
-/// is added later can be missing, like those of a [`VTable`].
+/// is added later is an `Option`, like for a [`VTable`].
 #[doc(hidden)]
 pub struct ReadDirVTable {
     pub(crate) drop: unsafe fn(NonNull<()>),

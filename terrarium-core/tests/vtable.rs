@@ -1,13 +1,12 @@
-//! Vtables that are built outside of the crate, with only some of the entries
-//! that there are, which is what one looks like that was built before the
-//! others were added. Miri runs these.
+//! Vtables that are built outside of the crate, which is what `terrarium` does.
+//! Miri runs these.
 
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use terrarium_core::backend::{self, FileVTable, Kind, LockVTable, Stat, Times};
+use terrarium_core::backend::{self, FileVTable, FileVTableBuilder, Kind, LockVTable, Stat, Times};
 use terrarium_core::{File, FileId, Lock, unix, windows};
 
 /// What is erased, which is kept by as many as there are clones.
@@ -40,9 +39,48 @@ fn stat(value: &Value) -> Stat {
         .with_directory(value.kind == Kind::Symlink)
 }
 
-static UNIX_EMPTY: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, drop_value) };
+/// What an entry that is not of interest does, which is to say which it is.
+fn fail<T>(name: &str) -> io::Result<T> {
+    Err(io::Error::other(name))
+}
 
-static UNIX: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, drop_value) }
+/// Every entry, most of which fail with what they are called.
+const UNIX_BUILDER: backend::unix::VTableBuilder =
+    unsafe { backend::unix::VTable::builder(clone, drop_value) }
+        .current_dir(|_| fail("current_dir"))
+        .metadata(|_, _| fail("metadata"))
+        .symlink_metadata(|_, _| fail("symlink_metadata"))
+        .set_current_dir(|_, _| fail("set_current_dir"))
+        .file_name(|_, _| fail("file_name"))
+        .read_link(|_, _| fail("read_link"))
+        .canonicalize(|_, _| fail("canonicalize"))
+        .read_dir(|_, _| fail("read_dir"))
+        .create_dir_with(|_, _, _| fail("create_dir_with"))
+        .set_permissions(|_, _, _| fail("set_permissions"))
+        .set_times(|_, _, _| fail("set_times"))
+        .set_times_nofollow(|_, _, _| fail("set_times_nofollow"))
+        .open(|_, _| fail("open"))
+        .open_with(|_, _, _| fail("open_with"))
+        .create_new(|_, _| fail("create_new"))
+        .symlink(|_, _, _| fail("symlink"))
+        .hard_link(|_, _, _| fail("hard_link"))
+        .copy(|_, _, _| fail("copy"))
+        .rename(|_, _, _| fail("rename"))
+        .exchange(|_, _, _| fail("exchange"))
+        .remove_file(|_, _| fail("remove_file"))
+        .remove_dir(|_, _| fail("remove_dir"))
+        .remove_dir_all(|_, _| fail("remove_dir_all"))
+        .try_lock(|_, _| fail("try_lock"))
+        .lock(|_, _| fail("lock"))
+        .try_lock_shared(|_, _| fail("try_lock_shared"))
+        .lock_shared(|_, _| fail("lock_shared"))
+        .capabilities(|_, _| fail("capabilities"))
+        .rules(|_| backend::unix::Rules::new())
+        .now(|_| unix::SystemTime::from_secs(1));
+
+static UNIX_FAILS: backend::unix::VTable = UNIX_BUILDER.build();
+
+static UNIX: backend::unix::VTable = UNIX_BUILDER
     .rules(|_| {
         backend::unix::Rules::new()
             .with_case_sensitive(false)
@@ -50,156 +88,232 @@ static UNIX: backend::unix::VTable = unsafe { backend::unix::VTable::new(clone, 
     })
     .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
-    .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))));
+    .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
+    .build();
 
-static WINDOWS_EMPTY: backend::windows::VTable =
-    unsafe { backend::windows::VTable::new(clone, drop_value) };
+/// Every entry, most of which fail with what they are called.
+const WINDOWS_BUILDER: backend::windows::VTableBuilder =
+    unsafe { backend::windows::VTable::builder(clone, drop_value) }
+        .current_dir(|_| fail("current_dir"))
+        .metadata(|_, _| fail("metadata"))
+        .symlink_metadata(|_, _| fail("symlink_metadata"))
+        .set_current_dir(|_, _| fail("set_current_dir"))
+        .file_name(|_, _| fail("file_name"))
+        .read_link(|_, _| fail("read_link"))
+        .canonicalize(|_, _| fail("canonicalize"))
+        .read_dir(|_, _| fail("read_dir"))
+        .create_dir_with(|_, _, _| fail("create_dir_with"))
+        .set_permissions(|_, _, _| fail("set_permissions"))
+        .set_times(|_, _, _| fail("set_times"))
+        .set_times_nofollow(|_, _, _| fail("set_times_nofollow"))
+        .open(|_, _| fail("open"))
+        .open_with(|_, _, _| fail("open_with"))
+        .create_new(|_, _| fail("create_new"))
+        .symlink(|_, _, _| fail("symlink"))
+        .hard_link(|_, _, _| fail("hard_link"))
+        .copy(|_, _, _| fail("copy"))
+        .rename(|_, _, _| fail("rename"))
+        .exchange(|_, _, _| fail("exchange"))
+        .remove_file(|_, _| fail("remove_file"))
+        .remove_dir(|_, _| fail("remove_dir"))
+        .remove_dir_all(|_, _| fail("remove_dir_all"))
+        .try_lock(|_, _| fail("try_lock"))
+        .lock(|_, _| fail("lock"))
+        .try_lock_shared(|_, _| fail("try_lock_shared"))
+        .lock_shared(|_, _| fail("lock_shared"))
+        .current_dir_of(|_, _| fail("current_dir_of"))
+        .is_symlink_dir(|_, _| fail("is_symlink_dir"))
+        .symlink_dir(|_, _, _| fail("symlink_dir"))
+        .symlink_file(|_, _, _| fail("symlink_file"))
+        .overwrite(|_, _| fail("overwrite"))
+        .replace(|_, _, _| fail("replace"))
+        .rules(|_| backend::windows::Rules::new())
+        .now(|_| windows::SystemTime::from_filetime(1));
 
-static WINDOWS: backend::windows::VTable =
-    unsafe { backend::windows::VTable::new(clone, drop_value) }
-        .rules(|_| backend::windows::Rules::new().with_nul(false))
-        .now(|_| windows::SystemTime::from_filetime(43))
-        .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
-        .rename(|_, _, _| Err(ErrorKind::CrossesDevices.into()))
-        .open_with(|_, _, options| {
-            assert!(options.writes() && !options.reads() && !options.creates());
-            Err(ErrorKind::ResourceBusy.into())
-        });
+static WINDOWS_FAILS: backend::windows::VTable = WINDOWS_BUILDER.build();
 
-static WINDOWS_MORE: backend::windows::VTable =
-    unsafe { backend::windows::VTable::new(clone, drop_value) }
-        .rename(|_, _, _| Err(ErrorKind::CrossesDevices.into()))
-        .replace(|_, _, _| Ok(()))
-        .overwrite(|_, _| Err(ErrorKind::StorageFull.into()));
+static WINDOWS: backend::windows::VTable = WINDOWS_BUILDER
+    .rules(|_| backend::windows::Rules::new().with_nul(false))
+    .now(|_| windows::SystemTime::from_filetime(43))
+    .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
+    .build();
+
+const FILE_BUILDER: FileVTableBuilder = unsafe { FileVTable::builder(drop_value) }
+    .read(|_, _| fail("read"))
+    .read_at(|_, _, _| fail("read_at"))
+    .write(|_, _| fail("write"))
+    .flush(|_| fail("flush"))
+    .seek(|_, _| fail("seek"))
+    .sync_all(|_| fail("sync_all"))
+    .sync_data(|_| fail("sync_data"))
+    .set_len(|_, _| fail("set_len"))
+    .metadata(|_| fail("metadata"))
+    .set_times(|_, _| fail("set_times"));
 
 #[track_caller]
-fn unsupported<T>(result: io::Result<T>) {
-    assert_eq!(result.map(drop).unwrap_err().kind(), ErrorKind::Unsupported);
+fn calls<T>(result: io::Result<T>, name: &str) {
+    assert_eq!(result.map(drop).unwrap_err().to_string(), name);
 }
 
 fn w(path: &str) -> Vec<u16> {
     path.encode_utf16().collect()
 }
 
+/// Each is what the method of the same name calls.
 #[test]
-fn unix_entries_that_are_missing() {
+fn unix_entries() {
     let value = Arc::new(Value { kind: Kind::File });
-    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX_EMPTY) };
+    let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX_FAILS) };
 
-    unsupported(fs.current_dir());
-    unsupported(fs.set_current_dir("/"));
-    unsupported(fs.metadata("/a"));
-    unsupported(fs.symlink_metadata("/a"));
-    unsupported(fs.try_exists("/a"));
-    unsupported(fs.file_name("/a"));
-    unsupported(fs.read_link("/a"));
-    unsupported(fs.canonicalize("/a"));
-    unsupported(fs.read_dir("/a"));
-    unsupported(fs.capabilities("/a"));
-    unsupported(fs.create_dir_all("/a"));
-    unsupported(fs.create_dir_with("/a", &unix::DirBuilder::new()));
-    unsupported(fs.set_permissions("/a", unix::Permissions::from_mode(0o644)));
-    unsupported(fs.set_times("/a", unix::FileTimes::new()));
-    unsupported(fs.set_times_nofollow("/a", unix::FileTimes::new()));
-    unsupported(fs.open("/a"));
-    unsupported(fs.open_with("/a", unix::OpenOptions::new().read(true)));
-    unsupported(fs.create_new("/a"));
-    unsupported(fs.symlink("/a", "/b"));
-    unsupported(fs.hard_link("/a", "/b"));
-    unsupported(fs.copy("/a", "/b"));
-    unsupported(fs.rename("/a", "/b"));
-    unsupported(fs.exchange("/a", "/b"));
-    unsupported(fs.remove_file("/a"));
-    unsupported(fs.remove_dir("/a"));
-    unsupported(fs.remove_dir_all("/a"));
-    unsupported(fs.try_lock("/a"));
-    unsupported(fs.lock("/a"));
-    unsupported(fs.try_lock_shared("/a"));
-    unsupported(fs.lock_shared("/a"));
+    calls(fs.current_dir(), "current_dir");
+    calls(fs.set_current_dir("/"), "set_current_dir");
+    calls(fs.metadata("/a"), "metadata");
+    calls(fs.symlink_metadata("/a"), "symlink_metadata");
+    calls(fs.try_exists("/a"), "metadata");
+    calls(fs.file_name("/a"), "file_name");
+    calls(fs.read_link("/a"), "read_link");
+    calls(fs.canonicalize("/a"), "canonicalize");
+    calls(fs.read_dir("/a"), "read_dir");
+    calls(fs.capabilities("/a"), "capabilities");
+    calls(fs.create_dir_all("/a"), "create_dir_with");
+    calls(
+        fs.create_dir_with("/a", &unix::DirBuilder::new()),
+        "create_dir_with",
+    );
+    calls(
+        fs.set_permissions("/a", unix::Permissions::from_mode(0o644)),
+        "set_permissions",
+    );
+    calls(fs.set_times("/a", unix::FileTimes::new()), "set_times");
+    calls(
+        fs.set_times_nofollow("/a", unix::FileTimes::new()),
+        "set_times_nofollow",
+    );
+    calls(fs.open("/a"), "open");
+    calls(
+        fs.open_with("/a", unix::OpenOptions::new().read(true)),
+        "open_with",
+    );
+    calls(fs.create_new("/a"), "create_new");
+    calls(fs.symlink("/a", "/b"), "symlink");
+    calls(fs.hard_link("/a", "/b"), "hard_link");
+    calls(fs.copy("/a", "/b"), "copy");
+    calls(fs.rename("/a", "/b"), "rename");
+    calls(fs.exchange("/a", "/b"), "exchange");
+    calls(fs.remove_file("/a"), "remove_file");
+    calls(fs.remove_dir("/a"), "remove_dir");
+    calls(fs.remove_dir_all("/a"), "remove_dir_all");
+    calls(fs.try_lock("/a"), "try_lock");
+    calls(fs.lock("/a"), "lock");
+    calls(fs.try_lock_shared("/a"), "try_lock_shared");
+    calls(fs.lock_shared("/a"), "lock_shared");
     assert!(!fs.exists("/a") && !fs.is_file("/a"));
-    assert_eq!((fs.rules(), fs.now()), (None, None));
+    assert_eq!(fs.rules(), backend::unix::Rules::new());
+    assert_eq!(fs.now(), unix::SystemTime::from_secs(1));
 }
 
 #[test]
-fn windows_entries_that_are_missing() {
+fn windows_entries() {
     let value = Arc::new(Value { kind: Kind::File });
-    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS_EMPTY) };
+    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS_FAILS) };
     let (a, b) = (&w(r"C:\a"), &w(r"C:\b"));
 
-    unsupported(fs.current_dir());
-    unsupported(fs.current_dir_of(b'C'));
-    unsupported(fs.set_current_dir(a));
-    unsupported(fs.metadata(a));
-    unsupported(fs.symlink_metadata(a));
-    unsupported(fs.file_name(a));
-    unsupported(fs.read_link(a));
-    unsupported(fs.canonicalize(a));
-    unsupported(fs.read_dir(a));
-    unsupported(fs.create_dir_all(a));
-    unsupported(fs.create_dir_with(a, &windows::DirBuilder::new()));
-    unsupported(fs.set_times(a, windows::FileTimes::new()));
-    unsupported(fs.set_times_nofollow(a, windows::FileTimes::new()));
-    unsupported(fs.open(a));
-    unsupported(fs.open_with(a, windows::OpenOptions::new().read(true)));
-    unsupported(fs.create_new(a));
-    unsupported(fs.symlink(a, b));
-    unsupported(fs.hard_link(a, b));
-    unsupported(fs.copy(a, b));
-    unsupported(fs.rename(a, b));
-    unsupported(fs.exchange(a, b));
-    unsupported(fs.remove_file(a));
-    unsupported(fs.remove_dir(a));
-    unsupported(fs.remove_dir_all(a));
-    unsupported(fs.try_lock(a));
-    unsupported(fs.lock(a));
-    unsupported(fs.try_lock_shared(a));
-    unsupported(fs.lock_shared(a));
-    unsupported(fs.is_symlink_dir(a));
-    unsupported(fs.symlink_dir(a, b));
-    unsupported(fs.symlink_file(a, b));
-    unsupported(fs.overwrite(a));
-    unsupported(fs.set_permissions(a, windows::Permissions::from_readonly(true)));
-    unsupported(fs.replace(a, b));
-    assert_eq!((fs.rules(), fs.now()), (None, None));
+    calls(fs.current_dir(), "current_dir");
+    calls(fs.current_dir_of(b'C'), "current_dir_of");
+    calls(fs.set_current_dir(a), "set_current_dir");
+    calls(fs.metadata(a), "metadata");
+    calls(fs.symlink_metadata(a), "symlink_metadata");
+    calls(fs.file_name(a), "file_name");
+    calls(fs.read_link(a), "read_link");
+    calls(fs.canonicalize(a), "canonicalize");
+    calls(fs.read_dir(a), "read_dir");
+    calls(fs.create_dir_all(a), "create_dir_with");
+    calls(
+        fs.create_dir_with(a, &windows::DirBuilder::new()),
+        "create_dir_with",
+    );
+    calls(fs.set_times(a, windows::FileTimes::new()), "set_times");
+    calls(
+        fs.set_times_nofollow(a, windows::FileTimes::new()),
+        "set_times_nofollow",
+    );
+    calls(fs.open(a), "open");
+    calls(
+        fs.open_with(a, windows::OpenOptions::new().read(true)),
+        "open_with",
+    );
+    calls(fs.create_new(a), "create_new");
+    calls(fs.symlink(a, b), "symlink");
+    calls(fs.hard_link(a, b), "hard_link");
+    calls(fs.copy(a, b), "copy");
+    calls(fs.rename(a, b), "rename");
+    calls(fs.exchange(a, b), "exchange");
+    calls(fs.remove_file(a), "remove_file");
+    calls(fs.remove_dir(a), "remove_dir");
+    calls(fs.remove_dir_all(a), "remove_dir_all");
+    calls(fs.try_lock(a), "try_lock");
+    calls(fs.lock(a), "lock");
+    calls(fs.try_lock_shared(a), "try_lock_shared");
+    calls(fs.lock_shared(a), "lock_shared");
+    calls(fs.is_symlink_dir(a), "is_symlink_dir");
+    calls(fs.symlink_dir(a, b), "symlink_dir");
+    calls(fs.symlink_file(a, b), "symlink_file");
+    calls(fs.overwrite(a), "overwrite");
+    calls(
+        fs.set_permissions(a, windows::Permissions::from_readonly(true)),
+        "set_permissions",
+    );
+    calls(fs.replace(a, b), "replace");
+    assert_eq!(fs.rules(), backend::windows::Rules::new());
+    assert_eq!(fs.now(), windows::SystemTime::from_filetime(1));
 }
 
-/// Those that are there are used, whatever else is not.
 #[test]
-fn entries_that_are_there() {
+fn what_entries_give() {
     let value = Arc::new(Value { kind: Kind::Dir });
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
-    unsupported(fs.open("/a"));
-    assert_eq!(fs.now(), Some(unix::SystemTime::from_secs(42)));
-    let rules = fs.rules().unwrap();
+    calls(fs.open("/a"), "open");
+    assert_eq!(fs.now(), unix::SystemTime::from_secs(42));
+    let rules = fs.rules();
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
     assert!(fs.metadata(w(r"C:\a")).unwrap().is_dir());
-    assert_eq!(fs.now(), Some(windows::SystemTime::from_filetime(43)));
-    let rules = fs.rules().unwrap();
+    assert_eq!(fs.now(), windows::SystemTime::from_filetime(43));
+    let rules = fs.rules();
     assert!(!rules.nul() && rules.open() && rules.typed());
 }
 
-/// One that was added later has something else used in its place where it is
-/// not there, if there is anything that does the same.
+/// What is missing is said, which keeps a vtable in a `const` or a `static` from
+/// compiling, see [`FileVTable`].
 #[test]
-fn entries_that_have_a_fallback() {
-    let value = Arc::new(Value { kind: Kind::File });
-    let (a, b) = (&w(r"C:\a"), &w(r"C:\b"));
+fn entries_that_are_missing() {
+    #[track_caller]
+    fn missing<T>(build: impl FnOnce() -> T + UnwindSafe, expected: &str) {
+        let error = std::panic::catch_unwind(build).map(drop).unwrap_err();
+        let message = error
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| error.downcast_ref::<&str>().map(ToString::to_string));
+        assert_eq!(message.as_deref(), Some(expected));
+    }
 
-    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
-    let error = fs.replace(a, b).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::CrossesDevices);
-    let error = fs.overwrite(a).map(drop).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::ResourceBusy);
-
-    let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS_MORE) };
-    assert!(fs.rename(a, b).is_err());
-    fs.replace(a, b).unwrap();
-    let error = fs.overwrite(a).map(drop).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::StorageFull);
+    let file = || unsafe { FileVTable::builder(drop_value) };
+    missing(|| file().build(), "`read` is not set");
+    missing(
+        || file().read(|_, _| fail("read")).build(),
+        "`read_at` is not set",
+    );
+    missing(
+        || unsafe { backend::unix::VTable::builder(clone, drop_value) }.build(),
+        "`rules` is not set",
+    );
+    missing(
+        || unsafe { backend::windows::VTable::builder(clone, drop_value) }.build(),
+        "`rules` is not set",
+    );
 }
 
 #[test]
@@ -231,7 +345,7 @@ fn given_paths() {
 
     let fs = terrarium_core::Filesystem::from(native);
     assert!(fs.is_file("a"));
-    unsupported(fs.read("a"));
+    calls(fs.read("a"), "open");
     let other = fs.clone();
     assert!(terrarium_core::Filesystem::ptr_eq(&fs, &other));
     drop(fs);
@@ -246,9 +360,9 @@ fn given_paths() {
 
 #[test]
 fn files() {
-    static EMPTY: FileVTable = unsafe { FileVTable::new(drop_value) };
+    static FAILS: FileVTable = FILE_BUILDER.build();
 
-    static SOME: FileVTable = unsafe { FileVTable::new(drop_value) }
+    static SOME: FileVTable = FILE_BUILDER
         .read(|_, buf| {
             buf.fill(1);
             Ok(buf.len())
@@ -257,20 +371,21 @@ fn files() {
         .set_times(|_, times| {
             assert_eq!(times.modified(), Some(unix::SystemTime::from_secs(3)));
             Ok(())
-        });
+        })
+        .build();
 
     let value = Arc::new(Value { kind: Kind::File });
-    let mut file = unsafe { File::from_raw(erase(&value), &EMPTY) };
-    unsupported(file.read(&mut [0; 2]));
-    unsupported(file.read_at(&mut [0; 2], 0));
-    unsupported(file.write(b"a"));
-    unsupported(file.flush());
-    unsupported(file.seek(SeekFrom::Start(0)));
-    unsupported(file.sync_all());
-    unsupported(file.sync_data());
-    unsupported(file.set_len(0));
-    unsupported(file.raw_metadata());
-    unsupported(file.raw_set_times(Times::new()));
+    let mut file = unsafe { File::from_raw(erase(&value), &FAILS) };
+    calls(file.read(&mut [0; 2]), "read");
+    calls(file.read_at(&mut [0; 2], 0), "read_at");
+    calls(file.write(b"a"), "write");
+    calls(file.flush(), "flush");
+    calls(file.seek(SeekFrom::Start(0)), "seek");
+    calls(file.sync_all(), "sync_all");
+    calls(file.sync_data(), "sync_data");
+    calls(file.set_len(0), "set_len");
+    calls(file.raw_metadata(), "metadata");
+    calls(file.raw_set_times(Times::new()), "set_times");
     drop(file);
 
     let mut file = unsafe { File::from_raw(erase(&value), &SOME) };
@@ -280,7 +395,7 @@ fn files() {
     assert_eq!(file.raw_metadata().unwrap().len(), 5);
     file.raw_set_times(Times::new().with_modified(Some(unix::SystemTime::from_secs(3))))
         .unwrap();
-    unsupported(file.write(b"a"));
+    calls(file.write(b"a"), "write");
     drop(file);
     assert_eq!(Arc::strong_count(&value), 1);
 }
@@ -374,10 +489,11 @@ fn directories() {
 /// The type of an entry is what was read, and is looked up if it was not.
 #[test]
 fn types_of_entries() {
-    static LINKS: backend::windows::VTable = unsafe {
-        backend::windows::VTable::new(clone, drop_value)
-            .symlink_metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(get(pointer)))))
-    };
+    static LINKS: backend::windows::VTable = WINDOWS_BUILDER
+        .symlink_metadata(|pointer, _| {
+            Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) })))
+        })
+        .build();
 
     let value = Arc::new(Value { kind: Kind::Dir });
 
@@ -401,7 +517,7 @@ fn types_of_entries() {
     };
 
     assert!(read(&value, &LINKS).unwrap().is_dir());
-    unsupported(read(&value, &WINDOWS_EMPTY));
+    calls(read(&value, &WINDOWS_FAILS), "symlink_metadata");
 
     let link = Arc::new(Value {
         kind: Kind::Symlink,
@@ -501,7 +617,7 @@ fn debug() {
     let path = windows::PathBuf::from(dir.clone());
     assert_eq!(format!("{path:?}"), r#""C:\\dir""#);
 
-    static EMPTY: FileVTable = unsafe { FileVTable::new(drop_value) };
-    let file = unsafe { File::from_raw(erase(&value), &EMPTY) };
+    static FAILS: FileVTable = FILE_BUILDER.build();
+    let file = unsafe { File::from_raw(erase(&value), &FAILS) };
     assert_eq!(format!("{file:?}"), "File { .. }");
 }

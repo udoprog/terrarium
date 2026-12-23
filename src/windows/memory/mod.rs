@@ -1188,13 +1188,11 @@ mod public {
         }
 
         /// Open a file to write to it, also if it can only be read.
-        #[cfg(feature = "staged")]
         pub(crate) fn overwrite(&self, path: &Path) -> io::Result<File> {
             self.inner.overwrite(path)
         }
 
         /// Rename something over a file, also if that can only be read.
-        #[cfg(feature = "staged")]
         pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
             self.inner.replace(from, to)
         }
@@ -1524,7 +1522,6 @@ mod public {
 
     impl Memory {
         /// What it does the way Windows does it.
-        #[cfg(feature = "staged")]
         pub(crate) fn current_rules(&self) -> super::Rules {
             self.inner.current_rules()
         }

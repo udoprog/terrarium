@@ -43,55 +43,6 @@ fn erased() -> Filesystem {
     .into();
 }
 
-/// What is staged on top of something that says neither how it treats what
-/// platforms differ on nor what time it is, which is one that was made by
-/// something older or newer than this, goes by what is usual.
-#[test]
-#[cfg(feature = "staged")]
-fn staged_on_what_says_nothing() {
-    use terrarium_core::backend::unix::VTable;
-
-    use crate::erased;
-
-    // SAFETY: What is erased with this is an `unix::Memory`.
-    static VTABLE: VTable = unsafe {
-        VTable::new(erased::clone::<unix::Memory>, erased::drop::<unix::Memory>)
-            .current_dir(|pointer| Ok(erased::get::<unix::Memory>(pointer).current_dir()))
-            .metadata(|pointer, path| erased::get::<unix::Memory>(pointer).metadata(path))
-            .symlink_metadata(|pointer, path| {
-                erased::get::<unix::Memory>(pointer).symlink_metadata(path)
-            })
-            .read_link(|pointer, path| erased::get::<unix::Memory>(pointer).read_link(path))
-            .read_dir(|pointer, path| erased::get::<unix::Memory>(pointer).read_dir(path))
-            .open(|pointer, path| erased::get::<unix::Memory>(pointer).open(path))
-    };
-
-    let memory = unix::Memory::new();
-    memory.put("/file", b"one").unwrap();
-    // SAFETY: The vtable is for what this is.
-    let base = unsafe { unix::Filesystem::from_raw(erased::into_raw(memory), &VTABLE) };
-    assert_eq!((base.rules(), base.now()), (None, None));
-
-    let before = crate::clock::now();
-    let staged = unix::Staged::new(base);
-    staged
-        .create_new("/FILE")
-        .unwrap()
-        .write_all(b"two")
-        .unwrap();
-    let read = |fs: &unix::Staged, path: &str| {
-        let mut out = String::new();
-        fs.open(path).unwrap().read_to_string(&mut out).unwrap();
-        out
-    };
-    assert_eq!(read(&staged, "/file"), "one");
-    assert_eq!(read(&staged, "/FILE"), "two");
-    assert!(staged.metadata("/FILE").unwrap().modified() > before);
-
-    let again = unix::Staged::new(unix::Filesystem::from(staged));
-    assert_eq!(read(&again, "/FILE"), "two");
-}
-
 /// Go through every entry of the vtable of `fs` once.
 fn every_entry(fs: &Filesystem) {
     let root = fs.current_dir().unwrap();
