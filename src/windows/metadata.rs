@@ -27,6 +27,8 @@ use crate::{FileId, Kind};
 pub struct Metadata {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
+    /// How many names it has, if that is known.
+    pub(crate) nlink: Option<u64>,
     pub(crate) changed: i64,
     pub(crate) modified: i64,
     pub(crate) created: Option<i64>,
@@ -170,7 +172,7 @@ impl From<Metadata> for Stat {
             len: metadata.len,
             mode: None,
             owner: None,
-            nlink: None,
+            nlink: metadata.nlink,
             blocks: None,
             changed: metadata.changed,
             modified: metadata.modified,
@@ -185,6 +187,7 @@ impl From<Stat> for Metadata {
         Self {
             kind: stat.kind,
             len: stat.len,
+            nlink: stat.nlink,
             changed: stat.changed,
             modified: stat.modified,
             created: stat.created,

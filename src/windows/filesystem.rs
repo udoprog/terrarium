@@ -855,6 +855,13 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File>;
 
+    /// Open a file that is there to replace what is in it, which has to work for
+    /// one that can only be read as well.
+    #[cfg(feature = "staged")]
+    fn overwrite(&self, path: &Path) -> io::Result<File> {
+        self.open_with(path, windows::OpenOptions::new().write(true))
+    }
+
     fn create(&self, path: &Path) -> io::Result<File>;
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
@@ -1005,6 +1012,8 @@ struct VTable {
     set_times_nofollow: fn(NonNull<()>, &Path, windows::FileTimes) -> io::Result<()>,
     open: fn(NonNull<()>, &Path) -> io::Result<File>,
     open_with: fn(NonNull<()>, &Path, &windows::OpenOptions) -> io::Result<File>,
+    #[cfg(feature = "staged")]
+    overwrite: fn(NonNull<()>, &Path) -> io::Result<File>,
     create: fn(NonNull<()>, &Path) -> io::Result<File>,
     symlink: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     hard_link: fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
@@ -1074,6 +1083,8 @@ where
         open_with: |pointer, path, options| {
             T::open_with(unsafe { erased::get::<T>(pointer) }, path, options)
         },
+        #[cfg(feature = "staged")]
+        overwrite: |pointer, path| T::overwrite(unsafe { erased::get::<T>(pointer) }, path),
         create: |pointer, path| T::create(unsafe { erased::get::<T>(pointer) }, path),
         symlink: |pointer, target, path| {
             T::symlink(unsafe { erased::get::<T>(pointer) }, target, path)
@@ -1235,6 +1246,12 @@ impl Dispatch for Filesystem {
     #[inline]
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
         (self.vtable.open_with)(self.pointer, path, options)
+    }
+
+    #[cfg(feature = "staged")]
+    #[inline]
+    fn overwrite(&self, path: &Path) -> io::Result<File> {
+        (self.vtable.overwrite)(self.pointer, path)
     }
 
     #[inline]

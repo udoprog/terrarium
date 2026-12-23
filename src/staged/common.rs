@@ -39,7 +39,7 @@ pub(crate) enum OperationKind<P> {
         mode: u32,
     },
     /// What is in a file that is there is replaced, and it still is the same
-    /// file, which only those on Unix do.
+    /// file.
     Write {
         path: P,
     },

@@ -23,9 +23,9 @@ use super::types::{ApplyError, Change, Operation, map_changes};
 /// that one is in memory, whichever clock it has by then, and otherwise from
 /// that of the system.
 ///
-/// On Unix, a file that is written to is replaced at once when it is applied,
-/// unless it has more than one name below. It is then written to where it is,
-/// so that every name has what is written, and has a part of it if that is
+/// A file that is written to is replaced at once when it is applied, unless it
+/// has more than one name below. It is then written to where it is, so that
+/// every name has what is written, and has a part of it if that is
 /// interrupted. What is written is lost if every name that has been used here
 /// is removed or replaced before it is applied.
 ///

@@ -19,7 +19,8 @@ use crate::{FileId, Kind};
 
 /// What the memory and staged filesystems of either platform go by, which
 /// is never seen outside of them. Only those that behave like on Unix give it
-/// permission bits, an owner, and how many names and blocks it has.
+/// permission bits, an owner, and how many blocks it has. On Windows only files
+/// have how many names they have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stat {
     pub(crate) kind: Kind,

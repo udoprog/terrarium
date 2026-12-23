@@ -21,6 +21,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
     ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
+#[cfg(feature = "staged")]
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, CREATE_ALWAYS, CREATE_NEW, CopyFileExW,
     CreateDirectoryW, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW, DELETE, DeleteFileW,
@@ -245,14 +247,19 @@ fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<(
     let handle = open(path, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, flags)?;
 
     // What is 0 is left as it is.
-    let info = FILE_BASIC_INFO {
-        CreationTime: created,
-        LastAccessTime: 0,
-        LastWriteTime: modified,
-        ChangeTime: 0,
-        FileAttributes: 0,
-    };
+    set_basic(
+        &handle,
+        &FILE_BASIC_INFO {
+            CreationTime: created,
+            LastAccessTime: 0,
+            LastWriteTime: modified,
+            ChangeTime: 0,
+            FileAttributes: 0,
+        },
+    )
+}
 
+fn set_basic(handle: &impl AsRawHandle, info: &FILE_BASIC_INFO) -> io::Result<()> {
     let size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
 
     // SAFETY: The handle is open, and what is given has the size given.
@@ -260,7 +267,7 @@ fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<(
         SetFileInformationByHandle(
             handle.as_raw_handle(),
             FileBasicInfo,
-            (&raw const info).cast(),
+            ptr::from_ref(info).cast(),
             size,
         )
     };
@@ -270,6 +277,55 @@ fn set_times(path: &Path, times: windows::FileTimes, flags: u32) -> io::Result<(
     }
 
     Ok(())
+}
+
+/// Open a file that is there to write to it, also if it can only be read. It
+/// then can be written to for as long as it takes to open it, since what is
+/// open stays open for what it was opened for.
+#[cfg(feature = "staged")]
+fn overwrite(path: &Path) -> io::Result<OwnedHandle> {
+    let write = || open(path, GENERIC_WRITE, OPEN_EXISTING, 0);
+
+    let error = match write() {
+        Err(e) if is_error(&e, ERROR_ACCESS_DENIED) => e,
+        result => return result,
+    };
+
+    let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+
+    let Ok(handle) = open(path, access, OPEN_EXISTING, 0) else {
+        return Err(error);
+    };
+
+    let attributes =
+        query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?.FileAttributes;
+
+    if attributes & FILE_ATTRIBUTE_READONLY == 0 {
+        return Err(error);
+    }
+
+    let set = |attributes| {
+        set_basic(
+            &handle,
+            &FILE_BASIC_INFO {
+                CreationTime: 0,
+                LastAccessTime: 0,
+                LastWriteTime: 0,
+                ChangeTime: 0,
+                FileAttributes: attributes,
+            },
+        )
+    };
+
+    // Having none at all is an attribute as well, since 0 changes nothing.
+    match attributes & !FILE_ATTRIBUTE_READONLY {
+        0 => set(FILE_ATTRIBUTE_NORMAL)?,
+        rest => set(rest)?,
+    }
+
+    let opened = write();
+    set(attributes)?;
+    opened
 }
 
 /// Open something, with `flags` saying how.
@@ -372,6 +428,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
     let metadata = windows::Metadata {
         kind: kind(information.dwFileAttributes, tag.unwrap_or_default()),
         len: size,
+        nlink: Some(u64::from(information.nNumberOfLinks)),
         changed: nanos(basic.ChangeTime),
         modified: nanos(basic.LastWriteTime),
         created: Some(nanos(basic.CreationTime)),
@@ -957,6 +1014,11 @@ impl crate::windows::filesystem::Dispatch for Real {
 
         let handle = open(path, access, disposition, flags)?;
         Ok(File::from_std(StdFile::from(handle)))
+    }
+
+    #[cfg(feature = "staged")]
+    fn overwrite(&self, path: &Path) -> io::Result<File> {
+        Ok(File::from_std(StdFile::from(overwrite(path)?)))
     }
 
     fn create(&self, path: &Path) -> io::Result<File> {

@@ -443,3 +443,63 @@ fn locked_errors(fs: &windows::Filesystem, root: &[u16], shared: bool) -> [Optio
         raw(fs.copy(path("file"), path("copy")).map(|()| 0)),
     ]
 }
+
+/// A file with other names is written to where it is, for which one that can
+/// only be read is made one that can be written to, but only for as long as it
+/// takes. One that something else keeps from being written to is left as it was.
+#[test]
+fn staged_writes_to_linked() {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_READONLY: u32 = 1;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::write(&a, b"hello").unwrap();
+    std::fs::hard_link(&a, &b).unwrap();
+    let id = windows::Real.metadata(units(&a)).unwrap().id();
+
+    let staged = windows::Staged::new(windows::Real);
+    let append = |data: &[u8]| {
+        let options = windows::OpenOptions::new().append(true).clone();
+        let mut file = staged.open_with(units(&a), &options).unwrap();
+        file.write_all(data).unwrap();
+    };
+
+    append(b"!");
+    staged.apply().unwrap();
+    assert_eq!(std::fs::read(&b).unwrap(), b"hello!");
+
+    let mut permissions = std::fs::metadata(&a).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&a, permissions).unwrap();
+    let attributes = std::fs::metadata(&a).unwrap().file_attributes();
+    assert_ne!(attributes & FILE_ATTRIBUTE_READONLY, 0);
+
+    append(b"?");
+    staged.apply().unwrap();
+    assert_eq!(std::fs::read(&b).unwrap(), b"hello!?");
+    assert_eq!(std::fs::metadata(&b).unwrap().file_attributes(), attributes);
+    assert_eq!(windows::Real.metadata(units(&b)).unwrap().id(), id);
+
+    // Which only lets others read it for as long as it is open.
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&b)
+        .unwrap();
+    append(b".");
+    let error = staged.apply().unwrap_err();
+    assert_eq!(error.operation.name(), "write");
+    assert!(matches!(error.reason, crate::Reason::Failed(..)));
+    drop(open);
+    assert_eq!(std::fs::read(&a).unwrap(), b"hello!?");
+    assert_eq!(std::fs::metadata(&a).unwrap().file_attributes(), attributes);
+
+    // So that it can be removed.
+    let mut permissions = std::fs::metadata(&a).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false, reason = "it is on Windows")]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&a, permissions).unwrap();
+}

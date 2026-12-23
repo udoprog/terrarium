@@ -1794,7 +1794,6 @@ fn open_below_what_is_staged() {
 
 /// What is written by one name of a file is what every other name of it has,
 /// also where it got them before anything was staged.
-#[cfg(unix)]
 #[test]
 fn writing_to_linked() {
     check_kept(
@@ -1848,6 +1847,7 @@ fn writing_to_linked() {
                     "cat g",
                 ],
             ),
+            #[cfg(unix)]
             (
                 "by both once they are removed",
                 &[
@@ -1868,6 +1868,7 @@ fn writing_to_linked() {
                     "ls .",
                 ],
             ),
+            #[cfg(unix)]
             (
                 "by one that is removed after",
                 &[
@@ -1939,6 +1940,7 @@ fn writing_to_linked() {
                     "cat g",
                 ],
             ),
+            #[cfg(unix)]
             (
                 "that can't be written to later or before",
                 &[

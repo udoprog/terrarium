@@ -45,7 +45,8 @@ pub(crate) struct MemoryFile<B> {
     /// Who it belongs to, which only Unix has. One that is copied from the
     /// lower layer is a new file, so it does not belong to who has that one.
     pub(crate) owner: Option<Owner>,
-    /// How many names it has, which is only counted on Unix.
+    /// How many names it has, unless the lower layer it was copied from does
+    /// not know.
     nlink: Option<u64>,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
@@ -87,10 +88,7 @@ impl<B> MemoryFile<B> {
                 Platform::Unix => Some(Owner::process()),
                 Platform::Windows => None,
             },
-            nlink: match platform {
-                Platform::Unix => Some(0),
-                Platform::Windows => None,
-            },
+            nlink: Some(0),
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
@@ -171,7 +169,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         mode: file.mode,
         owner: file.owner,
         nlink: file.nlink,
-        blocks: file.nlink.map(|_| blocks(file.len())),
+        blocks: file.mode.map(|_| blocks(file.len())),
         changed: file.changed,
         modified: file.modified,
         created: file.created,
@@ -570,9 +568,13 @@ pub(crate) fn copy_up<L: Lower>(
 
     let mut file = MemoryFile::new(id, memory(data), metadata.changed(), platform);
 
-    if let Platform::Unix = platform {
-        file.mode = metadata.mode;
-        file.capabilities = lower.capabilities(origin)?;
+    match platform {
+        Platform::Unix => {
+            file.mode = metadata.mode;
+            file.capabilities = lower.capabilities(origin)?;
+        }
+        // It either is the same file still, or takes every name along.
+        Platform::Windows => file.nlink = metadata.nlink,
     }
 
     file.changed = metadata.changed();

@@ -158,16 +158,12 @@ fn mode(metadata: &Metadata) -> Option<u32> {
 }
 
 /// Verify that every file in a directory says that it has as many names as it is
-/// found by there, which only Unix says.
-#[cfg_attr(not(unix), allow(unused_variables))]
-fn counts_names<S: Staging>(fs: &impl Dispatch, root: &Path) {
-    #[cfg(unix)]
-    if !S::WINDOWS {
-        for names in look(fs, root).1 {
-            for name in &names {
-                let nlink = fs.symlink_metadata(name).unwrap().nlink();
-                assert_eq!(nlink, names.len() as u64, "{names:?}");
-            }
+/// found by there.
+fn counts_names(fs: &impl Dispatch, root: &Path) {
+    for names in look(fs, root).1 {
+        for name in &names {
+            let nlink = Stat::from(fs.symlink_metadata(name).unwrap().0).nlink;
+            assert_eq!(nlink, Some(names.len() as u64), "{names:?}");
         }
     }
 }
@@ -261,7 +257,7 @@ fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
     let fs = staged.fs();
     let before = look(base, root);
     let after = look(&fs, root);
-    counts_names::<S>(&fs, root);
+    counts_names(&fs, root);
     let changes = staged.changes().unwrap();
     let shown = self::changes(staged);
     let operations = staged.operations();
@@ -272,8 +268,8 @@ fn applies<S: Staging, F: Dispatch>(staged: &S, base: &F, root: &Path) {
     staged.apply().unwrap();
     assert_eq!(look(base, root), after);
     assert_eq!(look(&fs, root), after);
-    counts_names::<S>(base, root);
-    counts_names::<S>(&fs, root);
+    counts_names(base, root);
+    counts_names(&fs, root);
     assert!(staged.changes().unwrap().is_empty());
     assert!(staged.operations().is_empty());
 }
@@ -1852,8 +1848,7 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
         15 => fs.remove_file(&x),
         16 => fs.remove_dir(&x),
         18 if !env.windows => env.set_mode(&x, [0o750, 0o700, 0o755][b.len() % 3]),
-        // Where it does not matter which names of a file there were below.
-        19 if !env.windows => fs
+        19 => fs
             .open_with(&x, OpenOptions::new().append(true))
             .and_then(|mut file| file.write_all(b.as_bytes())),
         _ => fs.remove_dir_all(&x),
@@ -1965,7 +1960,7 @@ fn compare<S: Staging>(
                     return Err(format!("{n}: shows {found:#?} rather than {expected:#?}"));
                 }
 
-                counts_names::<S>(&staged.fs(), root);
+                counts_names(&staged.fs(), root);
             }
             Do::Leads(path) => {
                 let (found, expected) = (leads(&env, path), leads(plain, path));
@@ -3665,4 +3660,165 @@ fn reading_follows_what_is_written() {
         assert_eq!(rest, "there");
         assert_eq!(file.metadata().unwrap().len(), 11);
     }
+}
+
+/// Like [`writes_to_every_name_below`], on Windows.
+#[test]
+fn windows_writes_to_every_name_below() {
+    type Look = fn(&windows::Staged);
+
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    fn read(mut file: File) -> Vec<u8> {
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        data
+    }
+
+    let append = windows::OpenOptions::new().append(true).clone();
+
+    let looks: &[(Look, Look)] = &[
+        (|_| {}, |_| {}),
+        (|fs| _ = fs.metadata(w(r"C:\dir\b")).unwrap(), |_| {}),
+        (|_| {}, |fs| _ = fs.metadata(w(r"C:\dir\b")).unwrap()),
+        (|fs| _ = fs.read_dir(w(r"C:\dir")).unwrap(), |_| {}),
+    ];
+
+    for (before, after) in looks {
+        let base = windows::Memory::new_ntfs();
+        base.put(w(r"C:\a"), b"hello").unwrap();
+        base.create_dir_all(w(r"C:\dir")).unwrap();
+        base.hard_link(w(r"C:\a"), w(r"C:\dir\b")).unwrap();
+        let id = base.metadata(w(r"C:\a")).unwrap().id();
+
+        let staged = windows::Staged::new(base.clone());
+        before(&staged);
+        let mut file = staged.open_with(w(r"C:\a"), &append).unwrap();
+        file.write_all(b"!").unwrap();
+        after(&staged);
+
+        // By another case as well.
+        assert_eq!(read(staged.open(w(r"C:\DIR\B")).unwrap()), b"hello!");
+        assert_eq!(staged.metadata(w(r"C:\dir\b")).unwrap().id(), id);
+
+        let operations = staged.operations();
+        let operations = operations
+            .iter()
+            .map(|o| (o.name(), o.path().to_path_buf()));
+        let expected = [("write", windows::PathBuf::from(w(r"C:\a")))];
+        assert_eq!(operations.collect::<Vec<_>>(), expected);
+
+        let changes = staged.changes().unwrap();
+        assert_eq!(changes.len(), 2);
+
+        for change in &changes {
+            assert_eq!(change.change, ChangeKind::Changed);
+            let (before, after) = (change.before.as_ref(), change.after.as_ref());
+            assert_eq!(read(before.unwrap().open().unwrap()), b"hello");
+            assert_eq!(read(after.unwrap().open().unwrap()), b"hello!");
+        }
+
+        staged.apply().unwrap();
+        assert!(file.write_all(b"?").is_err());
+
+        for name in [r"C:\a", r"C:\dir\b"] {
+            assert_eq!(base.metadata(w(name)).unwrap().id(), id);
+            assert_eq!(read(base.open(w(name)).unwrap()), b"hello!");
+        }
+    }
+}
+
+/// Like [`finds_changes_by_other_names_below`], on Windows, where what is locked
+/// below can't be written to either.
+#[test]
+fn windows_changes_by_other_names_below() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    fn read(fs: &windows::Memory, path: &str) -> Vec<u8> {
+        let mut data = Vec::new();
+        fs.open(w(path)).unwrap().read_to_end(&mut data).unwrap();
+        data
+    }
+
+    fn linked() -> (windows::Memory, windows::Staged) {
+        let base = windows::Memory::new_ntfs();
+        base.put(w(r"C:\a"), b"hello").unwrap();
+        base.hard_link(w(r"C:\a"), w(r"C:\b")).unwrap();
+        let staged = windows::Staged::new(base.clone());
+        let append = windows::OpenOptions::new().append(true).clone();
+        let mut file = staged.open_with(w(r"C:\a"), &append).unwrap();
+        file.write_all(b"!").unwrap();
+        (base, staged)
+    }
+
+    let (base, staged) = linked();
+    base.put(w(r"C:\b"), b"other").unwrap();
+    let error = staged.apply().unwrap_err();
+    assert!(matches!(error.reason, Reason::Changed(..)));
+    assert_eq!(read(&base, r"C:\a"), b"other");
+
+    let (base, staged) = linked();
+    let lock = base.lock(w(r"C:\b")).unwrap();
+    let error = staged.apply().unwrap_err();
+    assert_eq!(error.operation.name(), "write");
+    let Reason::Failed(error) = error.reason else {
+        panic!("nothing was changed in the meantime");
+    };
+    assert_eq!(error.raw_os_error(), Some(33));
+    drop(lock);
+    assert_eq!(read(&base, r"C:\a"), b"hello");
+
+    // What is only open is not kept from being written to, as it would be from
+    // being replaced.
+    let (base, staged) = linked();
+    let _open = base.open(w(r"C:\a")).unwrap();
+    staged.apply().unwrap();
+    assert_eq!(read(&base, r"C:\b"), b"hello!");
+}
+
+/// What is staged on top of what is staged knows how many names a file has, and
+/// one that is written to where it is keeps when it was created unless that was
+/// set.
+#[test]
+fn windows_staged_names_on_top_of_staged() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    let base = windows::Memory::new_ntfs();
+    base.put(w(r"C:\a"), b"hello").unwrap();
+    let was = base.metadata(w(r"C:\a")).unwrap();
+    let append = windows::OpenOptions::new().append(true).clone();
+
+    let below = windows::Staged::new(base.clone());
+    below.hard_link(w(r"C:\a"), w(r"C:\b")).unwrap();
+    let staged = windows::Staged::new(below.clone());
+
+    for created in [None, Some(5000)] {
+        if let Some(created) = created {
+            let times = windows::FileTimes::new().set_created(created);
+            staged.set_times(w(r"C:\b"), times).unwrap();
+        }
+
+        let mut file = staged.open_with(w(r"C:\a"), &append).unwrap();
+        file.write_all(b"!").unwrap();
+        assert_eq!(staged.operations()[0].name(), "write");
+        let found = staged.metadata(w(r"C:\b")).unwrap();
+        staged.apply().unwrap();
+
+        for name in [r"C:\a", r"C:\b"] {
+            let metadata = below.metadata(w(name)).unwrap();
+            assert_eq!(metadata.len(), found.len());
+            assert_eq!(metadata.created(), created.or(was.created()));
+            assert_eq!(metadata.nlink, Some(2));
+        }
+    }
+
+    below.apply().unwrap();
+    let (a, b) = (base.metadata(w(r"C:\a")), base.metadata(w(r"C:\b")));
+    assert_eq!(a.unwrap(), b.unwrap());
 }
