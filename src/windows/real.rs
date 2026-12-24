@@ -1075,7 +1075,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         // Which is denied for a directory, since that needs a flag that std
         // does not give either.
         let handle = open(path, GENERIC_READ, OPEN_EXISTING, 0)?;
-        Ok(crate::file::erase(StdFile::from(handle)))
+        Ok(crate::file::real(StdFile::from(handle)))
     }
 
     fn open_with(&self, path: &Path, options: &windows::OpenOptions) -> io::Result<File> {
@@ -1111,7 +1111,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         };
 
         let handle = open(path, access, disposition, flags)?;
-        Ok(crate::file::erase(StdFile::from(handle)))
+        Ok(crate::file::real(StdFile::from(handle)))
     }
 
     fn set_permissions(&self, path: &Path, permissions: windows::Permissions) -> io::Result<()> {
@@ -1126,7 +1126,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         // A link is not followed, so that what is there is not written through.
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         let handle = open(path, GENERIC_WRITE, CREATE_NEW, flags)?;
-        Ok(crate::file::erase(StdFile::from(handle)))
+        Ok(crate::file::real(StdFile::from(handle)))
     }
 
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {

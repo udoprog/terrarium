@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use terrarium_core::backend::{
     self, AnyPermissions, FileVTable, FileVTableBuilder, Kind, LockVTable, Stat, Times,
@@ -14,6 +15,17 @@ use terrarium_core::{File, FileId, Lock, unix, windows};
 /// What is erased, which is kept by as many as there are clones.
 struct Value {
     kind: Kind,
+    /// Whether a file has been read.
+    read: AtomicBool,
+}
+
+impl Value {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            read: AtomicBool::new(false),
+        }
+    }
 }
 
 unsafe fn get<'a>(pointer: NonNull<()>) -> &'a Value {
@@ -163,7 +175,7 @@ fn w(path: &str) -> Vec<u16> {
 /// Each is what the method of the same name calls.
 #[test]
 fn unix_entries() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX_FAILS) };
 
     calls(fs.current_dir(), "current_dir");
@@ -215,7 +227,7 @@ fn unix_entries() {
 
 #[test]
 fn windows_entries() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS_FAILS) };
     let (a, b) = (&w(r"C:\a"), &w(r"C:\b"));
 
@@ -270,7 +282,7 @@ fn windows_entries() {
 
 #[test]
 fn what_entries_give() {
-    let value = Arc::new(Value { kind: Kind::Dir });
+    let value = Arc::new(Value::new(Kind::Dir));
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
@@ -318,7 +330,7 @@ fn entries_that_are_missing() {
 
 #[test]
 fn clones_share_what_is_erased() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let a = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     let b = a.clone();
     assert_eq!(Arc::strong_count(&value), 3);
@@ -337,7 +349,7 @@ fn clones_share_what_is_erased() {
 #[test]
 #[cfg(any(unix, windows))]
 fn given_paths() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     #[cfg(unix)]
     let native = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     #[cfg(windows)]
@@ -374,7 +386,7 @@ fn files() {
         })
         .build();
 
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let mut file = unsafe { File::from_raw(erase(&value), &FAILS) };
     calls(file.read(&mut [0; 2]), "read");
     calls(file.read_at(&mut [0; 2], 0), "read_at");
@@ -414,7 +426,7 @@ fn permissions_of_files() {
         })
         .build();
 
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let permissions = AnyPermissions::from(unix::Permissions::from_mode(0o600));
 
     let file = unsafe { File::from_raw(erase(&value), &MISSING) };
@@ -423,6 +435,57 @@ fn permissions_of_files() {
 
     let file = unsafe { File::from_raw(erase(&value), &THERE) };
     calls(file.raw_set_permissions(permissions), "set_permissions");
+}
+
+/// What copies between two files is only given those that have the very same
+/// vtable. Anything else is read from one and written to the other, as is what
+/// has no entry for it.
+#[test]
+fn copies_between_files() {
+    /// What can be read once, and what can be written to.
+    const BUILDER: FileVTableBuilder = FILE_BUILDER
+        .read(|pointer, buf| {
+            let Some(to) = buf.first_chunk_mut() else {
+                return Ok(0);
+            };
+
+            match unsafe { get(pointer) }.read.swap(true, Ordering::Relaxed) {
+                true => Ok(0),
+                false => {
+                    *to = *b"abc";
+                    Ok(3)
+                }
+            }
+        })
+        .write(|_, buf| {
+            assert_eq!(buf, b"abc");
+            Ok(buf.len())
+        });
+
+    static MISSING: FileVTable = BUILDER.build();
+    static THERE: FileVTable = BUILDER
+        .copy_to(|from, to| {
+            let (from, to) = unsafe { (get(from), get(to)) };
+            assert_eq!((from.kind, to.kind), (Kind::File, Kind::Other));
+            Ok(42)
+        })
+        .build();
+    static OTHER: FileVTable = BUILDER.copy_to(|_, _| fail("copy_to")).build();
+
+    let copy = |from: &'static FileVTable, to: &'static FileVTable| {
+        let a = Arc::new(Value::new(Kind::File));
+        let b = Arc::new(Value::new(Kind::Other));
+        let from = unsafe { File::from_raw(erase(&a), from) };
+        let to = unsafe { File::from_raw(erase(&b), to) };
+        from.copy_to(&to)
+    };
+
+    assert_eq!(copy(&THERE, &THERE).unwrap(), 42);
+    assert_eq!(copy(&MISSING, &MISSING).unwrap(), 3);
+    assert_eq!(copy(&THERE, &MISSING).unwrap(), 3);
+    assert_eq!(copy(&MISSING, &THERE).unwrap(), 3);
+    assert_eq!(copy(&THERE, &OTHER).unwrap(), 3);
+    calls(copy(&OTHER, &OTHER), "copy_to");
 }
 
 /// What reads a directory, whose names are those that are left.
@@ -480,7 +543,7 @@ fn reader(value: &Arc<Value>, names: &[&'static str]) -> NonNull<()> {
 /// it keeps for longer than what it was read with.
 #[test]
 fn directories() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
 
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     let pointer = reader(&value, &["c", "", "a"]);
@@ -520,7 +583,7 @@ fn types_of_entries() {
         })
         .build();
 
-    let value = Arc::new(Value { kind: Kind::Dir });
+    let value = Arc::new(Value::new(Kind::Dir));
 
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     let pointer = reader(&value, &["c", "a"]);
@@ -544,9 +607,7 @@ fn types_of_entries() {
     assert!(read(&value, &LINKS).unwrap().is_dir());
     calls(read(&value, &WINDOWS_FAILS), "symlink_metadata");
 
-    let link = Arc::new(Value {
-        kind: Kind::Symlink,
-    });
+    let link = Arc::new(Value::new(Kind::Symlink));
     let expected = windows::FileType::from_kind(Kind::Symlink).with_directory(true);
     assert!(read(&link, &LINKS).unwrap() == expected);
 }
@@ -556,7 +617,7 @@ fn types_of_entries() {
 fn locks() {
     static VTABLE: LockVTable = unsafe { LockVTable::new(drop_value) };
 
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
     let lock = unsafe { Lock::from_raw(erase(&value), &VTABLE) };
     assert_eq!(Arc::strong_count(&value), 2);
     assert_eq!(format!("{lock:?}"), "Lock { .. }");
@@ -617,7 +678,7 @@ fn auto_traits() {
 /// None of these say what is erased, which can be anything.
 #[test]
 fn debug() {
-    let value = Arc::new(Value { kind: Kind::File });
+    let value = Arc::new(Value::new(Kind::File));
 
     let fs = unsafe { unix::Filesystem::from_raw(erase(&value), &UNIX) };
     assert_eq!(format!("{fs:?}"), "Filesystem { .. }");

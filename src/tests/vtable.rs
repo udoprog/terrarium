@@ -63,6 +63,13 @@ fn every_entry(fs: &Filesystem) {
         .unwrap();
     drop(file);
 
+    let from = fs.open(p("dir/file")).unwrap();
+    let to = fs.create_new(p("copied")).unwrap();
+    assert_eq!(from.copy_to(&to).unwrap(), 5);
+    drop((from, to));
+    assert_eq!(fs.read(p("copied")).unwrap(), b"hello");
+    fs.remove_file(p("copied")).unwrap();
+
     let mut data = String::new();
     fs.open(p("dir/file"))
         .unwrap()

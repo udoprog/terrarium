@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use std::sync::Mutex;
 
-use terrarium_core::backend::{AnyPermissions, FileVTable};
+use terrarium_core::backend::{AnyPermissions, FileVTable, FileVTableBuilder};
 
 use crate::File;
 use crate::metadata::Stat;
@@ -159,7 +159,7 @@ where
     // SAFETY: Each entry is only called with a pointer to the `T` that was
     // leaked in `erase`, which is alive until `drop` is called with it,
     // and which can be used from any thread and several at once, as `Io` says.
-    const VTABLE: &'static FileVTable = &unsafe {
+    const BUILDER: FileVTableBuilder = unsafe {
         FileVTable::builder(|pointer| drop(Box::from_raw(pointer.cast::<T>().as_ptr())))
             .read(|pointer, buf| Self::get(pointer).read(buf))
             .read_at(|pointer, buf, offset| Self::get(pointer).read_at(buf, offset))
@@ -172,11 +172,42 @@ where
             .metadata(|pointer| Self::get(pointer).metadata().map(Stat::into))
             .set_times(|pointer, times| Self::get(pointer).set_times(times.into()))
             .set_permissions(|pointer, permissions| Self::get(pointer).set_permissions(permissions))
-            .build()
     };
+
+    #[cfg(any(feature = "memory", feature = "staged"))]
+    const VTABLE: &'static FileVTable = &Self::BUILDER.build();
+}
+
+/// The vtable of every file of the operating system. It is a `static` since two
+/// files are told to both be one by having the same, which a `const` can have
+/// several copies of.
+#[cfg(any(unix, windows))]
+static REAL: FileVTable = VTableOf::<std::fs::File>::BUILDER
+    .copy_to(|from, to| {
+        // SAFETY: Both are to a file that was leaked in `real`, and are alive
+        // for as long as this is called.
+        let (mut from, mut to) = unsafe {
+            (
+                VTableOf::<std::fs::File>::get(from),
+                VTableOf::<std::fs::File>::get(to),
+            )
+        };
+
+        io::copy(&mut from, &mut to)
+    })
+    .build();
+
+/// Wrap a file of the operating system.
+#[cfg(any(unix, windows))]
+pub(crate) fn real(file: std::fs::File) -> File {
+    let pointer = NonNull::from(Box::leak(Box::new(file))).cast();
+    // SAFETY: The vtable is the one for what was just leaked, which only
+    // the file has the pointer to.
+    unsafe { File::from_raw(pointer, &REAL) }
 }
 
 /// Wrap a value which does what a file does as a file.
+#[cfg(any(feature = "memory", feature = "staged"))]
 pub(crate) fn erase<T>(file: T) -> File
 where
     T: Io + 'static,

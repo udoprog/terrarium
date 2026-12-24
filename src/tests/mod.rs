@@ -423,6 +423,7 @@ tests!(
     counting_names,
     owners,
     copying,
+    copying_open_files,
     directories,
     building_directories,
     links,
@@ -970,6 +971,63 @@ fn copying(env: &Env) {
     assert_eq!(copy("nope", "new"), Err(NotFound));
     assert_eq!(copy("a", "nope/new"), Err(NotFound));
     assert_eq!(env.kind("new"), Err(NotFound));
+}
+
+/// What is left of one open file is copied to where another is, which moves
+/// both, and which is between any two filesystems.
+fn copying_open_files(env: &Env) {
+    let other = Filesystem::from(Memory::new());
+    other.create_dir_all("/").unwrap();
+    let (dir, real) = (tempfile::tempdir().unwrap(), Filesystem::from(Real));
+    let there = dir.path().join("other");
+    let both = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .clone();
+
+    // More than what is copied at once.
+    let long = "0123456789".repeat(5_000);
+    env.write("from", &long);
+
+    let check = |from: &mut crate::File, to: &mut crate::File| {
+        to.write_all(b"<replaced>").unwrap();
+        to.seek(SeekFrom::Start(1)).unwrap();
+        from.seek(SeekFrom::Start(3)).unwrap();
+        let count = long.len() as u64 - 3;
+        assert_eq!(from.copy_to(to).unwrap(), count);
+        assert_eq!(from.stream_position().unwrap(), count + 3);
+        assert_eq!(to.stream_position().unwrap(), count + 1);
+
+        // There is nothing left.
+        assert_eq!(from.copy_to(to).unwrap(), 0);
+
+        to.write_all(b">").unwrap();
+        to.seek(SeekFrom::Start(0)).unwrap();
+        let mut data = String::new();
+        to.read_to_string(&mut data).unwrap();
+        assert!(data == format!("<{}>", &long[3..]));
+    };
+
+    let open = |path: &str| env.fs.open_with(env.path(path), &both).unwrap();
+    check(&mut env.fs.open(env.path("from")).unwrap(), &mut open("to"));
+
+    for (fs, path) in [(&other, Path::new("/other")), (&real, &there)] {
+        let mut to = fs.open_with(path, &both).unwrap();
+        check(&mut env.fs.open(env.path("from")).unwrap(), &mut to);
+        drop(to);
+
+        fs.write(path, &long).unwrap();
+        check(&mut fs.open(path).unwrap(), &mut open("back"));
+    }
+
+    // What can't be read from or written to says so, like with std.
+    let read = env.fs.open(env.path("from")).unwrap();
+    let write = env.fs.create_new(env.path("written")).unwrap();
+    read.copy_to(&read).unwrap_err();
+    write.copy_to(&write).unwrap_err();
+    assert_eq!(env.read("written").as_deref(), Ok(""));
 }
 
 fn directories(env: &Env) {

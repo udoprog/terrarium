@@ -8,7 +8,7 @@ use std::string::String;
 use alloc::vec::Vec;
 
 use core::fmt;
-use core::ptr::NonNull;
+use core::ptr::{self, NonNull};
 
 use crate::metadata::Stat;
 #[cfg(any(unix, windows))]
@@ -424,6 +424,51 @@ impl File {
     #[cfg(any(unix, windows))]
     pub fn set_permissions(&self, permissions: Permissions) -> io::Result<()> {
         self.raw_set_permissions(permissions.into_native().into())
+    }
+
+    /// Copy what is left to read of this file to where the next write to `to`
+    /// happens, like [`std::io::copy`], returning how many bytes that was.
+    /// Where the next read or write happens moves in both.
+    ///
+    /// Between two files of the operating system this is done the way that std
+    /// does it between its own, which on Linux leaves it to the system. That
+    /// can be faster, and can share what is copied on filesystems that support
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this can't be read from or `to` can't be written to,
+    /// by which time some of it can have been copied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::{Seek, SeekFrom};
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/from", b"hello world")?;
+    ///
+    /// let mut from = fs.open(Path::new("/from"))?;
+    /// from.seek(SeekFrom::Start(6))?;
+    /// let to = fs.create_new(Path::new("/to"))?;
+    /// assert_eq!(from.copy_to(&to)?, 5);
+    /// assert_eq!(fs.read("/to")?, b"world");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn copy_to(&self, to: &Self) -> io::Result<u64> {
+        // What another vtable is for is not known to the entry, so it can't be
+        // given what is behind it.
+        if ptr::eq(self.vtable, to.vtable)
+            && let Some(copy_to) = self.vtable.copy_to
+        {
+            // SAFETY: The vtable is for what both pointers are to, which are
+            // kept alive for as long as the files are.
+            return unsafe { copy_to(self.pointer, to.pointer) };
+        }
+
+        io::copy(&mut &*self, &mut &*to)
     }
 }
 
