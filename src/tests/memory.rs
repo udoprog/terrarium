@@ -69,7 +69,8 @@ fn between_filesystems() {
     let error = fs.hard_link("/file", "/mnt/file").unwrap_err();
     assert_eq!(error.kind(), CrossesDevices);
     assert_eq!(fs.remove_dir("/mnt").unwrap_err().kind(), ResourceBusy);
-    assert_eq!(walked(fs.clone(), "/"), [native("/file"), native("/mnt")]);
+    assert_eq!(walked(fs.clone(), "/"), [native("/file")]);
+    assert!(fs.metadata("/mnt").unwrap().is_dir());
 }
 
 /// What is about to be done is given with paths, and can be refused.
@@ -971,6 +972,11 @@ mod windows {
         fs.create_dir_all(w(r"C:\dir\sub")).unwrap();
         fs.symlink(w("sub"), w(r"C:\dir\link")).unwrap();
         fs.set_current_dir(w(r"C:\dir")).unwrap();
+
+        // A name like any other, unless it is the null device.
+        let absolute = fs.absolute(w("nul")).unwrap();
+        assert_eq!(text(absolute.as_wide()), r"C:\dir\nul");
+        fs.nul_device(true);
 
         let staged = windows::Staged::new(fs.clone());
         let erased = windows::Filesystem::from(fs.clone());

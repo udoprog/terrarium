@@ -427,6 +427,11 @@ impl Dispatch for Windows {
         windows_path(self.inner.canonicalize(&windows_units(path)?)?.into_vec())
     }
 
+    #[cfg(windows)]
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        windows_path(self.inner.absolute(&windows_units(path)?)?.into_vec())
+    }
+
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.inner.create_dir_all(&windows_units(path)?)
     }

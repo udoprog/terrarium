@@ -48,6 +48,11 @@ pub(super) trait Dispatch: Send + Sync + 'static {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
+    #[cfg(windows)]
+    fn absolute(&self, _: &Path) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn read_dir(&self, path: &Path) -> io::Result<ReadDir>;
 
     #[cfg(unix)]
@@ -212,8 +217,8 @@ where
     }
 
     #[cfg(windows)]
-    fn absolute(&self, _: &native::Path) -> io::Result<native::PathBuf> {
-        Err(io::ErrorKind::Unsupported.into())
+    fn absolute(&self, path: &native::Path) -> io::Result<native::PathBuf> {
+        self.inner.absolute(&std(path)).map(native::PathBuf::from)
     }
 
     #[cfg(windows)]
