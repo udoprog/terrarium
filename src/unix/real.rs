@@ -52,13 +52,24 @@ use libc::{
 /// let mut path = dir.path().as_os_str().as_bytes().to_vec();
 /// path.extend_from_slice(b"/dir");
 ///
-/// let fs = unix::Real;
+/// let fs = unix::Real::new();
 /// fs.create_dir_all(&path)?;
 /// assert!(fs.metadata(&path)?.is_dir());
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Real;
+pub struct Real {
+    _private: (),
+}
+
+impl Real {
+    /// Make the filesystem of the operating system.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { _private: () }
+    }
+}
 
 /// The longest path which is ended on the stack, with what ends it.
 const STACK: usize = 512;
@@ -908,8 +919,8 @@ fn into_itself(from: &Path, to: &Path) -> io::Result<bool> {
         parent
     };
 
-    let from = Real.canonicalize(from)?;
-    let parent = Real.canonicalize(parent)?;
+    let from = Real::new().canonicalize(from)?;
+    let parent = Real::new().canonicalize(parent)?;
 
     Ok(parent
         .as_bytes()
@@ -1166,7 +1177,11 @@ impl crate::unix::filesystem::Dispatch for Real {
         let entries = ReadDir {
             dir: Some(Dir::open(path)?),
         };
-        Ok(crate::unix::read_dir::erase(path, entries, Self.into()))
+        Ok(crate::unix::read_dir::erase(
+            path,
+            entries,
+            Self::new().into(),
+        ))
     }
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {

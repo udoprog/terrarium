@@ -157,7 +157,7 @@ impl FileType {
     #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
     /// use terrarium::unix;
     ///
-    /// let null = unix::Real
+    /// let null = unix::Real::new()
     ///     .read_dir(b"/dev")?
     ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == b"null"))
     ///     .unwrap()?;
@@ -200,7 +200,7 @@ impl FileType {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let _listener = UnixListener::bind(dir.path().join("socket"))?;
-    /// let entry = unix::Real
+    /// let entry = unix::Real::new()
     ///     .read_dir(unix::PathBuf::from(dir.path().to_owned()))?
     ///     .next()
     ///     .unwrap()?;

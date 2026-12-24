@@ -519,7 +519,7 @@ impl windows::Real {
     /// ```
     /// use terrarium::windows;
     ///
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let current = std::path::PathBuf::from(fs.current_dir()?);
     /// assert_eq!(current, std::env::current_dir()?);
     /// # Ok::<(), std::io::Error>(())
@@ -544,7 +544,7 @@ impl windows::Real {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// # let previous = fs.current_dir()?;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.set_current_dir(path("."))?;
@@ -569,7 +569,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.metadata(path("link"))?.is_file());
@@ -593,7 +593,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.symlink_metadata(path("link"))?.is_symlink());
@@ -612,7 +612,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.is_file(path("link")));
@@ -633,7 +633,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.create_dir_all(path("dir"))?;
     /// assert!(fs.is_dir(path("dir")));
@@ -654,7 +654,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("missing"), path("link"))?;
     /// assert!(fs.is_symlink(path("link")));
@@ -676,7 +676,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("missing"), path("link"))?;
     /// assert!(fs.exists(path("file")));
@@ -701,7 +701,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert!(fs.try_exists(path("file"))?);
     /// assert!(!fs.try_exists(path("missing"))?);
@@ -725,7 +725,7 @@ impl windows::Real {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert_eq!(fs.file_name(path("file"))?, w("file"));
     /// # Ok::<(), std::io::Error>(())
@@ -748,7 +748,7 @@ impl windows::Real {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.symlink(w("target"), path("link"))?;
     /// assert_eq!(fs.read_link(path("link"))?, windows::Path::new(&w("target")));
     /// # Ok::<(), std::io::Error>(())
@@ -770,7 +770,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.symlink(path("dir"), path("link"))?;
     /// assert_eq!(fs.canonicalize(path("link"))?, fs.canonicalize(path("dir"))?);
@@ -793,7 +793,7 @@ impl windows::Real {
     /// use terrarium::windows;
     ///
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let current = fs.current_dir()?;
     /// assert_eq!(fs.absolute(&w("."))?, current);
     /// assert_eq!(fs.absolute(&w(r"C:\link\..\file"))?, windows::Path::new(&w(r"C:\file")));
@@ -817,7 +817,7 @@ impl windows::Real {
     /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let entry = fs.read_dir(path("."))?.next().unwrap()?;
     /// assert_eq!(entry.file_name(), w("file"));
@@ -841,7 +841,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let nested = windows::PathBuf::from(dir.path().join("one").join("two"));
     /// fs.create_dir_all(&nested)?;
     /// assert!(fs.metadata(&nested)?.is_dir());
@@ -864,7 +864,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let builder = windows::DirBuilder::new();
     /// fs.create_dir_with(path("dir"), &builder)?;
     /// assert!(fs.create_dir_with(path("dir"), &builder).is_err());
@@ -891,7 +891,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut permissions = fs.metadata(path("file"))?.permissions();
     /// permissions.set_readonly(true);
@@ -921,7 +921,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
     /// let times = windows::FileTimes::new().set_modified(time);
@@ -947,7 +947,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// let time = windows::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
@@ -979,7 +979,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut data = String::new();
     /// fs.open(path("file"))?.read_to_string(&mut data)?;
@@ -1004,7 +1004,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("log"), b"one\n")?;
     /// fs.open_with(path("log"), windows::OpenOptions::new().append(true))?
     ///     .write_all(b"two\n")?;
@@ -1033,7 +1033,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.create_new(path("file"))?.write_all(b"hello")?;
     /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -1055,7 +1055,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert_eq!(std::fs::read(dir.path().join("link"))?, b"hello");
@@ -1078,7 +1078,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.hard_link(path("file"), path("other"))?;
     /// assert_eq!(fs.metadata(path("file"))?.id(), fs.metadata(path("other"))?.id());
@@ -1101,7 +1101,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.copy(path("file"), path("copy"))?;
     /// assert_eq!(std::fs::read(dir.path().join("copy"))?, b"hello");
@@ -1124,7 +1124,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("a"), b"one")?;
     /// std::fs::write(dir.path().join("b"), b"two")?;
     /// fs.rename(path("a"), path("b"))?;
@@ -1150,7 +1150,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("a"), b"one")?;
     /// std::fs::write(dir.path().join("b"), b"two")?;
     /// let error = fs.rename_new(path("a"), path("b")).unwrap_err();
@@ -1178,7 +1178,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("a"), b"a")?;
     /// std::fs::write(dir.path().join("b"), b"bb")?;
     /// let error = fs.exchange(path("a"), path("b")).unwrap_err();
@@ -1202,7 +1202,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.remove_file(path("file"))?;
     /// assert!(fs.metadata(path("file")).is_err());
@@ -1225,7 +1225,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.remove_dir(path("dir"))?;
     /// assert!(fs.metadata(path("dir")).is_err());
@@ -1248,7 +1248,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// std::fs::create_dir_all(dir.path().join("dir").join("sub"))?;
     /// std::fs::write(dir.path().join("dir").join("sub").join("file"), b"hello")?;
     /// fs.remove_dir_all(path("dir"))?;
@@ -1272,7 +1272,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let lock = fs.try_lock(path("lock"))?;
     /// assert!(lock.is_some());
     /// assert!(fs.try_lock(path("lock"))?.is_none());
@@ -1297,7 +1297,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let lock = fs.lock(path("lock"))?;
     /// assert!(fs.try_lock(path("lock"))?.is_none());
     /// drop(lock);
@@ -1321,7 +1321,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let one = fs.try_lock_shared(path("lock"))?;
     /// let two = fs.try_lock_shared(path("lock"))?;
     /// assert!(one.is_some() && two.is_some());
@@ -1345,7 +1345,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// let one = fs.lock_shared(path("lock"))?;
     /// let two = fs.lock_shared(path("lock"))?;
     /// drop(one);
@@ -1369,7 +1369,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.symlink(path("dir"), path("link"))?;
     /// assert!(fs.is_symlink_dir(path("link"))?);
@@ -1392,7 +1392,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.symlink_dir(path("missing"), path("link"))?;
     /// assert!(fs.is_symlink_dir(path("link"))?);
     /// # Ok::<(), std::io::Error>(())
@@ -1414,7 +1414,7 @@ impl windows::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| windows::PathBuf::from(dir.path().join(name));
-    /// let fs = windows::Real;
+    /// let fs = windows::Real::new();
     /// fs.symlink_file(path("missing"), path("link"))?;
     /// assert!(!fs.is_symlink_dir(path("link"))?);
     /// # Ok::<(), std::io::Error>(())

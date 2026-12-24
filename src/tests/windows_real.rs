@@ -31,7 +31,7 @@ type Entries = Vec<(OsString, OsString)>;
 /// The names and paths in a directory, by what is read with `windows::Real`
 /// and with std.
 fn both(path: &Path) -> (Entries, Entries) {
-    let mut ours = windows::Real
+    let mut ours = windows::Real::new()
         .read_dir(units(path))
         .unwrap()
         .map(|entry| {
@@ -142,7 +142,7 @@ fn junction(target: &Path, path: &Path) {
 /// it is the path that is given, while a file is not removed.
 #[test]
 fn remove_dir_all_does_not_follow_links() {
-    let fs = windows::Real;
+    let fs = windows::Real::new();
     let dir = tempfile::tempdir().unwrap();
     let kept = dir.path().join("kept");
     let file = kept.join("file");
@@ -216,7 +216,7 @@ fn remove_dir_all_of_a_drive() {
     assert_eq!(whole, current.canonicalize().unwrap());
     assert!(whole.ends_with("work"));
 
-    windows::Real.remove_dir_all(drive).unwrap_err();
+    windows::Real::new().remove_dir_all(drive).unwrap_err();
 }
 
 /// A path that is short but relative is long once it is made whole, if the
@@ -236,7 +236,7 @@ fn relative_paths_that_are_long_once_whole() {
         return;
     }
 
-    let fs = windows::Real;
+    let fs = windows::Real::new();
     let current = std::env::current_dir().unwrap();
     let drive = units(&current)[..2].to_vec();
     let name = "n".repeat(100);
@@ -309,7 +309,7 @@ fn links_at_canonical_paths_have_the_type_of_what_they_lead_to() {
     std::fs::create_dir(root.join("links")).unwrap();
     std::fs::write(root.join("file"), b"hello").unwrap();
 
-    let fs = windows::Real;
+    let fs = windows::Real::new();
 
     for (n, (target, is_dir)) in [
         (r"..\dir", true),
@@ -377,7 +377,7 @@ fn read_dir_of_a_drive_is_its_current_directory() {
 #[test]
 fn current_directories_of_drives() {
     for drive in b'A'..=b'Z' {
-        let current = Dispatch::current_dir_of(&windows::Real, drive).unwrap();
+        let current = Dispatch::current_dir_of(&windows::Real::new(), drive).unwrap();
         let std = std::path::absolute(format!("{}:", char::from(drive))).unwrap();
         assert_eq!(current.as_wide(), units(&std));
     }
@@ -385,7 +385,7 @@ fn current_directories_of_drives() {
 
 #[test]
 fn read_dir_of_nothing_is_not_found() {
-    let ours = windows::Real.read_dir([]).unwrap_err();
+    let ours = windows::Real::new().read_dir([]).unwrap_err();
     let std = std::fs::read_dir("").unwrap_err();
     assert_eq!(ours.kind(), std.kind());
     assert_eq!(ours.raw_os_error(), std.raw_os_error());
@@ -399,7 +399,7 @@ fn locked_errors_in_memory() {
 
     for (shared, expected) in [(false, [locked; 4]), (true, [None, locked, locked, None])] {
         let dir = tempfile::tempdir().unwrap();
-        let real = locked_errors(&windows::Real.into(), &units(dir.path()), shared);
+        let real = locked_errors(&windows::Real::new().into(), &units(dir.path()), shared);
 
         let fs = windows::Memory::new_ntfs();
         let root = units(Path::new(r"C:\dir"));
@@ -458,9 +458,9 @@ fn staged_writes_to_linked() {
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     std::fs::write(&a, b"hello").unwrap();
     std::fs::hard_link(&a, &b).unwrap();
-    let id = windows::Real.metadata(units(&a)).unwrap().id();
+    let id = windows::Real::new().metadata(units(&a)).unwrap().id();
 
-    let staged = windows::Staged::new(windows::Real);
+    let staged = windows::Staged::new(windows::Real::new());
     let append = |data: &[u8]| {
         let options = windows::OpenOptions::new().append(true).clone();
         let mut file = staged.open_with(units(&a), &options).unwrap();
@@ -481,7 +481,7 @@ fn staged_writes_to_linked() {
     staged.apply().unwrap();
     assert_eq!(std::fs::read(&b).unwrap(), b"hello!?");
     assert_eq!(std::fs::metadata(&b).unwrap().file_attributes(), attributes);
-    assert_eq!(windows::Real.metadata(units(&b)).unwrap().id(), id);
+    assert_eq!(windows::Real::new().metadata(units(&b)).unwrap().id(), id);
 
     // Which only lets others read it for as long as it is open.
     let open = std::fs::OpenOptions::new()
@@ -512,8 +512,8 @@ fn attributes_like_std(dir: &Path) {
     use crate::windows::{DirEntryExt as _, MetadataExt as _};
 
     for fs in [
-        crate::Filesystem::from(crate::Real),
-        crate::Staged::new(crate::Real).into(),
+        crate::Filesystem::from(crate::Real::new()),
+        crate::Staged::new(crate::Real::new()).into(),
     ] {
         for entry in fs.read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -542,11 +542,13 @@ fn permissions_like_std() {
     );
     std::fs::write(&file, "hello").unwrap();
     std::fs::create_dir(&sub).unwrap();
-    windows::Real.symlink(units(&file), units(&link)).unwrap();
+    windows::Real::new()
+        .symlink(units(&file), units(&link))
+        .unwrap();
 
     let attributes = |path: &Path| std::fs::symlink_metadata(path).unwrap().file_attributes();
     let ours = |path: &Path| {
-        let metadata = windows::Real.symlink_metadata(units(path)).unwrap();
+        let metadata = windows::Real::new().symlink_metadata(units(path)).unwrap();
         assert_eq!(metadata.file_attributes(), attributes(path));
         metadata.permissions()
     };
@@ -565,7 +567,7 @@ fn permissions_like_std() {
         let mut permissions = ours(path);
         assert!(!permissions.readonly());
         permissions.set_readonly(true);
-        windows::Real
+        windows::Real::new()
             .set_permissions(units(path), permissions)
             .unwrap();
         assert_eq!(attributes(path), before | FILE_ATTRIBUTE_READONLY);
@@ -573,7 +575,7 @@ fn permissions_like_std() {
         attributes_like_std(dir.path());
 
         permissions.set_readonly(false);
-        windows::Real
+        windows::Real::new()
             .set_permissions(units(path), permissions)
             .unwrap();
         assert_eq!(attributes(path), before);
@@ -588,7 +590,7 @@ fn permissions_like_std() {
     let mut permissions = ours(&other);
     assert!(permissions.readonly());
     permissions.set_readonly(false);
-    windows::Real
+    windows::Real::new()
         .set_permissions(units(&other), permissions)
         .unwrap();
     assert!(!std::fs::metadata(&other).unwrap().permissions().readonly());
@@ -618,7 +620,7 @@ fn staged_replaces_only_read(moved: bool, linked: bool) -> bool {
     };
 
     let root = root.to_str().unwrap();
-    let only_read = super::windows_open::replaces(windows::Real, root, moved, before);
+    let only_read = super::windows_open::replaces(windows::Real::new(), root, moved, before);
     assert_eq!(is_only_read(&a), only_read);
 
     if linked {
@@ -666,7 +668,7 @@ fn staged_leaves_open_only_read() {
 
     set(&a, true);
 
-    let staged = windows::Staged::new(windows::Real);
+    let staged = windows::Staged::new(windows::Real::new());
     staged.rename(units(&b), units(&a)).unwrap();
 
     let open = std::fs::File::open(&a).unwrap();

@@ -2013,7 +2013,7 @@ fn dropping_does_nothing() {
 
 #[test]
 fn relative_paths() {
-    let base: Filesystem = Real.into();
+    let base: Filesystem = Real::new().into();
     let fs: Filesystem = Staged::new(base.clone()).into();
     let path = p("Cargo.toml");
     assert_eq!(fs.read(path).unwrap(), base.read(path).unwrap());

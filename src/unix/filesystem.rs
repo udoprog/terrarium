@@ -438,7 +438,7 @@ impl unix::Real {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let current = std::path::PathBuf::from(fs.current_dir()?);
     /// assert_eq!(current, std::env::current_dir()?);
     /// # Ok::<(), std::io::Error>(())
@@ -462,7 +462,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// # let previous = fs.current_dir()?;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.set_current_dir(path("."))?;
@@ -487,7 +487,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.metadata(path("link"))?.is_file());
@@ -511,7 +511,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.symlink_metadata(path("link"))?.is_symlink());
@@ -530,7 +530,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert!(fs.is_file(path("link")));
@@ -551,7 +551,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.create_dir_all(path("dir"))?;
     /// assert!(fs.is_dir(path("dir")));
@@ -572,7 +572,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("missing"), path("link"))?;
     /// assert!(fs.is_symlink(path("link")));
@@ -594,7 +594,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("missing"), path("link"))?;
     /// assert!(fs.exists(path("file")));
@@ -619,7 +619,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert!(fs.try_exists(path("file"))?);
     /// assert!(!fs.try_exists(path("missing"))?);
@@ -642,7 +642,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert_eq!(fs.file_name(path("file"))?, b"file");
     /// # Ok::<(), std::io::Error>(())
@@ -664,7 +664,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// fs.symlink(b"target", path("link"))?;
     /// assert_eq!(fs.read_link(path("link"))?, unix::Path::new(&b"target"));
     /// # Ok::<(), std::io::Error>(())
@@ -686,7 +686,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.symlink(path("dir"), path("link"))?;
     /// assert_eq!(fs.canonicalize(path("link"))?, fs.canonicalize(path("dir"))?);
@@ -708,7 +708,7 @@ impl unix::Real {
     /// ```
     /// use terrarium::unix;
     ///
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let current = fs.current_dir()?;
     /// assert_eq!(fs.absolute(b".")?, current);
     /// assert_eq!(fs.absolute(b"/link/../file")?, unix::Path::new("/link/../file"));
@@ -731,7 +731,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let entry = fs.read_dir(path("."))?.next().unwrap()?;
     /// assert_eq!(entry.file_name(), b"file");
@@ -755,7 +755,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("program"), b"binary")?;
     /// assert!(fs.capabilities(path("program"))?.is_empty());
     /// # Ok::<(), std::io::Error>(())
@@ -777,7 +777,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let nested = unix::PathBuf::from(dir.path().join("one").join("two"));
     /// fs.create_dir_all(&nested)?;
     /// assert!(fs.metadata(&nested)?.is_dir());
@@ -800,7 +800,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let builder = unix::DirBuilder::new();
     /// fs.create_dir_with(path("dir"), &builder)?;
     /// assert!(fs.create_dir_with(path("dir"), &builder).is_err());
@@ -827,7 +827,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.set_permissions(path("dir"), unix::Permissions::from_mode(0o700))?;
     /// assert_eq!(fs.metadata(path("dir"))?.permissions().mode(), 0o700);
@@ -854,7 +854,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let time = unix::SystemTime::from_secs(1);
     /// let times = unix::FileTimes::new().set_modified(time);
@@ -879,7 +879,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// let time = unix::SystemTime::from_secs(1);
@@ -911,7 +911,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut data = String::new();
     /// fs.open(path("file"))?.read_to_string(&mut data)?;
@@ -936,7 +936,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("log"), b"one\n")?;
     /// fs.open_with(path("log"), unix::OpenOptions::new().append(true))?
     ///     .write_all(b"two\n")?;
@@ -965,7 +965,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// fs.create_new(path("file"))?.write_all(b"hello")?;
     /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -987,7 +987,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(path("file"), path("link"))?;
     /// assert_eq!(std::fs::read(dir.path().join("link"))?, b"hello");
@@ -1010,7 +1010,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.hard_link(path("file"), path("other"))?;
     /// assert_eq!(fs.metadata(path("file"))?.id(), fs.metadata(path("other"))?.id());
@@ -1033,7 +1033,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.copy(path("file"), path("copy"))?;
     /// assert_eq!(std::fs::read(dir.path().join("copy"))?, b"hello");
@@ -1056,7 +1056,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("a"), b"one")?;
     /// std::fs::write(dir.path().join("b"), b"two")?;
     /// fs.rename(path("a"), path("b"))?;
@@ -1082,7 +1082,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("a"), b"one")?;
     /// std::fs::write(dir.path().join("b"), b"two")?;
     /// let error = fs.rename_new(path("a"), path("b")).unwrap_err();
@@ -1108,7 +1108,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("a"), b"a")?;
     /// std::fs::write(dir.path().join("b"), b"bb")?;
     /// fs.exchange(path("a"), path("b"))?;
@@ -1132,7 +1132,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.remove_file(path("file"))?;
     /// assert!(fs.metadata(path("file")).is_err());
@@ -1155,7 +1155,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// fs.create_dir_all(path("dir"))?;
     /// fs.remove_dir(path("dir"))?;
     /// assert!(fs.metadata(path("dir")).is_err());
@@ -1178,7 +1178,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// std::fs::create_dir_all(dir.path().join("dir").join("sub"))?;
     /// std::fs::write(dir.path().join("dir").join("sub").join("file"), b"hello")?;
     /// fs.remove_dir_all(path("dir"))?;
@@ -1202,7 +1202,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let lock = fs.try_lock(path("lock"))?;
     /// assert!(lock.is_some());
     /// assert!(fs.try_lock(path("lock"))?.is_none());
@@ -1227,7 +1227,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let lock = fs.lock(path("lock"))?;
     /// assert!(fs.try_lock(path("lock"))?.is_none());
     /// drop(lock);
@@ -1251,7 +1251,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let one = fs.try_lock_shared(path("lock"))?;
     /// let two = fs.try_lock_shared(path("lock"))?;
     /// assert!(one.is_some() && two.is_some());
@@ -1275,7 +1275,7 @@ impl unix::Real {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
-    /// let fs = unix::Real;
+    /// let fs = unix::Real::new();
     /// let one = fs.lock_shared(path("lock"))?;
     /// let two = fs.lock_shared(path("lock"))?;
     /// drop(one);

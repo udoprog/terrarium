@@ -69,13 +69,24 @@ use crate::{File, FileId, Kind, Lock};
 /// let mut path = dir.path().as_os_str().encode_wide().collect::<Vec<_>>();
 /// path.extend(r"\dir".encode_utf16());
 ///
-/// let fs = windows::Real;
+/// let fs = windows::Real::new();
 /// fs.create_dir_all(&path)?;
 /// assert!(fs.metadata(&path)?.is_dir());
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Real;
+pub struct Real {
+    _private: (),
+}
+
+impl Real {
+    /// Make the filesystem of the operating system.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { _private: () }
+    }
+}
 
 /// How long a path can be before it has to be written so that Windows does
 /// not stop at the length that paths once had, which is less for directories
@@ -1070,7 +1081,7 @@ impl crate::windows::filesystem::Dispatch for Real {
         Ok(crate::windows::read_dir::erase(
             path,
             read_dir(path)?,
-            Self.into(),
+            Self::new().into(),
         ))
     }
 

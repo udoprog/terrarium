@@ -220,11 +220,11 @@ fn memory(profile: Profile) -> (Memory, PathBuf) {
 /// Everything that a script is compared on, with the real filesystem first.
 fn subjects() -> Vec<Subject> {
     let (dir, root) = real_root();
-    let profile = Profile::of(&Real.into(), &root);
+    let profile = Profile::of(&Real::new().into(), &root);
 
     let mut out = Vec::from([Subject {
         name: "real",
-        fs: Real.into(),
+        fs: Real::new().into(),
         staged: None,
         root,
         _keep: Some(dir),
@@ -240,7 +240,7 @@ fn subjects() -> Vec<Subject> {
     });
 
     let (dir, root) = real_root();
-    let staged = Staged::new(Real);
+    let staged = Staged::new(Real::new());
     out.push(Subject {
         name: "staged on real",
         fs: staged.clone().into(),
@@ -550,7 +550,7 @@ fn std_step(root: &Path, line: &str) -> String {
             );
             return format!("ok {asked}");
         }
-        _ => return step(&Real.into(), root, line),
+        _ => return step(&Real::new().into(), root, line),
     };
 
     match result {
@@ -572,7 +572,7 @@ fn like_std(scripts: &[(&str, &[&str])]) {
 
         for (n, line) in lines.iter().enumerate() {
             let expected = std_step(&std, line);
-            let got = step(&Real.into(), &real, line);
+            let got = step(&Real::new().into(), &real, line);
 
             if got != expected {
                 failures.push(format!(
@@ -593,7 +593,7 @@ fn like_std(scripts: &[(&str, &[&str])]) {
 #[test]
 fn set_up_like_what_is_real() {
     let (_dir, root) = real_root();
-    let real = Profile::of(&Real.into(), &root);
+    let real = Profile::of(&Real::new().into(), &root);
 
     let fs = Memory::new_platform();
     let root = fs.current_dir().unwrap().join("tmp");
@@ -3658,9 +3658,9 @@ fn making_absolute() {
     memory.set_current_dir(&current).unwrap();
 
     let subjects: [(&str, Filesystem); 4] = [
-        ("real", Real.into()),
+        ("real", Real::new().into()),
         ("memory", memory.clone().into()),
-        ("staged on real", Staged::new(Real).into()),
+        ("staged on real", Staged::new(Real::new()).into()),
         ("staged on memory", Staged::new(memory).into()),
     ];
 
@@ -3775,7 +3775,7 @@ fn making_directories() {
 /// they are with [`std::fs::create_dir_all`].
 #[test]
 fn making_no_directories() {
-    let fs = Filesystem::from(Real);
+    let fs = Filesystem::from(Real::new());
     let kind = |result: io::Result<()>| result.map_err(|e| e.kind());
 
     for path in ["", "/"] {

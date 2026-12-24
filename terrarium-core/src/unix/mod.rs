@@ -435,7 +435,7 @@ pub trait FileTypeExt: sealed::Sealed {
     /// use terrarium::Real;
     /// use terrarium::unix::FileTypeExt;
     ///
-    /// let null = Real
+    /// let null = Real::new()
     ///     .read_dir(Path::new("/dev"))?
     ///     .find(|entry| entry.as_ref().is_ok_and(|entry| entry.file_name() == "null"))
     ///     .unwrap()?;
@@ -476,7 +476,7 @@ pub trait FileTypeExt: sealed::Sealed {
     ///
     /// let dir = tempfile::tempdir()?;
     /// let _listener = UnixListener::bind(dir.path().join("socket"))?;
-    /// let entry = Real.read_dir(dir.path())?.next().unwrap()?;
+    /// let entry = Real::new().read_dir(dir.path())?.next().unwrap()?;
     /// assert!(entry.file_type()?.is_socket());
     /// # Ok::<(), std::io::Error>(())
     /// ```

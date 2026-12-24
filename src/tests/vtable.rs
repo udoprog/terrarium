@@ -319,10 +319,10 @@ fn clones_are_shared() {
     drop(a);
     assert_eq!(b.read("/file").unwrap(), b"hello");
 
-    let real = Filesystem::from(Real);
+    let real = Filesystem::from(Real::new());
     let other = real.clone();
     assert!(Filesystem::ptr_eq(&real, &other));
-    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(Real)));
+    assert!(!Filesystem::ptr_eq(&real, &Filesystem::from(Real::new())));
     assert!(!Filesystem::ptr_eq(&real, &b));
     drop(real);
     drop(other);
@@ -363,16 +363,19 @@ fn platform_clones_are_shared() {
 
     #[cfg(unix)]
     {
-        let real = unix::Filesystem::from(unix::Real);
+        let real = unix::Filesystem::from(unix::Real::new());
         assert!(unix::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!unix::Filesystem::ptr_eq(&real, &unix::Real.into()));
+        assert!(!unix::Filesystem::ptr_eq(&real, &unix::Real::new().into()));
     }
 
     #[cfg(windows)]
     {
-        let real = windows::Filesystem::from(windows::Real);
+        let real = windows::Filesystem::from(windows::Real::new());
         assert!(windows::Filesystem::ptr_eq(&real, &real.clone()));
-        assert!(!windows::Filesystem::ptr_eq(&real, &windows::Real.into()));
+        assert!(!windows::Filesystem::ptr_eq(
+            &real,
+            &windows::Real::new().into()
+        ));
     }
 }
 
@@ -411,7 +414,10 @@ fn bridges_keep_the_same_filesystem() {
     kept.reverse();
     drop(kept);
 
-    for fs in [Filesystem::from(Memory::new()), Filesystem::from(Real)] {
+    for fs in [
+        Filesystem::from(Memory::new()),
+        Filesystem::from(Real::new()),
+    ] {
         let back = Filesystem::from(NativeFilesystem::from(fs.clone()));
         assert!(Filesystem::ptr_eq(&fs, &back));
     }

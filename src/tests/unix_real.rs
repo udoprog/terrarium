@@ -29,7 +29,7 @@ fn join(base: &[u8], name: &[u8]) -> Vec<u8> {
 #[test]
 fn file_names() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
     let (file, link) = (join(&root, b"ReadMe.txt"), join(&root, b"Link"));
     fs.create_new(&file).unwrap();
     fs.symlink(b"nowhere", &link).unwrap();
@@ -52,7 +52,7 @@ fn file_names() {
 #[test]
 fn long_paths() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     // Longer than what is ended on the stack, which is put on the heap.
     let mut path = root.clone();
@@ -88,7 +88,7 @@ fn long_paths() {
 #[test]
 fn nul_in_path() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let short = join(&root, b"a\0b");
     assert_eq!(fs.metadata(&short).unwrap_err().kind(), InvalidInput);
@@ -106,7 +106,7 @@ fn nul_in_path() {
 #[test]
 fn create_dir_all() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     for path in [&b"a//b/"[..], b"a/b/c/", b"d/../e", b"f///"] {
         fs.create_dir_all(join(&root, path)).unwrap();
@@ -133,7 +133,7 @@ fn create_dir_all() {
 #[test]
 fn read_link_grows() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     // Exactly as long as what is first read into, and longer.
     for len in [255, 256, 257, 1000] {
@@ -148,7 +148,7 @@ fn read_link_grows() {
 #[test]
 fn canonicalize_and_current_dir() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let real = fs.canonicalize(&root).unwrap().into_vec();
     fs.create_dir_all(join(&real, b"a/b")).unwrap();
@@ -176,7 +176,7 @@ fn canonicalize_and_current_dir() {
 #[test]
 fn read_dir_kinds() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     fs.create_dir_all(join(&root, b"dir")).unwrap();
     fs.create_new(join(&root, b"file")).unwrap();
@@ -212,7 +212,7 @@ fn read_dir_kinds() {
 #[test]
 fn read_dir_streams_and_ends() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     for n in 0..100_u8 {
         fs.create_new(join(&root, &[b'a', n / 10 + b'0', n % 10 + b'0']))
@@ -238,7 +238,7 @@ fn read_dir_streams_and_ends() {
 #[test]
 fn remove_dir_all_does_not_follow_links() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let outside = join(&root, b"outside");
     fs.create_dir_all(&outside).unwrap();
@@ -283,7 +283,7 @@ fn created_modes_are_less_the_umask() {
     use crate::unix::OpenOptions;
 
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let paths = [b"a", b"b", b"c", b"d"].map(|name| join(&root, name));
     let [create, open_with, create_new, executable] = &paths;
@@ -318,7 +318,7 @@ fn staged_modes_are_not_widened() {
     use crate::unix;
 
     let (_dir, root) = root();
-    let base = unix::Real;
+    let base = unix::Real::new();
     let replaced = join(&root, b"replaced");
     let executable = join(&root, b"executable");
     base.create_new(&replaced).unwrap();
@@ -353,7 +353,7 @@ fn permissions_like_std() {
     use std::os::unix::fs::MetadataExt;
 
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
     let (file, dir, link) = (
         join(&root, b"file"),
         join(&root, b"dir"),
@@ -401,7 +401,7 @@ fn permissions_like_std() {
 #[test]
 fn copy() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let from = join(&root, b"from");
     fs.create_new(&from)
@@ -447,7 +447,7 @@ fn copy() {
 #[test]
 fn exchange() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let a = join(&root, b"a");
     let b = join(&root, b"b");
@@ -470,7 +470,7 @@ fn names_and_blocks() {
     use std::os::unix::fs::MetadataExt;
 
     let (dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
     let path = join(&root, b"file");
     let mut file = fs.create_new(&path).unwrap();
     file.write_all(&[1; 10_000]).unwrap();
@@ -496,7 +496,7 @@ fn names_and_blocks() {
 #[test]
 fn locks() {
     let (_dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
     let path = join(&root, b"lock");
 
     let lock = fs.lock(&path).unwrap();
@@ -516,7 +516,7 @@ fn locks_like_flock() {
     use std::fs::TryLockError;
 
     let (dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
     let path = join(&root, b"lock");
     let shared = fs.lock_shared(&path).unwrap();
     let other = std::fs::File::open(dir.path().join("lock")).unwrap();
@@ -557,7 +557,7 @@ fn special_file_types() {
     use crate::unix::FileTypeExt;
 
     let (dir, root) = root();
-    let fs = unix::Real;
+    let fs = unix::Real::new();
 
     let fifo = std::ffi::CString::new(join(&root, b"fifo")).unwrap();
     // SAFETY: The path is ended.
@@ -602,7 +602,8 @@ fn special_file_types() {
 
     // The same is said through what is native, by what std has.
     let file_type = |name: &str| {
-        Real.read_dir(dir.path())
+        Real::new()
+            .read_dir(dir.path())
             .unwrap()
             .map(Result::unwrap)
             .find(|entry| entry.file_name() == name)
@@ -615,7 +616,7 @@ fn special_file_types() {
     assert!(file_type("socket").is_socket());
     assert!(!file_type("file").is_char_device());
 
-    let null = Real
+    let null = Real::new()
         .read_dir(Path::new("/dev"))
         .unwrap()
         .map(Result::unwrap)

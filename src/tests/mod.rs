@@ -269,7 +269,7 @@ fn real(f: impl FnOnce(Filesystem, &Path)) {
         root = root.canonicalize().unwrap();
     }
 
-    let fs: Filesystem = Real.into();
+    let fs: Filesystem = Real::new().into();
     f(fs.clone(), &root);
     drop(fs);
 
@@ -978,7 +978,7 @@ fn copying(env: &Env) {
 fn copying_open_files(env: &Env) {
     let other = Filesystem::from(Memory::new());
     other.create_dir_all("/").unwrap();
-    let (dir, real) = (tempfile::tempdir().unwrap(), Filesystem::from(Real));
+    let (dir, real) = (tempfile::tempdir().unwrap(), Filesystem::from(Real::new()));
     let there = dir.path().join("other");
     let both = OpenOptions::new()
         .read(true)

@@ -45,7 +45,7 @@ const KINDS: &[Kind] = &[
         docs: "https://docs.rs/terrarium/latest/terrarium/struct.Real.html",
         code: r#"use terrarium::Real;
 
-install(&Real.into(), Path::new("/etc/app"))?;"#,
+install(&Real::new().into(), Path::new("/etc/app"))?;"#,
     },
     Kind {
         name: "Memory",
@@ -75,7 +75,7 @@ assert!(install(&fs.into(), Path::new("/next")).is_err());"#,
         docs: "https://docs.rs/terrarium/latest/terrarium/struct.Staged.html",
         code: r#"use terrarium::{Real, Staged};
 
-let staged = Staged::new(Real);
+let staged = Staged::new(Real::new());
 install(&staged.clone().into(), Path::new("/etc/app"))?;
 
 for change in staged.changes()? {

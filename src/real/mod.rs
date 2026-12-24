@@ -58,15 +58,24 @@ pub(crate) fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::
 ///
 /// let dir = tempfile::tempdir()?;
 /// let path = dir.path().join("file");
-/// let fs = Real;
+/// let fs = Real::new();
 /// fs.create_new(&path)?.write_all(b"hello")?;
 /// assert_eq!(fs.read(&path)?, b"hello");
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Real;
+pub struct Real {
+    _private: (),
+}
 
 impl Real {
+    /// Make the filesystem of the operating system.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { _private: () }
+    }
+
     /// See [`Filesystem::current_dir`](crate::Filesystem::current_dir).
     ///
     /// # Errors
@@ -78,12 +87,12 @@ impl Real {
     /// ```
     /// use terrarium::Real;
     ///
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// assert_eq!(fs.current_dir()?, std::env::current_dir()?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn current_dir(&self) -> io::Result<PathBuf> {
-        NativeReal.current_dir().map(PathBuf::from)
+        NativeReal::new().current_dir().map(PathBuf::from)
     }
 
     /// See [`Filesystem::set_current_dir`](crate::Filesystem::set_current_dir).
@@ -100,7 +109,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// # let previous = fs.current_dir()?;
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.set_current_dir(dir.path())?;
@@ -109,7 +118,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.set_current_dir(&*native::path(path.as_ref()))
+        NativeReal::new().set_current_dir(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::metadata`](crate::Filesystem::metadata).
@@ -124,13 +133,13 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert!(fs.metadata(dir.path().join("file"))?.is_file());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
-        NativeReal
+        NativeReal::new()
             .metadata(&*native::path(path.as_ref()))
             .map(Metadata::from_native)
     }
@@ -147,7 +156,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(dir.path().join("file"), dir.path().join("link"))?;
     /// assert!(fs.metadata(dir.path().join("link"))?.is_file());
@@ -155,7 +164,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<Metadata> {
-        NativeReal
+        NativeReal::new()
             .symlink_metadata(&*native::path(path.as_ref()))
             .map(Metadata::from_native)
     }
@@ -168,7 +177,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink("file", dir.path().join("link"))?;
     /// assert!(fs.is_file(dir.path().join("link")));
@@ -188,7 +197,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.create_dir_all(dir.path().join("dir"))?;
     /// assert!(fs.is_dir(dir.path().join("dir")));
@@ -208,7 +217,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink("missing", dir.path().join("link"))?;
     /// assert!(fs.is_symlink(dir.path().join("link")));
@@ -229,7 +238,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink("missing", dir.path().join("link"))?;
     /// assert!(fs.exists(dir.path().join("file")));
@@ -253,7 +262,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert!(fs.try_exists(dir.path().join("file"))?);
     /// assert!(!fs.try_exists(dir.path().join("missing"))?);
@@ -276,13 +285,13 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.symlink(Path::new("target"), dir.path().join("link"))?;
     /// assert_eq!(fs.read_link(dir.path().join("link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        NativeReal
+        NativeReal::new()
             .read_link(&*native::path(path.as_ref()))
             .map(PathBuf::from)
     }
@@ -300,7 +309,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.create_dir_all(dir.path().join("dir"))?;
     /// fs.symlink(Path::new("dir"), dir.path().join("link"))?;
     /// assert_eq!(
@@ -310,7 +319,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        NativeReal
+        NativeReal::new()
             .canonicalize(&*native::path(path.as_ref()))
             .map(PathBuf::from)
     }
@@ -327,11 +336,11 @@ impl Real {
     /// ```
     /// use terrarium::Real;
     ///
-    /// assert_eq!(Real.absolute("link/../file")?, std::path::absolute("link/../file")?);
+    /// assert_eq!(Real::new().absolute("link/../file")?, std::path::absolute("link/../file")?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
-        NativeReal
+        NativeReal::new()
             .absolute(&*native::path(path.as_ref()))
             .map(PathBuf::from)
     }
@@ -348,14 +357,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut entries = fs.read_dir(dir.path())?;
     /// assert_eq!(entries.next().unwrap()?.path(), dir.path().join("file"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<ReadDir> {
-        NativeReal
+        NativeReal::new()
             .read_dir(&*native::path(path.as_ref()))
             .map(ReadDir::from_native)
     }
@@ -372,13 +381,13 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.create_dir_all(dir.path().join("one/two"))?;
     /// assert!(fs.metadata(dir.path().join("one/two")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.create_dir_all(&*native::path(path.as_ref()))
+        NativeReal::new().create_dir_all(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::create_dir_with`](crate::Filesystem::create_dir_with).
@@ -393,14 +402,14 @@ impl Real {
     /// use terrarium::{DirBuilder, Real};
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.create_dir_with(dir.path().join("one"), &DirBuilder::new())?;
     /// assert!(fs.create_dir_with(dir.path().join("one"), &DirBuilder::new()).is_err());
     /// assert!(fs.metadata(dir.path().join("one")).is_ok());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_dir_with(&self, path: impl AsRef<Path>, builder: &DirBuilder) -> io::Result<()> {
-        NativeReal.create_dir_with(&*native::path(path.as_ref()), builder.native())
+        NativeReal::new().create_dir_with(&*native::path(path.as_ref()), builder.native())
     }
 
     /// See [`Filesystem::set_permissions`](crate::Filesystem::set_permissions).
@@ -415,7 +424,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut permissions = fs.metadata(dir.path().join("file"))?.permissions();
     /// permissions.set_readonly(true);
@@ -431,7 +440,7 @@ impl Real {
         path: impl AsRef<Path>,
         permissions: Permissions,
     ) -> io::Result<()> {
-        NativeReal.set_permissions(&*native::path(path.as_ref()), permissions.into_native())
+        NativeReal::new().set_permissions(&*native::path(path.as_ref()), permissions.into_native())
     }
 
     /// See [`Filesystem::set_times`](crate::Filesystem::set_times).
@@ -447,7 +456,7 @@ impl Real {
     /// use terrarium::{FileTimes, Real};
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     /// fs.set_times(dir.path().join("file"), FileTimes::new().set_modified(time))?;
@@ -455,7 +464,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
-        NativeReal.set_times(&*native::path(path.as_ref()), times.native())
+        NativeReal::new().set_times(&*native::path(path.as_ref()), times.native())
     }
 
     /// See [`Filesystem::set_times_nofollow`](crate::Filesystem::set_times_nofollow).
@@ -472,7 +481,7 @@ impl Real {
     /// use terrarium::{FileTimes, Real};
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.symlink(Path::new("file"), dir.path().join("link"))?;
     /// let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -483,7 +492,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_times_nofollow(&self, path: impl AsRef<Path>, times: FileTimes) -> io::Result<()> {
-        NativeReal.set_times_nofollow(&*native::path(path.as_ref()), times.native())
+        NativeReal::new().set_times_nofollow(&*native::path(path.as_ref()), times.native())
     }
 
     /// See [`Filesystem::open`](crate::Filesystem::open).
@@ -499,7 +508,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// let mut text = String::new();
     /// fs.open(dir.path().join("file"))?.read_to_string(&mut text)?;
@@ -514,14 +523,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("new"), b"hello")?;
     /// fs.rename(dir.path().join("new"), dir.path().join("file"))?;
     /// fs.open(dir.path())?.sync_all()?;
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        NativeReal.open(&*native::path(path.as_ref()))
+        NativeReal::new().open(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::open_with`](crate::Filesystem::open_with).
@@ -537,7 +546,7 @@ impl Real {
     /// use terrarium::{OpenOptions, Real};
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello world")?;
     ///
     /// let mut file = fs.open_with(dir.path().join("file"), OpenOptions::new().read(true).write(true))?;
@@ -550,7 +559,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn open_with(&self, path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
-        NativeReal.open_with(&*native::path(path.as_ref()), options.native())
+        NativeReal::new().open_with(&*native::path(path.as_ref()), options.native())
     }
 
     /// See [`Filesystem::create_new`](crate::Filesystem::create_new).
@@ -566,7 +575,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// let mut file = fs.create_new(dir.path().join("file"))?;
     /// file.write_all(b"hello")?;
     /// drop(file);
@@ -574,7 +583,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        NativeReal.create_new(&*native::path(path.as_ref()))
+        NativeReal::new().create_new(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::symlink`](crate::Filesystem::symlink).
@@ -590,13 +599,13 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.symlink(Path::new("target"), dir.path().join("link"))?;
     /// assert_eq!(fs.read_link(dir.path().join("link"))?, Path::new("target"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.symlink(
+        NativeReal::new().symlink(
             &*native::path(target.as_ref()),
             &*native::path(path.as_ref()),
         )
@@ -614,14 +623,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("original"), b"hello")?;
     /// fs.hard_link(dir.path().join("original"), dir.path().join("other"))?;
     /// assert_eq!(fs.read(dir.path().join("other"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.hard_link(
+        NativeReal::new().hard_link(
             &*native::path(original.as_ref()),
             &*native::path(path.as_ref()),
         )
@@ -639,14 +648,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("from"), b"hello")?;
     /// fs.copy(dir.path().join("from"), dir.path().join("to"))?;
     /// assert_eq!(fs.read(dir.path().join("to"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+        NativeReal::new().copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
     /// See [`Filesystem::rename`](crate::Filesystem::rename).
@@ -661,7 +670,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("from"), b"hello")?;
     /// fs.rename(dir.path().join("from"), dir.path().join("to"))?;
     /// assert_eq!(fs.read(dir.path().join("to"))?, b"hello");
@@ -669,7 +678,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+        NativeReal::new().rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
     /// See [`Filesystem::rename_new`](crate::Filesystem::rename_new).
@@ -685,7 +694,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("from"), b"hello")?;
     /// std::fs::write(dir.path().join("to"), b"there")?;
     /// let error = fs.rename_new(dir.path().join("from"), dir.path().join("to")).unwrap_err();
@@ -695,7 +704,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.rename_new(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+        NativeReal::new().rename_new(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
     /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
@@ -713,7 +722,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("a"), b"a")?;
     /// std::fs::write(dir.path().join("b"), b"b")?;
     /// fs.exchange(dir.path().join("a"), dir.path().join("b"))?;
@@ -729,7 +738,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("a"), b"a")?;
     /// std::fs::write(dir.path().join("b"), b"b")?;
     /// let error = fs.exchange(dir.path().join("a"), dir.path().join("b")).unwrap_err();
@@ -737,7 +746,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.exchange(&*native::path(a.as_ref()), &*native::path(b.as_ref()))
+        NativeReal::new().exchange(&*native::path(a.as_ref()), &*native::path(b.as_ref()))
     }
 
     /// See [`Filesystem::remove_file`](crate::Filesystem::remove_file).
@@ -752,14 +761,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// fs.remove_file(dir.path().join("file"))?;
     /// assert!(fs.metadata(dir.path().join("file")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.remove_file(&*native::path(path.as_ref()))
+        NativeReal::new().remove_file(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::remove_dir`](crate::Filesystem::remove_dir).
@@ -774,14 +783,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.create_dir_all(dir.path().join("empty"))?;
     /// fs.remove_dir(dir.path().join("empty"))?;
     /// assert!(fs.metadata(dir.path().join("empty")).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.remove_dir(&*native::path(path.as_ref()))
+        NativeReal::new().remove_dir(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::remove_dir_all`](crate::Filesystem::remove_dir_all).
@@ -796,7 +805,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.create_dir_all(dir.path().join("dir"))?;
     /// std::fs::write(dir.path().join("dir").join("file"), b"hello")?;
     /// fs.remove_dir_all(dir.path().join("dir"))?;
@@ -804,7 +813,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal.remove_dir_all(&*native::path(path.as_ref()))
+        NativeReal::new().remove_dir_all(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::try_lock`](crate::Filesystem::try_lock).
@@ -819,7 +828,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// let lock = fs.try_lock(dir.path().join("lock"))?.unwrap();
     /// assert!(fs.try_lock(dir.path().join("lock"))?.is_none());
     /// drop(lock);
@@ -827,7 +836,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        NativeReal.try_lock(&*native::path(path.as_ref()))
+        NativeReal::new().try_lock(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::lock`](crate::Filesystem::lock).
@@ -842,14 +851,14 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// let lock = fs.lock(dir.path().join("lock"))?;
     /// assert!(fs.try_lock(dir.path().join("lock"))?.is_none());
     /// drop(lock);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        NativeReal.lock(&*native::path(path.as_ref()))
+        NativeReal::new().lock(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::try_lock_shared`](crate::Filesystem::try_lock_shared).
@@ -864,7 +873,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// let one = fs.try_lock_shared(dir.path().join("lock"))?;
     /// let two = fs.try_lock_shared(dir.path().join("lock"))?;
     /// assert!(one.is_some() && two.is_some());
@@ -872,7 +881,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn try_lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Option<Lock>> {
-        NativeReal.try_lock_shared(&*native::path(path.as_ref()))
+        NativeReal::new().try_lock_shared(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::lock_shared`](crate::Filesystem::lock_shared).
@@ -887,7 +896,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// let one = fs.lock_shared(dir.path().join("lock"))?;
     /// let two = fs.lock_shared(dir.path().join("lock"))?;
     /// drop(one);
@@ -895,7 +904,7 @@ impl Real {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn lock_shared(&self, path: impl AsRef<Path>) -> io::Result<Lock> {
-        NativeReal.lock_shared(&*native::path(path.as_ref()))
+        NativeReal::new().lock_shared(&*native::path(path.as_ref()))
     }
 
     /// See [`Filesystem::read`](crate::Filesystem::read).
@@ -910,7 +919,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert_eq!(fs.read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -933,7 +942,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// std::fs::write(dir.path().join("file"), b"hello")?;
     /// assert_eq!(fs.read_to_string(dir.path().join("file"))?, "hello");
     /// # Ok::<(), std::io::Error>(())
@@ -956,7 +965,7 @@ impl Real {
     /// use terrarium::Real;
     ///
     /// let dir = tempfile::tempdir()?;
-    /// let fs = Real;
+    /// let fs = Real::new();
     /// fs.write(dir.path().join("file"), b"hello")?;
     /// assert_eq!(std::fs::read(dir.path().join("file"))?, b"hello");
     /// # Ok::<(), std::io::Error>(())
@@ -970,8 +979,8 @@ impl Real {
 
 impl From<Real> for crate::Filesystem {
     #[inline]
-    fn from(Real: Real) -> Self {
-        crate::native::NativeFilesystem::from(NativeReal).into()
+    fn from(_: Real) -> Self {
+        crate::native::NativeFilesystem::from(NativeReal::new()).into()
     }
 }
 
@@ -983,6 +992,6 @@ impl Sealed for Real {}
 impl FilesystemExt for Real {
     #[inline]
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
-        NativeReal.capabilities(&*native::path(path.as_ref()))
+        NativeReal::new().capabilities(&*native::path(path.as_ref()))
     }
 }
