@@ -631,9 +631,7 @@ fn hidden_is_kept() {
     let hidden = |fs: &windows::Filesystem| {
         let entries = fs.read_dir(path(r"C:\")).unwrap().map(|entry| {
             let entry = entry.unwrap();
-            let attributes = entry.file_attributes().unwrap();
-            let metadata = entry.metadata().unwrap();
-            assert_eq!(attributes, metadata.file_attributes());
+            let attributes = entry.metadata().unwrap().file_attributes();
             (entry, attributes & HIDDEN != 0)
         });
 

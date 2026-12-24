@@ -826,11 +826,7 @@ impl Iterator for ReadDir {
                 windows::FileType::from_kind(kind(data.dwFileAttributes, data.dwReserved0))
                     .with_directory(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0);
 
-            let entry = Entry::new(Box::from(name))
-                .with_file_type(file_type)
-                .with_attributes(data.dwFileAttributes);
-
-            return Some(Ok(entry));
+            return Some(Ok(Entry::new(Box::from(name)).with_file_type(file_type)));
         }
     }
 }

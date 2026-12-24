@@ -469,15 +469,8 @@ static UNIX_READ_DIR: backend::unix::ReadDirVTable = unsafe {
 
 static WINDOWS_READ_DIR: backend::windows::ReadDirVTable = unsafe {
     backend::windows::ReadDirVTable::new(drop_reader, |pointer| {
-        let name = next_name(pointer)?;
-        let entry = backend::windows::Entry::new(w(name).into_boxed_slice());
-
-        // One that is read with its attributes.
-        if name == "hidden" {
-            return Some(Ok(entry.with_attributes(0x22)));
-        }
-
-        Some(Ok(entry))
+        let name = w(next_name(pointer)?).into_boxed_slice();
+        Some(Ok(backend::windows::Entry::new(name)))
     })
 };
 
@@ -589,33 +582,6 @@ fn attributes() {
     // Whether it can only be read is not up to these.
     assert_eq!(made(said(0x23)), 0x22);
     assert_eq!(made(said(0x80).with_only_read(true)), 0x1);
-}
-
-/// The attributes of an entry are what was read, and are looked up if they were
-/// not.
-#[test]
-fn attributes_of_entries() {
-    static LINKS: backend::windows::VTable = WINDOWS_BUILDER
-        .symlink_metadata(|pointer, _| {
-            Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) })))
-        })
-        .build();
-
-    let value = Arc::new(Value { kind: Kind::Dir });
-    let dir = w(r"C:\dir");
-
-    let read = |name, vtable: &'static backend::windows::VTable| {
-        let fs = unsafe { windows::Filesystem::from_raw(erase(&value), vtable) };
-        let pointer = reader(&value, &[name]);
-        let path = windows::Path::new(&dir);
-        let mut entries =
-            unsafe { windows::ReadDir::from_raw(pointer, &WINDOWS_READ_DIR, path, fs) };
-        entries.next().unwrap().unwrap().file_attributes()
-    };
-
-    assert_eq!(read("hidden", &WINDOWS_FAILS).unwrap(), 0x22);
-    assert_eq!(read("a", &LINKS).unwrap(), 0x10);
-    calls(read("a", &WINDOWS_FAILS), "symlink_metadata");
 }
 
 /// A lock is what it was made with, until it is dropped, on any thread.

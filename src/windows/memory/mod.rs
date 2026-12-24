@@ -1167,10 +1167,10 @@ mod public {
         }
 
         /// Set whether something has the attribute for what is hidden, like
-        /// `attrib +h` does, which [`windows::Metadata::file_attributes`] and
-        /// [`windows::DirEntry::file_attributes`] show. A symbolic link is not
-        /// followed, so this is about the link itself. Nothing is done differently
-        /// with what is hidden, so this is for testing what looks at it.
+        /// `attrib +h` does, which [`windows::Metadata::file_attributes`]
+        /// shows. A symbolic link is not followed, so this is about the link itself.
+        /// Nothing is done differently with what is hidden, so this is for testing
+        /// what looks at it.
         ///
         /// # Errors
         ///

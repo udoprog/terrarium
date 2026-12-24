@@ -1749,8 +1749,7 @@ fn open_permissions_are_a_change() {
 }
 
 /// What is hidden is so by every name that it has, wherever it is moved, and a
-/// copy of it is as well. Both what is looked up and what is read from a
-/// directory say so.
+/// copy of it is as well.
 #[test]
 fn what_is_hidden_on_windows() {
     use crate::windows;
@@ -1774,9 +1773,7 @@ fn what_is_hidden_on_windows() {
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                let attributes = entry.file_attributes().unwrap();
-                let metadata = entry.metadata().unwrap();
-                assert_eq!(attributes, metadata.file_attributes());
+                let attributes = entry.metadata().unwrap().file_attributes();
                 (entry.into_file_name().into_vec(), attributes)
             })
             .collect::<Vec<_>>();

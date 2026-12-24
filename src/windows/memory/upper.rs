@@ -1274,10 +1274,9 @@ where
     }
 
     /// What comes after `after` in a directory along with its name, in the order
-    /// that names are kept in, without looking at the lower layer, so the
-    /// attributes of what is there are left out. A directory that is no longer
-    /// there has nothing in it, and a link is to a directory if it was made to be
-    /// one.
+    /// that names are kept in, without looking at the lower layer. A directory
+    /// that is no longer there has nothing in it, and a link is to a directory if
+    /// it was made to be one.
     fn next_child(&self, dir: NodeId, after: Option<&[u16]>) -> Option<(Name, Entry)> {
         let dir = self.dir(dir).ok()?;
         let start = after.map_or(Bound::Unbounded, Bound::Excluded);
@@ -1286,18 +1285,10 @@ where
             .range::<[u16], _>((start, Bound::Unbounded))
             .find_map(|(name, slot)| match slot {
                 Slot::At(id) => {
-                    let node = self.nodes.get(id)?;
-                    let file_type = windows::FileType::from_kind(node.kind())
-                        .with_directory(self.is_dir_like(*id));
-                    let mut entry = Entry::new(name.clone()).with_file_type(file_type);
-
-                    if node.origin().is_none()
-                        && let Ok(metadata) = self.metadata(*id)
-                    {
-                        let metadata = windows::Metadata::from(metadata);
-                        entry = entry.with_attributes(metadata.file_attributes());
-                    }
-
+                    let kind = self.nodes.get(id)?.kind();
+                    let file_type =
+                        windows::FileType::from_kind(kind).with_directory(self.is_dir_like(*id));
+                    let entry = Entry::new(name.clone()).with_file_type(file_type);
                     Some((name.clone(), entry))
                 }
                 Slot::Gone => None,

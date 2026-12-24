@@ -107,7 +107,7 @@ impl FusedIterator for ReadDir {}
 /// ```
 #[cfg(any(unix, windows))]
 pub struct DirEntry {
-    pub(crate) inner: NativeDirEntry,
+    inner: NativeDirEntry,
 }
 
 #[cfg(any(unix, windows))]

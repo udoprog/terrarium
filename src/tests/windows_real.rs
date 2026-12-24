@@ -504,12 +504,12 @@ fn staged_writes_to_linked() {
     std::fs::set_permissions(&a, permissions).unwrap();
 }
 
-/// What is read from a directory has the attributes that std says that it has,
+/// What is in a directory has the attributes that std says that it has,
 /// also where it is staged on, and with the types for this platform.
 fn attributes_like_std(dir: &Path) {
     use std::os::windows::fs::MetadataExt as _;
 
-    use crate::windows::{DirEntryExt as _, MetadataExt as _};
+    use crate::windows::MetadataExt as _;
 
     for fs in [
         crate::Filesystem::from(crate::Real::new()),
@@ -519,7 +519,6 @@ fn attributes_like_std(dir: &Path) {
             let entry = entry.unwrap();
             let expected = std::fs::symlink_metadata(entry.path()).unwrap();
             let expected = expected.file_attributes();
-            assert_eq!(entry.file_attributes().unwrap(), expected);
             assert_eq!(entry.metadata().unwrap().file_attributes(), expected);
         }
     }
