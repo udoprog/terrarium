@@ -1,6 +1,6 @@
 [package]
 name = "terrarium-core"
-version = "1.1.0"
+version = "1.1.1"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
 rust-version = "1.88"
