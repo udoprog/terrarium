@@ -3234,6 +3234,10 @@ impl windows::filesystem::Dispatch for ShortName {
         self.inner.canonicalize(self.long(path))
     }
 
+    fn absolute(&self, path: &windows::Path) -> io::Result<windows::PathBuf> {
+        self.inner.absolute(path)
+    }
+
     fn read_dir(&self, path: &windows::Path) -> io::Result<windows::ReadDir> {
         self.inner.read_dir(self.long(path))
     }

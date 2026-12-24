@@ -2620,7 +2620,7 @@ impl Staged {
 
     /// Where a path is, which is where the filesystem below is if it is
     /// relative, so that is where the upper layer goes first.
-    fn absolute<'p>(&self, path: &'p Path) -> io::Result<&'p Path> {
+    fn whole<'p>(&self, path: &'p Path) -> io::Result<&'p Path> {
         if path.as_wide().is_empty() {
             return error(ErrorKind::NotFound);
         }
@@ -2678,7 +2678,7 @@ impl Staged {
         read: Elsewhere,
     ) -> io::Result<()> {
         let path = path.as_ref();
-        let path = self.absolute(path)?;
+        let path = self.whole(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
         self.memory.create_with(path, data)?;
@@ -2857,7 +2857,7 @@ impl Staged {
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         let path = path.as_ref();
         self.memory
-            .metadata(self.absolute(path)?)
+            .metadata(self.whole(path)?)
             .map(windows::Metadata::from)
     }
 
@@ -2882,7 +2882,7 @@ impl Staged {
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<windows::Metadata> {
         let path = path.as_ref();
         self.memory
-            .symlink_metadata(self.absolute(path)?)
+            .symlink_metadata(self.whole(path)?)
             .map(windows::Metadata::from)
     }
 
@@ -3037,7 +3037,7 @@ impl Staged {
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u16>> {
         let path = path.as_ref();
-        self.memory.file_name(self.absolute(path)?)
+        self.memory.file_name(self.whole(path)?)
     }
 
     /// What it does the way Windows does it, which is what the filesystem
@@ -3054,13 +3054,13 @@ impl Staged {
     /// Whether something is a symbolic link to a directory, see
     /// [`windows::Filesystem::is_symlink_dir`].
     pub(crate) fn is_dir_link(&self, path: &Path) -> io::Result<bool> {
-        self.memory.is_dir_link(self.absolute(path)?)
+        self.memory.is_dir_link(self.whole(path)?)
     }
 
     /// Make a symbolic link that is to a directory or not, see
     /// [`windows::Filesystem::symlink_dir`].
     pub(crate) fn symlink_as(&self, target: &Path, path: &Path, dir: bool) -> io::Result<()> {
-        self.memory.symlink_as(target, self.absolute(path)?, dir)
+        self.memory.symlink_as(target, self.whole(path)?, dir)
     }
 
     /// Where a symbolic link leads.
@@ -3084,7 +3084,7 @@ impl Staged {
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref();
-        self.memory.read_link(self.absolute(path)?)
+        self.memory.read_link(self.whole(path)?)
     }
 
     /// Where a path leads, from the root and without symbolic links, which starts
@@ -3109,7 +3109,35 @@ impl Staged {
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref();
-        self.memory.canonicalize(self.absolute(path)?)
+        self.memory.canonicalize(self.whole(path)?)
+    }
+
+    /// A path from the root of what it is on, like [`std::path::absolute`] on
+    /// Windows, which goes by what the path says and the current directory rather
+    /// than by what is there. So symbolic links stay in it, while `..` takes away
+    /// the name before it. A path that starts with `\\?\` is given as it is.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if it is not a path at all, like an
+    /// empty one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let staged = windows::Staged::new(windows::Memory::new());
+    /// staged.base().create_dir_all(&w(r"C:\dir"))?;
+    /// staged.set_current_dir(&w(r"C:\dir"))?;
+    /// assert_eq!(staged.absolute(&w(r"C:link\..\file"))?, windows::Path::new(&w(r"C:\dir\file")));
+    /// assert_eq!(staged.absolute(&w(r"\file"))?, windows::Path::new(&w(r"C:\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.memory.follow_current_dir(&self.base.current_dir()?)?;
+        self.memory.absolute(path.as_ref())
     }
 
     /// The name and kind of everything in a directory, in order.
@@ -3136,7 +3164,7 @@ impl Staged {
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<windows::ReadDir> {
         let path = path.as_ref();
-        let entries = self.memory.read_dir(self.absolute(path)?)?;
+        let entries = self.memory.read_dir(self.whole(path)?)?;
         Ok(crate::windows::read_dir::erase(
             path,
             entries,
@@ -3204,7 +3232,7 @@ impl Staged {
     /// Stage a directory by itself, which is what directories are staged
     /// along with those that lead to them by.
     pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
-        self.memory.create_dir(self.absolute(path)?)
+        self.memory.create_dir(self.whole(path)?)
     }
 
     /// Stage whether what is at a path can only be read, like
@@ -3243,7 +3271,7 @@ impl Staged {
     ) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_only_read(self.absolute(path)?, permissions.readonly())
+            .set_only_read(self.whole(path)?, permissions.readonly())
     }
 
     /// Stage the times of what a path leads to, following symbolic links,
@@ -3276,7 +3304,7 @@ impl Staged {
     pub fn set_times(&self, path: impl AsRef<Path>, times: windows::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(self.absolute(path)?, times.try_into()?, true)
+            .set_times(self.whole(path)?, times.try_into()?, true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3312,7 +3340,7 @@ impl Staged {
     ) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(self.absolute(path)?, times.try_into()?, false)
+            .set_times(self.whole(path)?, times.try_into()?, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below.
@@ -3339,7 +3367,7 @@ impl Staged {
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.open(self.absolute(path)?)
+        self.memory.open(self.whole(path)?)
     }
 
     /// Open a file as `options` say, see [`windows::OpenOptions`]. Writing to a file
@@ -3372,7 +3400,7 @@ impl Staged {
         options: &windows::OpenOptions,
     ) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.open_with(self.absolute(path)?, options)
+        self.memory.open_with(self.whole(path)?, options)
     }
 
     /// Stage a file that is empty, to write to it. Nothing can be there already.
@@ -3399,7 +3427,7 @@ impl Staged {
     /// ```
     pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.create_new(self.absolute(path)?)
+        self.memory.create_new(self.whole(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`. Whether it is a link
@@ -3427,7 +3455,7 @@ impl Staged {
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let target = target.as_ref();
         let path = path.as_ref();
-        self.memory.symlink(target, self.absolute(path)?)
+        self.memory.symlink(target, self.whole(path)?)
     }
 
     /// Give what is at `original` another name, which is `path`. Nothing is read to
@@ -3454,8 +3482,8 @@ impl Staged {
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let original = original.as_ref();
         let path = path.as_ref();
-        let original = self.absolute(original)?;
-        self.memory.hard_link(original, self.absolute(path)?)
+        let original = self.whole(original)?;
+        self.memory.hard_link(original, self.whole(path)?)
     }
 
     /// Stage a new file at `to` with what is in the file at `from`. Nothing is read
@@ -3482,7 +3510,7 @@ impl Staged {
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref();
         let to = to.as_ref();
-        self.memory.copy(self.absolute(from)?, self.absolute(to)?)
+        self.memory.copy(self.whole(from)?, self.whole(to)?)
     }
 
     /// Move what is at `from` to `to`, replacing what is there unless that is a
@@ -3509,7 +3537,7 @@ impl Staged {
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref();
         let to = to.as_ref();
-        self.memory.rename(self.absolute(from)?, self.absolute(to)?)
+        self.memory.rename(self.whole(from)?, self.whole(to)?)
     }
 
     /// Which Windows can't do.
@@ -3531,7 +3559,7 @@ impl Staged {
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         let a = a.as_ref();
         let b = b.as_ref();
-        self.memory.exchange(self.absolute(a)?, self.absolute(b)?)
+        self.memory.exchange(self.whole(a)?, self.whole(b)?)
     }
 
     /// Stage removing something that is not a directory, or a link to one.
@@ -3556,7 +3584,7 @@ impl Staged {
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.remove_file(self.absolute(path)?)
+        self.memory.remove_file(self.whole(path)?)
     }
 
     /// Stage removing a directory that is empty, or a link to a directory.
@@ -3581,7 +3609,7 @@ impl Staged {
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.remove_dir(self.absolute(path)?)
+        self.memory.remove_dir(self.whole(path)?)
     }
 
     /// Stage removing a directory along with everything in it, or a link to a

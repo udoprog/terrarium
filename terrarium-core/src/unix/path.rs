@@ -1,6 +1,8 @@
 //! Paths on Unix, which are bytes. Only `/` means anything, and a name is
 //! whatever bytes are between them, which is not text in any encoding.
 
+use std::io;
+
 use core::borrow::Borrow;
 use core::fmt;
 use core::ops::Deref;
@@ -119,6 +121,53 @@ impl Path {
         path.extend_from_slice(name);
         PathBuf::from(path)
     }
+}
+
+/// Make a path absolute like [`std::path::absolute`] does on Unix, from what
+/// `current_dir` gives if it is relative.
+///
+/// POSIX leaves it to the system what exactly two separators at the start mean,
+/// so they stay, and what a path that ends with one leads to has to be a
+/// directory, so that stays as well.
+///
+/// # Errors
+///
+/// With [`io::ErrorKind::InvalidInput`] if the path is empty, and like
+/// `current_dir` if that fails.
+#[doc(hidden)]
+pub fn absolute(
+    path: &Path,
+    current_dir: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    let bytes = path.as_bytes();
+
+    let mut out = match bytes {
+        [] => return Err(io::ErrorKind::InvalidInput.into()),
+        [SEPARATOR, SEPARATOR, rest @ ..] if rest.first() != Some(&SEPARATOR) => {
+            Vec::from([SEPARATOR, SEPARATOR])
+        }
+        [SEPARATOR, ..] => Vec::from([SEPARATOR]),
+        _ => current_dir()?.into_vec(),
+    };
+
+    let separate = |out: &mut Vec<u8>| {
+        if out.last() != Some(&SEPARATOR) {
+            out.push(SEPARATOR);
+        }
+    };
+
+    for part in bytes.split(|unit| *unit == SEPARATOR) {
+        if !matches!(part, b"" | b".") {
+            separate(&mut out);
+            out.extend_from_slice(part);
+        }
+    }
+
+    if bytes.last() == Some(&SEPARATOR) {
+        separate(&mut out);
+    }
+
+    Ok(PathBuf::from(out))
 }
 
 impl fmt::Debug for Path {

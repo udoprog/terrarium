@@ -37,6 +37,8 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf>;
+
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir>;
 
     /// Create a directory by itself.
@@ -291,6 +293,7 @@ where
             .rules(|pointer| erased::get::<T>(pointer).rules())
             .now(|pointer| erased::get::<T>(pointer).now())
             .replace(|pointer, from, to| T::replace(erased::get(pointer), from, to))
+            .absolute(|pointer, path| T::absolute(erased::get(pointer), path))
             .build()
     };
 }
@@ -356,6 +359,11 @@ impl Dispatch for Filesystem {
     #[inline]
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         Filesystem::canonicalize(self, path)
+    }
+
+    #[inline]
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        Filesystem::absolute(self, path)
     }
 
     #[inline]
@@ -761,6 +769,29 @@ impl windows::Real {
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         Dispatch::canonicalize(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::absolute`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path is empty, or if the filesystem operation
+    /// cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Real;
+    /// let current = fs.current_dir()?;
+    /// assert_eq!(fs.absolute(&w("."))?, current);
+    /// assert_eq!(fs.absolute(&w(r"C:\link\..\file"))?, windows::Path::new(&w(r"C:\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        Dispatch::absolute(self, path.as_ref())
     }
 
     /// See [`Filesystem::read_dir`].
@@ -1590,6 +1621,10 @@ impl Dispatch for windows::Memory {
         windows::Memory::canonicalize(self, path)
     }
 
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        windows::Memory::absolute(self, path)
+    }
+
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
         windows::Memory::read_dir(self, path)
     }
@@ -1722,6 +1757,10 @@ impl Dispatch for windows::Staged {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         windows::Staged::canonicalize(self, path)
+    }
+
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        windows::Staged::absolute(self, path)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {

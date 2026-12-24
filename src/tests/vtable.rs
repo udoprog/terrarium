@@ -48,6 +48,7 @@ fn every_entry(fs: &Filesystem) {
     let root = fs.current_dir().unwrap();
     fs.set_current_dir(&root).unwrap();
     let p = |name: &str| -> PathBuf { root.join(name) };
+    assert_eq!(fs.absolute("dir").unwrap(), p("dir"));
 
     fs.create_dir_all(p("dir")).unwrap();
     fs.create_dir_with(p("built"), DirBuilder::new().recursive(true))
@@ -136,6 +137,7 @@ fn every_entry(fs: &Filesystem) {
 fn every_unix_entry(fs: &unix::Filesystem) {
     fs.set_current_dir(b"/").unwrap();
     assert_eq!(fs.current_dir().unwrap(), unix::Path::new("/"));
+    assert_eq!(fs.absolute(b"dir").unwrap(), unix::Path::new("/dir"));
 
     fs.create_dir_all(b"/dir").unwrap();
     fs.create_dir_with(b"/built", unix::DirBuilder::new().recursive(true))
@@ -205,6 +207,10 @@ fn every_windows_entry(fs: &windows::Filesystem) {
 
     fs.set_current_dir(&root).unwrap();
     assert_eq!(fs.current_dir().unwrap(), windows::Path::new(&root));
+    assert_eq!(
+        fs.absolute(w("dir")).unwrap(),
+        windows::Path::new(&p("dir"))
+    );
 
     fs.create_dir_all(p("dir")).unwrap();
     fs.create_dir_with(p("built"), windows::DirBuilder::new().recursive(true))

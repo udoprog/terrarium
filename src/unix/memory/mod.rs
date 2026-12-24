@@ -944,6 +944,30 @@ mod public {
             self.inner.canonicalize(path)
         }
 
+        /// A path from the root, like [`std::path::absolute`] on Unix, which goes by
+        /// what the path says and the current directory rather than by what is there.
+        /// So symbolic links stay in it, as does `..`, since that goes up from where
+        /// a link leads.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::InvalidInput`] if the path is empty.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.create_dir_all(b"/dir")?;
+        /// fs.set_current_dir(b"/dir")?;
+        /// assert_eq!(fs.absolute(b"./link//../file")?, unix::Path::new("/dir/link/../file"));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+            terrarium_core::backend::unix::absolute(path.as_ref(), || Ok(self.current_dir()))
+        }
+
         /// The name and kind of everything in a directory, in order.
         ///
         /// # Errors

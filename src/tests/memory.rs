@@ -309,6 +309,47 @@ mod unix {
         );
     }
 
+    /// What is made absolute is only what the path says, so nothing has to be
+    /// there, and links that are stay.
+    #[test]
+    fn paths_are_made_absolute() {
+        let fs = unix::Memory::default();
+        fs.create_dir_all(b"/dir/sub").unwrap();
+        fs.symlink(b"sub", b"/dir/link").unwrap();
+        fs.set_current_dir(b"/dir").unwrap();
+
+        let staged = unix::Staged::new(fs.clone());
+        let erased = unix::Filesystem::from(fs.clone());
+
+        for (path, expected) in [
+            (&b"link"[..], &b"/dir/link"[..]),
+            (b"link/../file", b"/dir/link/../file"),
+            (b"./a//./b/.", b"/dir/a/b"),
+            (b"a//", b"/dir/a/"),
+            (b".", b"/dir"),
+            (b"./", b"/dir/"),
+            (b"..", b"/dir/.."),
+            (b"\xff\\\0", b"/dir/\xff\\\0"),
+            (b"/", b"/"),
+            (b"/.", b"/"),
+            (b"/../a", b"/../a"),
+            (b"//", b"//"),
+            (b"//.//a/", b"//a/"),
+            (b"///a", b"/a"),
+        ] {
+            let absolute = fs.absolute(path).unwrap();
+            assert_eq!(absolute.as_bytes(), expected, "{path:?}");
+            assert_eq!(staged.absolute(path).unwrap(), absolute);
+            assert_eq!(erased.absolute(path).unwrap(), absolute);
+        }
+
+        fs.set_current_dir(b"/").unwrap();
+        assert_eq!(fs.absolute(b"a").unwrap().as_bytes(), b"/a");
+        assert_eq!(fs.absolute(b"./").unwrap().as_bytes(), b"/");
+        assert_eq!(fs.absolute(b"").unwrap_err().kind(), InvalidInput);
+        assert_eq!(staged.absolute(b"").unwrap_err().kind(), InvalidInput);
+    }
+
     /// A file is put where a link leads if nothing is there, but not where a
     /// link says that a directory is.
     #[test]
@@ -917,6 +958,61 @@ mod windows {
 
         let canonical = fs.canonicalize(w(r"c:\LINK\file")).unwrap();
         assert_eq!(text(canonical.as_wide()), r"\\?\C:\dir\sub\file");
+    }
+
+    /// What is made absolute is only what the path says, so nothing has to be
+    /// there, and links that are stay.
+    #[test]
+    fn paths_are_made_absolute() {
+        let fs = windows::Memory::default();
+        fs.add_root(w(r"D:\")).unwrap();
+        fs.create_dir_all(w(r"D:\other")).unwrap();
+        fs.set_current_dir(w(r"D:\other")).unwrap();
+        fs.create_dir_all(w(r"C:\dir\sub")).unwrap();
+        fs.symlink(w("sub"), w(r"C:\dir\link")).unwrap();
+        fs.set_current_dir(w(r"C:\dir")).unwrap();
+
+        let staged = windows::Staged::new(fs.clone());
+        let erased = windows::Filesystem::from(fs.clone());
+
+        for (path, expected) in [
+            ("link", r"C:\dir\link"),
+            (r"link\", r"C:\dir\link\"),
+            (r"link\..\file", r"C:\dir\file"),
+            (r"..\..\a/b", r"C:\a\b"),
+            (".", r"C:\dir"),
+            (r".\", r"C:\dir\"),
+            (r"\a\", r"C:\a\"),
+            (r"\", r"C:\"),
+            ("C:", r"C:\dir"),
+            ("c:file", r"C:\dir\file"),
+            ("D:", r"D:\other"),
+            (r"D:file\", r"D:\other\file\"),
+            (r"D:..\..\file", r"D:\file"),
+            ("E:file", r"E:\file"),
+            (r"c:\a\.\b\..\C. ", r"c:\a\C"),
+            (r"C:\a\ ", r"C:\a\"),
+            (r"C:\a.\b", r"C:\a\b"),
+            (r"C:\..", r"C:\"),
+            ("//server/share", r"\\server\share"),
+            (r"\\server\share\", r"\\server\share\"),
+            (r"\\server\share\a\..\..\b", r"\\server\share\b"),
+            (r"\\.\pipe\name", r"\\.\pipe\name"),
+            (r"\\?\C:\a\..\b/. ", r"\\?\C:\a\..\b/. "),
+            ("nul", r"\\.\nul"),
+        ] {
+            let path = &w(path);
+            let absolute = fs.absolute(path).unwrap();
+            assert_eq!(text(absolute.as_wide()), expected, "{}", text(path));
+            assert_eq!(staged.absolute(path).unwrap(), absolute);
+            assert_eq!(erased.absolute(path).unwrap(), absolute);
+        }
+
+        for path in ["", "a\0", "\\\\?\\C:\\a\0"] {
+            let path = &w(path);
+            assert_eq!(fs.absolute(path).unwrap_err().kind(), InvalidInput);
+            assert_eq!(staged.absolute(path).unwrap_err().kind(), InvalidInput);
+        }
     }
 
     /// Links that are not relative are made whole when they are made, which

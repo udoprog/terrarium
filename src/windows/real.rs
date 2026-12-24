@@ -1047,6 +1047,14 @@ impl crate::windows::filesystem::Dispatch for Real {
         }
     }
 
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        path::absolute(path, |path| {
+            with_ended(path.as_wide(), |path| {
+                with_whole(path, |whole| PathBuf::from(whole.to_vec()))
+            })
+        })
+    }
+
     fn read_dir(&self, path: &Path) -> io::Result<windows::ReadDir> {
         Ok(crate::windows::read_dir::erase(
             path,

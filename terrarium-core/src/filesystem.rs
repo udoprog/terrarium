@@ -1352,6 +1352,54 @@ impl Filesystem {
             .map(PathBuf::from)
     }
 
+    /// Make a path absolute without looking at what is there, like
+    /// [`std::path::absolute`], from the [current directory] of this filesystem.
+    /// So it does not have to lead to anything, and symbolic links stay in it,
+    /// unlike with [`Self::canonicalize`].
+    ///
+    /// [current directory]: Self::current_dir
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if the path is empty, and
+    /// [`io::ErrorKind::Unsupported`] if the filesystem can't do this. It can fail
+    /// for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    /// On Unix, where `..` stays:
+    ///
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// fs.create_dir_all("/dir")?;
+    /// fs.set_current_dir("/dir")?;
+    /// assert_eq!(fs.absolute("link/../file")?, Path::new("/dir/link/../file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// On Windows, where it does not:
+    ///
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let fs = Filesystem::from(Memory::new());
+    /// fs.create_dir_all(r"C:\dir")?;
+    /// fs.set_current_dir(r"C:\dir")?;
+    /// assert_eq!(fs.absolute(r"C:link\..\file")?, Path::new(r"C:\dir\file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.inner
+            .absolute(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// Iterate over the entries in a directory, in no particular order.
     ///
     /// Reading individual entries can fail after the directory is opened.

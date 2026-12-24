@@ -1002,6 +1002,33 @@ mod public {
             self.inner.canonicalize(path)
         }
 
+        /// A path from the root of what it is on, like [`std::path::absolute`] on
+        /// Windows, which goes by what the path says and the current directory rather
+        /// than by what is there. So symbolic links stay in it, while `..` takes away
+        /// the name before it. A path that starts with `\\?\` is given as it is.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::InvalidInput`] if it is not a path at all, like an
+        /// empty one.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.create_dir_all(&w(r"C:\dir"))?;
+        /// fs.set_current_dir(&w(r"C:\dir"))?;
+        /// assert_eq!(fs.absolute(&w(r"C:link\..\file"))?, windows::Path::new(&w(r"C:\dir\file")));
+        /// assert_eq!(fs.absolute(&w(r"\file"))?, windows::Path::new(&w(r"C:\file")));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+            self.inner.absolute(path.as_ref())
+        }
+
         /// The name and kind of everything in a directory, in order.
         ///
         /// # Errors

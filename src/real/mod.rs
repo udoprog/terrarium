@@ -315,6 +315,27 @@ impl Real {
             .map(PathBuf::from)
     }
 
+    /// See [`Filesystem::absolute`](crate::Filesystem::absolute).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path is empty, or if the filesystem operation
+    /// cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::Real;
+    ///
+    /// assert_eq!(Real.absolute("link/../file")?, std::path::absolute("link/../file")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        NativeReal
+            .absolute(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::read_dir`](crate::Filesystem::read_dir).
     ///
     /// # Errors

@@ -687,6 +687,28 @@ impl unix::Real {
         Dispatch::canonicalize(self, path.as_ref())
     }
 
+    /// See [`Filesystem::absolute`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path is empty, or if the filesystem operation
+    /// cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Real;
+    /// let current = fs.current_dir()?;
+    /// assert_eq!(fs.absolute(b".")?, current);
+    /// assert_eq!(fs.absolute(b"/link/../file")?, unix::Path::new("/link/../file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        terrarium_core::backend::unix::absolute(path.as_ref(), || self.current_dir())
+    }
+
     /// See [`Filesystem::read_dir`].
     ///
     /// # Errors

@@ -2622,6 +2622,28 @@ where
         Ok(at.volume.canonical(&at.names))
     }
 
+    /// A path made whole and written out, without looking at what is there.
+    pub(crate) fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        path::absolute(path, |path| {
+            let state = guard(&self.state);
+
+            if state.rules.nul
+                && let Some(device) = path::nul_device(path)
+            {
+                return Ok(device);
+            }
+
+            let (anchor, cursor) = path::read(path)?;
+
+            let whole = match anchor {
+                Anchor::Absolute(..) => path::from_root(path, cursor),
+                _ => state.locate_at(path, &anchor, cursor)?.write(),
+            };
+
+            Ok(path::ended_like(whole, path))
+        })
+    }
+
     /// Start reading a directory, whose entries are looked up in the
     /// filesystem as they are read, see [`ReadDir`].
     pub(crate) fn read_dir(&self, path: &Path) -> io::Result<ReadDir<L>> {

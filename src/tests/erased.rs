@@ -212,6 +212,11 @@ where
     }
 
     #[cfg(windows)]
+    fn absolute(&self, _: &native::Path) -> io::Result<native::PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(windows)]
     fn is_symlink_dir(&self, _: &native::Path) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }

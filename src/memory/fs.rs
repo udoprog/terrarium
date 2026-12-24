@@ -794,6 +794,48 @@ impl Memory {
             .map(PathBuf::from)
     }
 
+    /// See [`Filesystem::absolute`](crate::Filesystem::absolute).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path is empty, or if the filesystem operation
+    /// cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// On Unix, where `..` stays:
+    ///
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_all("/dir")?;
+    /// fs.set_current_dir("/dir")?;
+    /// assert_eq!(fs.absolute("link/../file")?, Path::new("/dir/link/../file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// On Windows, where it does not:
+    ///
+    #[cfg_attr(windows, doc = "```")]
+    #[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.create_dir_all(r"C:\dir")?;
+    /// fs.set_current_dir(r"C:\dir")?;
+    /// assert_eq!(fs.absolute(r"C:link\..\file")?, Path::new(r"C:\dir\file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.inner
+            .absolute(&*native::path(path.as_ref()))
+            .map(PathBuf::from)
+    }
+
     /// See [`Filesystem::read_dir`](crate::Filesystem::read_dir).
     ///
     /// # Errors

@@ -2771,7 +2771,7 @@ impl Staged {
 
     /// Where a path is from the root, which is where the filesystem below is
     /// if it is relative.
-    fn absolute<'p>(&self, path: &'p Path) -> io::Result<Cow<'p, Path>> {
+    fn whole<'p>(&self, path: &'p Path) -> io::Result<Cow<'p, Path>> {
         if path::is_empty(path) {
             return error(ErrorKind::NotFound);
         }
@@ -2832,7 +2832,7 @@ impl Staged {
         read: Elsewhere,
     ) -> io::Result<()> {
         let path = path.as_ref();
-        let path = self.absolute(path)?;
+        let path = self.whole(path)?;
         let data = MemoryData::Elsewhere(read, size);
 
         self.memory.create_with(&path, data)?;
@@ -3013,7 +3013,7 @@ impl Staged {
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         let path = path.as_ref();
-        self.memory.capabilities(&self.absolute(path)?)
+        self.memory.capabilities(&self.whole(path)?)
     }
 
     /// What is known about what a path leads to, following symbolic links.
@@ -3037,7 +3037,7 @@ impl Staged {
     pub fn metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         let path = path.as_ref();
         self.memory
-            .metadata(&self.absolute(path)?)
+            .metadata(&self.whole(path)?)
             .map(unix::Metadata::from)
     }
 
@@ -3061,7 +3061,7 @@ impl Staged {
     pub fn symlink_metadata(&self, path: impl AsRef<Path>) -> io::Result<unix::Metadata> {
         let path = path.as_ref();
         self.memory
-            .symlink_metadata(&self.absolute(path)?)
+            .symlink_metadata(&self.whole(path)?)
             .map(unix::Metadata::from)
     }
 
@@ -3211,7 +3211,7 @@ impl Staged {
     /// ```
     pub fn file_name(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
         let path = path.as_ref();
-        self.memory.file_name(&self.absolute(path)?)
+        self.memory.file_name(&self.whole(path)?)
     }
 
     /// Where a symbolic link leads.
@@ -3233,7 +3233,7 @@ impl Staged {
     /// ```
     pub fn read_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref();
-        self.memory.read_link(&self.absolute(path)?)
+        self.memory.read_link(&self.whole(path)?)
     }
 
     /// Where a path leads, from the root and without symbolic links.
@@ -3256,7 +3256,32 @@ impl Staged {
     /// ```
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref();
-        self.memory.canonicalize(&self.absolute(path)?)
+        self.memory.canonicalize(&self.whole(path)?)
+    }
+
+    /// A path from the root, like [`std::path::absolute`] on Unix, which goes by
+    /// what the path says and the current directory rather than by what is there.
+    /// So symbolic links stay in it, as does `..`, since that goes up from where
+    /// a link leads.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if the path is empty. It also fails if
+    /// the current directory is needed and can't be had.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let staged = unix::Staged::new(unix::Memory::new());
+    /// staged.base().create_dir_all(b"/dir")?;
+    /// staged.set_current_dir(b"/dir")?;
+    /// assert_eq!(staged.absolute(b"./link//../file")?, unix::Path::new("/dir/link/../file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        terrarium_core::backend::unix::absolute(path.as_ref(), || self.current_dir())
     }
 
     /// The name and kind of everything in a directory, in order.
@@ -3282,7 +3307,7 @@ impl Staged {
     /// ```
     pub fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<unix::ReadDir> {
         let path = path.as_ref();
-        let entries = self.memory.read_dir(&self.absolute(path)?)?;
+        let entries = self.memory.read_dir(&self.whole(path)?)?;
         Ok(crate::unix::read_dir::erase(
             path,
             entries,
@@ -3351,7 +3376,7 @@ impl Staged {
     /// Stage a directory by itself, with `mode` less `0o022`, which is what
     /// directories are staged along with those that lead to them by.
     pub(crate) fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.memory.create_dir(&self.absolute(path)?, mode)
+        self.memory.create_dir(&self.whole(path)?, mode)
     }
 
     /// Stage what may be done with what a path leads to, following symbolic
@@ -3384,8 +3409,7 @@ impl Staged {
         permissions: unix::Permissions,
     ) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory
-            .set_mode(&self.absolute(path)?, permissions.mode())
+        self.memory.set_mode(&self.whole(path)?, permissions.mode())
     }
 
     /// Stage the times of what a path leads to, following symbolic links,
@@ -3418,7 +3442,7 @@ impl Staged {
     pub fn set_times(&self, path: impl AsRef<Path>, times: unix::FileTimes) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(&self.absolute(path)?, times.try_into()?, true)
+            .set_times(&self.whole(path)?, times.try_into()?, true)
     }
 
     /// Stage the times of what is at a path, which is not followed if it is
@@ -3452,7 +3476,7 @@ impl Staged {
     ) -> io::Result<()> {
         let path = path.as_ref();
         self.memory
-            .set_times(&self.absolute(path)?, times.try_into()?, false)
+            .set_times(&self.whole(path)?, times.try_into()?, false)
     }
 
     /// Open a file to read it, which is what is staged or what is below. A
@@ -3478,7 +3502,7 @@ impl Staged {
     /// ```
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.open(&self.absolute(path)?)
+        self.memory.open(&self.whole(path)?)
     }
 
     /// Open a file as `options` say, see [`unix::OpenOptions`]. Writing to a file
@@ -3510,7 +3534,7 @@ impl Staged {
         options: &unix::OpenOptions,
     ) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.open_with(&self.absolute(path)?, options)
+        self.memory.open_with(&self.whole(path)?, options)
     }
 
     /// Stage a file that is empty, to write to it. Nothing can be there already.
@@ -3536,7 +3560,7 @@ impl Staged {
     /// ```
     pub fn create_new(&self, path: impl AsRef<Path>) -> io::Result<File> {
         let path = path.as_ref();
-        self.memory.create_new(&self.absolute(path)?)
+        self.memory.create_new(&self.whole(path)?)
     }
 
     /// Stage a symbolic link at `path` that leads to `target`, which does not have
@@ -3562,7 +3586,7 @@ impl Staged {
     pub fn symlink(&self, target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let target = target.as_ref();
         let path = path.as_ref();
-        self.memory.symlink(target, &self.absolute(path)?)
+        self.memory.symlink(target, &self.whole(path)?)
     }
 
     /// Give what is at `original` another name, which is `path`. Nothing is read to
@@ -3588,8 +3612,8 @@ impl Staged {
     pub fn hard_link(&self, original: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
         let original = original.as_ref();
         let path = path.as_ref();
-        let original = self.absolute(original)?;
-        self.memory.hard_link(&original, &self.absolute(path)?)
+        let original = self.whole(original)?;
+        self.memory.hard_link(&original, &self.whole(path)?)
     }
 
     /// Stage a new file at `to` with what is in the file at `from`. Nothing is read
@@ -3615,7 +3639,7 @@ impl Staged {
     pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref();
         let to = to.as_ref();
-        self.memory.copy(&self.absolute(from)?, &self.absolute(to)?)
+        self.memory.copy(&self.whole(from)?, &self.whole(to)?)
     }
 
     /// Move what is at `from` to `to`, replacing what is there unless that is a
@@ -3641,8 +3665,7 @@ impl Staged {
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         let from = from.as_ref();
         let to = to.as_ref();
-        self.memory
-            .rename(&self.absolute(from)?, &self.absolute(to)?)
+        self.memory.rename(&self.whole(from)?, &self.whole(to)?)
     }
 
     /// Exchange what is at two paths, which is done at once when it is applied.
@@ -3668,7 +3691,7 @@ impl Staged {
     pub fn exchange(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> io::Result<()> {
         let a = a.as_ref();
         let b = b.as_ref();
-        self.memory.exchange(&self.absolute(a)?, &self.absolute(b)?)
+        self.memory.exchange(&self.whole(a)?, &self.whole(b)?)
     }
 
     /// Stage removing something that is not a directory.
@@ -3692,7 +3715,7 @@ impl Staged {
     /// ```
     pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.remove_file(&self.absolute(path)?)
+        self.memory.remove_file(&self.whole(path)?)
     }
 
     /// Stage removing a directory that is empty.
@@ -3716,7 +3739,7 @@ impl Staged {
     /// ```
     pub fn remove_dir(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        self.memory.remove_dir(&self.absolute(path)?)
+        self.memory.remove_dir(&self.whole(path)?)
     }
 
     /// Stage removing a directory along with everything in it, which does not

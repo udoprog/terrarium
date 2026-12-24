@@ -552,29 +552,108 @@ pub(crate) fn is_verbatim(path: &Path) -> bool {
     strip(path.as_wide(), r"\\?\").is_some()
 }
 
+/// Make a path absolute with `whole`, unless it starts with `\\?\`, which is
+/// left as it is.
+///
+/// # Errors
+///
+/// If it is not a path at all, like an empty one.
+pub(crate) fn absolute(
+    path: &Path,
+    whole: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    let units = path.as_wide();
+
+    if units.is_empty() || units.contains(&0) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+
+    if is_verbatim(path) {
+        return Ok(path.to_path_buf());
+    }
+
+    whole(path)
+}
+
+/// A path that starts from the root of a volume made whole, with that root
+/// written as it is in the path. `cursor` is where its names start.
+pub(crate) fn from_root(path: &Path, mut cursor: Cursor) -> PathBuf {
+    let units = path.as_wide();
+    let root = units.get(..cursor.at).unwrap_or_default();
+
+    let mut out = root
+        .iter()
+        .map(|&unit| if unit == SLASH { BACKSLASH } else { unit })
+        .collect::<Vec<_>>();
+
+    // There is nothing to go up from at a root.
+    while let Some(At::Name(start, end)) = cursor.next(path) {
+        push_separator(&mut out);
+        out.extend_from_slice(units.get(start..end).unwrap_or_default());
+    }
+
+    PathBuf::from(out)
+}
+
+/// End a path that was made whole with a separator if `path`, which it was
+/// made from, ends with one. It also does if all that comes after its last
+/// separator is taken away from the end of a path.
+pub(crate) fn ended_like(whole: PathBuf, path: &Path) -> PathBuf {
+    let last = path
+        .as_wide()
+        .rsplit(|unit| is_separator(*unit))
+        .next()
+        .unwrap_or_default();
+
+    let dots = matches!(last, [DOT] | [DOT, DOT]);
+
+    if dots || !trimmed(last).unwrap_or(last).is_empty() {
+        return whole;
+    }
+
+    let mut out = whole.into_vec();
+    push_separator(&mut out);
+    PathBuf::from(out)
+}
+
+fn push_separator(out: &mut Vec<u16>) {
+    if out.last() != Some(&BACKSLASH) {
+        out.push(BACKSLASH);
+    }
+}
+
 /// Whether a path is the null device, which `NUL` is in any directory and in
 /// any case, unless the path starts with `\\?\` or ends with a separator.
 /// `\\.\NUL` and `\\?\NUL` are it too.
 pub(crate) fn is_nul(path: &Path) -> bool {
-    let nul = |name: &[u16]| same_name(name, &[0x4e, 0x55, 0x4c]);
+    nul(path).is_some()
+}
 
-    let Ok((anchor, mut cursor)) = read(path) else {
-        return false;
-    };
-
+/// The name of the null device as a path writes it, see [`is_nul`].
+fn nul(path: &Path) -> Option<&[u16]> {
+    let (anchor, mut cursor) = read(path).ok()?;
     let mut last = None;
 
     while let Some(at) = cursor.next(path) {
         last = Some(at);
     }
 
-    match (anchor, last) {
-        (Anchor::Absolute(Volume::Device(name)), None) => nul(name),
+    let name = match (anchor, last) {
+        (Anchor::Absolute(Volume::Device(name)), None) => name,
         (_, Some(At::Name(start, end))) if !cursor.form.literal && !trailing(path) => {
-            path.as_wide().get(start..end).is_some_and(nul)
+            path.as_wide().get(start..end)?
         }
-        _ => false,
-    }
+        _ => return None,
+    };
+
+    same_name(name, &[0x4e, 0x55, 0x4c]).then_some(name)
+}
+
+/// The path of the null device, if a path is that.
+pub(crate) fn nul_device(path: &Path) -> Option<PathBuf> {
+    let name = nul(path)?;
+    let device = ascii(r"\\.\").chain(name.iter().copied());
+    Some(PathBuf::from(device.collect::<Vec<_>>()))
 }
 
 /// Where the steps that are `rest` of a path start in it.

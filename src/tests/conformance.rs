@@ -3435,6 +3435,119 @@ fn current_directory_names() {
     )]);
 }
 
+/// What is made absolute is what std makes of it, on what is real as well as
+/// on what is in memory with the same current directory. None of it is there.
+#[test]
+fn making_absolute() {
+    const PATHS: &[&str] = &[
+        "",
+        ".",
+        "./",
+        "..",
+        "../",
+        "a",
+        "a/",
+        "./a",
+        "././a",
+        "a/.",
+        "a/./",
+        "a/./b",
+        "a//b//",
+        "a/..",
+        "a/../",
+        "a/../b",
+        "a/../../b/",
+        "../../a",
+        ".a/b..",
+        "a./b",
+        "a b/c",
+        "/",
+        "/.",
+        "/..",
+        "/a",
+        "/a/",
+        "/a/../../b",
+        "/a//./b/.",
+        "//a/b",
+        "//a/b/",
+        "//a/b/c/../d",
+    ];
+
+    #[cfg(unix)]
+    const NATIVE: &[&str] = &[
+        "...", "//", "///", "///a", "//.", "//..", "//a", "//a//", "a\\b", "a. ", "C:a", "\\\\?\\a",
+    ];
+
+    // `C:` is the drive that the current directory is on, where the one of any
+    // other is up to what started this.
+    #[cfg(windows)]
+    const NATIVE: &[&str] = &[
+        "C:",
+        "C:.",
+        "C:a",
+        r"C:a\..\b\",
+        r"C:..\..\..\..\..\..\..\..\..\a",
+        r"C:\",
+        r"C:\..",
+        r"c:\a\..\b",
+        "C:/a/b/",
+        r"C:\a. ",
+        r"C:\a. \b",
+        r"C:\a\ ",
+        r"C:\a\...",
+        r"C:\a\.b",
+        r"\\?\C:\a\..\b/.",
+        r"\\?\a",
+        r"\\.\C:\a\..\b",
+        r"\\.\pipe\a",
+        r"\\a\b\c",
+        "NUL",
+    ];
+
+    let current = std::env::current_dir().unwrap();
+    let memory = Memory::new_platform();
+
+    // Only the drive that is there to begin with is.
+    #[cfg(windows)]
+    memory
+        .add_root(current.ancestors().last().unwrap())
+        .unwrap();
+
+    memory.create_dir_all(&current).unwrap();
+    memory.set_current_dir(&current).unwrap();
+
+    let subjects: [(&str, Filesystem); 4] = [
+        ("real", Real.into()),
+        ("memory", memory.clone().into()),
+        ("staged on real", Staged::new(Real).into()),
+        ("staged on memory", Staged::new(memory).into()),
+    ];
+
+    let mut failures = Vec::new();
+
+    for path in PATHS.iter().chain(NATIVE) {
+        #[cfg(windows)]
+        let path = &path.replace("C:", &current.to_str().unwrap()[..2]);
+
+        let expected = std::path::absolute(path).map_err(|error| error.kind());
+        // Which is what differs where it differs, and paths are equal without.
+        let expected = expected.map(PathBuf::into_os_string);
+
+        for (name, fs) in &subjects {
+            let got = fs.absolute(path).map_err(|error| error.kind());
+            let got = got.map(PathBuf::into_os_string);
+
+            if got != expected {
+                failures.push(format!(
+                    "`{path}`: std did `{expected:?}`, {name} did `{got:?}`"
+                ));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// Directories are made along with those that lead to them like they are
 /// with [`std::fs::create_dir_all`].
 #[test]

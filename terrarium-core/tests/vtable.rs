@@ -149,6 +149,7 @@ static WINDOWS: backend::windows::VTable = WINDOWS_BUILDER
     .rules(|_| backend::windows::Rules::new().with_nul(false))
     .now(|_| windows::SystemTime::from_filetime(43))
     .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
+    .absolute(|_, _| fail("absolute"))
     .build();
 
 const FILE_BUILDER: FileVTableBuilder = unsafe { FileVTable::builder(drop_value) }
@@ -186,6 +187,9 @@ fn unix_entries() {
     calls(fs.file_name("/a"), "file_name");
     calls(fs.read_link("/a"), "read_link");
     calls(fs.canonicalize("/a"), "canonicalize");
+    // Which needs nothing of its own.
+    calls(fs.absolute("a"), "current_dir");
+    assert_eq!(fs.absolute("/./a").unwrap(), unix::Path::new("/a"));
     calls(fs.read_dir("/a"), "read_dir");
     calls(fs.capabilities("/a"), "capabilities");
     calls(fs.create_dir_all("/a"), "create_dir_with");
@@ -276,6 +280,8 @@ fn windows_entries() {
         "set_permissions",
     );
     calls(fs.replace(a, b), "replace");
+    // Which is missing from what was built before there was one.
+    assert_eq!(fs.absolute(a).unwrap_err().kind(), ErrorKind::Unsupported);
     assert_eq!(fs.rules(), backend::windows::Rules::new());
     assert_eq!(fs.now(), windows::SystemTime::from_filetime(1));
 }
@@ -296,6 +302,7 @@ fn what_entries_give() {
     assert_eq!(fs.now(), windows::SystemTime::from_filetime(43));
     let rules = fs.rules();
     assert!(!rules.nul() && rules.open() && rules.typed());
+    calls(fs.absolute(w("a")), "absolute");
 }
 
 /// What is missing is said, which keeps a vtable in a `const` or a `static` from

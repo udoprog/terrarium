@@ -375,6 +375,40 @@ impl Filesystem {
         call!(self.canonicalize(path))
     }
 
+    /// A path from the root of what it is on, like [`std::path::absolute`] on
+    /// Windows, which goes by what the path says and the current directory rather
+    /// than by what is there. So symbolic links stay in it, while `..` takes away
+    /// the name before it. A path that starts with `\\?\` is given as it is.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if it is not a path at all, like an
+    /// empty one, and [`io::ErrorKind::Unsupported`] if the filesystem can't do
+    /// this. It can fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Filesystem::from(windows::Memory::new());
+    /// fs.create_dir_all(&w(r"C:\dir"))?;
+    /// fs.set_current_dir(&w(r"C:\dir"))?;
+    /// assert_eq!(fs.absolute(&w(r"C:link\..\file"))?, windows::Path::new(&w(r"C:\dir\file")));
+    /// assert_eq!(fs.absolute(&w(r"\file"))?, windows::Path::new(&w(r"C:\file")));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        let Some(absolute) = self.vtable.absolute else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+
+        // SAFETY: The vtable is for what the pointer is to, which is kept alive
+        // for as long as this is.
+        unsafe { absolute(self.pointer, path.as_ref()) }
+    }
+
     /// Iterate over the name and kind of everything in a directory.
     ///
     /// Reading individual entries can fail after the directory is opened.

@@ -46,6 +46,7 @@ pub use crate::vtable::{FileVTable, FileVTableBuilder, LockVTable};
 
 /// What a filesystem that behaves like on Unix is made with.
 pub mod unix {
+    pub use crate::unix::path::absolute;
     pub use crate::unix::rules::Rules;
     pub use crate::unix::vtable::{Entry, ReadDirVTable, VTable, VTableBuilder};
 

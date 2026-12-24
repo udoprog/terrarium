@@ -8,7 +8,7 @@ pub(crate) mod file_type;
 mod filesystem;
 mod metadata;
 mod open_options;
-mod path;
+pub(crate) mod path;
 mod permissions;
 mod read_dir;
 pub(crate) mod rules;

@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use crate::Capabilities;
 use crate::unix;
 use crate::unix::SystemTime;
+use crate::unix::path;
 use crate::unix::rules::Rules;
 use crate::unix::vtable::VTable;
 use crate::unix::{Path, PathBuf};
@@ -365,6 +366,31 @@ impl Filesystem {
     pub fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
         let path = path.as_ref();
         call!(self.canonicalize(path))
+    }
+
+    /// A path from the root, like [`std::path::absolute`] on Unix, which goes by
+    /// what the path says and the current directory rather than by what is there.
+    /// So symbolic links stay in it, as does `..`, since that goes up from where
+    /// a link leads.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::InvalidInput`] if the path is empty. It also fails if
+    /// the current directory is needed and can't be had.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Memory::new());
+    /// fs.create_dir_all(b"/dir")?;
+    /// fs.set_current_dir(b"/dir")?;
+    /// assert_eq!(fs.absolute(b"./link//../file")?, unix::Path::new("/dir/link/../file"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn absolute(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        path::absolute(path.as_ref(), || self.current_dir())
     }
 
     /// Iterate over the name and kind of everything in a directory.
