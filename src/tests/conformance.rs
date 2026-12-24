@@ -3491,6 +3491,10 @@ fn exchanging() {
             &["write f", "swap f missing", "swap missing f"],
         ),
         ("with itself", &["write f", "swap f f"]),
+        (
+            "a directory and something in it",
+            &["mkdir d/e", "swap d d/e", "swap d/e d", "ls d"],
+        ),
     ]);
 }
 
