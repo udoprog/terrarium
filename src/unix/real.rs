@@ -498,7 +498,7 @@ fn open_path(path: &Path, flags: c_int, mode: c_uint) -> io::Result<OwnedFd> {
 
 fn create(path: &Path, mode: c_uint) -> io::Result<File> {
     let fd = open_path(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, mode)?;
-    Ok(crate::file::real(StdFile::from(fd)))
+    Ok(crate::file::erase(StdFile::from(fd)))
 }
 
 fn try_lock(path: &Path, access: c_int, how: c_int) -> io::Result<Option<Lock>> {
@@ -1177,7 +1177,7 @@ impl crate::unix::filesystem::Dispatch for Real {
 
     fn open(&self, path: &Path) -> io::Result<File> {
         let fd = open_path(path, libc::O_RDONLY, 0)?;
-        Ok(crate::file::real(StdFile::from(fd)))
+        Ok(crate::file::erase(StdFile::from(fd)))
     }
 
     fn open_with(&self, path: &Path, options: &unix::OpenOptions) -> io::Result<File> {
@@ -1210,7 +1210,7 @@ impl crate::unix::filesystem::Dispatch for Real {
         }
 
         let fd = open_path(path, flags, mode(permissions(options.given_mode())?))?;
-        Ok(crate::file::real(StdFile::from(fd)))
+        Ok(crate::file::erase(StdFile::from(fd)))
     }
 
     fn create_new(&self, path: &Path) -> io::Result<File> {

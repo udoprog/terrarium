@@ -44,7 +44,6 @@ pub struct FileVTable {
     pub(crate) metadata: unsafe fn(NonNull<()>) -> io::Result<Stat>,
     pub(crate) set_times: unsafe fn(NonNull<()>, Times) -> io::Result<()>,
     pub(crate) set_permissions: Option<unsafe fn(NonNull<()>, AnyPermissions) -> io::Result<()>>,
-    pub(crate) copy_to: Option<unsafe fn(NonNull<()>, NonNull<()>) -> io::Result<u64>>,
 }
 
 impl FileVTable {
@@ -72,7 +71,6 @@ impl FileVTable {
             metadata: None,
             set_times: None,
             set_permissions: None,
-            copy_to: None,
         }
     }
 }
@@ -96,7 +94,6 @@ pub struct FileVTableBuilder {
     metadata: Option<unsafe fn(NonNull<()>) -> io::Result<Stat>>,
     set_times: Option<unsafe fn(NonNull<()>, Times) -> io::Result<()>>,
     set_permissions: Option<unsafe fn(NonNull<()>, AnyPermissions) -> io::Result<()>>,
-    copy_to: Option<unsafe fn(NonNull<()>, NonNull<()>) -> io::Result<u64>>,
 }
 
 #[allow(
@@ -180,18 +177,6 @@ impl FileVTableBuilder {
         self
     }
 
-    /// Copy from where the first is to where the second is, until the end of
-    /// the first. It is only called with two that have this very vtable, and
-    /// without it what is read from one is written to the other.
-    #[must_use]
-    pub const fn copy_to(
-        mut self,
-        f: unsafe fn(NonNull<()>, NonNull<()>) -> io::Result<u64>,
-    ) -> Self {
-        self.copy_to = Some(f);
-        self
-    }
-
     /// The vtable, which is to be built in a `const` or a `static`, where one
     /// that something is missing from does not compile.
     ///
@@ -223,7 +208,6 @@ impl FileVTableBuilder {
             metadata: self.metadata.expect("`metadata` is not set"),
             set_times: self.set_times.expect("`set_times` is not set"),
             set_permissions: self.set_permissions,
-            copy_to: self.copy_to,
         }
     }
 }
