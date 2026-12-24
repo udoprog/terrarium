@@ -3075,17 +3075,20 @@ where
 
     /// Which replaces anything but a directory, or a link to one.
     pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.rename_as(from, to, false)
+        self.rename_as(from, to, Replaces::Writable)
+    }
+
+    /// Rename something if nothing is at `to`.
+    pub(crate) fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename_as(from, to, Replaces::Nothing)
     }
 
     /// Rename something over a file, also if that can only be read.
     pub(crate) fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.rename_as(from, to, true)
+        self.rename_as(from, to, Replaces::Any)
     }
 
-    /// Rename something, where `anyway` is whether what can only be read can be
-    /// replaced.
-    fn rename_as(&self, from: &Path, to: &Path, anyway: bool) -> io::Result<()> {
+    fn rename_as(&self, from: &Path, to: &Path, replaces: Replaces) -> io::Result<()> {
         self.change(|| OperationKind::Rename {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
@@ -3117,6 +3120,15 @@ where
             None => None,
         };
 
+        let same = existing
+            .as_ref()
+            .is_some_and(|(name, _)| from_dir == to_dir && *name == from_name);
+
+        // What is moved is not in its own way.
+        if replaces == Replaces::Nothing && existing.is_some() && !same {
+            return error(ErrorKind::AlreadyExists);
+        }
+
         // What something in it is open keeps where it is, also from being called
         // by another case.
         if state.rules.open
@@ -3127,10 +3139,7 @@ where
         }
 
         // The same name, which can be written with another case.
-        if let Some((name, _)) = &existing
-            && from_dir == to_dir
-            && *name == from_name
-        {
+        if same {
             if to_name != from_name {
                 if state.is_added(from_id) {
                     return error(ErrorKind::ResourceBusy);
@@ -3161,7 +3170,7 @@ where
         }
 
         // Which another name of the same file is not replaced by.
-        if !anyway
+        if replaces != Replaces::Any
             && let Some((_, id)) = &existing
             && !state.is_same_file(from_id, *id)?
         {
@@ -3247,6 +3256,16 @@ where
         state.prune();
         Ok(())
     }
+}
+
+/// What renaming something replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaces {
+    Nothing,
+    /// Files that do not only allow being read.
+    Writable,
+    /// Files, also those that can only be read.
+    Any,
 }
 
 /// A file that is open, by what it is in a filesystem, which keeps it even if it

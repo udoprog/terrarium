@@ -94,6 +94,75 @@ fn before_change() {
     assert_eq!(error.kind(), NotFound);
 }
 
+/// Moving something only to where nothing is is told of like any other
+/// rename, and looks at what is there after that.
+#[test]
+fn before_renaming_to_new() {
+    let fs = Memory::new();
+    fs.put("/file", b"hello").unwrap();
+
+    fs.before_change(|fs, change| {
+        assert_eq!(change.name(), "rename");
+        assert_eq!(change.source(), Some(Path::new("/file")));
+        assert_eq!(change.path(), Path::new("/to"));
+        fs.put("/to", b"other")
+    });
+
+    let error = fs.rename_new("/file", "/to").unwrap_err();
+    assert_eq!(error.kind(), AlreadyExists);
+    assert_eq!(fs.read("/file").unwrap(), b"hello");
+    assert_eq!(fs.read("/to").unwrap(), b"other");
+}
+
+/// Whether something is in its own way differs between systems.
+#[test]
+fn renaming_to_its_own_name() {
+    use crate::{unix, windows};
+
+    let names = |fs: &unix::Memory| {
+        fs.read_dir(b"/")
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_vec())
+            .collect::<Vec<_>>()
+    };
+
+    // Like Linux, also where case does not matter.
+    let fs = unix::Memory::new();
+    fs.case_sensitive(false);
+    fs.put(b"/file", b"hello").unwrap();
+
+    for to in ["/file", "/FILE"] {
+        let error = fs.rename_new(b"/file", to).unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+    }
+
+    assert_eq!(names(&fs), [b"file"]);
+
+    let fs = unix::Memory::new_apfs();
+    fs.put(b"/file", b"hello").unwrap();
+    fs.hard_link(b"/file", b"/hard").unwrap();
+    fs.rename_new(b"/file", b"/file").unwrap();
+    let error = fs.rename_new(b"/file", b"/hard").unwrap_err();
+    assert_eq!(error.kind(), AlreadyExists);
+    fs.remove_file(b"/hard").unwrap();
+    fs.rename_new(b"/file", b"/FILE").unwrap();
+    assert_eq!(names(&fs), [b"FILE"]);
+
+    fs.case_sensitive(true);
+    let error = fs.rename_new(b"/FILE", b"/FILE").unwrap_err();
+    assert_eq!(error.kind(), AlreadyExists);
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let fs = windows::Memory::new();
+    fs.put(w(r"C:\file"), b"hello").unwrap();
+    fs.hard_link(w(r"C:\file"), w(r"C:\hard")).unwrap();
+    fs.rename_new(w(r"C:\file"), w(r"C:\file")).unwrap();
+    let error = fs.rename_new(w(r"C:\file"), w(r"C:\hard")).unwrap_err();
+    assert_eq!(error.kind(), AlreadyExists);
+    fs.rename_new(w(r"C:\file"), w(r"C:\FILE")).unwrap();
+    assert_eq!(fs.file_name(w(r"C:\file")).unwrap(), w("FILE"));
+}
+
 #[test]
 fn fails() {
     let fs = Memory::new();

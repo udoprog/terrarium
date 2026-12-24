@@ -330,6 +330,10 @@ impl Dispatch for Unix {
         self.inner.rename(&unix_units(from)?, &unix_units(to)?)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename_new(&unix_units(from)?, &unix_units(to)?)
+    }
+
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         self.inner.exchange(&unix_units(a)?, &unix_units(b)?)
     }
@@ -485,6 +489,11 @@ impl Dispatch for Windows {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner
             .rename(&windows_units(from)?, &windows_units(to)?)
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner
+            .rename_new(&windows_units(from)?, &windows_units(to)?)
     }
 
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {

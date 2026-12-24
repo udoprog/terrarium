@@ -79,6 +79,9 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
+    /// Rename something if nothing is at `to`, in one step.
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
+
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
 
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -228,6 +231,7 @@ where
             .hard_link(|pointer, original, path| T::hard_link(erased::get(pointer), original, path))
             .copy(|pointer, from, to| T::copy(erased::get(pointer), from, to))
             .rename(|pointer, from, to| T::rename(erased::get(pointer), from, to))
+            .rename_new(|pointer, from, to| T::rename_new(erased::get(pointer), from, to))
             .exchange(|pointer, a, b| T::exchange(erased::get(pointer), a, b))
             .remove_file(|pointer, path| T::remove_file(erased::get(pointer), path))
             .remove_dir(|pointer, path| T::remove_dir(erased::get(pointer), path))
@@ -373,6 +377,11 @@ impl Dispatch for Filesystem {
     #[inline]
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         Filesystem::rename(self, from, to)
+    }
+
+    #[inline]
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        Filesystem::rename_new(self, from, to)
     }
 
     #[inline]
@@ -1059,6 +1068,33 @@ impl unix::Real {
         Dispatch::rename(self, from.as_ref(), to.as_ref())
     }
 
+    /// See [`Filesystem::rename_new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::unix;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = |name: &str| unix::PathBuf::from(dir.path().join(name));
+    /// let fs = unix::Real;
+    /// std::fs::write(dir.path().join("a"), b"one")?;
+    /// std::fs::write(dir.path().join("b"), b"two")?;
+    /// let error = fs.rename_new(path("a"), path("b")).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    /// fs.rename_new(path("a"), path("c"))?;
+    /// assert_eq!(std::fs::read(dir.path().join("c"))?, b"one");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        Dispatch::rename_new(self, from.as_ref(), to.as_ref())
+    }
+
     /// See [`Filesystem::exchange`].
     ///
     /// # Errors
@@ -1375,6 +1411,10 @@ impl Dispatch for unix::Memory {
         unix::Memory::rename(self, from, to)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        unix::Memory::rename_new(self, from, to)
+    }
+
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         unix::Memory::exchange(self, a, b)
     }
@@ -1484,6 +1524,10 @@ impl Dispatch for unix::Staged {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         unix::Staged::rename(self, from, to)
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        unix::Staged::rename_new(self, from, to)
     }
 
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {

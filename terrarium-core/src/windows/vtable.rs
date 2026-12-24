@@ -65,6 +65,7 @@ pub struct VTable {
     pub(crate) symlink_file: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     pub(crate) replace: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
     pub(crate) absolute: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    pub(crate) rename_new: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
 impl VTable {
@@ -122,6 +123,7 @@ impl VTable {
             symlink_file: None,
             replace: None,
             absolute: None,
+            rename_new: None,
         }
     }
 }
@@ -170,6 +172,7 @@ pub struct VTableBuilder {
     symlink_file: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     replace: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
     absolute: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<PathBuf>>,
+    rename_new: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
 #[allow(
@@ -471,6 +474,17 @@ impl VTableBuilder {
         self
     }
 
+    /// Without it, moving something only to where nothing is fails with
+    /// [`io::ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn rename_new(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
+    ) -> Self {
+        self.rename_new = Some(f);
+        self
+    }
+
     /// The vtable, which is to be built in a `const` or a `static`, where one
     /// that something is missing from does not compile.
     ///
@@ -531,6 +545,7 @@ impl VTableBuilder {
             symlink_file: self.symlink_file.expect("`symlink_file` is not set"),
             replace: self.replace.expect("`replace` is not set"),
             absolute: self.absolute,
+            rename_new: self.rename_new,
         }
     }
 }

@@ -822,6 +822,83 @@ fn permissions(mode: u32) -> io::Result<libc::mode_t> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let renamed = with_paths(from, to, |from, to| {
+        // SAFETY: Both paths are ended. This is called directly like in
+        // `exchange`.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from,
+                libc::AT_FDCWD,
+                to,
+                libc::RENAME_NOREPLACE,
+            )
+        };
+
+        cvt(result)?;
+        Ok(())
+    });
+
+    match renamed {
+        // Which is also what it is where the filesystem does not know of this.
+        // If there is no telling which it is, it is left as it is.
+        Err(e)
+            if e.raw_os_error() == Some(libc::EINVAL) && into_itself(from, to).unwrap_or(true) =>
+        {
+            Err(e)
+        }
+        renamed => renamed.map_err(unsupported),
+    }
+}
+
+/// Whether `from` is a directory that `to` is somewhere in.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn into_itself(from: &Path, to: &Path) -> io::Result<bool> {
+    if kind(stat_path(from, false)?.st_mode) != Kind::Dir {
+        return Ok(false);
+    }
+
+    let (parent, ..) = path::last(to)?;
+
+    let parent = if path::is_empty(parent) {
+        Path::new(".")
+    } else {
+        parent
+    };
+
+    let from = Real.canonicalize(from)?;
+    let parent = Real.canonicalize(parent)?;
+
+    Ok(parent
+        .as_bytes()
+        .strip_prefix(from.as_bytes())
+        .is_some_and(|rest| matches!(rest.first(), None | Some(b'/'))))
+}
+
+#[cfg(target_vendor = "apple")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    with_paths(from, to, |from, to| {
+        // SAFETY: Both paths are ended.
+        let result = cvt(unsafe { libc::renamex_np(from, to, libc::RENAME_EXCL) });
+
+        match result {
+            Ok(..) => Ok(()),
+            // Unlike on Linux, `EINVAL` is only for a directory that is moved
+            // into itself, and for `.` and `..`.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Err(e),
+            Err(e) => Err(unsupported(e)),
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     with_paths(a, b, |a, b| {
         // SAFETY: Both paths are ended. This is called directly, since what
@@ -856,8 +933,8 @@ fn exchange(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Which error it is when exchanging is not supported depends on if it is the
-/// kernel or the filesystem which does not.
+/// Which error it is when what is asked of a rename is not supported depends on
+/// if it is the kernel or the filesystem which does not.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn unsupported(e: io::Error) -> io::Error {
     const UNSUPPORTED: &[c_int] = &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
@@ -1211,6 +1288,10 @@ impl crate::unix::filesystem::Dispatch for Real {
             cvt(unsafe { libc::rename(from, to) })?;
             Ok(())
         })
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_new(from, to)
     }
 
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {

@@ -94,6 +94,7 @@ pub(super) fn step(fs: &Filesystem, root: &Path, line: &str) -> String {
             "rmdir" => fs.remove_dir(path(1)).map(|()| String::new())?,
             "rmall" => fs.remove_dir_all(path(1)).map(|()| String::new())?,
             "mv" => fs.rename(path(1), path(2)).map(|()| String::new())?,
+            "mvnew" => fs.rename_new(path(1), path(2)).map(|()| String::new())?,
             "swap" => fs.exchange(path(1), path(2)).map(|()| String::new())?,
             "cp" => fs.copy(path(1), path(2)).map(|()| String::new())?,
             "symlink" => {
@@ -930,6 +931,142 @@ fn renaming() {
         ),
         ("into a file", &["write f", "write g", "mv f g/h", "ls ."]),
     ]);
+}
+
+#[test]
+fn renaming_to_new() {
+    check(&[
+        (
+            "a file to where nothing is",
+            &["write f a", "mvnew f g", "cat g", "ls ."],
+        ),
+        (
+            "a directory to where nothing is",
+            &["mkdir d/x", "mkdir e", "mvnew d e/d", "ls .", "ls e/d"],
+        ),
+        (
+            "a link to where nothing is",
+            &["symlink missing l", "mvnew l m", "readlink m", "ls ."],
+        ),
+        (
+            "over a file",
+            &[
+                "write f a",
+                "write g b",
+                "mkdir d",
+                "mvnew f g",
+                "mvnew d g",
+                "cat f",
+                "cat g",
+                "ls .",
+            ],
+        ),
+        (
+            "over an empty directory",
+            &[
+                "write f",
+                "mkdir d",
+                "mkdir e/x",
+                "mvnew f d",
+                "mvnew e d",
+                "ls d",
+                "ls e",
+                "ls .",
+            ],
+        ),
+        (
+            "over a link that leads nowhere",
+            &[
+                "write f",
+                "symlink missing l",
+                "mvnew f l",
+                "readlink l",
+                "ls .",
+            ],
+        ),
+        (
+            "to itself",
+            &["write f a", "mvnew f f", "cat f", "mkdir d", "mvnew d d"],
+        ),
+        (
+            "to another name of itself",
+            &["write f", "link f g", "mvnew f g", "ls ."],
+        ),
+        (
+            "to another case",
+            &["write f a", "mvnew f F", "mkdir d/x", "mvnew d D", "ls ."],
+        ),
+        (
+            "to another case of another",
+            &["write f a", "write G b", "mvnew f g", "ls ."],
+        ),
+        (
+            "a directory into itself",
+            &["mkdir d/e", "mvnew d d/f", "mvnew d d/e/f", "ls .", "ls d"],
+        ),
+        (
+            "what is not there",
+            &[
+                "mvnew missing x",
+                "write f",
+                "mvnew missing f",
+                "mvnew f missing/x",
+                "ls .",
+            ],
+        ),
+        (
+            "to what is gone",
+            &[
+                "write f a",
+                "write g b",
+                "rm g",
+                "mvnew f g",
+                "cat g",
+                "ls .",
+            ],
+        ),
+    ]);
+}
+
+/// Which of what is wrong is said is up to the system.
+#[cfg(unix)]
+#[test]
+fn renaming_to_new_and_more() {
+    check(&[
+        (
+            "a directory over what is in it",
+            &["mkdir d/e", "mvnew d d/e", "mvnew d/e d", "ls d"],
+        ),
+        (
+            "written as directories",
+            &[
+                "write f",
+                "write g",
+                "mkdir d",
+                "mvnew f h/",
+                "mvnew f g/",
+                "mvnew f d/",
+                "mvnew d e/",
+                "ls .",
+            ],
+        ),
+    ]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn renaming_to_new_dots() {
+    check(&[(
+        "to dots",
+        &[
+            "mkdir d/e",
+            "write f",
+            "mvnew f d/.",
+            "mvnew f d/e/..",
+            "mvnew d/. g",
+            "ls .",
+        ],
+    )]);
 }
 
 #[test]

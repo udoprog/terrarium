@@ -1774,7 +1774,8 @@ impl Filesystem {
             .copy(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
-    /// Move something, replacing a file or a symbolic link at `to`.
+    /// Move something, replacing a file or a symbolic link at `to`, which
+    /// [`rename_new`](Self::rename_new) does not.
     ///
     /// # Errors
     ///
@@ -1800,6 +1801,46 @@ impl Filesystem {
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         self.inner
             .rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
+    /// Move something in one step to where nothing is. Unlike with
+    /// [`rename`](Self::rename), what another program has put at `to` in the
+    /// meantime is not replaced.
+    ///
+    /// Where case does not matter on Windows and macOS, something can still be
+    /// moved to its own name, which changes how that is written.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
+    /// is an empty directory or a symbolic link that leads nowhere,
+    /// [`io::ErrorKind::NotFound`] if nothing is at `from`, and
+    /// [`io::ErrorKind::Unsupported`] where the system or the filesystem can't
+    /// do this in one step. It can fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use std::path::Path;
+    /// use terrarium::{Filesystem, Memory};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/new", b"new")?;
+    /// memory.put("/file", b"old")?;
+    /// let fs = Filesystem::from(memory);
+    ///
+    /// let error = fs.rename_new(Path::new("/new"), Path::new("/file")).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    /// assert_eq!(fs.read(Path::new("/file"))?, b"old");
+    ///
+    /// fs.rename_new(Path::new("/new"), Path::new("/other"))?;
+    /// assert_eq!(fs.read(Path::new("/other"))?, b"new");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        self.inner
+            .rename_new(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
     /// Swap what is at two paths in one go. This is [`Unsupported`] if the

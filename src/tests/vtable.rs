@@ -94,7 +94,10 @@ fn every_entry(fs: &Filesystem) {
 
     fs.hard_link(p("dir/file"), p("hard")).unwrap();
     fs.copy(p("dir/file"), p("copy")).unwrap();
-    fs.rename(p("copy"), p("moved")).unwrap();
+    fs.rename(p("copy"), p("new")).unwrap();
+    let error = fs.rename_new(p("new"), p("hard")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    fs.rename_new(p("new"), p("moved")).unwrap();
     // Windows has nothing that exchanges two files.
     match fs.exchange(p("moved"), p("hard")) {
         Err(error) if cfg!(windows) => assert_eq!(error.kind(), ErrorKind::Unsupported),
@@ -174,7 +177,10 @@ fn every_unix_entry(fs: &unix::Filesystem) {
 
     fs.hard_link(b"/dir/file", b"/hard").unwrap();
     fs.copy(b"/dir/file", b"/copy").unwrap();
-    fs.rename(b"/copy", b"/moved").unwrap();
+    fs.rename(b"/copy", b"/new").unwrap();
+    let error = fs.rename_new(b"/new", b"/hard").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    fs.rename_new(b"/new", b"/moved").unwrap();
     fs.exchange(b"/moved", b"/hard").unwrap();
 
     let times = unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(1));
@@ -251,7 +257,10 @@ fn every_windows_entry(fs: &windows::Filesystem) {
 
     fs.hard_link(p(r"dir\file"), p("hard")).unwrap();
     fs.copy(p(r"dir\file"), p("copy")).unwrap();
-    fs.rename(p("copy"), p("moved")).unwrap();
+    fs.rename(p("copy"), p("new")).unwrap();
+    let error = fs.rename_new(p("new"), p("hard")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    fs.rename_new(p("new"), p("moved")).unwrap();
     let error = fs.exchange(p("moved"), p("hard")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unsupported);
 

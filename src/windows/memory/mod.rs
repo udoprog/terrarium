@@ -1438,6 +1438,7 @@ mod public {
 
         /// Move what is at `from` to `to`, replacing what is there unless that is a
         /// directory or a link to one. A directory can't be moved into itself.
+        /// [`Self::rename_new`] replaces nothing.
         ///
         /// # Errors
         ///
@@ -1463,6 +1464,39 @@ mod public {
             let from = from.as_ref();
             let to = to.as_ref();
             self.inner.rename(from, to)
+        }
+
+        /// Move what is at `from` to `to` in one step, if nothing is there.
+        ///
+        /// Something is not in its own way, so how its name is written can be changed.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
+        /// is an empty directory or a symbolic link that leads nowhere, and
+        /// [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::ErrorKind;
+        /// use terrarium::windows;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\a"), b"one")?;
+        /// fs.put(&w(r"C:\b"), b"longer")?;
+        /// let error = fs.rename_new(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
+        /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        /// fs.rename_new(&w(r"C:\a"), &w(r"C:\c"))?;
+        /// assert_eq!(fs.metadata(&w(r"C:\c"))?.len(), 3);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+            let from = from.as_ref();
+            let to = to.as_ref();
+            self.inner.rename_new(from, to)
         }
 
         /// Which Windows can't do.

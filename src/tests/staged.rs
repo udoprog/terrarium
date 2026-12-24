@@ -509,6 +509,10 @@ impl<S: Staging> Dispatch for Stepwise<S> {
         self.fs().rename(from, to)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.fs().rename_new(from, to)
+    }
+
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
         self.fs().exchange(a, b)
     }
@@ -752,6 +756,34 @@ fn reads_from_elsewhere() {
         #[cfg(unix)]
         assert!(base.metadata(p(path)).unwrap().executable());
     }
+}
+
+/// Whether anything is where something is moved to is up to what is staged,
+/// and to what is below where nothing is staged.
+#[test]
+fn renames_to_new() {
+    let (base, fs) = with(&["/a", "/below", "/gone"]);
+    let kind = |from: &str, to: &str| {
+        let result = fs.rename_new(p(from), p(to));
+        result.map_err(|error| error.kind())
+    };
+
+    fs.create_new(p("/staged")).unwrap();
+    fs.remove_file(p("/gone")).unwrap();
+
+    assert_eq!(kind("/a", "/below"), Err(AlreadyExists));
+    assert_eq!(kind("/a", "/staged"), Err(AlreadyExists));
+    assert_eq!(kind("/gone", "/new"), Err(NotFound));
+    assert_eq!(changes(&fs).len(), 2);
+
+    kind("/a", "/gone").unwrap();
+    kind("/staged", "/a").unwrap();
+    assert!(base.metadata(p("/below")).is_ok());
+
+    fs.apply().unwrap();
+    assert_eq!(base.metadata(p("/a")).unwrap().len(), 0);
+    assert!(base.metadata(p("/gone")).unwrap().len() > 0);
+    assert!(base.metadata(p("/staged")).is_err());
 }
 
 /// Something that takes the place of something else is made beside it and
@@ -1080,6 +1112,11 @@ fn detects_conflicts() {
     );
     conflict(
         |fs| fs.rename(p("/other"), p("/new")).unwrap(),
+        |fs| fs.put("/new", b"saved").unwrap(),
+        "/new",
+    );
+    conflict(
+        |fs| fs.rename_new(p("/other"), p("/new")).unwrap(),
         |fs| fs.put("/new", b"saved").unwrap(),
         "/new",
     );
@@ -3285,6 +3322,10 @@ impl windows::filesystem::Dispatch for ShortName {
 
     fn rename(&self, from: &windows::Path, to: &windows::Path) -> io::Result<()> {
         self.inner.rename(self.long(from), self.long(to))
+    }
+
+    fn rename_new(&self, from: &windows::Path, to: &windows::Path) -> io::Result<()> {
+        self.inner.rename_new(self.long(from), self.long(to))
     }
 
     fn exchange(&self, a: &windows::Path, b: &windows::Path) -> io::Result<()> {

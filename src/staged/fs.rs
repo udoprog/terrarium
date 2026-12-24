@@ -929,6 +929,34 @@ impl Staged {
             .rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
+    /// See [`Filesystem::rename_new`](crate::Filesystem::rename_new).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use std::path::Path;
+    /// use terrarium::{Memory, Staged};
+    ///
+    /// let memory = Memory::new();
+    /// memory.put("/from", b"hello")?;
+    /// memory.put("/to", b"there")?;
+    /// let fs = Staged::new(memory);
+    /// let error = fs.rename_new(Path::new("/from"), Path::new("/to")).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    /// fs.rename_new(Path::new("/from"), Path::new("/other"))?;
+    /// assert_eq!(fs.read(Path::new("/other"))?, b"hello");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        self.inner
+            .rename_new(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
+    }
+
     /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
     ///
     /// # Errors
