@@ -27,7 +27,13 @@ use crate::{
 /// platform usually has, see [`Memory::new_platform`].
 ///
 /// Clones refer to the same filesystem. Open files read the current contents
-/// of the shared underlying file.
+/// of the shared underlying file. It turns into the one for the platform and
+/// back with [`From`], [`unix::Memory`] on Unix and [`windows::Memory`] on
+/// Windows, which is also the same filesystem and can be told to do what only
+/// that platform has.
+///
+/// [`unix::Memory`]: crate::unix::Memory
+/// [`windows::Memory`]: crate::windows::Memory
 ///
 /// Times come from its [`Clock`], which to begin with goes by the time of the
 /// system. Every change gets a time later than the one before it, by a
@@ -1303,6 +1309,93 @@ impl From<Memory> for crate::Filesystem {
     #[inline]
     fn from(value: Memory) -> Self {
         crate::native::NativeFilesystem::from(value.inner).into()
+    }
+}
+
+/// The same filesystem, like a clone of it, for what only the one of a platform
+/// can be told to do.
+///
+/// # Examples
+///
+/// On Unix:
+///
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+/// use terrarium::unix::FilesystemExt;
+/// use terrarium::{Capabilities, Memory, unix};
+///
+/// let inner = unix::Memory::new();
+/// let fs = Memory::from(inner.clone());
+/// fs.put("/program", b"binary")?;
+///
+/// let raw = Capabilities::parse(["net_raw"]).unwrap();
+/// inner.set_capabilities(b"/program", raw)?;
+/// assert_eq!(fs.capabilities("/program")?, raw);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// On Windows:
+///
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
+/// use terrarium::{Memory, windows};
+///
+/// let inner = windows::Memory::new_ntfs();
+/// let fs = Memory::from(inner.clone());
+/// fs.write("NUL", b"hello")?;
+/// assert!(!fs.exists(r"C:\NUL"));
+///
+/// inner.nul_device(false);
+/// fs.write("NUL", b"hello")?;
+/// assert_eq!(fs.read(r"C:\NUL")?, b"hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
+impl From<NativeMemory> for Memory {
+    #[inline]
+    fn from(inner: NativeMemory) -> Self {
+        Self { inner }
+    }
+}
+
+/// The same filesystem, like a clone of it, for what only the one of a platform
+/// can be told to do.
+///
+/// # Examples
+///
+/// On Unix:
+///
+#[cfg_attr(unix, doc = "```")]
+#[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+/// use terrarium::unix::FilesystemExt;
+/// use terrarium::{Capabilities, Memory, unix};
+///
+/// let fs = Memory::new();
+/// fs.put("/program", b"binary")?;
+///
+/// let raw = Capabilities::parse(["net_raw"]).unwrap();
+/// unix::Memory::from(fs.clone()).set_capabilities(b"/program", raw)?;
+/// assert_eq!(fs.capabilities("/program")?, raw);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// On Windows:
+///
+#[cfg_attr(windows, doc = "```")]
+#[cfg_attr(not(windows), doc = "```ignore (needs windows)")]
+/// use terrarium::{Memory, windows};
+///
+/// let fs = Memory::new();
+/// windows::Memory::from(fs.clone()).nul_device(false);
+/// fs.write("NUL", b"hello")?;
+/// assert_eq!(fs.read(r"C:\NUL")?, b"hello");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
+impl From<Memory> for NativeMemory {
+    #[inline]
+    fn from(value: Memory) -> Self {
+        value.inner
     }
 }
 

@@ -102,6 +102,48 @@ fn resizing_drops_capabilities() {
     assert_eq!(fs.capabilities(path).unwrap(), crate::Capabilities::NONE);
 }
 
+/// The one for the platform refers to the same filesystem, whichever of them it
+/// is made from, along with what it has been told to do.
+#[test]
+fn turns_into_that_of_the_platform() {
+    use crate::native::NativeMemory;
+
+    let fs = Memory::new();
+    fs.put("/file", b"hello").unwrap();
+    _ = fs.fail(0, 1);
+
+    let inner = NativeMemory::from(fs.clone());
+    let back = Memory::from(inner.clone());
+    let error = back.remove_file("/file").unwrap_err();
+    assert_eq!(error.kind(), StorageFull);
+    assert!(fs.fail(0, 0));
+
+    inner.basic(true);
+    let error = fs.hard_link("/file", "/link").unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+
+    back.write("/file", b"there").unwrap();
+    assert_eq!(fs.read("/file").unwrap(), b"there");
+}
+
+/// Which is how something that only Unix has is given to what has paths.
+#[cfg(unix)]
+#[test]
+fn set_capabilities_with_paths() {
+    use crate::unix::FilesystemExt;
+
+    let raw = crate::Capabilities::named("cap_net_raw").unwrap();
+    let fs = Memory::new();
+    fs.put("/program", b"binary").unwrap();
+    let inner = crate::unix::Memory::from(fs.clone());
+    inner.set_capabilities(b"/program", raw).unwrap();
+    inner.set_owner(b"/program", 1000, 100).unwrap();
+    assert_eq!(fs.capabilities("/program").unwrap(), raw);
+
+    let metadata = fs.metadata("/program").unwrap();
+    assert_eq!((metadata.uid(), metadata.gid()), (1000, 100));
+}
+
 #[test]
 fn clock_moves_forward() {
     let fs = Memory::new();
