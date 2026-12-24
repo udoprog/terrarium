@@ -165,10 +165,120 @@ impl FileTimesExt for crate::FileTimes {
     }
 }
 
+/// What only Windows can say about something, for
+/// [`Metadata`](crate::Metadata), like [`std::os::windows::fs::MetadataExt`].
+/// It can't be implemented outside of this crate.
+///
+/// [`std::os::windows::fs::MetadataExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::Memory;
+/// use terrarium::windows::MetadataExt;
+///
+/// const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+///
+/// let fs = Memory::new();
+/// fs.create_dir_all(Path::new(r"C:\dir"))?;
+/// let metadata = fs.metadata(Path::new(r"C:\dir"))?;
+/// assert_eq!(metadata.file_attributes(), FILE_ATTRIBUTE_DIRECTORY);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(windows)]
+pub trait MetadataExt: sealed::Sealed {
+    /// Its attributes, see
+    /// [`windows::Metadata::file_attributes`](Metadata::file_attributes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::windows::MetadataExt;
+    ///
+    /// const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put(r"C:\file", b"hello")?;
+    /// let metadata = fs.metadata(Path::new(r"C:\file"))?;
+    /// assert_eq!(metadata.file_attributes(), FILE_ATTRIBUTE_NORMAL);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    fn file_attributes(&self) -> u32;
+}
+
+#[cfg(windows)]
+impl MetadataExt for crate::Metadata {
+    #[inline]
+    fn file_attributes(&self) -> u32 {
+        self.inner.file_attributes()
+    }
+}
+
+/// What only Windows can say about something in a directory, for
+/// [`DirEntry`](crate::DirEntry). It can't be implemented outside of this
+/// crate.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use terrarium::Memory;
+/// use terrarium::windows::DirEntryExt;
+///
+/// const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+///
+/// let fs = Memory::new();
+/// fs.create_dir_all(Path::new(r"C:\dir\sub"))?;
+/// let entry = fs.read_dir(Path::new(r"C:\dir"))?.next().unwrap()?;
+/// assert_eq!(entry.file_attributes()?, FILE_ATTRIBUTE_DIRECTORY);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[cfg(windows)]
+pub trait DirEntryExt: sealed::Sealed {
+    /// Its attributes, without following it if it is a symbolic link, see
+    /// [`windows::DirEntry::file_attributes`](DirEntry::file_attributes).
+    ///
+    /// # Errors
+    ///
+    /// These are usually known as the directory is read, and then it does not
+    /// fail. Where they are not, the entry is looked up, which can fail.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    /// use terrarium::windows::DirEntryExt;
+    ///
+    /// const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put(r"C:\dir\file", b"hello")?;
+    /// let entry = fs.read_dir(Path::new(r"C:\dir"))?.next().unwrap()?;
+    /// assert_eq!(entry.file_attributes()?, FILE_ATTRIBUTE_NORMAL);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn file_attributes(&self) -> std::io::Result<u32>;
+}
+
+#[cfg(windows)]
+impl DirEntryExt for crate::DirEntry {
+    #[inline]
+    fn file_attributes(&self) -> std::io::Result<u32> {
+        self.inner.file_attributes()
+    }
+}
+
 #[cfg(windows)]
 mod sealed {
     /// What only this crate can implement.
     pub trait Sealed {}
     impl Sealed for crate::FileType {}
     impl Sealed for crate::FileTimes {}
+    impl Sealed for crate::Metadata {}
+    impl Sealed for crate::DirEntry {}
 }

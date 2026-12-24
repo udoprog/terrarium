@@ -6,6 +6,41 @@ use crate::metadata::Stat;
 use crate::windows::SystemTime;
 use crate::windows::{FileType, Permissions};
 
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// The attributes of something, which are those that the filesystem says that
+/// it has, if any, made to go with what else is known about it.
+const fn attributes(stat: &Stat, file_type: FileType) -> u32 {
+    // Which it only has when there is nothing else.
+    const OTHERS: u32 = !(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NORMAL);
+
+    let mut attributes = match stat.attributes() {
+        Some(attributes) => attributes & OTHERS,
+        None => 0,
+    };
+
+    if stat.only_read() {
+        attributes |= FILE_ATTRIBUTE_READONLY;
+    }
+
+    if file_type.directory() {
+        attributes |= FILE_ATTRIBUTE_DIRECTORY;
+    }
+
+    if file_type.is_symlink() {
+        attributes |= FILE_ATTRIBUTE_REPARSE_POINT;
+    }
+
+    if attributes == 0 {
+        return FILE_ATTRIBUTE_NORMAL;
+    }
+
+    attributes
+}
+
 /// What is known about something in a filesystem that behaves like one on
 /// Windows, which is what a [`windows::Filesystem`] says. Windows has no
 /// permission bits, only whether something can only be read, which is what
@@ -37,14 +72,17 @@ pub struct Metadata {
     modified: SystemTime,
     created: SystemTime,
     id: FileId,
+    attributes: u32,
 }
 
 impl Metadata {
     #[doc(hidden)]
     #[must_use]
     pub fn from_stat(stat: Stat) -> Self {
+        let file_type = FileType::from_kind(stat.kind()).with_directory(stat.directory());
+
         Self {
-            file_type: FileType::from_kind(stat.kind()).with_directory(stat.directory()),
+            file_type,
             len: stat.len(),
             nlink: stat.nlink(),
             permissions: Permissions::from_readonly(stat.only_read()),
@@ -54,6 +92,7 @@ impl Metadata {
                 .created()
                 .map_or(SystemTime::UNIX_EPOCH, SystemTime::from_unix),
             id: stat.id(),
+            attributes: attributes(&stat, file_type),
         }
     }
 
@@ -68,6 +107,7 @@ impl Metadata {
             .with_changed(self.changed.to_unix())
             .with_modified(self.modified.to_unix())
             .with_created(Some(self.created.to_unix()))
+            .with_attributes(Some(self.attributes))
     }
 
     /// What type it is, like [`std::fs::Metadata::file_type`].
@@ -164,6 +204,35 @@ impl Metadata {
     #[must_use]
     pub const fn permissions(&self) -> Permissions {
         self.permissions
+    }
+
+    /// Its attributes, like
+    /// [`std::os::windows::fs::MetadataExt::file_attributes`], which are the
+    /// `FILE_ATTRIBUTE_*` constants of Windows. Where a filesystem does not say
+    /// what they are, they say whether it is a directory, whether it is a link,
+    /// and whether it can only be read.
+    ///
+    /// [`std::os::windows::fs::MetadataExt::file_attributes`]: https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html#tymethod.file_attributes
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    /// const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\file"), b"hello")?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.file_attributes(), FILE_ATTRIBUTE_NORMAL);
+    /// fs.set_hidden(&w(r"C:\file"), true)?;
+    /// assert_eq!(fs.metadata(&w(r"C:\file"))?.file_attributes(), FILE_ATTRIBUTE_HIDDEN);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn file_attributes(&self) -> u32 {
+        self.attributes
     }
 
     /// The size of a file in bytes, like [`std::fs::Metadata::len`], which

@@ -230,6 +230,38 @@ impl DirEntry {
         Ok(self.metadata()?.file_type())
     }
 
+    /// The attributes of the entry, without following it if it is a symbolic
+    /// link, see [`Metadata::file_attributes`].
+    ///
+    /// # Errors
+    ///
+    /// These are usually known as the directory is read, in which case it does
+    /// not fail. Where they are not, they are looked up like
+    /// [`DirEntry::metadata`] and fail if that does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::windows;
+    ///
+    /// const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    ///
+    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+    /// let fs = windows::Memory::new();
+    /// fs.put(&w(r"C:\dir\file"), b"hello")?;
+    /// fs.set_hidden(&w(r"C:\dir\file"), true)?;
+    /// let entry = fs.read_dir(&w(r"C:\dir"))?.next().unwrap()?;
+    /// assert_ne!(entry.file_attributes()? & FILE_ATTRIBUTE_HIDDEN, 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn file_attributes(&self) -> io::Result<u32> {
+        if let Some(attributes) = self.entry.attributes {
+            return Ok(attributes);
+        }
+
+        Ok(self.metadata()?.file_attributes())
+    }
+
     /// The name of the entry, without a copy of it.
     #[doc(hidden)]
     #[must_use]

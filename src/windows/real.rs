@@ -43,6 +43,8 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use terrarium_core::backend::windows::Entry;
+
 use crate::metadata::Stat;
 use crate::time::Time;
 use crate::windows;
@@ -525,6 +527,7 @@ fn metadata_of(handle: &impl AsRawHandle) -> io::Result<(windows::Metadata, Opti
         len: size,
         nlink: Some(u64::from(information.nNumberOfLinks)),
         only_read: information.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0,
+        attributes: Some(information.dwFileAttributes),
         changed: time(basic.ChangeTime),
         modified: time(basic.LastWriteTime),
         created: Some(time(basic.CreationTime)),
@@ -766,7 +769,7 @@ struct ReadDir {
 }
 
 impl Iterator for ReadDir {
-    type Item = io::Result<(Box<[u16]>, windows::FileType)>;
+    type Item = io::Result<Entry>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -812,7 +815,11 @@ impl Iterator for ReadDir {
                 windows::FileType::from_kind(kind(data.dwFileAttributes, data.dwReserved0))
                     .with_directory(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0);
 
-            return Some(Ok((Box::from(name), file_type)));
+            let entry = Entry::new(Box::from(name))
+                .with_file_type(file_type)
+                .with_attributes(data.dwFileAttributes);
+
+            return Some(Ok(entry));
         }
     }
 }

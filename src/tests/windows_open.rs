@@ -606,3 +606,69 @@ fn only_read_is_copied() {
         (6, true)
     );
 }
+
+/// What is hidden below is so in what is staged, and still is once it has been
+/// moved, copied, or written to where it is. A file that is replaced by what is
+/// written to it is a new one.
+#[test]
+fn hidden_is_kept() {
+    const HIDDEN: u32 = 0x2;
+
+    let path = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+    let base = windows::Memory::new_ntfs();
+    base.create_dir_all(path(r"C:\dir")).unwrap();
+
+    for name in [r"C:\copied", r"C:\linked", r"C:\moved", r"C:\written"] {
+        base.put(path(name), b"hello").unwrap();
+        base.set_hidden(path(name), true).unwrap();
+    }
+
+    base.set_hidden(path(r"C:\dir"), true).unwrap();
+    base.put(path(r"C:\plain"), b"hello").unwrap();
+    base.hard_link(path(r"C:\linked"), path(r"C:\other"))
+        .unwrap();
+
+    let hidden = |fs: &windows::Filesystem| {
+        let entries = fs.read_dir(path(r"C:\")).unwrap().map(|entry| {
+            let entry = entry.unwrap();
+            let attributes = entry.file_attributes().unwrap();
+            let metadata = entry.metadata().unwrap();
+            assert_eq!(attributes, metadata.file_attributes());
+            (entry, attributes & HIDDEN != 0)
+        });
+
+        let mut names = entries
+            .filter(|(_, hidden)| *hidden)
+            .map(|(entry, _)| String::from_utf16(entry.file_name()).unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+
+    let staged = windows::Staged::new(base.clone());
+    let fs = windows::Filesystem::from(staged.clone());
+    let base = windows::Filesystem::from(base);
+    let below = ["copied", "dir", "linked", "moved", "other", "written"];
+    assert_eq!(hidden(&base), below);
+    assert_eq!(hidden(&fs), below);
+
+    fs.rename(path(r"C:\moved"), path(r"C:\new")).unwrap();
+    fs.rename(path(r"C:\dir"), path(r"C:\sub")).unwrap();
+    fs.copy(path(r"C:\copied"), path(r"C:\copy")).unwrap();
+    // What is shown goes along with being made read-only.
+    fs.set_permissions(path(r"C:\new"), READONLY).unwrap();
+
+    let append = windows::OpenOptions::new().append(true).clone();
+
+    for name in [r"C:\linked", r"C:\written"] {
+        let mut file = fs.open_with(path(name), &append).unwrap();
+        file.write_all(b"!").unwrap();
+    }
+
+    let expected = ["copied", "copy", "linked", "new", "other", "sub", "written"];
+    assert_eq!(hidden(&fs), expected);
+    assert_eq!(hidden(&base), below);
+
+    staged.apply().unwrap();
+    assert_eq!(hidden(&base), expected[..6]);
+}

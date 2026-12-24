@@ -1166,6 +1166,37 @@ mod public {
             self.inner.set_only_read(path, permissions.readonly())
         }
 
+        /// Set whether something has the attribute for what is hidden, like
+        /// `attrib +h` does, which [`windows::Metadata::file_attributes`] and
+        /// [`windows::DirEntry::file_attributes`] show. A symbolic link is not
+        /// followed, so this is about the link itself. Nothing is done differently
+        /// with what is hidden, so this is for testing what looks at it.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::windows;
+        ///
+        /// const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        ///
+        /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
+        /// let fs = windows::Memory::new();
+        /// fs.put(&w(r"C:\file"), b"hello")?;
+        /// fs.set_hidden(&w(r"C:\file"), true)?;
+        /// fs.rename(&w(r"C:\file"), &w(r"C:\other"))?;
+        /// let attributes = fs.metadata(&w(r"C:\other"))?.file_attributes();
+        /// assert_ne!(attributes & FILE_ATTRIBUTE_HIDDEN, 0);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_hidden(&self, path: impl AsRef<Path>, hidden: bool) -> io::Result<()> {
+            self.inner.set_hidden(path.as_ref(), hidden)
+        }
+
         /// Set the times of what a path leads to, following symbolic links,
         /// like [`std::fs::set_times`], which Windows keeps in steps of 100
         /// nanoseconds. What is set to have been modified stays so until it is

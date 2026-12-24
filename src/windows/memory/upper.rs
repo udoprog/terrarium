@@ -31,13 +31,26 @@ use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
 use terrarium_core::backend::AnyPermissions;
-use terrarium_core::backend::windows::Rules as CoreRules;
+use terrarium_core::backend::windows::{Entry, Rules as CoreRules};
 
 use crate::memory::common::{self, Before, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 type Name = Box<[u16]>;
+
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+/// The attributes that something is known to have once it is hidden, or is not.
+fn with_hidden(attributes: Option<u32>, hidden: bool) -> u32 {
+    let attributes = attributes.unwrap_or_default();
+
+    if hidden {
+        attributes | FILE_ATTRIBUTE_HIDDEN
+    } else {
+        attributes & !FILE_ATTRIBUTE_HIDDEN
+    }
+}
 
 /// How many reparse points Windows goes through.
 const MAX_FOLLOW: usize = 63;
@@ -82,20 +95,20 @@ impl<L> Iterator for ReadDir<L>
 where
     L: Lower<Unit = u16>,
 {
-    type Item = io::Result<(Name, crate::windows::FileType)>;
+    type Item = io::Result<Entry>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let dir = self.dir?;
         let next = guard(&self.upper.state).next_child(dir, self.after.as_deref());
 
-        let Some((name, file_type)) = next else {
+        let Some((name, entry)) = next else {
             self.dir = None;
             self.open = None;
             return None;
         };
 
-        self.after = Some(name.clone());
-        Some(Ok((name, file_type)))
+        self.after = Some(name);
+        Some(Ok(entry))
     }
 }
 
@@ -323,6 +336,9 @@ pub(crate) struct Dir<O> {
     /// Whether it can only be read, unless it is in the lower layer. That
     /// keeps nothing from being done in it.
     pub(crate) only_read: bool,
+    /// The attributes that it is known to have, unless it is in the lower layer,
+    /// see [`Stat::attributes`].
+    attributes: Option<u32>,
     /// When something other than its times and what is in it was last changed.
     changed: Option<Time>,
 }
@@ -344,6 +360,9 @@ pub(crate) struct Link {
     pub(crate) dir: bool,
     /// Whether the link itself can only be read.
     pub(crate) only_read: bool,
+    /// The attributes that the link itself is known to have, see
+    /// [`Stat::attributes`].
+    attributes: Option<u32>,
     /// When it was made, and when it was last changed.
     pub(crate) times: LinkTimes,
 }
@@ -401,6 +420,7 @@ fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<Time>) -> 
         created: time,
         birth: None,
         only_read: false,
+        attributes: None,
         changed: None,
         origin,
         entries: BTreeMap::new(),
@@ -717,6 +737,32 @@ where
             Some(origin) => self.lower.set_only_read(origin, only_read),
             None => Ok(()),
         }
+    }
+
+    /// Set whether something that is there is hidden, which what is in the lower
+    /// layer can't be.
+    fn set_hidden(&mut self, id: NodeId, hidden: bool) -> io::Result<()> {
+        let now = self.now();
+
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file, _)) => {
+                let mut file = guard(file);
+                file.attributes = Some(with_hidden(file.attributes, hidden));
+                file.changed = now;
+            }
+            Some(Node::Symlink(_, link)) => {
+                link.attributes = Some(with_hidden(link.attributes, hidden));
+                link.times.changed = now;
+            }
+            Some(Node::Dir(dir)) if dir.origin.is_none() => {
+                dir.attributes = Some(with_hidden(dir.attributes, hidden));
+                dir.changed = Some(now);
+            }
+            Some(Node::Dir(..) | Node::Below(..)) => return error(ErrorKind::Unsupported),
+            None => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
     }
 
     /// Fails if something can't be written to or replaced, or if a directory
@@ -1227,16 +1273,12 @@ where
         Ok(())
     }
 
-    /// The name and kind of what comes after `after` in a directory, in the
-    /// order that names are kept in, without looking at the lower layer. A
-    /// directory that is no longer there has nothing in it.
-    /// What is after `after` in a directory, and what type it is, where a
-    /// link is to a directory if it was made to be one.
-    fn next_child(
-        &self,
-        dir: NodeId,
-        after: Option<&[u16]>,
-    ) -> Option<(Name, crate::windows::FileType)> {
+    /// What comes after `after` in a directory along with its name, in the order
+    /// that names are kept in, without looking at the lower layer, so the
+    /// attributes of what is there are left out. A directory that is no longer
+    /// there has nothing in it, and a link is to a directory if it was made to be
+    /// one.
+    fn next_child(&self, dir: NodeId, after: Option<&[u16]>) -> Option<(Name, Entry)> {
         let dir = self.dir(dir).ok()?;
         let start = after.map_or(Bound::Unbounded, Bound::Excluded);
 
@@ -1244,10 +1286,19 @@ where
             .range::<[u16], _>((start, Bound::Unbounded))
             .find_map(|(name, slot)| match slot {
                 Slot::At(id) => {
-                    let kind = self.nodes.get(id)?.kind();
-                    let file_type = crate::windows::FileType::from_kind(kind)
+                    let node = self.nodes.get(id)?;
+                    let file_type = windows::FileType::from_kind(node.kind())
                         .with_directory(self.is_dir_like(*id));
-                    Some((name.clone(), file_type))
+                    let mut entry = Entry::new(name.clone()).with_file_type(file_type);
+
+                    if node.origin().is_none()
+                        && let Ok(metadata) = self.metadata(*id)
+                    {
+                        let metadata = windows::Metadata::from(metadata);
+                        entry = entry.with_attributes(metadata.file_attributes());
+                    }
+
+                    Some((name.clone(), entry))
                 }
                 Slot::Gone => None,
             })
@@ -2083,6 +2134,7 @@ where
                     }
                     (None, time) => Stat {
                         only_read: dir.only_read,
+                        attributes: dir.attributes,
                         ..common::dir_metadata(
                             self.known(dir.id, dir.device),
                             None,
@@ -2110,6 +2162,7 @@ where
             Node::Symlink(made, link) => Stat {
                 directory: self.is_dir_like(id),
                 only_read: link.only_read,
+                attributes: link.attributes,
                 ..common::link_metadata(
                     self.known(*made, link.device),
                     0,
@@ -2911,6 +2964,7 @@ where
             device: state.dir(dir)?.device,
             dir: is_dir,
             only_read: false,
+            attributes: None,
             times: LinkTimes::new(state.now()),
         };
 
@@ -2960,6 +3014,14 @@ where
         state.set_only_read(id, only_read)
     }
 
+    /// Set whether what is at a path is hidden, which is the link itself if it is
+    /// one.
+    pub(crate) fn set_hidden(&self, path: &Path, hidden: bool) -> io::Result<()> {
+        let mut state = guard(&self.state);
+        let id = state.resolve(path, false)?;
+        state.set_hidden(id, hidden)
+    }
+
     pub(crate) fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.change(|| OperationKind::Copy {
             from: from.to_path_buf(),
@@ -2989,7 +3051,7 @@ where
             state.unlocked(&locked, Access::Read)?;
         }
 
-        let only_read = state.metadata(id)?.only_read;
+        let metadata = state.metadata(id)?;
 
         // What it is a copy of is relied on, which goes for a copy of a copy
         // as well.
@@ -3000,7 +3062,12 @@ where
         let id = common::next_id();
         let known = state.known(id, state.dir(dir)?.device);
         let copy = file::new_file(known, data, state.now(), Platform::Windows);
-        guard(&copy).only_read = only_read;
+
+        {
+            let mut copy = guard(&copy);
+            copy.only_read = metadata.only_read;
+            copy.attributes = metadata.attributes;
+        }
 
         let id = state.insert(Node::File(copy, None));
         state.name(dir, name.name().into(), id)

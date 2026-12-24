@@ -504,6 +504,27 @@ fn staged_writes_to_linked() {
     std::fs::set_permissions(&a, permissions).unwrap();
 }
 
+/// What is read from a directory has the attributes that std says that it has,
+/// also where it is staged on, and with the types for this platform.
+fn attributes_like_std(dir: &Path) {
+    use std::os::windows::fs::MetadataExt as _;
+
+    use crate::windows::{DirEntryExt as _, MetadataExt as _};
+
+    for fs in [
+        crate::Filesystem::from(crate::Real),
+        crate::Staged::new(crate::Real).into(),
+    ] {
+        for entry in fs.read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let expected = std::fs::symlink_metadata(entry.path()).unwrap();
+            let expected = expected.file_attributes();
+            assert_eq!(entry.file_attributes().unwrap(), expected);
+            assert_eq!(entry.metadata().unwrap().file_attributes(), expected);
+        }
+    }
+}
+
 /// Whether something can only be read is what std says that it is, also for a
 /// directory and a link, which is not followed, and no other attribute is lost.
 #[test]
@@ -526,6 +547,7 @@ fn permissions_like_std() {
     let attributes = |path: &Path| std::fs::symlink_metadata(path).unwrap().file_attributes();
     let ours = |path: &Path| {
         let metadata = windows::Real.symlink_metadata(units(path)).unwrap();
+        assert_eq!(metadata.file_attributes(), attributes(path));
         metadata.permissions()
     };
 
@@ -548,6 +570,7 @@ fn permissions_like_std() {
             .unwrap();
         assert_eq!(attributes(path), before | FILE_ATTRIBUTE_READONLY);
         assert!(ours(path).readonly());
+        attributes_like_std(dir.path());
 
         permissions.set_readonly(false);
         windows::Real

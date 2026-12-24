@@ -39,6 +39,9 @@ pub(crate) struct Stat {
     /// Whether it has the attribute for what can only be read, which only
     /// Windows has.
     pub(crate) only_read: bool,
+    /// The attributes that it is known to have, which only Windows has. They do
+    /// not need to have those that anything else here says.
+    pub(crate) attributes: Option<u32>,
     pub(crate) changed: Time,
     pub(crate) modified: Time,
     pub(crate) created: Option<Time>,
@@ -118,6 +121,7 @@ impl From<backend::Stat> for Stat {
             nlink: stat.nlink(),
             blocks: stat.blocks(),
             only_read: stat.only_read(),
+            attributes: stat.attributes(),
             changed: stat.changed(),
             modified: stat.modified(),
             created: stat.created(),
@@ -136,6 +140,7 @@ impl From<Stat> for backend::Stat {
             .with_nlink(stat.nlink)
             .with_blocks(stat.blocks)
             .with_only_read(stat.only_read)
+            .with_attributes(stat.attributes)
             .with_changed(stat.changed)
             .with_modified(stat.modified)
             .with_created(stat.created)

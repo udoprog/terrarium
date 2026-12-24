@@ -1742,6 +1742,90 @@ fn open_permissions_are_a_change() {
     assert!(readonly());
 }
 
+/// What is hidden is so by every name that it has, wherever it is moved, and a
+/// copy of it is as well. Both what is looked up and what is read from a
+/// directory say so.
+#[test]
+fn what_is_hidden_on_windows() {
+    use crate::windows;
+
+    const READONLY: u32 = 0x1;
+    const HIDDEN: u32 = 0x2;
+    const DIRECTORY: u32 = 0x10;
+    const NORMAL: u32 = 0x80;
+    const REPARSE_POINT: u32 = 0x400;
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let fs = windows::Memory::new();
+    fs.create_dir_all(w(r"C:\dir")).unwrap();
+    fs.put(w(r"C:\file"), b"hello").unwrap();
+    fs.symlink_dir(w("dir"), w(r"C:\to_dir")).unwrap();
+    fs.symlink_file(w("file"), w(r"C:\to_file")).unwrap();
+
+    let check = |expected: &[(&str, u32)]| {
+        let entries = fs
+            .read_dir(w(r"C:\"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let attributes = entry.file_attributes().unwrap();
+                let metadata = entry.metadata().unwrap();
+                assert_eq!(attributes, metadata.file_attributes());
+                (entry.into_file_name().into_vec(), attributes)
+            })
+            .collect::<Vec<_>>();
+
+        let expected = expected
+            .iter()
+            .map(|(name, attributes)| (w(name), *attributes));
+        assert_eq!(entries, expected.collect::<Vec<_>>());
+    };
+
+    check(&[
+        ("dir", DIRECTORY),
+        ("file", NORMAL),
+        ("to_dir", REPARSE_POINT | DIRECTORY),
+        ("to_file", REPARSE_POINT),
+    ]);
+
+    for path in [r"C:\dir", r"C:\file", r"C:\to_dir"] {
+        fs.set_hidden(w(path), true).unwrap();
+    }
+
+    let readonly = windows::Permissions::from_readonly(true);
+    fs.set_permissions(w(r"C:\file"), readonly).unwrap();
+    fs.hard_link(w(r"C:\file"), w(r"C:\linked")).unwrap();
+    fs.copy(w(r"C:\file"), w(r"C:\copy")).unwrap();
+    fs.rename(w(r"C:\file"), w(r"C:\moved")).unwrap();
+    fs.rename(w(r"C:\dir"), w(r"C:\sub")).unwrap();
+
+    check(&[
+        ("copy", READONLY | HIDDEN),
+        ("linked", READONLY | HIDDEN),
+        ("moved", READONLY | HIDDEN),
+        ("sub", DIRECTORY | HIDDEN),
+        ("to_dir", REPARSE_POINT | DIRECTORY | HIDDEN),
+        ("to_file", REPARSE_POINT),
+    ]);
+
+    let writable = windows::Permissions::from_readonly(false);
+    fs.set_permissions(w(r"C:\linked"), writable).unwrap();
+    fs.set_hidden(w(r"C:\linked"), false).unwrap();
+    fs.set_hidden(w(r"C:\sub"), false).unwrap();
+
+    check(&[
+        ("copy", READONLY | HIDDEN),
+        ("linked", NORMAL),
+        ("moved", NORMAL),
+        ("sub", DIRECTORY),
+        ("to_dir", REPARSE_POINT | DIRECTORY | HIDDEN),
+        ("to_file", REPARSE_POINT),
+    ]);
+
+    let error = fs.set_hidden(w(r"C:\missing"), true).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+}
+
 /// Times far from the Unix epoch are kept as they are, as is all that the
 /// platform can tell apart.
 #[test]

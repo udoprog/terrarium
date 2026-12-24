@@ -574,6 +574,7 @@ impl ReadDirVTable {
 pub struct Entry {
     pub(crate) name: Box<[u16]>,
     pub(crate) file_type: Option<FileType>,
+    pub(crate) attributes: Option<u32>,
 }
 
 impl Entry {
@@ -583,12 +584,20 @@ impl Entry {
         Self {
             name,
             file_type: None,
+            attributes: None,
         }
     }
 
     #[must_use]
     pub const fn with_file_type(mut self, file_type: FileType) -> Self {
         self.file_type = Some(file_type);
+        self
+    }
+
+    /// Every attribute that it has, as [`Metadata::file_attributes`] has them.
+    #[must_use]
+    pub const fn with_attributes(mut self, attributes: u32) -> Self {
+        self.attributes = Some(attributes);
         self
     }
 }

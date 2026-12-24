@@ -59,6 +59,9 @@ pub(crate) struct MemoryFile<B> {
     /// being opened to write to it is the filesystem that it is in, unless
     /// that stages changes, see [`Lower::denies_only_read`].
     pub(crate) only_read: bool,
+    /// The attributes that it is known to have, which only Windows has, see
+    /// [`Stat::attributes`].
+    pub(crate) attributes: Option<u32>,
     /// What it is allowed to do when it runs, which only Unix has, so it is
     /// always none on Windows.
     pub(crate) capabilities: Capabilities,
@@ -101,6 +104,7 @@ impl<B> MemoryFile<B> {
             },
             nlink: Some(0),
             only_read: false,
+            attributes: None,
             capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
@@ -185,6 +189,7 @@ pub(crate) fn file_metadata<O>(file: &SharedFile<O>) -> Stat {
         owner: file.owner,
         nlink: file.nlink,
         only_read: file.only_read,
+        attributes: file.attributes,
         blocks: file.mode.map(|_| blocks(file.len())),
         changed: file.changed,
         modified: file.modified,
@@ -729,6 +734,7 @@ pub(crate) fn copy_up<L: Lower>(
         Platform::Windows => {
             file.nlink = metadata.nlink;
             file.only_read = metadata.only_read;
+            file.attributes = metadata.attributes;
         }
     }
 

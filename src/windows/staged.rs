@@ -2525,7 +2525,8 @@ impl<'a> Apply<'a> {
 /// has more than one name below. It is then written to where it is, so that
 /// every name has what is written, and has a part of it if that is
 /// interrupted. What is written is lost if every name that has been used here
-/// is removed or replaced before it is applied.
+/// is removed or replaced before it is applied. One that is replaced keeps
+/// whether it can only be read, but is no longer hidden.
 ///
 /// [`Clock`]: crate::Clock
 /// [`Staged`]: crate::Staged

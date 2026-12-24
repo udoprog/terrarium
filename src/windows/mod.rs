@@ -15,8 +15,9 @@
 //! [`ReadDir`] and a [`DirEntry`], and files are opened with
 //! [`OpenOptions`].
 //!
-//! When this is built for Windows, `FileTypeExt` says what only Windows has
-//! about the type of something in a filesystem with paths.
+//! When this is built for Windows, `MetadataExt`, `DirEntryExt` and
+//! `FileTypeExt` say what only Windows has about something in a filesystem with
+//! paths.
 //!
 //! # Examples
 //!
@@ -73,4 +74,4 @@ pub use terrarium_core::windows::{
 };
 #[cfg(windows)]
 #[doc(inline)]
-pub use terrarium_core::windows::{FileTimesExt, FileTypeExt};
+pub use terrarium_core::windows::{DirEntryExt, FileTimesExt, FileTypeExt, MetadataExt};

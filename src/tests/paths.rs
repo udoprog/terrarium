@@ -227,7 +227,8 @@ impl Dispatch for Unix {
             let name = unix_path(entry.into_file_name().into_vec())?;
             let file_type = crate::windows::FileType::from_kind(kind);
             let name = crate::native::path(&name);
-            Ok((name.to_path_buf().into_vec().into_boxed_slice(), file_type))
+            let name = name.to_path_buf().into_vec().into_boxed_slice();
+            Ok(terrarium_core::backend::windows::Entry::new(name).with_file_type(file_type))
         });
 
         let fs = Filesystem::from(Unix {

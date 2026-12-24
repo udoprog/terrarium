@@ -45,6 +45,7 @@ pub struct Stat {
     changed: unix::SystemTime,
     modified: unix::SystemTime,
     created: Option<unix::SystemTime>,
+    attributes: Option<u32>,
 }
 
 impl Stat {
@@ -63,6 +64,7 @@ impl Stat {
             changed: unix::SystemTime::UNIX_EPOCH,
             modified: unix::SystemTime::UNIX_EPOCH,
             created: None,
+            attributes: None,
         }
     }
 
@@ -130,6 +132,14 @@ impl Stat {
         self
     }
 
+    /// The attributes that the filesystem says that it has, which only Windows
+    /// has. They do not need to have those that anything else here says.
+    #[must_use]
+    pub const fn with_attributes(mut self, attributes: Option<u32>) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
     #[must_use]
     pub const fn kind(&self) -> Kind {
         self.kind
@@ -192,6 +202,11 @@ impl Stat {
     #[must_use]
     pub const fn created(&self) -> Option<unix::SystemTime> {
         self.created
+    }
+
+    #[must_use]
+    pub const fn attributes(&self) -> Option<u32> {
+        self.attributes
     }
 }
 
