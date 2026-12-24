@@ -22,7 +22,7 @@ pub(crate) fn to_std(time: Time) -> io::Result<StdSystemTime> {
 }
 
 /// A time in seconds since the Unix epoch, to be shown.
-#[cfg(feature = "staged")]
+#[cfg(any(feature = "memory", feature = "staged"))]
 pub(crate) fn seconds(time: Time) -> impl core::fmt::Display {
     let (sign, since) = match time.duration_since(Time::UNIX_EPOCH) {
         Ok(after) => ("", after),

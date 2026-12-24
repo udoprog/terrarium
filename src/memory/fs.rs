@@ -17,7 +17,8 @@ use crate::native::{self, NativeMemory};
 #[cfg(unix)]
 use crate::unix::FilesystemExt;
 use crate::{
-    Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Permissions, ReadDir,
+    Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Operation, Permissions,
+    ReadDir,
 };
 
 /// A filesystem which only exists in memory, for use in tests. It behaves like
@@ -378,6 +379,104 @@ impl Memory {
                 inner: inner.clone(),
             });
         });
+    }
+
+    /// Call `f` right before each change, with what is about to be done, which
+    /// fails with the error that `f` returns if it does. This replaces what was
+    /// previously set.
+    ///
+    /// It is called for what [`Memory::fail`] counts as a change and did not
+    /// make fail, also if the change then turns out not to be possible, and it
+    /// sees paths as they were given. It can make changes of its own, for which
+    /// it is not called. Changes made on other threads meanwhile wait for it, so it
+    /// can't wait for those.
+    ///
+    /// # Examples
+    ///
+    /// Refuse hard links, like where the user may not make them:
+    ///
+    /// ```
+    /// use std::io;
+    /// use terrarium::Memory;
+    ///
+    /// const REFUSED: i32 = 1;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    ///
+    /// fs.before_change(|_, change| match change.name() {
+    ///     "hard_link" => Err(io::Error::from_raw_os_error(REFUSED)),
+    ///     _ => Ok(()),
+    /// });
+    ///
+    /// let error = fs.hard_link("/file", "/link").unwrap_err();
+    /// assert_eq!(error.raw_os_error(), Some(REFUSED));
+    /// fs.copy("/file", "/link")?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// Take a name right before something is linked to it:
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    ///
+    /// fs.before_change(|fs, change| match change.name() {
+    ///     "hard_link" => fs.put(change.path(), b"taken"),
+    ///     _ => Ok(()),
+    /// });
+    ///
+    /// let error = fs.hard_link("/file", "/link").unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn before_change(
+        &self,
+        mut f: impl FnMut(&Self, &Operation) -> io::Result<()> + Send + 'static,
+    ) {
+        self.inner.before_change(move |inner, operation| {
+            let fs = Self {
+                inner: inner.clone(),
+            };
+
+            f(&fs, &operation.clone().map(PathBuf::from))
+        });
+    }
+
+    /// Have a directory be the root of another filesystem, like one that is mounted
+    /// there. It is made if it is not there, and so is what it is in.
+    ///
+    /// Nothing can be moved, exchanged or hard linked between it and what is around
+    /// it, which fails with [`io::ErrorKind::CrossesDevices`], and it can't be moved
+    /// or removed itself, which fails with [`io::ErrorKind::ResourceBusy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error with [`io::ErrorKind::DirectoryNotEmpty`] if there is
+    /// something in the directory, and with [`io::ErrorKind::NotADirectory`] if it is
+    /// not one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// fs.put("/file", b"hello")?;
+    /// fs.add_filesystem("/mnt")?;
+    ///
+    /// let error = fs.rename("/file", "/mnt/file").unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::CrossesDevices);
+    ///
+    /// fs.copy("/file", "/mnt/file")?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn add_filesystem(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.inner.add_filesystem(&*native::path(path.as_ref()))
     }
 
     /// Every file that has been read since the last time.

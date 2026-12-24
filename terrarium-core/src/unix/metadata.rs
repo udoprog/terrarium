@@ -377,7 +377,8 @@ impl Metadata {
     /// Together with [`Self::ino`] it is what it is, and it can be saved:
     /// unlike [`Self::id`], it says the same from one build to the next.
     ///
-    /// Real ones give `st_dev`, and those in memory `0`. Something that is
+    /// Real ones give `st_dev`, and those in memory `0`, or another one on a
+    /// filesystem that has been added to it. Something that is
     /// staged and not yet applied is on a device of its own, `u64::MAX`,
     /// which no real filesystem has; what is not staged says what is below.
     ///

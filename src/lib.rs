@@ -32,8 +32,9 @@
 //!   filesystems in memory and the real one of each platform, down to the
 //!   errors they fail with.
 //! * **Failures on demand.** A filesystem in memory can be told to fail, with
-//!   [`Memory::fail`] and [`Memory::fail_reads`], to test what happens when
-//!   something does.
+//!   [`Memory::fail`] and [`Memory::fail_reads`], to refuse a change or do
+//!   something right before it with [`Memory::before_change`], and to have a
+//!   directory be another filesystem with [`Memory::add_filesystem`].
 //! * **Safe changes.** [`Staged`] holds on to every change instead of making
 //!   it, shows what it would do with [`Staged::changes`], and does nothing on
 //!   [`Staged::apply`] if the filesystem below was changed in the meantime.
@@ -225,6 +226,9 @@ mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod native;
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
+mod operation;
 #[cfg(all(
     feature = "std",
     feature = "alloc",
@@ -270,6 +274,10 @@ pub use self::clock::Clock;
 #[cfg_attr(docsrs, doc(cfg(all(feature = "memory", any(unix, windows)))))]
 #[doc(inline)]
 pub use self::memory::Memory;
+#[cfg(any(feature = "memory", feature = "staged"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "memory", feature = "staged"))))]
+#[doc(inline)]
+pub use self::operation::Operation;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 #[doc(inline)]
 pub use self::real::Real;
@@ -280,7 +288,7 @@ pub use self::staged::Staged;
 #[cfg(feature = "staged")]
 #[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 #[doc(inline)]
-pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Operation, Reason};
+pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Elsewhere, Reason};
 
 #[cfg(all(
     feature = "std",

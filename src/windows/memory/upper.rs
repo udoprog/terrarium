@@ -24,6 +24,7 @@ use core::ops::Bound;
 use crate::clock::Clock;
 use crate::file::Io;
 use crate::metadata::Stat;
+use crate::operation::OperationKind;
 use crate::shared::{Platform, error, filesystem_loop, guard};
 use crate::time::{Time, Times};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
@@ -32,7 +33,7 @@ use crate::{File, FileId, Kind, Lock, windows};
 use terrarium_core::backend::AnyPermissions;
 use terrarium_core::backend::windows::Rules as CoreRules;
 
-use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
+use crate::memory::common::{self, Before, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
 use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
@@ -183,7 +184,7 @@ where
     shared: HashMap<FileId, HashSet<NodeId>>,
     /// What is open, which stays for as long as it is, even without a name.
     held: Held<L::Origin>,
-    faults: Faults<Upper<L>>,
+    faults: Faults<Upper<L>, PathBuf>,
     /// Every file that has been opened to read it, if that is kept, which it
     /// only is where it can be taken again.
     opened: Option<Vec<Location>>,
@@ -191,6 +192,10 @@ where
     looked: usize,
     /// Whether hard links can't be made.
     basic: bool,
+    /// How many other filesystems than the first volume have been added, which
+    /// are each on a device of their own from 1 up. What is below is only ever
+    /// on its own, whichever volume it is on.
+    devices: u64,
     /// Whether names that differ only by case are different ones.
     case_sensitive: bool,
     rules: Rules,
@@ -298,6 +303,10 @@ pub(crate) struct Dir<O> {
     /// The directory that it is in, which is the only one since directories
     /// have one name, and itself for the root of a volume.
     parent: NodeId,
+    /// The device that the filesystem that it is in is on, which is another
+    /// one than what it is in is on if it is the root of a filesystem in a
+    /// directory.
+    device: u64,
     /// The directory in the lower layer that what is not here is looked up in.
     pub(crate) origin: Option<O>,
     pub(crate) entries: BTreeMap<Name, Slot>,
@@ -329,6 +338,8 @@ pub(crate) enum Slot {
 pub(crate) struct Link {
     /// What it leads to, which is what it reads as.
     pub(crate) target: Arc<Path>,
+    /// The device that it is on.
+    device: u64,
     /// Whether it is a link to a directory.
     pub(crate) dir: bool,
     /// Whether the link itself can only be read.
@@ -368,11 +379,23 @@ where
     }
 }
 
+/// A directory that is made in `parent`, which is on `device`.
+fn made_dir<O>(id: NodeId, parent: NodeId, device: u64, now: Time) -> Node<O> {
+    let mut node = dir(id, parent, None, Some(now));
+
+    if let Node::Dir(created) = &mut node {
+        created.device = device;
+    }
+
+    node
+}
+
 /// A directory, which has a time unless it is in the lower layer.
 fn dir<O>(id: NodeId, parent: NodeId, origin: Option<O>, time: Option<Time>) -> Node<O> {
     Node::Dir(Dir {
         id,
         parent,
+        device: 0,
         time,
         stamp: None,
         created: time,
@@ -610,6 +633,7 @@ where
             opened: None,
             looked: 0,
             basic: false,
+            devices: 0,
             case_sensitive: false,
             rules: Rules::default(),
             clock: Clock::system(),
@@ -739,6 +763,32 @@ where
             Some(..) => error(ErrorKind::NotADirectory),
             None => error(ErrorKind::NotFound),
         }
+    }
+
+    /// What something that is made here on a device is known as.
+    fn known(&self, id: NodeId, device: u64) -> FileId {
+        match device {
+            0 => self.lower.made(id),
+            device => FileId::new(device, id.number),
+        }
+    }
+
+    /// Fails unless two directories are in the same filesystem.
+    fn same_filesystem(&self, a: NodeId, b: NodeId) -> io::Result<()> {
+        if self.dir(a)?.device != self.dir(b)?.device {
+            return error(ErrorKind::CrossesDevices);
+        }
+
+        Ok(())
+    }
+
+    /// Whether something is the root of a filesystem that has been added in a
+    /// directory, which it is busy being.
+    fn is_added(&self, id: NodeId) -> bool {
+        self.dir(id).is_ok_and(|dir| {
+            let parent = self.dir(dir.parent);
+            parent.is_ok_and(|parent| parent.device != dir.device)
+        })
     }
 
     fn origin(&self, id: NodeId) -> Option<L::Origin> {
@@ -1950,7 +2000,8 @@ where
         data: MemoryData<L::Origin>,
     ) -> io::Result<SharedFile<L::Origin>> {
         let id = common::next_id();
-        let file = file::new_file(self.lower.made(id), data, self.now(), Platform::Windows);
+        let known = self.known(id, self.dir(dir)?.device);
+        let file = file::new_file(known, data, self.now(), Platform::Windows);
         let id = self.insert(Node::File(file.clone(), None));
         self.name(dir, name.into(), id)?;
         Ok(file)
@@ -2033,7 +2084,7 @@ where
                     (None, time) => Stat {
                         only_read: dir.only_read,
                         ..common::dir_metadata(
-                            self.lower.made(dir.id),
+                            self.known(dir.id, dir.device),
                             None,
                             None,
                             time.unwrap_or(Time::UNIX_EPOCH),
@@ -2060,7 +2111,7 @@ where
                 directory: self.is_dir_like(id),
                 only_read: link.only_read,
                 ..common::link_metadata(
-                    self.lower.made(*made),
+                    self.known(*made, link.device),
                     0,
                     Platform::Windows,
                     None,
@@ -2081,7 +2132,8 @@ where
 
     /// Make a directory in one that is there.
     fn made_dir(&mut self, parent: NodeId, name: &[u16]) -> io::Result<NodeId> {
-        let id = self.insert(dir(common::next_id(), parent, None, Some(self.now())));
+        let device = self.dir(parent)?.device;
+        let id = self.insert(made_dir(common::next_id(), parent, device, self.now()));
         self.name(parent, name.into(), id)?;
         Ok(id)
     }
@@ -2216,6 +2268,15 @@ impl Upper {
         guard(&self.state).faults.later(after, Box::new(f));
     }
 
+    pub(crate) fn before_change(
+        &self,
+        f: impl FnMut(&Self, OperationKind<PathBuf>) -> io::Result<()> + Send + 'static,
+    ) {
+        let before = Before::new(Box::new(f));
+        let replaced = guard(&self.state).faults.before_change(before);
+        drop(replaced);
+    }
+
     pub(crate) fn opened(&self) -> Vec<PathBuf> {
         let mut state = guard(&self.state);
         let opened = state.opened.as_mut().map_or_default(core::mem::take);
@@ -2233,14 +2294,59 @@ impl Upper {
         if !state.roots.contains_key(&volume) {
             let id = common::next_id();
             let now = state.now();
-            state.insert(dir(id, id, None, Some(now)));
+
+            if !state.roots.is_empty() {
+                state.devices = state.devices.saturating_add(1);
+            }
+
+            let device = state.devices;
+            state.insert(made_dir(id, id, device, now));
             state.roots.insert(volume, id);
         }
     }
 
+    /// Have a directory be the root of another filesystem, which is made if it
+    /// is not there. What is there has to be empty, since it would be on the
+    /// device that it was on.
+    pub(crate) fn add_filesystem(&self, path: &Path) -> io::Result<()> {
+        path::read(path)?;
+        let mut state = guard(&self.state);
+
+        let found = match state.walk(path, true, &mut ()) {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            result => result?,
+        };
+
+        let id = if let Some(id) = found {
+            id
+        } else {
+            state.create_parents(path)?;
+            let (dir, name) = state.vacant(path)?;
+            state.made_dir(dir, name.name())?
+        };
+
+        // It already is one.
+        if state.up(id)? == id || state.is_added(id) {
+            return Ok(());
+        }
+
+        if !state.is_dir(id) {
+            return error(ErrorKind::NotADirectory);
+        }
+
+        if !state.is_empty(id)? {
+            return error(ErrorKind::DirectoryNotEmpty);
+        }
+
+        let device = state.devices.saturating_add(1);
+        state.dir_mut(id)?.device = device;
+        state.devices = device;
+        Ok(())
+    }
+
     pub(crate) fn put(&self, path: &Path, data: &[u8]) -> io::Result<()> {
         path::read(path)?;
-        self.change()?;
+        self.change(|| self.writing(path, |path| OperationKind::Create { path }))?;
 
         let mut state = guard(&self.state);
         state.create_parents(path)?;
@@ -2362,15 +2468,39 @@ where
         f(Overlay { state: &before })
     }
 
-    /// Has to come before anything is changed.
-    fn change(&self) -> io::Result<()> {
+    /// Has to come before anything is changed, which is by doing `operation`.
+    fn change(&self, operation: impl FnOnce() -> OperationKind<PathBuf>) -> io::Result<()> {
         let due = guard(&self.state).faults.due();
 
         if let Some(due) = due {
             due(self);
         }
 
-        guard(&self.state).faults.check()
+        let before = {
+            let mut state = guard(&self.state);
+            state.faults.check()?;
+            state.faults.before()
+        };
+
+        match before {
+            Some(before) => before.call(self, operation),
+            None => Ok(()),
+        }
+    }
+
+    /// What writing to a file is, which is to `create` it if nothing is there.
+    fn writing(
+        &self,
+        path: &Path,
+        create: impl FnOnce(PathBuf) -> OperationKind<PathBuf>,
+    ) -> OperationKind<PathBuf> {
+        let found = guard(&self.state).walk(path, true, &mut ());
+        let path = path.to_path_buf();
+
+        match found {
+            Ok(Some(..)) => OperationKind::Write { path },
+            _ => create(path),
+        }
     }
 
     /// Has to come before anything is read.
@@ -2519,14 +2649,19 @@ where
     /// Create a directory by itself.
     pub(crate) fn create_dir(&self, path: &Path) -> io::Result<()> {
         path::read(path)?;
-        self.change()?;
+        self.change(|| OperationKind::CreateDir {
+            path: path.to_path_buf(),
+        })?;
         guard(&self.state).create_dir(path)
     }
 
     /// Set the times of what is at a path, which is what a symbolic link
     /// there leads to if it is to be followed.
     pub(crate) fn set_times(&self, path: &Path, times: Times, follow: bool) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::SetTimes {
+            path: path.to_path_buf(),
+            times,
+        })?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, follow)?;
         state.set_times(id, times)
@@ -2559,7 +2694,7 @@ where
             opened.push(at);
         }
 
-        let (opened, copied) = self.opening(state, id, open);
+        let (opened, copied) = self.opening(state, id, open, path);
 
         let file = if below {
             self.below(file, id, copied)
@@ -2572,7 +2707,9 @@ where
 
     /// Create a file with something in it, which can be written to after.
     pub(crate) fn create_with(&self, path: &Path, data: MemoryData<L::Origin>) -> io::Result<File> {
-        self.change()?;
+        self.change(|| OperationKind::Create {
+            path: path.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
 
         if state.is_nul(path) {
@@ -2582,7 +2719,7 @@ where
         let file = state.made(path, data)?;
         let id = file::file_id(&file);
         let open = state.open_name(path)?;
-        let (backing, _) = self.opening(state, id, open);
+        let (backing, _) = self.opening(state, id, open, path);
         Ok(file::handle(
             Some(file),
             false,
@@ -2607,7 +2744,19 @@ where
 
         path::read(path)?;
         self.read()?;
-        self.change()?;
+        self.change(|| {
+            let create = |path| OperationKind::Create { path };
+
+            if options.creates_new() {
+                create(path.to_path_buf())
+            } else if options.creates() {
+                self.writing(path, create)
+            } else {
+                OperationKind::Write {
+                    path: path.to_path_buf(),
+                }
+            }
+        })?;
         let mut state = guard(&self.state);
 
         if state.is_nul(path) {
@@ -2644,7 +2793,7 @@ where
         };
 
         let open = state.open_name(path)?;
-        let (backing, _) = self.opening(state, id, open);
+        let (backing, _) = self.opening(state, id, open, path);
         let file = file::handle(
             file,
             options.reads(),
@@ -2662,6 +2811,7 @@ where
         mut state: MutexGuard<'_, State<L>>,
         id: NodeId,
         open: Open,
+        path: &Path,
     ) -> (Opened<L>, Copied<L::Origin>) {
         let locked = state.lock_of(id);
         let copied = state.held.hold(id);
@@ -2670,6 +2820,7 @@ where
         let opened = Opened {
             fs: self.clone(),
             id,
+            path: path.to_path_buf(),
             locked,
             _open: open,
         };
@@ -2694,7 +2845,10 @@ where
 
     fn symlink_with(&self, target: &Path, path: &Path, as_dir: Option<bool>) -> io::Result<()> {
         let (anchor, cursor) = path::read_target(target)?;
-        self.change()?;
+        self.change(|| OperationKind::Symlink {
+            target: target.to_path_buf(),
+            path: path.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
 
         let (dir, name) = match state.vacant_file(path) {
@@ -2732,6 +2886,7 @@ where
 
         let link = Link {
             target,
+            device: state.dir(dir)?.device,
             dir: is_dir,
             only_read: false,
             times: LinkTimes::new(state.now()),
@@ -2742,7 +2897,10 @@ where
     }
 
     pub(crate) fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::HardLink {
+            original: original.to_path_buf(),
+            path: path.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
 
         if state.basic {
@@ -2755,6 +2913,14 @@ where
             return error(ErrorKind::PermissionDenied);
         }
 
+        // Which Windows looks at before what is there, and what is not a
+        // directory is where what it is in is.
+        if state.devices > 0 {
+            let (original_dir, _) = state.parent(original)?;
+            let (dir, _) = state.parent(path)?;
+            state.same_filesystem(original_dir, dir)?;
+        }
+
         let (dir, name) = state.vacant(path)?;
         state.renamed(id)?;
         state.name(dir, name.name().into(), id)
@@ -2763,14 +2929,20 @@ where
     /// Set whether what is at a path can only be read, which is the link itself
     /// if it is one.
     pub(crate) fn set_only_read(&self, path: &Path, only_read: bool) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::SetOnlyRead {
+            path: path.to_path_buf(),
+            only_read,
+        })?;
         let mut state = guard(&self.state);
         let id = state.resolve(path, false)?;
         state.set_only_read(id, only_read)
     }
 
     pub(crate) fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::Copy {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
         let (dir, name) = state.vacant_file(to)?;
         let id = state.resolve(from, true)?;
@@ -2804,7 +2976,8 @@ where
         }
 
         let id = common::next_id();
-        let copy = file::new_file(state.lower.made(id), data, state.now(), Platform::Windows);
+        let known = state.known(id, state.dir(dir)?.device);
+        let copy = file::new_file(known, data, state.now(), Platform::Windows);
         guard(&copy).only_read = only_read;
 
         let id = state.insert(Node::File(copy, None));
@@ -2824,7 +2997,10 @@ where
     /// Rename something, where `anyway` is whether what can only be read can be
     /// replaced.
     fn rename_as(&self, from: &Path, to: &Path, anyway: bool) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::Rename {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
         let (from_dir, from_given) = state.parent(from)?;
         let Some(from_id) = state.lookup(from_dir, from_given.name(), true)? else {
@@ -2841,6 +3017,7 @@ where
         };
 
         let (to_dir, to_given) = state.parent_or(to, into_file)?;
+        state.same_filesystem(from_dir, to_dir)?;
         let existing = state.lookup(to_dir, to_given.name(), true)?;
 
         let from_name = state.stored(from_dir, from_given.name())?;
@@ -2866,6 +3043,10 @@ where
             && *name == from_name
         {
             if to_name != from_name {
+                if state.is_added(from_id) {
+                    return error(ErrorKind::ResourceBusy);
+                }
+
                 state.renamed(from_id)?;
                 state.unname(from_dir, &from_name)?;
                 state.name(from_dir, to_name.clone(), from_id)?;
@@ -2878,6 +3059,10 @@ where
         // Into itself, which Windows denies.
         if state.is_dir(from_id) && state.within(to_dir, from_id)? {
             return error(ErrorKind::PermissionDenied);
+        }
+
+        if state.is_added(from_id) {
+            return error(ErrorKind::ResourceBusy);
         }
 
         if let Some((_, id)) = &existing
@@ -2928,7 +3113,9 @@ where
 
     /// Which a directory, or a link to one, can't be removed by.
     pub(crate) fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::RemoveFile {
+            path: path.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
         let (dir, name, id) = state.entry(path)?;
 
@@ -2944,12 +3131,18 @@ where
 
     /// Which also removes a link to a directory.
     pub(crate) fn remove_dir(&self, path: &Path) -> io::Result<()> {
-        self.change()?;
+        self.change(|| OperationKind::RemoveDir {
+            path: path.to_path_buf(),
+        })?;
         let mut state = guard(&self.state);
         let (dir, name, id) = state.entry(path)?;
 
         if !state.is_dir_like(id) {
             return error(ErrorKind::NotADirectory);
+        }
+
+        if state.is_added(id) {
+            return error(ErrorKind::ResourceBusy);
         }
 
         // Unlike a file, which std removes anyway.
@@ -2975,6 +3168,8 @@ where
 {
     fs: Upper<L>,
     id: NodeId,
+    /// What it was opened by, whatever it is called by now.
+    path: PathBuf,
     /// Kept since the file can be open for longer than it has a name.
     locked: Arc<Locked>,
     _open: Open,
@@ -2996,7 +3191,9 @@ where
     type Origin = L::Origin;
 
     fn change(&self) -> io::Result<()> {
-        self.fs.change()
+        self.fs.change(|| OperationKind::Write {
+            path: self.path.clone(),
+        })
     }
 
     fn access(&self, access: Access) -> io::Result<()> {
@@ -3008,13 +3205,19 @@ where
     }
 
     fn set_times(&self, times: Times) -> io::Result<()> {
-        self.fs.change()?;
+        self.fs.change(|| OperationKind::SetTimes {
+            path: self.path.clone(),
+            times,
+        })?;
         guard(&self.fs.state).set_times(self.id, times)
     }
 
     fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
-        self.fs.change()?;
         let only_read = permissions.on_windows().readonly();
+        self.fs.change(|| OperationKind::SetOnlyRead {
+            path: self.path.clone(),
+            only_read,
+        })?;
         guard(&self.fs.state).set_only_read(self.id, only_read)
     }
 

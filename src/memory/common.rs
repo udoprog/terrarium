@@ -4,12 +4,14 @@
 
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 
 use alloc::boxed::Box;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::metadata::{Owner, Stat, blocks};
+use crate::operation::OperationKind;
 use crate::shared::mode;
 use crate::shared::{Platform, error, guard};
 use crate::time::{Time, Times};
@@ -261,26 +263,81 @@ impl Failing {
     }
 }
 
-/// Changes and reads that are made to fail, and what happens after some
-/// changes.
-pub(crate) struct Faults<T> {
+/// What is called with each change that is about to be made to `T`, whose paths
+/// are written as `P`.
+type Call<T, P> = Box<dyn FnMut(&T, OperationKind<P>) -> io::Result<()> + Send>;
+
+/// Called before each change, except for those that it makes itself.
+pub(crate) struct Before<T, P> {
+    /// The thread that it is being called on, if it is.
+    caller: Mutex<Option<ThreadId>>,
+    call: Mutex<Call<T, P>>,
+}
+
+impl<T, P> Before<T, P> {
+    pub(crate) fn new(call: Call<T, P>) -> Self {
+        Self {
+            caller: Mutex::new(None),
+            call: Mutex::new(call),
+        }
+    }
+
+    /// Call it with what is about to be done to `fs`, which can't be locked.
+    /// Another thread waits for its turn rather than have its change go by
+    /// unseen.
+    pub(crate) fn call(
+        &self,
+        fs: &T,
+        operation: impl FnOnce() -> OperationKind<P>,
+    ) -> io::Result<()> {
+        let current = thread::current().id();
+
+        if *guard(&self.caller) == Some(current) {
+            return Ok(());
+        }
+
+        let mut call = guard(&self.call);
+        *guard(&self.caller) = Some(current);
+        let _calling = Calling {
+            caller: &self.caller,
+        };
+        call(fs, operation())
+    }
+}
+
+/// No longer calling once dropped, also if what was called panics.
+struct Calling<'a> {
+    caller: &'a Mutex<Option<ThreadId>>,
+}
+
+impl Drop for Calling<'_> {
+    fn drop(&mut self) {
+        *guard(self.caller) = None;
+    }
+}
+
+/// Changes and reads that are made to fail, and what happens before some
+/// changes, whose paths are written as `P`.
+pub(crate) struct Faults<T, P> {
     changes: Failing,
     reads: Failing,
     /// What is to happen once this many more changes have been made.
     later: Option<(usize, Later<T>)>,
+    before: Option<Arc<Before<T, P>>>,
 }
 
-impl<T> Default for Faults<T> {
+impl<T, P> Default for Faults<T, P> {
     fn default() -> Self {
         Self {
             changes: Failing::new(ErrorKind::StorageFull),
             reads: Failing::new(ErrorKind::Other),
             later: None,
+            before: None,
         }
     }
 }
 
-impl<T> Faults<T> {
+impl<T, P> Faults<T, P> {
     /// Make changes fail, and whether any have since the last time.
     pub(crate) fn fail(&mut self, after: usize, times: usize) -> bool {
         self.changes.set(after, times, ErrorKind::StorageFull)
@@ -293,6 +350,19 @@ impl<T> Faults<T> {
 
     pub(crate) fn later(&mut self, after: usize, later: Later<T>) {
         self.later = Some((after, later));
+    }
+
+    /// Have something be called before each change, and what was until now. That
+    /// can own something that locks the filesystem when it is dropped, so it
+    /// can't be dropped while that is locked.
+    pub(crate) fn before_change(&mut self, before: Before<T, P>) -> Option<Arc<Before<T, P>>> {
+        self.before.replace(Arc::new(before))
+    }
+
+    /// What is to be called before a change, once [`Faults::check`] says that it
+    /// can be made.
+    pub(crate) fn before(&self) -> Option<Arc<Before<T, P>>> {
+        self.before.clone()
     }
 
     /// What is to happen as one more change is made, which has to be done

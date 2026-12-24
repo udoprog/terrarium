@@ -35,8 +35,9 @@ them.
   filesystems in memory and the real one of each platform, down to the
   errors they fail with.
 * **Failures on demand.** A filesystem in memory can be told to fail, with
-  [`Memory::fail`] and [`Memory::fail_reads`], to test what happens when
-  something does.
+  [`Memory::fail`] and [`Memory::fail_reads`], to refuse a change or do
+  something right before it with [`Memory::before_change`], and to have a
+  directory be another filesystem with [`Memory::add_filesystem`].
 * **Safe changes.** [`Staged`] holds on to every change instead of making
   it, shows what it would do with [`Staged::changes`], and does nothing on
   [`Staged::apply`] if the filesystem below was changed in the meantime.
@@ -148,6 +149,8 @@ All of these are enabled by default.
 
 [`Clock`]: https://docs.rs/terrarium/latest/terrarium/struct.Clock.html
 [`Filesystem`]: https://docs.rs/terrarium/latest/terrarium/struct.Filesystem.html
+[`Memory::add_filesystem`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.add_filesystem
+[`Memory::before_change`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.before_change
 [`Memory::fail_reads`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail_reads
 [`Memory::fail`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html#method.fail
 [`Memory`]: https://docs.rs/terrarium/latest/terrarium/struct.Memory.html

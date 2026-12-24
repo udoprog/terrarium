@@ -3460,6 +3460,101 @@ fn staged_devices() {
     assert_eq!(base.metadata(b"/link").unwrap().ino(), applied.ino());
 }
 
+/// What is staged can be moved to another filesystem, which it then can't be
+/// once it is applied, and is where it was.
+#[test]
+fn staged_between_filesystems() {
+    let base = unix::Memory::new();
+    base.put(b"/file", b"hello").unwrap();
+    base.put(b"/other", b"other").unwrap();
+    base.add_filesystem(b"/mnt").unwrap();
+    base.put(b"/mnt/there", b"there").unwrap();
+    let below = base.clone();
+
+    let check = |stage: fn(&unix::Staged)| {
+        let fs = unix::Staged::new(base.clone());
+        stage(&fs);
+
+        let error = fs.apply().unwrap_err();
+        let Reason::Failed(failed) = &error.reason else {
+            panic!("{error}");
+        };
+        assert_eq!(failed.kind(), io::ErrorKind::CrossesDevices);
+        assert_eq!(error.operation.name(), "rename");
+
+        for (path, len) in [(&b"/file"[..], 5), (b"/other", 5), (b"/mnt/there", 5)] {
+            assert_eq!(below.metadata(path).unwrap().len(), len);
+        }
+    };
+
+    check(|fs| fs.rename(b"/file", b"/mnt/file").unwrap());
+    check(|fs| fs.rename(b"/file", b"/mnt/there").unwrap());
+    check(|fs| fs.rename(b"/mnt/there", b"/other").unwrap());
+
+    // What is new is made where it is to be.
+    let fs = unix::Staged::new(base.clone());
+    fs.create_new(b"/new").unwrap().write_all(b"new").unwrap();
+    fs.rename(b"/new", b"/mnt/new").unwrap();
+    fs.apply().unwrap();
+    assert_eq!(base.metadata(b"/mnt/new").unwrap().len(), 3);
+}
+
+/// The same between drives.
+#[test]
+fn windows_staged_between_drives() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    let base = windows::Memory::new();
+    base.add_drive(b'D').unwrap();
+    base.put(w(r"C:\file"), b"hello").unwrap();
+    base.put(w(r"D:\there"), b"there").unwrap();
+
+    for to in [r"D:\file", r"D:\there"] {
+        let fs = windows::Staged::new(base.clone());
+        fs.rename(w(r"C:\file"), w(to)).unwrap();
+
+        let error = fs.apply().unwrap_err();
+        let Reason::Failed(failed) = &error.reason else {
+            panic!("{error}");
+        };
+        assert_eq!(failed.kind(), io::ErrorKind::CrossesDevices);
+        assert_eq!(base.metadata(w(r"C:\file")).unwrap().len(), 5);
+        assert_eq!(base.metadata(w(r"D:\there")).unwrap().len(), 5);
+    }
+}
+
+/// Two that are staged to trade places can't once they are on different
+/// filesystems, and what was moved out of the way for that is still there.
+#[test]
+fn staged_exchange_between_filesystems() {
+    let base = unix::Memory::new();
+    base.put(b"/a", b"a").unwrap();
+    base.add_filesystem(b"/mnt").unwrap();
+    base.put(b"/mnt/b", b"bb").unwrap();
+
+    let fs = unix::Staged::new(base.clone());
+    fs.rename(b"/a", b"/c").unwrap();
+    fs.rename(b"/mnt/b", b"/a").unwrap();
+    fs.rename(b"/c", b"/mnt/b").unwrap();
+
+    let error = fs.apply().unwrap_err();
+    let Reason::Failed(failed) = &error.reason else {
+        panic!("{error}");
+    };
+    assert_eq!(failed.kind(), io::ErrorKind::CrossesDevices);
+
+    let mut lens = unix_walked(base.clone(), b"/")
+        .into_iter()
+        .map(|path| base.metadata(path).unwrap())
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
+        .collect::<Vec<_>>();
+    lens.sort_unstable();
+    assert_eq!(lens, [1, 2]);
+}
+
 /// A link made where nothing is yet is a link to a file, which Windows does
 /// not follow to the directory that is made there later, though it does go
 /// through it to what is in that directory.

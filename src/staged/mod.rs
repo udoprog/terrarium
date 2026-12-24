@@ -16,7 +16,7 @@ pub(crate) mod types;
 pub use self::common::Elsewhere;
 #[cfg(any(unix, windows))]
 pub use self::fs::Staged;
-pub use self::types::{ApplyError, Change, ChangeKind, Contents, Operation, Reason};
+pub use self::types::{ApplyError, Change, ChangeKind, Contents, Reason};
 
 #[cfg(test)]
 pub(crate) use self::types::map_changes;

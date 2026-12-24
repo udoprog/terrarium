@@ -57,6 +57,42 @@ fn basic() {
     assert_eq!(error.kind(), Unsupported);
 }
 
+/// With paths, on whichever platform this is.
+#[test]
+fn between_filesystems() {
+    let fs = Memory::new();
+    fs.put("/file", b"hello").unwrap();
+    fs.add_filesystem("/mnt").unwrap();
+
+    let error = fs.rename("/file", "/mnt/file").unwrap_err();
+    assert_eq!(error.kind(), CrossesDevices);
+    let error = fs.hard_link("/file", "/mnt/file").unwrap_err();
+    assert_eq!(error.kind(), CrossesDevices);
+    assert_eq!(fs.remove_dir("/mnt").unwrap_err().kind(), ResourceBusy);
+    assert_eq!(walked(fs.clone(), "/"), [native("/file"), native("/mnt")]);
+}
+
+/// What is about to be done is given with paths, and can be refused.
+#[test]
+fn before_change() {
+    let fs = Memory::new();
+    fs.put("/file", b"hello").unwrap();
+
+    fs.before_change(|fs, change| match change.name() {
+        "rename" => {
+            assert_eq!(change.source(), Some(Path::new("/file")));
+            fs.remove_file(change.source().unwrap())
+        }
+        "hard_link" => Err(PermissionDenied.into()),
+        _ => Ok(()),
+    });
+
+    let error = fs.hard_link("/file", "/link").unwrap_err();
+    assert_eq!(error.kind(), PermissionDenied);
+    let error = fs.rename("/file", "/to").unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+}
+
 #[test]
 fn fails() {
     let fs = Memory::new();
@@ -224,12 +260,16 @@ fn current_dir_resolves_relative_paths() {
 /// The one that behaves like on Unix, which is tested on every platform.
 mod unix {
     use std::io::{ErrorKind::*, Read, Write};
+    use std::sync::Mutex;
 
+    use alloc::string::ToString;
+    use alloc::sync::Arc;
     use alloc::vec::Vec;
 
     use crate::tests::unix_walked;
     use crate::unix;
     use crate::unix::OpenOptions;
+    use crate::windows;
 
     fn read(fs: &unix::Memory, path: &[u8]) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
@@ -405,14 +445,281 @@ mod unix {
         assert!(!fs.fail(0, 0));
         assert!(!fs.fail_reads(0, 0, InvalidData));
     }
+
+    /// Move a file, by copying and removing it if it is to another filesystem.
+    fn move_file(fs: &unix::Memory, from: &[u8], to: &[u8]) -> std::io::Result<()> {
+        match fs.rename(from, to) {
+            Err(e) if e.kind() == CrossesDevices => {
+                fs.copy(from, to)?;
+                fs.remove_file(from)
+            }
+            result => result,
+        }
+    }
+
+    #[test]
+    fn moves_between_filesystems() {
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+        fs.add_filesystem(b"/mnt/usb").unwrap();
+
+        // Which it already is.
+        fs.add_filesystem(b"/mnt/usb").unwrap();
+        fs.add_filesystem(b"/").unwrap();
+
+        move_file(&fs, b"/file", b"/mnt/usb/file").unwrap();
+        assert_eq!(read(&fs, b"/mnt/usb/file").unwrap(), b"hello");
+        assert_eq!(fs.metadata(b"/file").unwrap_err().kind(), NotFound);
+
+        // Within one it is only given another name.
+        let id = fs.metadata(b"/mnt/usb/file").unwrap().id();
+        fs.create_dir_all(b"/mnt/usb/dir").unwrap();
+        move_file(&fs, b"/mnt/usb/file", b"/mnt/usb/dir/file").unwrap();
+        assert_eq!(fs.metadata(b"/mnt/usb/dir/file").unwrap().id(), id);
+    }
+
+    /// Like moving something to the trash, which is not to copy it.
+    #[test]
+    fn refuses_between_filesystems() {
+        let fs = unix::Memory::new();
+        fs.put(b"/home/.trash/old", b"old").unwrap();
+        fs.add_filesystem(b"/mnt").unwrap();
+        fs.put(b"/mnt/file", b"hello").unwrap();
+        fs.put(b"/mnt/dir/file", b"hello").unwrap();
+        fs.symlink(b"/mnt/dir", b"/link").unwrap();
+        fs.symlink(b"/home/.trash", b"/mnt/trash").unwrap();
+
+        let before = unix_walked(fs.clone(), b"/");
+        let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+
+        for (from, to) in [
+            (&b"/mnt/file"[..], &b"/home/.trash/file"[..]),
+            (b"/mnt/dir", b"/home/.trash/dir"),
+            (b"/link/file", b"/home/.trash/file"),
+            (b"/mnt/file", b"/mnt/trash/file"),
+            (b"/mnt/file", b"/home/.trash/old"),
+            (b"/home/.trash/old", b"/mnt/old"),
+        ] {
+            assert_eq!(kind(fs.rename(from, to)), CrossesDevices);
+        }
+
+        let error = fs.hard_link(b"/mnt/file", b"/link/file").unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+        assert_eq!(
+            kind(fs.hard_link(b"/link/file", b"/home/file")),
+            CrossesDevices
+        );
+        assert_eq!(
+            kind(fs.exchange(b"/mnt/file", b"/home/.trash/old")),
+            CrossesDevices
+        );
+        assert_eq!(unix_walked(fs.clone(), b"/"), before);
+
+        // A link is where it is, not where it leads.
+        fs.rename(b"/link", b"/home/.trash/link").unwrap();
+        fs.hard_link(b"/mnt/dir/file", b"/mnt/linked").unwrap();
+        fs.exchange(b"/mnt/dir", b"/mnt/file").unwrap();
+    }
+
+    #[test]
+    fn other_filesystems_are_busy() {
+        let fs = unix::Memory::new();
+        fs.add_filesystem(b"/mnt").unwrap();
+        fs.create_dir_all(b"/dir").unwrap();
+        fs.create_dir_all(b"/around").unwrap();
+        fs.add_filesystem(b"/around/other").unwrap();
+
+        let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+
+        assert_eq!(kind(fs.rename(b"/mnt", b"/moved")), ResourceBusy);
+        assert_eq!(kind(fs.rename(b"/dir", b"/mnt")), ResourceBusy);
+        assert_eq!(kind(fs.exchange(b"/dir", b"/mnt")), ResourceBusy);
+        assert_eq!(kind(fs.remove_dir(b"/mnt")), ResourceBusy);
+        fs.put(b"/mnt/file", b"").unwrap();
+        assert_eq!(kind(fs.remove_dir(b"/mnt")), ResourceBusy);
+
+        // What it is in can be moved.
+        fs.rename(b"/around", b"/moved").unwrap();
+        assert_eq!(kind(fs.remove_dir(b"/moved/other")), ResourceBusy);
+
+        fs.put(b"/file", b"").unwrap();
+        assert_eq!(kind(fs.add_filesystem(b"/file")), NotADirectory);
+        fs.put(b"/full/file", b"").unwrap();
+        assert_eq!(kind(fs.add_filesystem(b"/full")), DirectoryNotEmpty);
+    }
+
+    #[test]
+    fn other_filesystems_are_other_devices() {
+        let fs = unix::Memory::new();
+        fs.add_filesystem(b"/a").unwrap();
+        fs.add_filesystem(b"/b").unwrap();
+
+        let mut devices = Vec::new();
+
+        for dir in [&b"/"[..], b"/a/", b"/b/"] {
+            let path = |name: &[u8]| [dir, name].concat();
+            fs.put(path(b"file"), b"hello").unwrap();
+            fs.create_dir_all(path(b"dir")).unwrap();
+            fs.symlink(b"file", path(b"link")).unwrap();
+            fs.copy(path(b"file"), path(b"copy")).unwrap();
+
+            let dev = fs.metadata(dir).unwrap().dev();
+
+            for name in [&b"file"[..], b"dir", b"link", b"copy"] {
+                let metadata = fs.symlink_metadata(path(name)).unwrap();
+                assert_eq!(metadata.dev(), dev);
+            }
+
+            devices.push(dev);
+        }
+
+        devices.sort_unstable();
+        devices.dedup();
+        assert_eq!(devices.len(), 3);
+        assert_ne!(
+            fs.metadata(b"/a/file").unwrap().id(),
+            fs.metadata(b"/b/file").unwrap().id()
+        );
+    }
+
+    /// Falling back to a copy where hard links are refused, which only they
+    /// are.
+    #[test]
+    fn copies_what_can_not_be_linked() {
+        const EPERM: i32 = 1;
+
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+
+        fs.before_change(|_, change| match change.name() {
+            "hard_link" => Err(std::io::Error::from_raw_os_error(EPERM)),
+            _ => Ok(()),
+        });
+
+        let error = fs.hard_link(b"/file", b"/link").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(EPERM));
+        fs.copy(b"/file", b"/link").unwrap();
+        assert_eq!(read(&fs, b"/link").unwrap(), b"hello");
+        assert_eq!(fs.metadata(b"/file").unwrap().nlink(), 1);
+    }
+
+    /// Someone else takes a name right before it is linked to, which is not
+    /// replaced.
+    #[test]
+    fn names_are_taken_before_linking() {
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+
+        fs.before_change(|fs, change| match change.name() {
+            "hard_link" if change.path().as_bytes() == b"/link" => fs.put(b"/link", b"taken"),
+            _ => Ok(()),
+        });
+
+        let error = fs.hard_link(b"/file", b"/link").unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+        fs.hard_link(b"/file", b"/link.1").unwrap();
+        assert_eq!(read(&fs, b"/link").unwrap(), b"taken");
+        assert_eq!(read(&fs, b"/link.1").unwrap(), b"hello");
+    }
+
+    /// Every change is told of with the paths that it was given, other than
+    /// those that are made to fail and those that are made while told.
+    #[test]
+    fn tells_before_each_change() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+
+        fs.before_change({
+            let seen = seen.clone();
+
+            move |fs, change| {
+                seen.lock().unwrap().push(change.to_string());
+                fs.put(b"/meanwhile", b"")
+            }
+        });
+
+        fs.put(b"/file", b"hello").unwrap();
+        fs.put(b"new", b"hello").unwrap();
+        let mut private = fs
+            .open_with(
+                b"/private",
+                OpenOptions::new().write(true).create_new(true).mode(0o600),
+            )
+            .unwrap();
+        fs.rename(b"/private", b"/renamed").unwrap();
+        private.write_all(b"hello").unwrap();
+        private
+            .raw_set_permissions(unix::Permissions::from_mode(0o640).into())
+            .unwrap();
+        // Which only has whether it can be written to, and keeps the rest.
+        private
+            .raw_set_permissions(windows::Permissions::from_readonly(true).into())
+            .unwrap();
+        fs.create_dir_with(b"/dir", unix::DirBuilder::new().mode(0o700))
+            .unwrap();
+        fs.set_permissions(b"/file", unix::Permissions::from_mode(0o600))
+            .unwrap();
+        fs.symlink(b"file", b"/link").unwrap();
+        fs.hard_link(b"/file", b"/hard").unwrap();
+        fs.copy(b"/file", b"/copy").unwrap();
+        fs.exchange(b"/copy", b"/dir").unwrap();
+        _ = fs.fail(0, 1);
+        assert!(fs.remove_file(b"/hard").is_err());
+        fs.remove_file(b"/hard").unwrap();
+        fs.remove_dir(b"/copy").unwrap();
+        assert!(fs.remove_dir(b"/copy").is_err());
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "writing to /file",
+                "creating new",
+                "creating /private with mode 600",
+                "moving /private to /renamed",
+                "writing to /private",
+                "setting the mode of /private to 640",
+                "setting the mode of /private to 440",
+                "creating /dir with mode 700",
+                "setting the mode of /file to 600",
+                "linking /link to file",
+                "linking /hard to /file",
+                "copying /file to /copy",
+                "exchanging /copy and /dir",
+                "removing /hard",
+                "removing /copy",
+                "removing /copy",
+            ]
+        );
+    }
+
+    /// One that panics or replaces itself leaves the filesystem working.
+    #[test]
+    fn telling_before_a_change_panics() {
+        let fs = unix::Memory::new();
+
+        fs.before_change(|fs, _| {
+            fs.before_change(|_, _| Err(InvalidData.into()));
+            panic!("on purpose");
+        });
+
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fs.put(b"/file", b"hello")));
+        assert!(result.is_err());
+        assert_eq!(fs.put(b"/file", b"").unwrap_err().kind(), InvalidData);
+        fs.before_change(|_, _| Ok(()));
+        fs.put(b"/file", b"hello").unwrap();
+    }
 }
 
 /// The one that behaves like on Windows, which is tested on every platform.
 mod windows {
     use std::io::{ErrorKind::*, Read, Write};
+    use std::sync::Mutex;
 
     use alloc::format;
-    use alloc::string::String;
+    use alloc::string::{String, ToString};
+    use alloc::sync::Arc;
     use alloc::vec::Vec;
 
     use crate::tests::windows_walked;
@@ -1098,6 +1405,199 @@ mod windows {
             [
                 windows::PathBuf::from(w(r"C:\NUL")),
                 windows::PathBuf::from(w(r"C:\dir\NUL"))
+            ]
+        );
+    }
+
+    /// Move a file, by copying and removing it if it is to another filesystem.
+    fn move_file(fs: &windows::Memory, from: &str, to: &str) -> std::io::Result<()> {
+        match fs.rename(w(from), w(to)) {
+            Err(e) if e.kind() == CrossesDevices => {
+                fs.copy(w(from), w(to))?;
+                fs.remove_file(w(from))
+            }
+            result => result,
+        }
+    }
+
+    /// Which another drive is as well.
+    #[test]
+    fn moves_between_filesystems() {
+        let fs = windows::Memory::new();
+        fs.add_drive(b'D').unwrap();
+        fs.add_filesystem(w(r"C:\mnt\usb")).unwrap();
+
+        // Which it already is.
+        fs.add_filesystem(w(r"C:\mnt\usb")).unwrap();
+        fs.add_filesystem(w(r"D:\")).unwrap();
+
+        for to in [r"D:\file", r"C:\mnt\usb\file"] {
+            put(&fs, r"C:\file", b"hello");
+            move_file(&fs, r"C:\file", to).unwrap();
+            assert_eq!(read(&fs, to).unwrap(), b"hello");
+            let error = fs.metadata(w(r"C:\file")).unwrap_err();
+            assert_eq!(error.kind(), NotFound);
+        }
+
+        // Within one it is only given another name.
+        let id = fs.metadata(w(r"D:\file")).unwrap().id();
+        assert_ne!(fs.metadata(w(r"C:\mnt\usb\file")).unwrap().id(), id);
+        fs.create_dir_all(w(r"D:\dir")).unwrap();
+        move_file(&fs, r"D:\file", r"D:\dir\file").unwrap();
+        assert_eq!(fs.metadata(w(r"D:\dir\file")).unwrap().id(), id);
+    }
+
+    /// Like moving something to the trash, which is not to copy it.
+    #[test]
+    fn refuses_between_filesystems() {
+        let fs = windows::Memory::new();
+        fs.add_drive(b'D').unwrap();
+        fs.add_filesystem(w(r"C:\mnt")).unwrap();
+        put(&fs, r"C:\trash\old", b"old");
+        put(&fs, r"C:\mnt\dir\file", b"hello");
+        put(&fs, r"D:\dir\file", b"hello");
+        fs.symlink(w(r"D:\dir"), w(r"C:\link")).unwrap();
+
+        let before = windows_walked(fs.clone(), w(r"C:\"));
+
+        for (from, to) in [
+            (r"C:\mnt\dir\file", r"C:\trash\file"),
+            (r"C:\mnt\dir", r"C:\trash\dir"),
+            (r"C:\mnt\dir\file", r"D:\file"),
+            (r"D:\dir\file", r"C:\trash\old"),
+            (r"C:\link\file", r"C:\trash\file"),
+        ] {
+            let error = fs.rename(w(from), w(to)).unwrap_err();
+            assert_eq!(error.kind(), CrossesDevices, "{from} to {to}");
+        }
+
+        for (original, path) in [
+            (r"C:\mnt\dir\file", r"C:\trash\file"),
+            (r"C:\link\file", r"C:\trash\file"),
+            (r"C:\trash\old", r"D:\old"),
+        ] {
+            let error = fs.hard_link(w(original), w(path)).unwrap_err();
+            assert_eq!(error.kind(), CrossesDevices, "{original} to {path}");
+        }
+
+        assert_eq!(windows_walked(fs.clone(), w(r"C:\")), before);
+        assert_eq!(read(&fs, r"D:\dir\file").unwrap(), b"hello");
+
+        fs.hard_link(w(r"D:\dir\file"), w(r"C:\link\linked"))
+            .unwrap();
+    }
+
+    #[test]
+    fn other_filesystems_are_busy() {
+        let fs = windows::Memory::new();
+        fs.add_filesystem(w(r"C:\mnt")).unwrap();
+        put(&fs, r"C:\full\file", b"");
+
+        let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
+
+        let moved = fs.rename(w(r"C:\mnt"), w(r"C:\moved"));
+        assert_eq!(kind(moved), ResourceBusy);
+        assert_eq!(kind(fs.remove_dir(w(r"C:\mnt"))), ResourceBusy);
+
+        let added = fs.add_filesystem(w(r"C:\full\file"));
+        assert_eq!(kind(added), NotADirectory);
+        let added = fs.add_filesystem(w(r"C:\full"));
+        assert_eq!(kind(added), DirectoryNotEmpty);
+    }
+
+    /// Falling back to a copy where hard links are refused, which only they
+    /// are.
+    #[test]
+    fn copies_what_can_not_be_linked() {
+        const ERROR_INVALID_FUNCTION: i32 = 1;
+
+        let fs = windows::Memory::new();
+        put(&fs, r"C:\file", b"hello");
+
+        fs.before_change(|_, change| match change.name() {
+            "hard_link" => Err(std::io::Error::from_raw_os_error(ERROR_INVALID_FUNCTION)),
+            _ => Ok(()),
+        });
+
+        let link = w(r"C:\link");
+        let error = fs.hard_link(w(r"C:\file"), &link).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_INVALID_FUNCTION));
+        fs.copy(w(r"C:\file"), &link).unwrap();
+        assert_eq!(read(&fs, r"C:\link").unwrap(), b"hello");
+    }
+
+    /// Someone else takes a name right before it is linked to, which is not
+    /// replaced.
+    #[test]
+    fn names_are_taken_before_linking() {
+        let fs = windows::Memory::new();
+        put(&fs, r"C:\file", b"hello");
+
+        fs.before_change(|fs, change| match change.name() {
+            "hard_link" if text(change.path().as_wide()) == r"C:\link" => {
+                fs.put(change.path(), b"taken")
+            }
+            _ => Ok(()),
+        });
+
+        let error = fs.hard_link(w(r"C:\file"), w(r"C:\link")).unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+        fs.hard_link(w(r"C:\file"), w(r"C:\link1")).unwrap();
+        assert_eq!(read(&fs, r"C:\link").unwrap(), b"taken");
+        assert_eq!(read(&fs, r"C:\link1").unwrap(), b"hello");
+    }
+
+    /// Every change is told of with the paths that it was given, other than
+    /// those that are made to fail and those that are made while told.
+    #[test]
+    fn tells_before_each_change() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fs = windows::Memory::new();
+        put(&fs, r"C:\file", b"hello");
+
+        fs.before_change({
+            let seen = seen.clone();
+
+            move |fs, change| {
+                seen.lock().unwrap().push(change.to_string());
+                fs.put(w(r"C:\meanwhile"), b"")
+            }
+        });
+
+        put(&fs, r"c:/file", b"hello");
+        let mut file = fs.create_new(w("new")).unwrap();
+        file.write_all(b"hello").unwrap();
+
+        for only_read in [true, false] {
+            file.raw_set_permissions(windows::Permissions::from_readonly(only_read).into())
+                .unwrap();
+        }
+
+        fs.create_dir_all(w(r"C:\dir")).unwrap();
+
+        let mut permissions = fs.metadata(w(r"C:\file")).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs.set_permissions(w(r"C:\file"), permissions).unwrap();
+
+        fs.rename(w("new"), w("renamed")).unwrap();
+        _ = fs.fail(0, 1);
+        assert!(fs.remove_file(w("renamed")).is_err());
+        fs.remove_file(w("renamed")).unwrap();
+        fs.remove_dir(w(r"C:\dir")).unwrap();
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "writing to c:/file",
+                "creating new",
+                "writing to new",
+                "making new read-only",
+                "making new writable",
+                r"creating C:\dir",
+                r"making C:\file read-only",
+                "moving new to renamed",
+                "removing renamed",
+                r"removing C:\dir",
             ]
         );
     }
