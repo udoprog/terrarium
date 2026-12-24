@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 #[cfg(any(feature = "memory", feature = "staged"))]
 use std::sync::Mutex;
 
-use terrarium_core::backend::FileVTable;
+use terrarium_core::backend::{AnyPermissions, FileVTable};
 
 use crate::File;
 use crate::metadata::Stat;
@@ -50,6 +50,9 @@ pub(crate) trait Io: Send + Sync {
 
     /// Set the times of the file.
     fn set_times(&self, times: Times) -> io::Result<()>;
+
+    /// Set what may be done with the file.
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()>;
 }
 
 #[cfg(any(unix, windows))]
@@ -127,6 +130,11 @@ impl Io for std::fs::File {
 
         std::fs::File::set_times(self, out)
     }
+
+    #[inline]
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        crate::real::set_permissions(self, permissions)
+    }
 }
 
 /// The vtable of a `T`, of which there is only the one.
@@ -163,6 +171,7 @@ where
             .set_len(|pointer, size| Self::get(pointer).set_len(size))
             .metadata(|pointer| Self::get(pointer).metadata().map(Stat::into))
             .set_times(|pointer, times| Self::get(pointer).set_times(times.into()))
+            .set_permissions(|pointer, permissions| Self::get(pointer).set_permissions(permissions))
             .build()
     };
 }
@@ -202,15 +211,6 @@ where
     M: Fn(&File) -> io::Result<Stat> + Send + Sync + 'static,
 {
     erase(Described { file, metadata })
-}
-
-/// The same file, but its times are set by `set_times`.
-#[cfg(any(feature = "memory", feature = "staged"))]
-pub(crate) fn with_times<T>(file: File, set_times: T) -> File
-where
-    T: Fn(Times) -> io::Result<()> + Send + Sync + 'static,
-{
-    erase(Timed { file, set_times })
 }
 
 /// What is known about the file, the way that the filesystems go by.
@@ -377,8 +377,13 @@ where
     }
 
     /// Which a file that is only open to read can't do, unless it is
-    /// made to with [`with_times`].
+    /// made to with [`owned`](crate::memory::file::owned).
     fn set_times(&self, _: Times) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    /// Like [`Self::set_times`].
+    fn set_permissions(&self, _: AnyPermissions) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
 }
@@ -441,71 +446,14 @@ where
     }
 
     /// Never on the file itself, which is somewhere else than where it is
-    /// known to be, unless it is made to with [`with_times`].
+    /// known to be, unless it is made to with
+    /// [`owned`](crate::memory::file::owned).
     fn set_times(&self, _: Times) -> io::Result<()> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
-}
 
-/// A file whose times something else sets.
-#[cfg(any(feature = "memory", feature = "staged"))]
-struct Timed<T> {
-    file: File,
-    set_times: T,
-}
-
-#[cfg(any(feature = "memory", feature = "staged"))]
-impl<T> Io for Timed<T>
-where
-    T: Fn(Times) -> io::Result<()> + Send + Sync,
-{
-    #[inline]
-    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        (&self.file).read(buf)
-    }
-
-    #[inline]
-    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        self.file.read_at(buf, offset)
-    }
-
-    #[inline]
-    fn write(&self, buf: &[u8]) -> io::Result<usize> {
-        (&self.file).write(buf)
-    }
-
-    #[inline]
-    fn flush(&self) -> io::Result<()> {
-        (&self.file).flush()
-    }
-
-    #[inline]
-    fn seek(&self, pos: io::SeekFrom) -> io::Result<u64> {
-        (&self.file).seek(pos)
-    }
-
-    #[inline]
-    fn sync_all(&self) -> io::Result<()> {
-        self.file.sync_all()
-    }
-
-    #[inline]
-    fn sync_data(&self) -> io::Result<()> {
-        self.file.sync_data()
-    }
-
-    #[inline]
-    fn set_len(&self, size: u64) -> io::Result<()> {
-        self.file.set_len(size)
-    }
-
-    #[inline]
-    fn metadata(&self) -> io::Result<Stat> {
-        crate::file::stat(&self.file)
-    }
-
-    #[inline]
-    fn set_times(&self, times: Times) -> io::Result<()> {
-        (self.set_times)(times)
+    /// Like [`Self::set_times`].
+    fn set_permissions(&self, _: AnyPermissions) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
     }
 }

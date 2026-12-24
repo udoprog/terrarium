@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use terrarium_core::backend::AnyPermissions;
 #[cfg(unix)]
 use terrarium_core::backend::unix::Sealed;
 
@@ -26,6 +27,14 @@ pub(crate) fn file_metadata(file: &std::fs::File) -> io::Result<Stat> {
     return crate::unix::real::file_metadata(file).map(Stat::from);
     #[cfg(windows)]
     return crate::windows::real::file_metadata(file).map(Stat::from);
+}
+
+/// Set what may be done with a file of the operating system that is open.
+pub(crate) fn set_permissions(file: &std::fs::File, permissions: AnyPermissions) -> io::Result<()> {
+    #[cfg(unix)]
+    return crate::unix::real::set_file_permissions(file, permissions);
+    #[cfg(windows)]
+    return crate::windows::real::set_file_permissions(file, permissions.on_windows());
 }
 
 /// Read a file of the operating system from `offset`, as the platform does.

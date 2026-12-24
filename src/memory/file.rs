@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use alloc::vec::Vec;
 
+use terrarium_core::backend::AnyPermissions;
+
 use crate::Capabilities;
 use crate::file::{Io, Source, read_slice, seek};
 use crate::metadata::{Owner, Stat, blocks};
@@ -347,6 +349,67 @@ where
     fn set_times(&self, times: Times) -> io::Result<()> {
         crate::file::stamp(&self.file, times)
     }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.file.raw_set_permissions(permissions)
+    }
+}
+
+/// A file that is open to read, whose times and permissions can be set by
+/// `backing` anyway, which on Unix is up to who owns it.
+pub(crate) fn owned<B: Backing>(file: File, backing: B) -> File {
+    crate::file::erase(Owned { file, backing })
+}
+
+struct Owned<B> {
+    file: File,
+    backing: B,
+}
+
+impl<B: Backing> Io for Owned<B> {
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        (&self.file).read(buf)
+    }
+
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.file.read_at(buf, offset)
+    }
+
+    fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        (&self.file).write(buf)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        (&self.file).flush()
+    }
+
+    fn seek(&self, from: SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(from)
+    }
+
+    fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn set_len(&self, size: u64) -> io::Result<()> {
+        self.file.set_len(size)
+    }
+
+    fn metadata(&self) -> io::Result<Stat> {
+        crate::file::stat(&self.file)
+    }
+
+    fn set_times(&self, times: Times) -> io::Result<()> {
+        self.backing.set_times(times)
+    }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.backing.set_permissions(permissions)
+    }
 }
 
 /// The file in memory that something in the lower layer has become since it was
@@ -534,6 +597,10 @@ where
     fn set_times(&self, times: Times) -> io::Result<()> {
         crate::file::stamp(&self.file, times)
     }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.file.raw_set_permissions(permissions)
+    }
 }
 
 /// Read a file from the start.
@@ -569,6 +636,9 @@ pub(crate) trait Backing: Send + Sync + 'static {
 
     /// Set the times of the file.
     fn set_times(&self, times: Times) -> io::Result<()>;
+
+    /// Set what may be done with the file.
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()>;
 
     /// The file in memory, which is copied there if it is not.
     fn writable(&self) -> io::Result<SharedFile<Self::Origin>>;
@@ -927,5 +997,9 @@ impl<B: Backing> Io for Handle<B> {
 
     fn set_times(&self, times: Times) -> io::Result<()> {
         self.backing.set_times(times)
+    }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.backing.set_permissions(permissions)
     }
 }

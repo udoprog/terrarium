@@ -15,6 +15,7 @@ use crate::metadata::Stat;
 use crate::native::{
     self, NativeDirBuilder, NativeFileTimes, NativeFilesystem, NativeMetadata, NativeOpenOptions,
 };
+use crate::permissions::AnyPermissions;
 #[cfg(any(unix, windows))]
 use crate::time::SystemTime;
 use crate::time::Times;
@@ -177,6 +178,17 @@ impl File {
     #[doc(hidden)]
     pub fn raw_set_times(&self, times: Times) -> io::Result<()> {
         call!(self.set_times(times))
+    }
+
+    #[doc(hidden)]
+    pub fn raw_set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        let Some(set_permissions) = self.vtable.set_permissions else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+
+        // SAFETY: The vtable is for what the pointer is to, which is kept
+        // alive for as long as this is.
+        unsafe { set_permissions(self.pointer, permissions) }
     }
 
     /// Read from `offset` into `buf`, like `read_at` on Unix and `seek_read`
@@ -380,6 +392,38 @@ impl File {
     #[inline]
     pub fn set_modified(&self, time: impl Into<SystemTime>) -> io::Result<()> {
         self.set_times(FileTimes::new().set_modified(time))
+    }
+
+    /// Set what may be done with the file, like
+    /// [`std::fs::File::set_permissions`]. That is the file that is open,
+    /// whatever is at the path that it was opened at by now, where
+    /// [`Filesystem::set_permissions`] looks the path up again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they can't be set, such as on Windows if the file
+    /// is only open for reading, and [`io::ErrorKind::Unsupported`] if the
+    /// filesystem that it is from can't do this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// let file = fs.create_new(Path::new("/file"))?;
+    /// fs.rename("/file", "/moved")?;
+    ///
+    /// let mut permissions = file.metadata()?.permissions();
+    /// permissions.set_readonly(true);
+    /// file.set_permissions(permissions)?;
+    /// assert!(fs.metadata("/moved")?.permissions().readonly());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(any(unix, windows))]
+    pub fn set_permissions(&self, permissions: Permissions) -> io::Result<()> {
+        self.raw_set_permissions(permissions.into_native().into())
     }
 }
 

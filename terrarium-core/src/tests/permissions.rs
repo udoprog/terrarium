@@ -1,5 +1,6 @@
 use alloc::format;
 
+use crate::permissions::AnyPermissions;
 use crate::{unix, windows};
 
 #[test]
@@ -50,6 +51,32 @@ fn readonly_attribute() {
     permissions.set_readonly(true);
     assert_eq!(permissions, windows::Permissions::from_readonly(true));
     assert_eq!(format!("{permissions:?}"), "Permissions { readonly: true }");
+}
+
+/// An open file gets what it has on its own platform, whichever they are for.
+/// One on Unix keeps its bits if they already say what is asked for, rather than
+/// let everybody write.
+#[test]
+fn of_either_platform() {
+    let bits = unix::Permissions::from_mode;
+    let attribute = windows::Permissions::from_readonly;
+
+    let given = AnyPermissions::from(bits(0o600));
+    assert_eq!(given.on_unix(bits(0o444)), bits(0o600));
+    assert_eq!(given.on_windows(), attribute(false));
+    let given = AnyPermissions::from(bits(0o400));
+    assert_eq!(given.on_windows(), attribute(true));
+
+    for (current, readonly, expected) in [
+        (0o644, false, 0o644),
+        (0o644, true, 0o444),
+        (0o400, true, 0o400),
+        (0o400, false, 0o622),
+    ] {
+        let given = AnyPermissions::from(attribute(readonly));
+        assert_eq!(given.on_unix(bits(current)), bits(expected), "{current:o}");
+        assert_eq!(given.on_windows(), attribute(readonly));
+    }
 }
 
 /// The ones for this platform are what it has, whichever way they are given.

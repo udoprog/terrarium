@@ -133,7 +133,7 @@ mod kind;
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
 mod native;
-#[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]
+#[cfg(all(feature = "std", feature = "alloc"))]
 mod permissions;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod read_dir;

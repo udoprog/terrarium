@@ -6,7 +6,9 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use terrarium_core::backend::{self, FileVTable, FileVTableBuilder, Kind, LockVTable, Stat, Times};
+use terrarium_core::backend::{
+    self, AnyPermissions, FileVTable, FileVTableBuilder, Kind, LockVTable, Stat, Times,
+};
 use terrarium_core::{File, FileId, Lock, unix, windows};
 
 /// What is erased, which is kept by as many as there are clones.
@@ -396,6 +398,31 @@ fn files() {
     calls(file.write(b"a"), "write");
     drop(file);
     assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// A file from before there was an entry for its permissions says that they
+/// can't be set, and one with the entry is given what is asked for.
+#[test]
+fn permissions_of_files() {
+    static MISSING: FileVTable = FILE_BUILDER.build();
+
+    static THERE: FileVTable = FILE_BUILDER
+        .set_permissions(|_, permissions| {
+            let expected = AnyPermissions::from(unix::Permissions::from_mode(0o600));
+            assert_eq!(permissions, expected);
+            fail("set_permissions")
+        })
+        .build();
+
+    let value = Arc::new(Value { kind: Kind::File });
+    let permissions = AnyPermissions::from(unix::Permissions::from_mode(0o600));
+
+    let file = unsafe { File::from_raw(erase(&value), &MISSING) };
+    let error = file.raw_set_permissions(permissions).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+    let file = unsafe { File::from_raw(erase(&value), &THERE) };
+    calls(file.raw_set_permissions(permissions), "set_permissions");
 }
 
 /// What reads a directory, whose names are those that are left.

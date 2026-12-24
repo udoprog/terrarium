@@ -1061,6 +1061,49 @@ mod windows {
     }
 }
 
+/// Setting the permissions of an open file is a change like any other, which can
+/// fail and which other things can be done before, whatever it is open for.
+#[test]
+fn open_permissions_are_a_change() {
+    use crate::{unix, windows};
+
+    let mode = |fs: &unix::Memory, path: &[u8]| fs.metadata(path).unwrap().permissions().mode();
+    let private = unix::Permissions::from_mode(0o600).into();
+
+    for write in [false, true] {
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+        let options = unix::OpenOptions::new().read(true).write(write).clone();
+        let file = fs.open_with(b"/file", &options).unwrap();
+
+        _ = fs.fail(0, 1);
+        file.raw_set_permissions(private).unwrap_err();
+        assert!(fs.fail(0, 0));
+        assert_eq!(mode(&fs, b"/file"), 0o644);
+
+        // Something takes the name of the file right before it is set.
+        fs.later(0, |fs| {
+            fs.rename(b"/file", b"/moved").unwrap();
+            fs.put(b"/file", b"other").unwrap();
+        });
+        file.raw_set_permissions(private).unwrap();
+        assert_eq!(mode(&fs, b"/moved"), 0o600);
+        assert_eq!(mode(&fs, b"/file"), 0o644);
+    }
+
+    let w = |path: &str| path.encode_utf16().collect::<Vec<_>>();
+    let fs = windows::Memory::new();
+    let file = fs.create_new(w(r"C:\file")).unwrap();
+    let readonly = || fs.metadata(w(r"C:\file")).unwrap().permissions().readonly();
+    let permissions = windows::Permissions::from_readonly(true).into();
+    _ = fs.fail(0, 1);
+    file.raw_set_permissions(permissions).unwrap_err();
+    assert!(fs.fail(0, 0));
+    assert!(!readonly());
+    file.raw_set_permissions(permissions).unwrap();
+    assert!(readonly());
+}
+
 /// Times far from the Unix epoch are kept as they are, as is all that the
 /// platform can tell apart.
 #[test]

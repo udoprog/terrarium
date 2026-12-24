@@ -29,6 +29,7 @@ use crate::time::{Time, Times};
 use crate::windows::path::{self, Anchor, At, Cursor, Volume};
 use crate::windows::{Path, PathBuf};
 use crate::{File, FileId, Kind, Lock, windows};
+use terrarium_core::backend::AnyPermissions;
 use terrarium_core::backend::windows::Rules as CoreRules;
 
 use crate::memory::common::{self, Faults, Hold, Holders, LinkTimes, Locked, NodeId};
@@ -3011,6 +3012,12 @@ where
         guard(&self.fs.state).set_times(self.id, times)
     }
 
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.fs.change()?;
+        let only_read = permissions.on_windows().readonly();
+        guard(&self.fs.state).set_only_read(self.id, only_read)
+    }
+
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {
         guard(&self.fs.state).writable(self.id, true)
     }
@@ -3075,6 +3082,10 @@ impl Io for Null {
     }
 
     fn set_times(&self, _: Times) -> io::Result<()> {
+        error(ErrorKind::Unsupported)
+    }
+
+    fn set_permissions(&self, _: AnyPermissions) -> io::Result<()> {
         error(ErrorKind::Unsupported)
     }
 }

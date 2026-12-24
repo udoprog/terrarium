@@ -379,6 +379,27 @@ impl Kept {
                     super::nanos(metadata.modified()?).to_string()
                 }
                 #[cfg(unix)]
+                "fchmod" => {
+                    let mode = u32::from_str_radix(words[2], 8).unwrap();
+                    self.file(words[1])
+                        .set_permissions(Permissions::from_mode(mode))?;
+                    String::new()
+                }
+                #[cfg(unix)]
+                "fmode" => format!("{:o}", self.file(words[1]).metadata()?.mode()),
+                // Like "readonly" and "writable", for what is open.
+                "protect" | "unprotect" => {
+                    let file = self.file(words[1]);
+                    let mut permissions = file.metadata()?.permissions();
+                    permissions.set_readonly(words[0] == "protect");
+                    file.set_permissions(permissions)?;
+                    String::new()
+                }
+                "protected" => {
+                    let metadata = self.file(words[1]).metadata()?;
+                    metadata.permissions().readonly().to_string()
+                }
+                #[cfg(unix)]
                 "names" => self.file(words[1]).metadata()?.nlink().to_string(),
                 // Have what is staged be below, if anything is.
                 "settle" => {
@@ -2742,6 +2763,304 @@ fn changing_modes() {
                     "write d/f",
                     "since d d",
                 ],
+            ),
+        ],
+    );
+}
+
+/// What is open is what gets the permissions, and only Unix lets that be done
+/// through what is only open to read.
+#[test]
+fn permissions_of_what_is_open() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "to write",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "protect f",
+                    "protected f",
+                    "isreadonly f",
+                    "overwrite f HE",
+                    "read f 5",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                    "cat f",
+                ],
+            ),
+            (
+                "to write below",
+                &[
+                    "write f hello",
+                    "settle",
+                    "writer f",
+                    "protect f",
+                    "protected f",
+                    "isreadonly f",
+                    "read f 5",
+                    "overwrite f HE",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                    "cat f",
+                ],
+            ),
+            (
+                "to write below without doing so",
+                &[
+                    "write f hello",
+                    "settle",
+                    "writer f",
+                    "protect f",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                    "cat f",
+                ],
+            ),
+            (
+                "to append",
+                &[
+                    "write f hello",
+                    "settle",
+                    "appender f",
+                    "protect f",
+                    "isreadonly f",
+                    "unprotect f",
+                    "isreadonly f",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                ],
+            ),
+            (
+                "to read",
+                &[
+                    "write f hello",
+                    "reader f",
+                    "protect f",
+                    "isreadonly f",
+                    "protected f",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                ],
+            ),
+            (
+                "to read below",
+                &[
+                    "write f hello",
+                    "settle",
+                    "reader f",
+                    "protect f",
+                    "isreadonly f",
+                    "protected f",
+                    "close f",
+                    "settle",
+                    "isreadonly f",
+                ],
+            ),
+            (
+                "which changes it",
+                &["write f", "writer f", "mark f", "protect f", "since f f"],
+            ),
+            (
+                "which changes it below",
+                &[
+                    "write f",
+                    "settle",
+                    "writer f",
+                    "mark f",
+                    "protect f",
+                    "since f f",
+                ],
+            ),
+            (
+                "by another name",
+                &[
+                    "write f",
+                    "link f g",
+                    "settle",
+                    "writer g",
+                    "protect g",
+                    "isreadonly f",
+                    "close g",
+                    "settle",
+                    "isreadonly f",
+                    "same f g",
+                ],
+            ),
+        ],
+    );
+}
+
+/// The file gets them whatever it is called, if anything, and not what has taken
+/// its name.
+#[cfg(unix)]
+#[test]
+fn modes_of_what_is_open() {
+    check_kept(
+        |_| true,
+        &[
+            (
+                "by its bits",
+                &[
+                    "write f hello",
+                    "writer f",
+                    "fchmod f 600",
+                    "fmode f",
+                    "mode f",
+                    "overwrite f J",
+                    "mode f",
+                    "close f",
+                    "settle",
+                    "mode f",
+                    "cat f",
+                ],
+            ),
+            (
+                "once it is moved",
+                &[
+                    "write f",
+                    "writer f",
+                    "mv f g",
+                    "fchmod f 600",
+                    "mode g",
+                    "close f",
+                    "settle",
+                    "mode g",
+                ],
+            ),
+            (
+                "once it is moved below",
+                &[
+                    "write f",
+                    "settle",
+                    "reader f",
+                    "mv f g",
+                    "fchmod f 600",
+                    "mode g",
+                    "close f",
+                    "settle",
+                    "mode g",
+                ],
+            ),
+            (
+                "once it is replaced",
+                &[
+                    "write f a",
+                    "write g b",
+                    "chmod g 640",
+                    "settle",
+                    "reader f",
+                    "mv g f",
+                    "fchmod f 600",
+                    "fmode f",
+                    "mode f",
+                    "close f",
+                    "settle",
+                    "mode f",
+                ],
+            ),
+            (
+                "once a link has taken its name",
+                &[
+                    "write f",
+                    "write secret",
+                    "chmod secret 640",
+                    "writer f",
+                    "rm f",
+                    "symlink secret f",
+                    "fchmod f 604",
+                    "fmode f",
+                    "mode f",
+                    "mode secret",
+                    "close f",
+                    "settle",
+                    "mode secret",
+                ],
+            ),
+            (
+                "once a link has taken its name below",
+                &[
+                    "write f",
+                    "write secret",
+                    "chmod secret 640",
+                    "settle",
+                    "reader f",
+                    "mv f g",
+                    "symlink secret f",
+                    "fchmod f 604",
+                    "fmode f",
+                    "mode g",
+                    "mode secret",
+                    "close f",
+                    "settle",
+                    "mode g",
+                    "mode secret",
+                ],
+            ),
+            (
+                "once it is removed",
+                &[
+                    "write f",
+                    "reader f",
+                    "rm f",
+                    "fchmod f 600",
+                    "fmode f",
+                    "ls .",
+                ],
+            ),
+            (
+                "once it is removed below",
+                &[
+                    "write f",
+                    "settle",
+                    "reader f",
+                    "rm f",
+                    "fchmod f 600",
+                    "fmode f",
+                    "close f",
+                    "settle",
+                    "ls .",
+                ],
+            ),
+            (
+                "of a directory",
+                &[
+                    "mkdir d",
+                    "reader d",
+                    "mark d",
+                    "fchmod d 700",
+                    "since d d",
+                    "fmode d",
+                    "mode d",
+                    "close d",
+                    "settle",
+                    "mode d",
+                ],
+            ),
+            (
+                "of a directory below",
+                &[
+                    "mkdir d",
+                    "settle",
+                    "reader d",
+                    "mark d",
+                    "fchmod d 700",
+                    "since d d",
+                    "mode d",
+                    "close d",
+                    "settle",
+                    "mode d",
+                ],
+            ),
+            (
+                "of a directory that is removed",
+                &["mkdir d", "reader d", "rmdir d", "fchmod d 700", "fmode d"],
             ),
         ],
     );

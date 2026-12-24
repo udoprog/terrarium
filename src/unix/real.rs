@@ -16,6 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use terrarium_core::backend::AnyPermissions;
 use terrarium_core::backend::unix::Rules;
 
 use crate::Capabilities;
@@ -460,6 +461,15 @@ pub(crate) fn file_metadata(file: &StdFile) -> io::Result<unix::Metadata> {
     }
 
     Ok(metadata(&stat_fd(file)?))
+}
+
+/// Set the permission bits of an open file.
+pub(crate) fn set_file_permissions(file: &StdFile, set: AnyPermissions) -> io::Result<()> {
+    let set = set.on_unix(file_metadata(file)?.permissions());
+    let mode = permissions(set.mode())?;
+    // SAFETY: The file is open.
+    cvt_r(|| unsafe { libc::fchmod(file.as_raw_fd(), mode) })?;
+    Ok(())
 }
 
 /// Open a path with the given flags, and the mode which it is created with if

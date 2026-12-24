@@ -8,6 +8,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
+use terrarium_core::backend::AnyPermissions;
+
 use super::erased::Dispatch;
 use crate::Permissions;
 use crate::file::Io;
@@ -409,6 +411,10 @@ impl Io for Writing {
 
     fn set_times(&self, times: Times) -> io::Result<()> {
         crate::file::stamp(&self.file, times)
+    }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.file.raw_set_permissions(permissions)
     }
 }
 
@@ -1128,6 +1134,71 @@ fn detects_mode_conflicts() {
         },
         "/dir/sub",
     );
+}
+
+/// What is set through an open file is shown and applied like what is set by
+/// path, on the file itself, whatever it is called and whatever took its name.
+#[test]
+fn stages_open_permissions() {
+    let base = unix::Memory::new();
+
+    for path in [
+        b"/read".as_slice(),
+        b"/write",
+        b"/gone",
+        b"/taken",
+        b"/secret",
+    ] {
+        base.put(path, b"below").unwrap();
+    }
+
+    let staged = unix::Staged::new(base.clone());
+    let write = unix::OpenOptions::new().write(true).clone();
+    let read = staged.open(b"/read").unwrap();
+    let written = staged.open_with(b"/write", &write).unwrap();
+    let gone = staged.open(b"/gone").unwrap();
+    let taken = staged.open_with(b"/taken", &write).unwrap();
+    let new = staged.create_new(b"/new").unwrap();
+
+    staged.rename(b"/read", b"/moved").unwrap();
+    staged.remove_file(b"/gone").unwrap();
+    staged.remove_file(b"/taken").unwrap();
+    staged.symlink(b"/secret", b"/taken").unwrap();
+
+    for file in [&read, &written, &gone, &taken, &new] {
+        file.raw_set_permissions(unix::Permissions::from_mode(0o600).into())
+            .unwrap();
+        assert_eq!(crate::file::stat(file).unwrap().mode, Some(0o600));
+    }
+
+    let mode = |path: &[u8]| base.metadata(path).unwrap().permissions().mode();
+    assert_eq!((mode(b"/read"), mode(b"/write")), (0o644, 0o644));
+
+    let changes = staged.changes().unwrap();
+    let changed = changes
+        .iter()
+        .map(|change| change.path.clone().into_vec())
+        .collect::<Vec<_>>();
+    assert!(changed.contains(&b"/write".to_vec()));
+    assert!(!changed.contains(&b"/secret".to_vec()));
+
+    let mut set = staged
+        .operations()
+        .iter()
+        .filter(|operation| operation.name() == "set_permissions")
+        .map(|operation| operation.permissions().unwrap().mode())
+        .collect::<Vec<_>>();
+    set.dedup();
+    assert_eq!(set, [0o600]);
+
+    staged.apply().unwrap();
+
+    for path in [b"/moved".as_slice(), b"/write", b"/new"] {
+        assert_eq!(mode(path), 0o600);
+    }
+
+    assert_eq!(mode(b"/secret"), 0o644);
+    assert!(base.metadata(b"/gone").is_err());
 }
 
 /// When something was modified relies on what it was.

@@ -313,7 +313,19 @@ fn set_permissions(path: &Path, permissions: windows::Permissions) -> io::Result
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
     // Which a directory is not opened without.
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-    let handle = open(path, access, OPEN_EXISTING, flags)?;
+    set_only_read(&open(path, access, OPEN_EXISTING, flags)?, permissions)
+}
+
+/// Like [`set_permissions`], for an open file, which is denied if it is only
+/// open to read.
+pub(crate) fn set_file_permissions(
+    file: &StdFile,
+    permissions: windows::Permissions,
+) -> io::Result<()> {
+    set_only_read(file, permissions)
+}
+
+fn set_only_read(handle: &impl AsRawHandle, permissions: windows::Permissions) -> io::Result<()> {
     let attributes =
         query::<FILE_BASIC_INFO>(handle.as_raw_handle(), FileBasicInfo)?.FileAttributes;
 
@@ -323,7 +335,7 @@ fn set_permissions(path: &Path, permissions: windows::Permissions) -> io::Result
         attributes & !FILE_ATTRIBUTE_READONLY
     };
 
-    set_attributes(&handle, or_normal(attributes))
+    set_attributes(handle, or_normal(attributes))
 }
 
 /// Having no attributes at all is one as well, since setting 0 changes nothing.

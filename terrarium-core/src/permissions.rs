@@ -1,13 +1,17 @@
 //! What may be done with something on the platform that this is built for, like
-//! [`std::fs::Permissions`]. Each platform has its own in its module,
-//! [`unix::Permissions`] and [`windows::Permissions`].
+//! [`std::fs::Permissions`], and [`AnyPermissions`], which are those of either
+//! platform. Each platform has its own in its module, [`unix::Permissions`] and
+//! [`windows::Permissions`].
 //!
 //! [`unix::Permissions`]: crate::unix::Permissions
 //! [`windows::Permissions`]: crate::windows::Permissions
 
+#[cfg(any(unix, windows))]
 use core::fmt;
 
+#[cfg(any(unix, windows))]
 use crate::native::NativePermissions;
+use crate::{unix, windows};
 
 /// What may be done with something, like [`std::fs::Permissions`]. It is what a
 /// [`unix::Permissions`] or a [`windows::Permissions`] is, whichever this is
@@ -30,11 +34,13 @@ use crate::native::NativePermissions;
 /// assert!(fs.metadata("/file")?.permissions().readonly());
 /// # Ok::<(), std::io::Error>(())
 /// ```
+#[cfg(any(unix, windows))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Permissions {
     pub(crate) inner: NativePermissions,
 }
 
+#[cfg(any(unix, windows))]
 impl Permissions {
     #[doc(hidden)]
     #[must_use]
@@ -93,8 +99,62 @@ impl Permissions {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl fmt::Debug for Permissions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.inner.fmt(f)
+    }
+}
+
+/// What an open file is given, which are the permissions of the platform that
+/// what sets them is built for. The file can behave like one on the other, so
+/// it asks for those of its own.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AnyPermissions {
+    Unix(unix::Permissions),
+    Windows(windows::Permissions),
+}
+
+impl AnyPermissions {
+    /// As on Unix, for a file that has those that are `current`. These are kept
+    /// if all that is asked for is whether it can only be read, and that is what
+    /// they already say.
+    #[must_use]
+    pub const fn on_unix(self, current: unix::Permissions) -> unix::Permissions {
+        match self {
+            Self::Unix(permissions) => permissions,
+            Self::Windows(permissions) => {
+                let mut out = current;
+
+                if current.readonly() != permissions.readonly() {
+                    out.set_readonly(permissions.readonly());
+                }
+
+                out
+            }
+        }
+    }
+
+    /// As on Windows, which only has whether it can only be read.
+    #[must_use]
+    pub const fn on_windows(self) -> windows::Permissions {
+        match self {
+            Self::Unix(permissions) => windows::Permissions::from_readonly(permissions.readonly()),
+            Self::Windows(permissions) => permissions,
+        }
+    }
+}
+
+impl From<unix::Permissions> for AnyPermissions {
+    fn from(permissions: unix::Permissions) -> Self {
+        Self::Unix(permissions)
+    }
+}
+
+impl From<windows::Permissions> for AnyPermissions {
+    fn from(permissions: windows::Permissions) -> Self {
+        Self::Windows(permissions)
     }
 }

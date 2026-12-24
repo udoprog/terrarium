@@ -6,6 +6,7 @@ use std::io;
 use core::ptr::NonNull;
 
 use crate::metadata::Stat;
+use crate::permissions::AnyPermissions;
 use crate::time::Times;
 
 /// Call an entry that has to be there of the vtable of something that has erased
@@ -42,6 +43,7 @@ pub struct FileVTable {
     pub(crate) set_len: unsafe fn(NonNull<()>, u64) -> io::Result<()>,
     pub(crate) metadata: unsafe fn(NonNull<()>) -> io::Result<Stat>,
     pub(crate) set_times: unsafe fn(NonNull<()>, Times) -> io::Result<()>,
+    pub(crate) set_permissions: Option<unsafe fn(NonNull<()>, AnyPermissions) -> io::Result<()>>,
 }
 
 impl FileVTable {
@@ -68,6 +70,7 @@ impl FileVTable {
             set_len: None,
             metadata: None,
             set_times: None,
+            set_permissions: None,
         }
     }
 }
@@ -90,6 +93,7 @@ pub struct FileVTableBuilder {
     set_len: Option<unsafe fn(NonNull<()>, u64) -> io::Result<()>>,
     metadata: Option<unsafe fn(NonNull<()>) -> io::Result<Stat>>,
     set_times: Option<unsafe fn(NonNull<()>, Times) -> io::Result<()>>,
+    set_permissions: Option<unsafe fn(NonNull<()>, AnyPermissions) -> io::Result<()>>,
 }
 
 #[allow(
@@ -163,6 +167,16 @@ impl FileVTableBuilder {
         self
     }
 
+    /// Without it, setting them fails with [`io::ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn set_permissions(
+        mut self,
+        f: unsafe fn(NonNull<()>, AnyPermissions) -> io::Result<()>,
+    ) -> Self {
+        self.set_permissions = Some(f);
+        self
+    }
+
     /// The vtable, which is to be built in a `const` or a `static`, where one
     /// that something is missing from does not compile.
     ///
@@ -193,6 +207,7 @@ impl FileVTableBuilder {
             set_len: self.set_len.expect("`set_len` is not set"),
             metadata: self.metadata.expect("`metadata` is not set"),
             set_times: self.set_times.expect("`set_times` is not set"),
+            set_permissions: self.set_permissions,
         }
     }
 }

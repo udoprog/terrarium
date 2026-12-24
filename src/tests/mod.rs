@@ -431,6 +431,7 @@ tests!(
     directory_times,
     created_times,
     setting_times,
+    setting_open_permissions,
     kinds_of_errors,
     setting_link_times,
     exchanging,
@@ -1312,6 +1313,43 @@ fn setting_times(env: &Env) {
                 assert_eq!(look(path).created().ok(), before.created().ok(), "{path}");
             }
         }
+    }
+}
+
+/// Whether a file can only be read can be set through the file, on every host
+/// platform, and stays with it.
+fn setting_open_permissions(env: &Env) {
+    let look = |path: &str| env.fs.metadata(env.path(path)).unwrap().permissions();
+    let set = |file: &crate::File, path: &str, readonly: bool| {
+        let mut permissions = look(path);
+        permissions.set_readonly(readonly);
+        file.set_permissions(permissions)
+    };
+
+    env.write("a", "one");
+    env.write("b", "two");
+    let write = OpenOptions::new().write(true).clone();
+    let mut file = env.fs.open_with(env.path("a"), &write).unwrap();
+    set(&file, "a", true).unwrap();
+    assert!(look("a").readonly());
+    assert!(!look("b").readonly());
+
+    // What is open already can still be written to.
+    file.write_all(b"ONE").unwrap();
+    drop(file);
+    assert!(look("a").readonly());
+    assert_eq!(env.read("a").as_deref(), Ok("ONE"));
+
+    // Which only Unix lets be done through what is only open to read.
+    let file = env.fs.open(env.path("a")).unwrap();
+    let result = set(&file, "a", false);
+
+    if env.windows {
+        assert_eq!(result.unwrap_err().kind(), PermissionDenied);
+        assert!(look("a").readonly());
+    } else {
+        result.unwrap();
+        assert!(!look("a").readonly());
     }
 }
 

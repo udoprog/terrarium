@@ -40,6 +40,7 @@ pub use crate::kind::Kind;
 pub use crate::metadata::Stat;
 #[cfg(any(unix, windows))]
 pub use crate::native::path;
+pub use crate::permissions::AnyPermissions;
 pub use crate::time::Times;
 pub use crate::vtable::{FileVTable, FileVTableBuilder, LockVTable};
 

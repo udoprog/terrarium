@@ -17,6 +17,8 @@ use alloc::vec::Vec;
 use core::iter::FusedIterator;
 use core::ops::Bound;
 
+use terrarium_core::backend::AnyPermissions;
+
 use crate::Capabilities;
 use crate::clock::Clock;
 use crate::metadata::{Owner, Stat};
@@ -498,6 +500,28 @@ where
                 let origin = *origin;
                 self.lower.set_times(origin, times)?;
             }
+            _ => return error(ErrorKind::NotFound),
+        }
+
+        Ok(())
+    }
+
+    /// Set the permission bits of something that is there.
+    fn set_mode(&mut self, id: NodeId, mode: u32) -> io::Result<()> {
+        let mode = mode & mode::BITS;
+        let now = self.now();
+
+        match self.nodes.get_mut(&id) {
+            Some(Node::File(file, _)) => file::set_mode(file, mode, now),
+            Some(Node::Dir(dir)) => {
+                match dir.origin {
+                    Some(origin) => self.lower.set_mode(origin, mode)?,
+                    None => dir.mode = Some(mode),
+                }
+
+                dir.changed = Some(now);
+            }
+            Some(Node::Below(_, origin, _)) => self.lower.set_mode(*origin, mode)?,
             _ => return error(ErrorKind::NotFound),
         }
 
@@ -2110,28 +2134,8 @@ where
     pub(crate) fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
-        let state = &mut *state;
         let id = state.resolve(path, true)?;
-
-        let now = state.now();
-
-        match state.nodes.get_mut(&id) {
-            Some(Node::File(file, _)) => file::set_mode(file, mode, now),
-            Some(Node::Dir(dir)) => {
-                match dir.origin {
-                    Some(origin) => state.lower.set_mode(origin, mode & mode::BITS)?,
-                    None => dir.mode = Some(mode & mode::BITS),
-                }
-
-                dir.changed = Some(now);
-            }
-            Some(Node::Below(_, origin, _)) => {
-                state.lower.set_mode(*origin, mode & mode::BITS)?;
-            }
-            _ => return error(ErrorKind::NotFound),
-        }
-
-        Ok(())
+        state.set_mode(id, mode)
     }
 
     /// Set the times of what is at a path, which is what a symbolic link
@@ -2171,12 +2175,7 @@ where
             file
         };
 
-        // Which can be done to what is only open to read on Unix, since that
-        // is up to who owns it.
-        let file =
-            crate::file::with_times(file, move |times| file::Backing::set_times(&opened, times));
-
-        Ok(self.checked(file))
+        Ok(self.checked(file::owned(file, opened)))
     }
 
     /// Create a file with something in it, which can be written to after.
@@ -2622,6 +2621,14 @@ where
     fn set_times(&self, times: Times) -> io::Result<()> {
         self.fs.change()?;
         guard(&self.fs.state).set_times(self.id, times)
+    }
+
+    fn set_permissions(&self, permissions: AnyPermissions) -> io::Result<()> {
+        self.fs.change()?;
+        let mut state = guard(&self.fs.state);
+        let mode = state.metadata(self.id)?.mode.unwrap_or_default();
+        let set = permissions.on_unix(unix::Permissions::from_mode(mode));
+        state.set_mode(self.id, set.mode())
     }
 
     fn writable(&self) -> io::Result<SharedFile<L::Origin>> {

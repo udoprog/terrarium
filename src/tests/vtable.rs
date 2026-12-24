@@ -57,6 +57,12 @@ fn every_entry(fs: &Filesystem) {
         .write_all(b"hello")
         .unwrap();
 
+    let options = OpenOptions::new().write(true).clone();
+    let file = fs.open_with(p("dir/file"), &options).unwrap();
+    file.set_permissions(file.metadata().unwrap().permissions())
+        .unwrap();
+    drop(file);
+
     let mut data = String::new();
     fs.open(p("dir/file"))
         .unwrap()
