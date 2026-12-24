@@ -27,7 +27,7 @@ A library depends on this, and on [terrarium] only to be tested:
 
 ```toml
 [dependencies]
-terrarium-core = "1.0.0"
+terrarium-core = "1.1.0"
 
 [dev-dependencies]
 terrarium = "0.10.0"
