@@ -82,8 +82,6 @@ pub(super) trait Dispatch: Send + Sync + 'static {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
-    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
-
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
 
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -322,10 +320,6 @@ where
 
     fn rename(&self, from: &native::Path, to: &native::Path) -> io::Result<()> {
         self.inner.rename(&std(from), &std(to))
-    }
-
-    fn rename_new(&self, from: &native::Path, to: &native::Path) -> io::Result<()> {
-        self.inner.rename_new(&std(from), &std(to))
     }
 
     fn exchange(&self, a: &native::Path, b: &native::Path) -> io::Result<()> {

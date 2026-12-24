@@ -3516,7 +3516,6 @@ impl Staged {
 
     /// Move what is at `from` to `to`, replacing what is there unless that is a
     /// directory or a link to one.
-    /// [`Self::rename_new`] replaces nothing.
     ///
     /// # Errors
     ///
@@ -3540,42 +3539,6 @@ impl Staged {
         let from = from.as_ref();
         let to = to.as_ref();
         self.memory.rename(self.whole(from)?, self.whole(to)?)
-    }
-
-    /// Move what is at `from` to `to`, if nothing is there by what is staged and
-    /// what is below. It is applied like [`Self::rename`].
-    ///
-    /// If `to` is another hard link to the same file, only the name `from` is
-    /// removed.
-    ///
-    /// # Errors
-    ///
-    /// With [`io::ErrorKind::AlreadyExists`] if anything else is at `to`, also if
-    /// it is an empty directory or a symbolic link that leads nowhere, and
-    /// [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail for
-    /// other reasons as well.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::ErrorKind;
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let base = windows::Memory::new();
-    /// base.put(&w(r"C:\a"), b"one")?;
-    /// base.put(&w(r"C:\b"), b"longer")?;
-    /// let staged = windows::Staged::new(base);
-    /// let error = staged.rename_new(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
-    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    /// staged.rename_new(&w(r"C:\a"), &w(r"C:\c"))?;
-    /// assert_eq!(staged.metadata(&w(r"C:\c"))?.len(), 3);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref();
-        let to = to.as_ref();
-        self.memory.rename_new(self.whole(from)?, self.whole(to)?)
     }
 
     /// Which Windows can't do.

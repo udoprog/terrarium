@@ -103,7 +103,6 @@ static UNIX: backend::unix::VTable = UNIX_BUILDER
     .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
-    .rename_new(|_, _, _| fail("rename_new"))
     .build();
 
 /// Every entry, most of which fail with what they are called.
@@ -151,7 +150,6 @@ static WINDOWS: backend::windows::VTable = WINDOWS_BUILDER
     .now(|_| windows::SystemTime::from_filetime(43))
     .metadata(|pointer, _| Ok(windows::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .absolute(|_, _| fail("absolute"))
-    .rename_new(|_, _, _| fail("rename_new"))
     .build();
 
 const FILE_BUILDER: FileVTableBuilder = unsafe { FileVTable::builder(drop_value) }
@@ -219,9 +217,6 @@ fn unix_entries() {
     calls(fs.copy("/a", "/b"), "copy");
     calls(fs.rename("/a", "/b"), "rename");
     calls(fs.exchange("/a", "/b"), "exchange");
-    // Which is missing from what was built before there was one.
-    let error = fs.rename_new("/a", "/b").unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
     calls(fs.remove_file("/a"), "remove_file");
     calls(fs.remove_dir("/a"), "remove_dir");
     calls(fs.remove_dir_all("/a"), "remove_dir_all");
@@ -285,10 +280,8 @@ fn windows_entries() {
         "set_permissions",
     );
     calls(fs.replace(a, b), "replace");
-    // Which are missing from what was built before there were any.
+    // Which is missing from what was built before there was one.
     assert_eq!(fs.absolute(a).unwrap_err().kind(), ErrorKind::Unsupported);
-    let error = fs.rename_new(a, b).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
     assert_eq!(fs.rules(), backend::windows::Rules::new());
     assert_eq!(fs.now(), windows::SystemTime::from_filetime(1));
 }
@@ -300,7 +293,6 @@ fn what_entries_give() {
     assert!(fs.is_dir("/a"));
     assert_eq!(fs.metadata("/a").unwrap().len(), 5);
     calls(fs.open("/a"), "open");
-    calls(fs.rename_new("/a", "/b"), "rename_new");
     assert_eq!(fs.now(), unix::SystemTime::from_secs(42));
     let rules = fs.rules();
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
@@ -311,7 +303,6 @@ fn what_entries_give() {
     let rules = fs.rules();
     assert!(!rules.nul() && rules.open() && rules.typed());
     calls(fs.absolute(w("a")), "absolute");
-    calls(fs.rename_new(w("a"), w("b")), "rename_new");
 }
 
 /// What is missing is said, which keeps a vtable in a `const` or a `static` from

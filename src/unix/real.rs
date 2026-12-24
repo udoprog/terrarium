@@ -832,64 +832,22 @@ fn permissions(mode: u32) -> io::Result<libc::mode_t> {
     libc::mode_t::try_from(mode & 0o7777).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    rename_with(from, to, libc::RENAME_NOREPLACE, || into_itself(from, to))
-}
-
-#[cfg(target_vendor = "apple")]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    rename_with(from, to, libc::RENAME_EXCL)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
+/// The kernel says `EINVAL` both where one path is somewhere in the other and
+/// where the filesystem can't exchange, so the paths are looked at to tell which
+/// it is.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    rename_with(a, b, libc::RENAME_EXCHANGE, || {
-        Ok(into_itself(a, b)? || into_itself(b, a)?)
-    })
-}
-
-#[cfg(target_vendor = "apple")]
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    rename_with(a, b, libc::RENAME_SWAP)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn exchange(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(target_os = "linux")]
-type RenameFlags = c_uint;
-#[cfg(target_os = "android")]
-type RenameFlags = c_int;
-
-/// Rename with flags, where `invalid` is whether the paths are what is wrong if
-/// the kernel says `EINVAL`, which is also what it says where the filesystem
-/// does not know of the flags.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn rename_with(
-    from: &Path,
-    to: &Path,
-    flags: RenameFlags,
-    invalid: impl FnOnce() -> io::Result<bool>,
-) -> io::Result<()> {
-    let renamed = with_paths(from, to, |from, to| {
+    let exchanged = with_paths(a, b, |a, b| {
         // SAFETY: Both paths are ended. This is called directly, since what
         // calls it in the C library is not in all versions of it.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,
                 libc::AT_FDCWD,
-                from,
+                a,
                 libc::AT_FDCWD,
-                to,
-                flags,
+                b,
+                libc::RENAME_EXCHANGE,
             )
         };
 
@@ -897,42 +855,20 @@ fn rename_with(
         Ok(())
     });
 
-    match renamed {
+    let nested = || Ok::<_, io::Error>(is_within(a, b)? || is_within(b, a)?);
+
+    match exchanged {
         // If there is no telling which it is, it is left as it is.
-        Err(e) if e.raw_os_error() == Some(libc::EINVAL) && invalid().unwrap_or(true) => Err(e),
-        renamed => renamed.map_err(unsupported),
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) && nested().unwrap_or(true) => Err(e),
+        exchanged => exchanged.map_err(unsupported),
     }
-}
-
-/// Whether `from` is a directory that `to` is somewhere in.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn into_itself(from: &Path, to: &Path) -> io::Result<bool> {
-    if kind(stat_path(from, false)?.st_mode) != Kind::Dir {
-        return Ok(false);
-    }
-
-    let (parent, ..) = path::last(to)?;
-
-    let parent = if path::is_empty(parent) {
-        Path::new(".")
-    } else {
-        parent
-    };
-
-    let from = Real::new().canonicalize(from)?;
-    let parent = Real::new().canonicalize(parent)?;
-
-    Ok(parent
-        .as_bytes()
-        .strip_prefix(from.as_bytes())
-        .is_some_and(|rest| matches!(rest.first(), None | Some(b'/'))))
 }
 
 #[cfg(target_vendor = "apple")]
-fn rename_with(from: &Path, to: &Path, flags: c_uint) -> io::Result<()> {
-    with_paths(from, to, |from, to| {
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    with_paths(a, b, |a, b| {
         // SAFETY: Both paths are ended.
-        let result = cvt(unsafe { libc::renamex_np(from, to, flags) });
+        let result = cvt(unsafe { libc::renamex_np(a, b, libc::RENAME_SWAP) });
 
         match result {
             Ok(..) => Ok(()),
@@ -944,8 +880,37 @@ fn rename_with(from: &Path, to: &Path, flags: c_uint) -> io::Result<()> {
     })
 }
 
-/// Which error it is when what is asked of a rename is not supported depends on
-/// if it is the kernel or the filesystem which does not.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn exchange(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Whether `dir` is a directory that `path` is somewhere in.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn is_within(dir: &Path, path: &Path) -> io::Result<bool> {
+    if kind(stat_path(dir, false)?.st_mode) != Kind::Dir {
+        return Ok(false);
+    }
+
+    let (parent, ..) = path::last(path)?;
+
+    let parent = if path::is_empty(parent) {
+        Path::new(".")
+    } else {
+        parent
+    };
+
+    let dir = Real::new().canonicalize(dir)?;
+    let parent = Real::new().canonicalize(parent)?;
+
+    Ok(parent
+        .as_bytes()
+        .strip_prefix(dir.as_bytes())
+        .is_some_and(|rest| matches!(rest.first(), None | Some(b'/'))))
+}
+
+/// Which error it is when exchanging is not supported depends on if it is the
+/// kernel or the filesystem which does not.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn unsupported(e: io::Error) -> io::Error {
     const UNSUPPORTED: &[c_int] = &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
@@ -1303,10 +1268,6 @@ impl crate::unix::filesystem::Dispatch for Real {
             cvt(unsafe { libc::rename(from, to) })?;
             Ok(())
         })
-    }
-
-    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
-        rename_new(from, to)
     }
 
     fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {

@@ -34,10 +34,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FIND_FIRST_EX_LARGE_FETCH, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx,
     FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING,
-    MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW,
-    SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, SYMBOLIC_LINK_FLAG_DIRECTORY,
-    SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+    GetFullPathNameW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    OPEN_ALWAYS, OPEN_EXISTING, RemoveDirectoryW, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+    SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle, TRUNCATE_EXISTING, VOLUME_NAME_DOS,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfoEx};
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, SetCurrentDirectoryW};
@@ -295,14 +295,10 @@ fn set_basic(handle: &impl AsRawHandle, info: &FILE_BASIC_INFO) -> io::Result<()
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     // Which is denied if it would replace a directory, or if something in
     // what is renamed is open.
-    move_file(from, to, MOVEFILE_REPLACE_EXISTING)
-}
-
-fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
     with_path(from, |from| {
         with_path(to, |to| {
             // SAFETY: Both are ended.
-            if unsafe { MoveFileExW(from, to, flags) } == 0 {
+            if unsafe { MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) } == 0 {
                 return last_error();
             }
 
@@ -1224,10 +1220,6 @@ impl crate::windows::filesystem::Dispatch for Real {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         rename(from, to)
-    }
-
-    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
-        move_file(from, to, 0)
     }
 
     fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {

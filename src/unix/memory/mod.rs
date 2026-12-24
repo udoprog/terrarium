@@ -1332,7 +1332,6 @@ mod public {
         /// Move what is at `from` to `to`, replacing what is there unless that is a
         /// directory which is not empty. A directory can't replace something that is
         /// not one, or be moved into itself.
-        /// [`Self::rename_new`] replaces nothing.
         ///
         /// # Errors
         ///
@@ -1357,39 +1356,6 @@ mod public {
             let from = from.as_ref();
             let to = to.as_ref();
             self.inner.rename(from, to)
-        }
-
-        /// Move what is at `from` to `to` in one step, if nothing is there.
-        ///
-        /// Something is in its own way by its own name on Linux. Where case does not
-        /// matter on macOS it is not, so how its name is written can be changed.
-        ///
-        /// # Errors
-        ///
-        /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
-        /// is an empty directory or a symbolic link that leads nowhere, and
-        /// [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail for
-        /// other reasons as well.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use std::io::ErrorKind;
-        /// use terrarium::unix;
-        ///
-        /// let fs = unix::Memory::new();
-        /// fs.put(b"/a", b"one")?;
-        /// fs.put(b"/b", b"longer")?;
-        /// let error = fs.rename_new(b"/a", b"/b").unwrap_err();
-        /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-        /// fs.rename_new(b"/a", b"/c")?;
-        /// assert_eq!(fs.metadata(b"/c")?.len(), 3);
-        /// # Ok::<(), std::io::Error>(())
-        /// ```
-        pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-            let from = from.as_ref();
-            let to = to.as_ref();
-            self.inner.rename_new(from, to)
         }
 
         /// Exchange what is at two paths, at once.

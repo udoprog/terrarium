@@ -681,32 +681,6 @@ impl Real {
         NativeReal::new().rename(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
     }
 
-    /// See [`Filesystem::rename_new`](crate::Filesystem::rename_new).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the filesystem operation cannot be completed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::ErrorKind;
-    /// use terrarium::Real;
-    ///
-    /// let dir = tempfile::tempdir()?;
-    /// let fs = Real::new();
-    /// std::fs::write(dir.path().join("from"), b"hello")?;
-    /// std::fs::write(dir.path().join("to"), b"there")?;
-    /// let error = fs.rename_new(dir.path().join("from"), dir.path().join("to")).unwrap_err();
-    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    /// fs.rename_new(dir.path().join("from"), dir.path().join("other"))?;
-    /// assert_eq!(fs.read(dir.path().join("other"))?, b"hello");
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        NativeReal::new().rename_new(&*native::path(from.as_ref()), &*native::path(to.as_ref()))
-    }
-
     /// See [`Filesystem::exchange`](crate::Filesystem::exchange).
     ///
     /// # Errors

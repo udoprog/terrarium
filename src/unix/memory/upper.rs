@@ -2509,16 +2509,6 @@ where
     }
 
     pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.rename_as(from, to, false)
-    }
-
-    /// Rename something if nothing is at `to`.
-    pub(crate) fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.rename_as(from, to, true)
-    }
-
-    /// Rename something, where `new` is whether nothing is replaced.
-    fn rename_as(&self, from: &Path, to: &Path, new: bool) -> io::Result<()> {
         self.change(|| OperationKind::Rename {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
@@ -2536,8 +2526,7 @@ where
         let followed = state.through(from)?;
         let from = followed.as_deref().unwrap_or(from);
         let (from_dir, from_given, from_slash) = state.parent(from, dots)?;
-        let to_dots = if new { ErrorKind::AlreadyExists } else { dots };
-        let (to_dir, to_given, to_slash) = state.parent(to, to_dots)?;
+        let (to_dir, to_given, to_slash) = state.parent(to, dots)?;
 
         // Which Linux looks at before what is there.
         state.same_filesystem(from_dir, to_dir)?;
@@ -2548,12 +2537,6 @@ where
         let Some(from_id) = from_entry else {
             return error(ErrorKind::NotFound);
         };
-
-        // Which Linux looks at before how either is written, and which goes for
-        // what is moved as well.
-        if new && existing.is_some() && !state.macos_separators() {
-            return error(ErrorKind::AlreadyExists);
-        }
 
         let dir = state.is_dir(from_id);
 
@@ -2580,18 +2563,11 @@ where
             None => None,
         };
 
-        let same = existing
-            .as_ref()
-            .is_some_and(|(name, _)| from_dir == to_dir && *name == from_name);
-
-        // Like on macOS, what is moved is only in its own way where case
-        // matters.
-        if new && existing.is_some() && (!same || state.rules.case_sensitive) {
-            return error(ErrorKind::AlreadyExists);
-        }
-
         // The same name, which can be written with another case.
-        if same {
+        if let Some((name, _)) = &existing
+            && from_dir == to_dir
+            && *name == from_name
+        {
             if to_name != from_name {
                 if state.is_added(from_id) {
                     return error(ErrorKind::ResourceBusy);

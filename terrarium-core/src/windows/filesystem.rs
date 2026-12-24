@@ -765,8 +765,7 @@ impl Filesystem {
         call!(self.copy(from, to))
     }
 
-    /// Move what is at `from` to `to`, replacing what is there, which
-    /// [`Self::rename_new`] does not.
+    /// Move what is at `from` to `to`.
     ///
     /// # Errors
     ///
@@ -794,47 +793,6 @@ impl Filesystem {
         let from = from.as_ref();
         let to = to.as_ref();
         call!(self.rename(from, to))
-    }
-
-    /// Move what is at `from` to `to` in one step, if nothing is there.
-    ///
-    /// Something is not in its own way, so how its name is written can be changed.
-    /// If `to` is another hard link to the same file, only the name `from` is
-    /// removed.
-    ///
-    /// # Errors
-    ///
-    /// With [`io::ErrorKind::AlreadyExists`] if anything else is at `to`, also if
-    /// it is an empty directory or a symbolic link that leads nowhere,
-    /// [`io::ErrorKind::NotFound`] if nothing is at `from`, and
-    /// [`io::ErrorKind::Unsupported`] where this can't be done in one step. It
-    /// can fail for other reasons as well.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::ErrorKind;
-    /// use terrarium::windows;
-    ///
-    /// # fn w(path: &str) -> Vec<u16> { path.encode_utf16().collect() }
-    /// let memory = windows::Memory::new();
-    /// memory.put(&w(r"C:\a"), b"one")?;
-    /// memory.put(&w(r"C:\b"), b"longer")?;
-    /// let fs = windows::Filesystem::from(memory);
-    /// let error = fs.rename_new(&w(r"C:\a"), &w(r"C:\b")).unwrap_err();
-    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    /// fs.rename_new(&w(r"C:\a"), &w(r"C:\c"))?;
-    /// assert_eq!(fs.metadata(&w(r"C:\c"))?.len(), 3);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let Some(rename_new) = self.vtable.rename_new else {
-            return Err(io::ErrorKind::Unsupported.into());
-        };
-
-        // SAFETY: The vtable is for what the pointer is to, which is kept alive
-        // for as long as this is.
-        unsafe { rename_new(self.pointer, from.as_ref(), to.as_ref()) }
     }
 
     /// Exchange what is at two paths at once, which only some filesystems can

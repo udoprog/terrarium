@@ -60,7 +60,6 @@ pub struct VTable {
     pub(crate) lock: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
     pub(crate) try_lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     pub(crate) lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
-    pub(crate) rename_new: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
 impl VTable {
@@ -113,7 +112,6 @@ impl VTable {
             lock: None,
             try_lock_shared: None,
             lock_shared: None,
-            rename_new: None,
         }
     }
 }
@@ -157,7 +155,6 @@ pub struct VTableBuilder {
     lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
     try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
     lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
-    rename_new: Option<unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>>,
 }
 
 #[allow(
@@ -412,17 +409,6 @@ impl VTableBuilder {
         self
     }
 
-    /// Without it, moving something only to where nothing is fails with
-    /// [`io::ErrorKind::Unsupported`].
-    #[must_use]
-    pub const fn rename_new(
-        mut self,
-        f: unsafe fn(NonNull<()>, &Path, &Path) -> io::Result<()>,
-    ) -> Self {
-        self.rename_new = Some(f);
-        self
-    }
-
     /// The vtable, which is to be built in a `const` or a `static`, where one
     /// that something is missing from does not compile.
     ///
@@ -478,7 +464,6 @@ impl VTableBuilder {
             lock: self.lock.expect("`lock` is not set"),
             try_lock_shared: self.try_lock_shared.expect("`try_lock_shared` is not set"),
             lock_shared: self.lock_shared.expect("`lock_shared` is not set"),
-            rename_new: self.rename_new,
         }
     }
 }

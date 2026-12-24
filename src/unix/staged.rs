@@ -3644,7 +3644,6 @@ impl Staged {
 
     /// Move what is at `from` to `to`, replacing what is there unless that is a
     /// directory which is not empty.
-    /// [`Self::rename_new`] replaces nothing.
     ///
     /// # Errors
     ///
@@ -3667,38 +3666,6 @@ impl Staged {
         let from = from.as_ref();
         let to = to.as_ref();
         self.memory.rename(&self.whole(from)?, &self.whole(to)?)
-    }
-
-    /// Move what is at `from` to `to`, if nothing is there by what is staged and
-    /// what is below. It is applied like [`Self::rename`].
-    ///
-    /// # Errors
-    ///
-    /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
-    /// is an empty directory or a symbolic link that leads nowhere, and
-    /// [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail for
-    /// other reasons as well.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::ErrorKind;
-    /// use terrarium::unix;
-    ///
-    /// let base = unix::Memory::new();
-    /// base.put(b"/a", b"one")?;
-    /// base.put(b"/b", b"longer")?;
-    /// let staged = unix::Staged::new(base);
-    /// let error = staged.rename_new(b"/a", b"/b").unwrap_err();
-    /// assert_eq!(error.kind(), ErrorKind::AlreadyExists);
-    /// staged.rename_new(b"/a", b"/c")?;
-    /// assert_eq!(staged.metadata(b"/c")?.len(), 3);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn rename_new(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let from = from.as_ref();
-        let to = to.as_ref();
-        self.memory.rename_new(&self.whole(from)?, &self.whole(to)?)
     }
 
     /// Exchange what is at two paths, which is done at once when it is applied.
