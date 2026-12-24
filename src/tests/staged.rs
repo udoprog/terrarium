@@ -786,6 +786,58 @@ fn renames_to_new() {
     assert!(base.metadata(p("/staged")).is_err());
 }
 
+/// Another name of the same file is not in the way on Windows, whether it is
+/// below or staged, and only the name that is moved is gone once it is applied.
+#[test]
+fn windows_renames_to_new_by_another_name() {
+    fn w(path: &str) -> Vec<u16> {
+        path.encode_utf16().collect()
+    }
+
+    fn names(fs: &windows::Filesystem) -> Vec<Vec<u16>> {
+        let entries = fs.read_dir(w(r"C:\")).unwrap();
+        let mut names = entries
+            .map(|entry| entry.unwrap().file_name().to_vec())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    // Whether the other name is below, and what it is called by.
+    for (below, to) in [(true, "b"), (true, "B"), (false, "b"), (false, "B")] {
+        let base = windows::Memory::new_ntfs();
+        base.put(w(r"C:\a"), b"hello").unwrap();
+        base.put(w(r"C:\other"), b"hello").unwrap();
+        let id = base.metadata(w(r"C:\a")).unwrap().id();
+
+        if below {
+            base.hard_link(w(r"C:\a"), w(r"C:\b")).unwrap();
+        }
+
+        let staged = windows::Staged::new(base.clone());
+
+        if !below {
+            staged.hard_link(w(r"C:\a"), w(r"C:\b")).unwrap();
+        }
+
+        let error = staged.rename_new(w(r"C:\a"), w(r"C:\other")).unwrap_err();
+        assert_eq!(error.kind(), AlreadyExists);
+        staged
+            .rename_new(w(r"C:\a"), w(&format!(r"C:\{to}")))
+            .unwrap();
+
+        let expected = [w(to), w("other")];
+        assert_eq!(names(&staged.clone().into()), expected);
+        assert_eq!(base.metadata(w(r"C:\a")).unwrap().id(), id);
+
+        staged.apply().unwrap();
+        assert_eq!(names(&base.clone().into()), expected);
+        let metadata = base.metadata(w(r"C:\b")).unwrap();
+        assert_eq!((metadata.id(), metadata.len()), (id, 5));
+        assert_eq!(metadata.stat().nlink(), Some(1));
+    }
+}
+
 /// Something that takes the place of something else is made beside it and
 /// moved over it once everything else is in place. However far applying gets,
 /// what is there is either what was there or all of what is staged, and never

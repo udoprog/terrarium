@@ -157,10 +157,17 @@ fn renaming_to_its_own_name() {
     fs.put(w(r"C:\file"), b"hello").unwrap();
     fs.hard_link(w(r"C:\file"), w(r"C:\hard")).unwrap();
     fs.rename_new(w(r"C:\file"), w(r"C:\file")).unwrap();
-    let error = fs.rename_new(w(r"C:\file"), w(r"C:\hard")).unwrap_err();
+    // Another name of the same file is not in the way either.
+    fs.rename_new(w(r"C:\file"), w(r"C:\hard")).unwrap();
+    assert!(fs.metadata(w(r"C:\file")).is_err());
+    let metadata = fs.metadata(w(r"C:\hard")).unwrap();
+    assert_eq!((metadata.len(), metadata.stat().nlink()), (5, Some(1)));
+    // While the same data in another file is.
+    fs.copy(w(r"C:\hard"), w(r"C:\copy")).unwrap();
+    let error = fs.rename_new(w(r"C:\hard"), w(r"C:\copy")).unwrap_err();
     assert_eq!(error.kind(), AlreadyExists);
-    fs.rename_new(w(r"C:\file"), w(r"C:\FILE")).unwrap();
-    assert_eq!(fs.file_name(w(r"C:\file")).unwrap(), w("FILE"));
+    fs.rename_new(w(r"C:\hard"), w(r"C:\HARD")).unwrap();
+    assert_eq!(fs.file_name(w(r"C:\hard")).unwrap(), w("HARD"));
 }
 
 #[test]

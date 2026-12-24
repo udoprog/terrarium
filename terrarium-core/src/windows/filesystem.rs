@@ -799,11 +799,13 @@ impl Filesystem {
     /// Move what is at `from` to `to` in one step, if nothing is there.
     ///
     /// Something is not in its own way, so how its name is written can be changed.
+    /// If `to` is another hard link to the same file, only the name `from` is
+    /// removed.
     ///
     /// # Errors
     ///
-    /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
-    /// is an empty directory or a symbolic link that leads nowhere,
+    /// With [`io::ErrorKind::AlreadyExists`] if anything else is at `to`, also if
+    /// it is an empty directory or a symbolic link that leads nowhere,
     /// [`io::ErrorKind::NotFound`] if nothing is at `from`, and
     /// [`io::ErrorKind::Unsupported`] where this can't be done in one step. It
     /// can fail for other reasons as well.

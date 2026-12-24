@@ -1808,7 +1808,9 @@ impl Filesystem {
     /// meantime is not replaced.
     ///
     /// Where case does not matter on Windows and macOS, something can still be
-    /// moved to its own name, which changes how that is written.
+    /// moved to its own name, which changes how that is written. On Windows, if
+    /// `to` is another hard link to the same file, only the name `from` is
+    /// removed.
     ///
     /// # Errors
     ///

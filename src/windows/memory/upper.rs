@@ -3078,7 +3078,7 @@ where
         self.rename_as(from, to, Replaces::Writable)
     }
 
-    /// Rename something if nothing is at `to`.
+    /// Rename something if nothing else is at `to`.
     pub(crate) fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename_as(from, to, Replaces::Nothing)
     }
@@ -3124,8 +3124,13 @@ where
             .as_ref()
             .is_some_and(|(name, _)| from_dir == to_dir && *name == from_name);
 
-        // What is moved is not in its own way.
-        if replaces == Replaces::Nothing && existing.is_some() && !same {
+        // What is moved is not in its own way, also by another name of the same
+        // file.
+        if replaces == Replaces::Nothing
+            && !same
+            && let Some((_, id)) = &existing
+            && (state.is_dir_like(*id) || !state.is_same_file(from_id, *id)?)
+        {
             return error(ErrorKind::AlreadyExists);
         }
 

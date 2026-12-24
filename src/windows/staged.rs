@@ -3545,10 +3545,13 @@ impl Staged {
     /// Move what is at `from` to `to`, if nothing is there by what is staged and
     /// what is below. It is applied like [`Self::rename`].
     ///
+    /// If `to` is another hard link to the same file, only the name `from` is
+    /// removed.
+    ///
     /// # Errors
     ///
-    /// With [`io::ErrorKind::AlreadyExists`] if anything is at `to`, also if it
-    /// is an empty directory or a symbolic link that leads nowhere, and
+    /// With [`io::ErrorKind::AlreadyExists`] if anything else is at `to`, also if
+    /// it is an empty directory or a symbolic link that leads nowhere, and
     /// [`io::ErrorKind::NotFound`] if nothing is at `from`. It can fail for
     /// other reasons as well.
     ///
