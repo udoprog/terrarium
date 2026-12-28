@@ -479,6 +479,40 @@ impl Memory {
         self.inner.add_filesystem(&*native::path(path.as_ref()))
     }
 
+    /// Mount a structured virtual procfs at `path`, creating it and any missing
+    /// parent directories.
+    ///
+    /// See [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::DirectoryNotEmpty`] if the directory is not
+    /// empty, [`io::ErrorKind::NotADirectory`] if a non-directory exists at
+    /// `path`, [`io::ErrorKind::ResourceBusy`] if `path` is `/` or already a
+    /// mountpoint, or [`io::ErrorKind::PermissionDenied`] if `path` lies inside
+    /// an existing virtual mount.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+    /// use terrarium::Memory;
+    /// use terrarium::unix::Process;
+    ///
+    /// let fs = Memory::new();
+    /// let procfs = fs.add_procfs("/proc")?;
+    /// procfs.insert_process(10, Process::new(10, 1, ["/bin/sh"]));
+    /// procfs.set_current_pid(Some(10));
+    ///
+    /// assert!(fs.read_to_string("/proc/self/stat")?.starts_with("10 (sh) S 1 10 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    #[cfg_attr(docsrs, doc(cfg(unix)))]
+    pub fn add_procfs(&self, path: impl AsRef<Path>) -> io::Result<crate::unix::ProcFs> {
+        self.inner.add_procfs(&*native::path(path.as_ref()))
+    }
+
     /// Every file that has been read since the last time.
     ///
     /// Each time that one is opened is kept until this takes it, which is

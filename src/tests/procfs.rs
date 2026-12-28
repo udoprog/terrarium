@@ -1,0 +1,644 @@
+use core::net::{Ipv4Addr, Ipv6Addr};
+use std::io::{ErrorKind, Read};
+use std::time::Duration;
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::unix::{
+    self, LoadAvg, LockAccess, LockKind, LockMode, MemInfo, MemoryPressure, Path, PathBuf,
+    ProcLock, ProcStat, Process, Stall, Tcp6Entry, TcpEntry,
+};
+use crate::{Capabilities, Clock};
+
+fn names(fs: &unix::Filesystem, path: &[u8]) -> Vec<Vec<u8>> {
+    fs.read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_vec())
+        .collect()
+}
+
+fn read_bytes(fs: &unix::Filesystem, path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    fs.open(path).unwrap().read_to_end(&mut out).unwrap();
+    out
+}
+
+fn read_text(fs: &unix::Filesystem, path: &[u8]) -> String {
+    let mut out = String::new();
+    fs.open(path).unwrap().read_to_string(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn empty_procfs_omits_optional_files() {
+    let mem = unix::Memory::new();
+    let _procfs = mem.add_procfs(b"/proc").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    assert!(fs.is_dir(b"/proc"));
+    assert!(names(&fs, b"/proc").is_empty());
+
+    for missing in [
+        &b"/proc/self"[..],
+        b"/proc/meminfo",
+        b"/proc/loadavg",
+        b"/proc/stat",
+        b"/proc/locks",
+        b"/proc/pressure",
+        b"/proc/pressure/memory",
+        b"/proc/net",
+        b"/proc/net/tcp",
+        b"/proc/net/tcp6",
+        b"/proc/1",
+    ] {
+        assert_eq!(fs.open(missing).unwrap_err().kind(), ErrorKind::NotFound);
+    }
+}
+
+#[test]
+fn custom_mountpoint_and_canonicalize() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/chroot/alt/proc").unwrap();
+    procfs.insert_process(42, Process::new(42, 1, ["/usr/bin/app"]));
+    procfs.set_current_pid(Some(42));
+    let fs = unix::Filesystem::from(mem);
+
+    assert_eq!(
+        fs.canonicalize(b"/chroot/alt/proc/self/stat").unwrap(),
+        Path::new("/chroot/alt/proc/42/stat")
+    );
+    assert_eq!(
+        fs.read_link(b"/chroot/alt/proc/self").unwrap(),
+        Path::new("42")
+    );
+    assert!(read_text(&fs, b"/chroot/alt/proc/self/stat").starts_with("42 (app) S 1 42 42 "));
+}
+
+#[test]
+fn process_files_and_dynamic_updates() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(
+        12,
+        Process::new(12, 1, ["/bin/sh", "-c", "sleep 1"])
+            .with_pgrp(10)
+            .with_session(10)
+            .with_start_time(25_000)
+            .with_cwd(b"/work")
+            .with_env("HOME", "/root")
+            .with_env("LANG", "C")
+            .with_cgroup("/user.slice/app.slice")
+            .with_cpus_allowed(&[3, 0, 1, 2, 5, 1])
+            .with_fd(1, b"/tmp/out")
+            .with_fd(3, b"socket:[12345]"),
+    );
+    let fs = unix::Filesystem::from(mem);
+
+    let stat = read_text(&fs, b"/proc/12/stat");
+    assert!(stat.starts_with("12 (sh) S 1 10 10 "), "{stat}");
+    let rest = &stat[stat.rfind(')').unwrap() + 2..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    assert_eq!(fields[0], "S");
+    assert_eq!(fields[1], "1");
+    assert_eq!(fields[2], "10");
+    assert_eq!(fields[3], "10");
+    assert_eq!(fields[19], "25000");
+
+    let status = read_text(&fs, b"/proc/12/status");
+    assert!(status.contains("Name:\tsh\n"), "{status}");
+    assert!(status.contains("State:\tS\n"), "{status}");
+    assert!(status.contains("Pid:\t12\n"), "{status}");
+    assert!(status.contains("PPid:\t1\n"), "{status}");
+    assert!(status.contains("Cpus_allowed_list:\t0-3,5\n"), "{status}");
+
+    assert_eq!(
+        read_bytes(&fs, b"/proc/12/cmdline"),
+        b"/bin/sh\0-c\0sleep 1\0"
+    );
+    assert_eq!(
+        read_bytes(&fs, b"/proc/12/environ"),
+        b"HOME=/root\0LANG=C\0"
+    );
+    assert_eq!(
+        read_text(&fs, b"/proc/12/cgroup"),
+        "0::/user.slice/app.slice\n"
+    );
+    assert_eq!(fs.read_link(b"/proc/12/exe").unwrap(), Path::new("/bin/sh"));
+    assert_eq!(fs.read_link(b"/proc/12/cwd").unwrap(), Path::new("/work"));
+    assert_eq!(
+        fs.read_link(b"/proc/12/fd/1").unwrap(),
+        Path::new("/tmp/out")
+    );
+    assert_eq!(
+        fs.read_link(b"/proc/12/fd/3").unwrap(),
+        Path::new("socket:[12345]")
+    );
+
+    // Leading zeros do not alias numeric PIDs.
+    assert_eq!(
+        fs.metadata(b"/proc/012").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+
+    // Virtual file metadata reports len == 0 while full reads succeed.
+    let meta = fs.metadata(b"/proc/12/stat").unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.len(), 0);
+    assert_eq!(meta.mode() & 0o777, 0o444);
+
+    // Dynamic edits show up immediately.
+    assert!(procfs.edit_process(12, |p| {
+        p.state = 'Z';
+        p.comm = Some(String::from("my (proc)"));
+    }));
+    let stat = read_text(&fs, b"/proc/12/stat");
+    assert!(stat.starts_with("12 (my (proc)) Z 1 10 10 "), "{stat}");
+
+    assert!(procfs.set_fd(12, 4, b"pipe:[99]"));
+    assert_eq!(
+        fs.read_link(b"/proc/12/fd/4").unwrap(),
+        Path::new("pipe:[99]")
+    );
+    procfs.remove_fd(12, 4);
+    assert_eq!(
+        fs.read_link(b"/proc/12/fd/4").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+
+    procfs.remove_process(12);
+    assert_eq!(
+        fs.open(b"/proc/12/stat").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn current_process_convenience_setters() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    procfs.set_parent_pid(77);
+    procfs.set_own_cgroup(Some("/user.slice/user-1000.slice"));
+    procfs.set_allowed_cpus(Some(&[0, 2, 3, 5]));
+
+    assert_eq!(procfs.current_pid(), Some(1));
+    assert_eq!(
+        read_text(&fs, b"/proc/self/cgroup"),
+        "0::/user.slice/user-1000.slice\n"
+    );
+    let status = read_text(&fs, b"/proc/self/status");
+    assert!(status.contains("PPid:\t77\n"), "{status}");
+    assert!(status.contains("Cpus_allowed_list:\t0,2-3,5\n"), "{status}");
+
+    procfs.set_own_cgroup(None);
+    assert_eq!(
+        fs.open(b"/proc/self/cgroup").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn system_wide_files_formatting() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    procfs.set_meminfo(Some(MemInfo {
+        total: 32 << 30,
+        available: 24 << 30,
+        swap_total: Some(8 << 30),
+        swap_free: Some(7 << 30),
+    }));
+    let meminfo = read_text(&fs, b"/proc/meminfo");
+    assert!(
+        meminfo.contains("MemTotal:       33554432 kB\n"),
+        "{meminfo}"
+    );
+    assert!(
+        meminfo.contains("MemAvailable:   25165824 kB\n"),
+        "{meminfo}"
+    );
+    assert!(
+        meminfo.contains("SwapTotal:      8388608 kB\n"),
+        "{meminfo}"
+    );
+    assert!(
+        meminfo.contains("SwapFree:       7340032 kB\n"),
+        "{meminfo}"
+    );
+
+    procfs.set_loadavg(Some(LoadAvg {
+        one: 0.5,
+        five: 1.25,
+        fifteen: 2.0,
+        running: 2,
+        total: 300,
+        last_pid: 4321,
+    }));
+    assert_eq!(
+        read_text(&fs, b"/proc/loadavg"),
+        "0.50 1.25 2.00 2/300 4321\n"
+    );
+
+    procfs.set_stat(Some(ProcStat {
+        boot_time: 1_700_000_000,
+    }));
+    assert_eq!(
+        read_text(&fs, b"/proc/stat"),
+        "cpu  0 0 0 0 0 0 0 0 0 0\nbtime 1700000000\n"
+    );
+
+    procfs.set_memory_pressure(Some(MemoryPressure {
+        some: Stall {
+            avg10: 1.5,
+            avg60: 0.75,
+            avg300: 0.25,
+            total: 42_000,
+        },
+        full: Some(Stall {
+            avg10: 0.1,
+            avg60: 0.05,
+            avg300: 0.0,
+            total: 1000,
+        }),
+    }));
+    assert_eq!(
+        read_text(&fs, b"/proc/pressure/memory"),
+        "some avg10=1.50 avg60=0.75 avg300=0.25 total=42000\n\
+         full avg10=0.10 avg60=0.05 avg300=0.00 total=1000\n"
+    );
+
+    procfs.set_tcp(Some(vec![TcpEntry::listen(
+        Ipv4Addr::LOCALHOST,
+        8160,
+        6_787_347,
+    )]));
+    let tcp = read_text(&fs, b"/proc/net/tcp");
+    let mut tcp_lines = tcp.lines();
+    assert!(tcp_lines.next().unwrap().contains("local_address"));
+    let row: Vec<&str> = tcp_lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(row[3], "0A");
+    assert_eq!(row[9], "6787347");
+    let (addr_hex, port_hex) = row[1].rsplit_once(':').unwrap();
+    assert_eq!(u16::from_str_radix(port_hex, 16).unwrap(), 8160);
+    let word = u32::from_str_radix(addr_hex, 16).unwrap();
+    assert_eq!(Ipv4Addr::from(word.to_ne_bytes()), Ipv4Addr::LOCALHOST);
+
+    procfs.set_tcp6(Some(vec![Tcp6Entry::listen(
+        Ipv6Addr::LOCALHOST,
+        8160,
+        555,
+    )]));
+    let tcp6 = read_text(&fs, b"/proc/net/tcp6");
+    let row6: Vec<&str> = tcp6.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(row6[3], "0A");
+    assert_eq!(row6[9], "555");
+    let (addr6_hex, port6_hex) = row6[1].rsplit_once(':').unwrap();
+    assert_eq!(u16::from_str_radix(port6_hex, 16).unwrap(), 8160);
+    let mut bytes = [0u8; 16];
+    for i in 0..4 {
+        let word = u32::from_str_radix(&addr6_hex[i * 8..(i + 1) * 8], 16).unwrap();
+        bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_ne_bytes());
+    }
+    assert_eq!(Ipv6Addr::from(bytes), Ipv6Addr::LOCALHOST);
+
+    procfs.set_locks(Some(vec![
+        ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 2_124_483),
+        ProcLock {
+            kind: LockKind::Posix,
+            mode: LockMode::Advisory,
+            access: LockAccess::Read,
+            waiting: true,
+            pid: 99,
+            major: 0xfe,
+            minor: 0x01,
+            inode: 7,
+        },
+    ]));
+    assert_eq!(
+        read_text(&fs, b"/proc/locks"),
+        "1: FLOCK  ADVISORY  WRITE 42 00:39:2124483 0 EOF\n\
+         2: -> POSIX  ADVISORY  READ 99 fe:01:7 0 EOF\n"
+    );
+}
+
+#[test]
+fn symlinks_and_parent_traversal_across_mount_boundary() {
+    let mem = unix::Memory::new();
+    mem.put(b"/work/file.txt", b"workspace").unwrap();
+    mem.symlink(b"/proc", b"/link-to-proc").unwrap();
+
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_meminfo(Some(MemInfo {
+        total: 4 << 30,
+        available: 2 << 30,
+        swap_total: None,
+        swap_free: None,
+    }));
+    procfs.insert_process(
+        12,
+        Process::new(12, 1, ["worker"])
+            .with_cwd(b"/work")
+            .with_fd(3, b"socket:[12345]")
+            .with_fd(4, b"/work/file.txt"),
+    );
+    procfs.set_current_pid(Some(12));
+    let fs = unix::Filesystem::from(mem);
+
+    // Symlink in Upper into ProcFs.
+    assert!(read_text(&fs, b"/link-to-proc/meminfo").contains("MemTotal:"));
+
+    // Symlink in ProcFs out into Upper.
+    assert_eq!(read_bytes(&fs, b"/proc/12/cwd/file.txt"), b"workspace");
+    assert_eq!(read_bytes(&fs, b"/proc/self/cwd/file.txt"), b"workspace");
+    assert_eq!(read_bytes(&fs, b"/proc/12/fd/4"), b"workspace");
+    assert_eq!(
+        fs.canonicalize(b"/proc/self/cwd/file.txt").unwrap(),
+        Path::new("/work/file.txt")
+    );
+
+    // Non-filesystem symlink target (socket:[12345]).
+    assert!(fs.symlink_metadata(b"/proc/12/fd/3").unwrap().is_symlink());
+    assert_eq!(
+        fs.read_link(b"/proc/12/fd/3").unwrap(),
+        Path::new("socket:[12345]")
+    );
+    assert_eq!(
+        fs.metadata(b"/proc/12/fd/3").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs.open(b"/proc/12/fd/3").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+
+    // `..` inside mount and out of mount.
+    assert!(read_text(&fs, b"/proc/12/../meminfo").contains("MemTotal:"));
+    assert_eq!(
+        read_bytes(&fs, b"/proc/12/../../work/file.txt"),
+        b"workspace"
+    );
+    assert_eq!(fs.canonicalize(b"/proc/..").unwrap(), Path::new("/"));
+
+    // Symlink loop across mount boundary is detected.
+    fs.symlink(b"/proc/12/cwd", b"/loop").unwrap();
+    procfs.edit_process(12, |p| p.cwd = Some(PathBuf::from(b"/loop".to_vec())));
+    assert!(fs.metadata(b"/loop").is_err());
+}
+
+#[test]
+fn read_dir_live_iteration_and_raw_escape_hatch() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(10, Process::new(10, 1, ["a"]));
+    procfs.insert_process(30, Process::new(30, 1, ["c"]));
+    assert!(procfs.set_raw(b"sys/kernel/pid_max", b"4194304\n".to_vec()));
+    assert!(!procfs.set_raw(b"../escape", b"nope".to_vec()));
+    let fs = unix::Filesystem::from(mem);
+
+    assert_eq!(read_text(&fs, b"/proc/sys/kernel/pid_max"), "4194304\n");
+
+    let mut iter = fs.read_dir(b"/proc").unwrap();
+    let first = iter.next().unwrap().unwrap();
+    assert_eq!(first.file_name(), b"10");
+    // Add process 20 mid-iteration; live iteration observes it in sorted order.
+    procfs.insert_process(20, Process::new(20, 1, ["b"]));
+    let rest: Vec<Vec<u8>> = iter.map(|e| e.unwrap().file_name().to_vec()).collect();
+    assert_eq!(rest, vec![b"20".to_vec(), b"30".to_vec(), b"sys".to_vec()]);
+
+    procfs.remove_raw(b"sys/kernel/pid_max");
+    assert_eq!(
+        fs.metadata(b"/proc/sys").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn read_only_errors_mount_lifecycle_and_copy() {
+    let mem = unix::Memory::new();
+    mem.put(b"/file", b"hello").unwrap();
+    mem.put(b"/nonempty/item", b"x").unwrap();
+
+    assert_eq!(
+        mem.add_procfs(b"/").unwrap_err().kind(),
+        ErrorKind::ResourceBusy
+    );
+    assert_eq!(
+        mem.add_procfs(b"/file").unwrap_err().kind(),
+        ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        mem.add_procfs(b"/nonempty").unwrap_err().kind(),
+        ErrorKind::DirectoryNotEmpty
+    );
+
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    assert_eq!(
+        mem.add_procfs(b"/proc").unwrap_err().kind(),
+        ErrorKind::ResourceBusy
+    );
+    assert_eq!(
+        mem.add_procfs(b"/proc/sub").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+
+    procfs.set_meminfo(Some(MemInfo {
+        total: 1 << 30,
+        available: 1 << 30,
+        swap_total: None,
+        swap_free: None,
+    }));
+    procfs.insert_process(5, Process::new(5, 1, ["init"]));
+    let fs = unix::Filesystem::from(mem.clone());
+
+    // Copying out of procfs works.
+    fs.copy(b"/proc/meminfo", b"/meminfo.copy").unwrap();
+    assert!(read_text(&fs, b"/meminfo.copy").contains("MemTotal:"));
+
+    // Mountpoint itself is busy on rename/remove.
+    assert_eq!(
+        fs.remove_dir(b"/proc").unwrap_err().kind(),
+        ErrorKind::ResourceBusy
+    );
+    assert_eq!(
+        fs.rename(b"/proc", b"/proc2").unwrap_err().kind(),
+        ErrorKind::ResourceBusy
+    );
+
+    // Cross-device errors across mount boundary.
+    assert_eq!(
+        fs.rename(b"/file", b"/proc/file").unwrap_err().kind(),
+        ErrorKind::CrossesDevices
+    );
+    assert_eq!(
+        fs.rename(b"/proc/meminfo", b"/file2").unwrap_err().kind(),
+        ErrorKind::CrossesDevices
+    );
+    assert_eq!(
+        fs.hard_link(b"/file", b"/proc/link").unwrap_err().kind(),
+        ErrorKind::CrossesDevices
+    );
+    assert_eq!(
+        fs.hard_link(b"/proc/meminfo", b"/link").unwrap_err().kind(),
+        ErrorKind::CrossesDevices
+    );
+    assert_eq!(
+        fs.exchange(b"/file", b"/proc/meminfo").unwrap_err().kind(),
+        ErrorKind::CrossesDevices
+    );
+
+    // Read-only mutations inside mount fail with PermissionDenied.
+    assert_eq!(
+        mem.put(b"/proc/new", b"x").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        mem.put(b"/proc/meminfo", b"x").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    let mut write_opts = unix::OpenOptions::new();
+    write_opts.write(true);
+    assert_eq!(
+        fs.open_with(b"/proc/meminfo", &write_opts)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.create_dir_with(b"/proc/newdir", &unix::DirBuilder::new())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    fs.create_dir_all(b"/proc/5").unwrap();
+    assert_eq!(
+        fs.create_dir_all(b"/proc/5/new").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.symlink(b"/file", b"/proc/link").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.remove_file(b"/proc/meminfo").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.remove_file(b"/proc/missing").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs.remove_file(b"/proc/5").unwrap_err().kind(),
+        ErrorKind::IsADirectory
+    );
+    assert_eq!(
+        fs.remove_dir(b"/proc/5").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.remove_dir(b"/proc/meminfo").unwrap_err().kind(),
+        ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        fs.rename(b"/proc/meminfo", b"/proc/other")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.set_permissions(b"/proc/meminfo", unix::Permissions::from_mode(0o644))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        mem.set_owner(b"/proc/meminfo", 0, 0).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        mem.set_capabilities(b"/proc/meminfo", Capabilities::NONE)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs.try_lock(b"/proc/meminfo").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+
+    // Distinct devices between root and procfs.
+    assert_ne!(
+        fs.metadata(b"/file").unwrap().dev(),
+        fs.metadata(b"/proc/meminfo").unwrap().dev()
+    );
+    assert_eq!(
+        fs.metadata(b"/proc").unwrap().dev(),
+        fs.metadata(b"/proc/meminfo").unwrap().dev()
+    );
+}
+
+#[test]
+fn faults_clock_and_tracking_apply_to_procfs() {
+    let clock = Clock::frozen();
+    clock.advance(Duration::from_secs(100)).unwrap();
+    let mem = unix::Memory::new();
+    mem.set_clock(clock);
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_stat(Some(ProcStat { boot_time: 50 }));
+    let fs = unix::Filesystem::from(mem.clone());
+
+    let meta = fs.metadata(b"/proc/stat").unwrap();
+    assert_eq!(meta.modified(), unix::SystemTime::from_secs(100));
+    assert!(mem.looked() >= 1);
+
+    let _ = mem.fail_reads(0, 1, ErrorKind::Interrupted);
+    assert_eq!(
+        fs.open(b"/proc/stat").unwrap_err().kind(),
+        ErrorKind::Interrupted
+    );
+
+    let _ = read_text(&fs, b"/proc/stat");
+    assert_eq!(mem.opened(), [Path::new("/proc/stat")]);
+}
+
+#[cfg(feature = "staged")]
+#[test]
+fn staged_reads_through_procfs_and_rejects_apply() {
+    let base = unix::Memory::new();
+    let procfs = base.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(7, Process::new(7, 1, ["daemon"]));
+    procfs.set_current_pid(Some(7));
+
+    let staged = unix::Staged::new(base.clone());
+    let fs = unix::Filesystem::from(staged.clone());
+    assert!(read_text(&fs, b"/proc/self/stat").starts_with("7 (daemon) S 1 7 "));
+
+    // Dynamic update on underlying ProcFs is visible through Staged.
+    procfs.edit_process(7, |p| p.state = 'Z');
+    assert!(read_text(&fs, b"/proc/7/stat").starts_with("7 (daemon) Z 1 7 "));
+
+    // Attempting to apply a staged write inside /proc fails cleanly.
+    fs.create_dir_with(b"/proc/bogus", &unix::DirBuilder::new())
+        .unwrap();
+    assert!(staged.apply().is_err());
+    assert_eq!(
+        base.metadata(b"/proc/bogus").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn platform_memory_forwards_add_procfs() {
+    let fs = crate::Memory::new();
+    let procfs = fs.add_procfs("/proc").unwrap();
+    procfs.set_stat(Some(ProcStat { boot_time: 1234 }));
+    assert!(
+        fs.read_to_string("/proc/stat")
+            .unwrap()
+            .contains("btime 1234")
+    );
+}

@@ -50,6 +50,9 @@ pub(crate) mod memory;
 #[cfg(any(unix, feature = "memory", feature = "staged"))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod path;
+#[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
+pub(crate) mod procfs;
 #[cfg(any(unix, feature = "memory", feature = "staged"))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod read_dir;
@@ -63,6 +66,12 @@ pub(crate) mod staged;
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
+#[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
+pub use self::procfs::{
+    LoadAvg, LockAccess, LockKind, LockMode, MemInfo, MemoryPressure, ProcFs, ProcLock, ProcStat,
+    Process, Stall, Tcp6Entry, TcpEntry,
+};
 #[cfg(unix)]
 pub use self::real::Real;
 #[cfg(feature = "staged")]

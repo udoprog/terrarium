@@ -19,6 +19,8 @@ mod macos;
 mod memory;
 mod path;
 mod paths;
+#[cfg(feature = "memory")]
+mod procfs;
 mod read_dir;
 mod staged;
 #[cfg(unix)]

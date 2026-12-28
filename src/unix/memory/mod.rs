@@ -1,6 +1,8 @@
 //! The filesystem in memory that behaves like one on Unix, see
 //! [`Memory`].
 
+#[cfg(feature = "memory")]
+pub(crate) mod mount;
 mod rules;
 mod upper;
 
@@ -629,6 +631,41 @@ mod public {
         /// ```
         pub fn add_filesystem(&self, path: impl AsRef<Path>) -> io::Result<()> {
             self.inner.add_filesystem(path.as_ref())
+        }
+
+        /// Mount a structured virtual procfs at `path`, creating it and any
+        /// missing parent directories.
+        ///
+        /// Returns a cloneable [`ProcFs`](crate::unix::ProcFs) handle whose
+        /// structured state is synthesized into virtual files, directories, and
+        /// symbolic links on every read.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`io::ErrorKind::DirectoryNotEmpty`] if the directory is not
+        /// empty, [`io::ErrorKind::NotADirectory`] if a non-directory exists at
+        /// `path`, [`io::ErrorKind::ResourceBusy`] if `path` is `/` or already a
+        /// mountpoint, or [`io::ErrorKind::PermissionDenied`] if `path` lies
+        /// inside an existing virtual mount.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::Read;
+        /// use terrarium::unix::{self, Process};
+        ///
+        /// let fs = unix::Memory::new();
+        /// let procfs = fs.add_procfs(b"/proc")?;
+        /// procfs.insert_process(10, Process::new(10, 1, ["/bin/sh"]));
+        /// procfs.set_current_pid(Some(10));
+        ///
+        /// let mut stat = String::new();
+        /// fs.open(b"/proc/self/stat")?.read_to_string(&mut stat)?;
+        /// assert!(stat.starts_with("10 (sh) S 1 10 "));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn add_procfs(&self, path: impl AsRef<Path>) -> io::Result<unix::ProcFs> {
+            self.inner.add_procfs(path.as_ref())
         }
 
         /// Every file that has been opened to be read since the last time.

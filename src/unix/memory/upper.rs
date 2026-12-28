@@ -34,7 +34,11 @@ use crate::memory::common::{self, Before, Faults, Hold, LinkTimes, Locked, NodeI
 use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
+#[cfg(feature = "memory")]
+use super::mount::{Mount, VirtualEntry, VirtualPath};
 use super::rules::{Rules, TrailingSeparators};
+#[cfg(feature = "memory")]
+use crate::unix::procfs::ProcFs;
 
 type Name = Box<[u8]>;
 
@@ -57,6 +61,12 @@ where
     }
 }
 
+enum DirTarget {
+    Node(NodeId),
+    #[cfg(feature = "memory")]
+    Virtual(VirtualPath),
+}
+
 /// A directory that is being read. It keeps no listing of its own: every entry
 /// is looked up in the filesystem when it is read, after the name that was
 /// read last, so what is added or removed in the meantime is seen as it would
@@ -67,7 +77,7 @@ where
 {
     upper: Upper<L>,
     /// The directory, until everything in it has been read.
-    dir: Option<NodeId>,
+    dir: Option<DirTarget>,
     /// The name that was read last.
     after: Option<Name>,
 }
@@ -79,8 +89,8 @@ where
     type Item = io::Result<(Name, crate::unix::FileType)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let dir = self.dir?;
-        let next = guard(&self.upper.state).next_child(dir, self.after.as_deref());
+        let dir = self.dir.as_ref()?;
+        let next = guard(&self.upper.state).next_child_target(dir, self.after.as_deref());
 
         let Some((name, kind)) = next else {
             self.dir = None;
@@ -119,6 +129,13 @@ where
     current: Arc<Path>,
     /// The same, which it still is once it is called something else.
     current_id: NodeId,
+    /// Relative components inside a virtual mount when the current directory
+    /// lies below a mountpoint.
+    #[cfg(feature = "memory")]
+    current_virtual: Option<Vec<Name>>,
+    /// Virtual mounts attached to mountpoint directories.
+    #[cfg(feature = "memory")]
+    mounts: HashMap<NodeId, Mount>,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
@@ -326,11 +343,41 @@ enum Next<'p> {
     Current,
 }
 
+/// A resolved location: either a node in `State::nodes` or a virtual entry
+/// strictly beneath a virtual mountpoint.
+#[derive(Clone)]
+enum Location {
+    Node(NodeId),
+    #[cfg(feature = "memory")]
+    Virtual(VirtualPath),
+}
+
+impl Location {
+    #[cfg_attr(
+        not(feature = "memory"),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "Virtual variant exists when feature \"memory\" is enabled"
+        )
+    )]
+    fn node(&self) -> Option<NodeId> {
+        match self {
+            Self::Node(id) => Some(*id),
+            #[cfg(feature = "memory")]
+            Self::Virtual(..) => None,
+        }
+    }
+}
+
 /// Where a walk ends up.
 enum Walked<'p> {
-    At(NodeId),
+    At(Location),
     /// Only the last name is not there, which is this one in this directory.
     Missing(NodeId, Here<'p>),
+    /// Only the last name is not there, and its parent lies inside a read-only
+    /// virtual mount.
+    #[cfg(feature = "memory")]
+    MissingVirtual,
 }
 
 impl<'p> Walking<'p> {
@@ -459,6 +506,10 @@ where
             rooted: false,
             current: Arc::from(Path::new("/")),
             current_id: root,
+            #[cfg(feature = "memory")]
+            current_virtual: None,
+            #[cfg(feature = "memory")]
+            mounts: HashMap::new(),
             locks: HashMap::new(),
             names: HashMap::new(),
             named: HashMap::new(),
@@ -574,13 +625,85 @@ where
         }
     }
 
-    /// Fails unless two directories are in the same filesystem.
-    fn same_filesystem(&self, a: NodeId, b: NodeId) -> io::Result<()> {
-        if self.dir(a)?.device != self.dir(b)?.device {
+    /// Whether `id` is a virtual mountpoint directory.
+    #[cfg(feature = "memory")]
+    fn is_mount(&self, id: NodeId) -> bool {
+        self.mounts.contains_key(&id)
+    }
+
+    #[cfg(not(feature = "memory"))]
+    #[allow(clippy::unused_self, reason = "matches feature = \"memory\" signature")]
+    fn is_mount(&self, _: NodeId) -> bool {
+        false
+    }
+
+    /// Whether `location` is a virtual mountpoint or lies inside one.
+    fn is_virtual_dir(&self, location: &Location) -> bool {
+        match location.node() {
+            Some(id) => self.is_mount(id),
+            None => true,
+        }
+    }
+
+    /// Return the mutable node ID for `location`, or `PermissionDenied` if it
+    /// is a virtual mountpoint or inside a virtual mount.
+    fn mutable_node(&self, location: &Location) -> io::Result<NodeId> {
+        match location.node() {
+            Some(id) if !self.is_mount(id) => Ok(id),
+            _ => error(ErrorKind::PermissionDenied),
+        }
+    }
+
+    /// Whether `location` refers to a directory.
+    fn is_location_dir(&self, location: &Location) -> bool {
+        match location {
+            Location::Node(id) => self.is_dir(*id),
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => self
+                .mounts
+                .get(&vp.mount)
+                .and_then(|mount| mount.lookup(&vp.components))
+                .is_some_and(|entry| entry.kind() == Kind::Dir),
+        }
+    }
+
+    /// The device ID of a directory `location`.
+    fn location_dir_device(&self, location: &Location) -> io::Result<u64> {
+        match location {
+            Location::Node(id) => Ok(self.dir(*id)?.device),
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => Ok(self.dir(vp.mount)?.device),
+        }
+    }
+
+    /// Fails unless two directory locations are on the same filesystem.
+    fn same_filesystem_loc(&self, a: &Location, b: &Location) -> io::Result<()> {
+        if self.location_dir_device(a)? != self.location_dir_device(b)? {
             return error(ErrorKind::CrossesDevices);
         }
 
         Ok(())
+    }
+
+    /// Look up `name` inside a virtual mount directory (`Location::Node(mount)`
+    /// or `Location::Virtual(vp)`).
+    #[cfg(feature = "memory")]
+    fn mount_child(&self, dir: &Location, name: &[u8]) -> Option<(VirtualPath, VirtualEntry)> {
+        let (mount_id, mut components) = match dir {
+            Location::Node(id) if self.mounts.contains_key(id) => (*id, Vec::new()),
+            Location::Virtual(vp) => (vp.mount, vp.components.clone()),
+            Location::Node(..) => return None,
+        };
+
+        components.push(Name::from(name));
+        let entry = self.mounts.get(&mount_id)?.lookup(&components)?;
+        Some((
+            VirtualPath {
+                mount: mount_id,
+                components,
+            },
+            entry,
+        ))
     }
 
     /// Whether something is the root of a filesystem that has been added, which
@@ -1036,6 +1159,18 @@ where
         Ok(())
     }
 
+    /// The name and kind of what comes after `after` in a directory target.
+    fn next_child_target(&self, dir: &DirTarget, after: Option<&[u8]>) -> Option<(Name, Kind)> {
+        match dir {
+            DirTarget::Node(id) => self.next_child(*id, after),
+            #[cfg(feature = "memory")]
+            DirTarget::Virtual(vp) => self
+                .mounts
+                .get(&vp.mount)?
+                .next_child(&vp.components, after),
+        }
+    }
+
     /// The name and kind of what comes after `after` in a directory, in the
     /// order that names are kept in, without looking at the lower layer. A
     /// directory that is no longer there has nothing in it.
@@ -1079,12 +1214,12 @@ where
     /// What a path leads to, which is nothing if only the last name is not
     /// there. `follow` is whether the last one is followed if it is a link,
     /// and `trail` is given the names that lead there without links.
-    fn walk(
+    fn walk_location(
         &mut self,
         path: &Path,
         follow: bool,
         trail: &mut impl Trail,
-    ) -> io::Result<Option<NodeId>> {
+    ) -> io::Result<Option<Location>> {
         let root = self.root()?;
         trail.clear();
 
@@ -1093,10 +1228,14 @@ where
         let directory = path::trailing(path);
         let walking = Walking::new(path, &self.current);
 
-        match self.walk_from(root, walking, follow || directory, 0, trail)? {
-            Walked::At(id) if directory && !self.is_dir(id) => error(ErrorKind::NotADirectory),
-            Walked::At(id) => Ok(Some(id)),
+        match self.walk_from(Location::Node(root), walking, follow || directory, 0, trail)? {
+            Walked::At(loc) if directory && !self.is_location_dir(&loc) => {
+                error(ErrorKind::NotADirectory)
+            }
+            Walked::At(loc) => Ok(Some(loc)),
             Walked::Missing(..) => Ok(None),
+            #[cfg(feature = "memory")]
+            Walked::MissingVirtual => Ok(None),
         }
     }
 
@@ -1104,18 +1243,73 @@ where
     /// which is where the last link leads if there are any. Fails for a path
     /// that says that it is a directory.
     fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
-        self.creatable(path, false)?;
+        self.creatable_check(path, false)?;
         let root = self.root()?;
         let mut steps = Walking::new(path, &self.current);
         steps.creating = true;
-        self.walk_from(root, steps, true, 0, &mut ())
+        self.walk_from(Location::Node(root), steps, true, 0, &mut ())
     }
 
-    /// Like [`Self::walk`], for steps that start from `start` unless they are
-    /// from the root, after `followed` links.
+    /// Step one level up from `current`, updating `trail`.
+    fn step_parent(
+        &self,
+        root: NodeId,
+        current: &mut Location,
+        trail: &mut impl Trail,
+    ) -> io::Result<()> {
+        match current {
+            Location::Node(id) => {
+                if *id != root {
+                    trail.pop();
+                    *id = self.up(*id)?;
+                }
+            }
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                trail.pop();
+                vp.components.pop();
+
+                if vp.components.is_empty() {
+                    let mount = vp.mount;
+                    *current = Location::Node(mount);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Follow a symlink `target`, resetting `current` and `trail` when absolute.
+    fn follow_symlink(
+        root: NodeId,
+        current: &mut Location,
+        steps: &mut Walking<'_>,
+        followed: &mut usize,
+        trail: &mut impl Trail,
+        target: Arc<Path>,
+    ) -> io::Result<()> {
+        *followed = followed.saturating_add(1);
+
+        if *followed > MAX_FOLLOW {
+            return Err(filesystem_loop());
+        }
+
+        path::check(&target)?;
+
+        if path::is_absolute(&target) {
+            *current = Location::Node(root);
+            trail.clear();
+        }
+
+        steps.follow(target);
+        Ok(())
+    }
+
+    /// Like [`Self::walk_location`], for steps that start from `start` unless
+    /// they are from the root, after `followed` links.
     fn walk_from<'p>(
         &mut self,
-        start: NodeId,
+        start: Location,
         mut steps: Walking<'p>,
         follow: bool,
         mut followed: usize,
@@ -1128,24 +1322,20 @@ where
         let mut directory = false;
 
         let mut current = if steps.current.is_some() || path::is_absolute(steps.path) {
-            root
+            Location::Node(root)
         } else {
             start
         };
 
         while let Some(step) = steps.next() {
-            if !self.is_dir(current) {
+            if !self.is_location_dir(&current) {
                 return error(ErrorKind::NotADirectory);
             }
 
             let name = match step {
                 Next::Current => continue,
                 Next::Parent => {
-                    if current != root {
-                        current = self.up(current)?;
-                        trail.pop();
-                    }
-
+                    self.step_parent(root, &mut current, trail)?;
                     continue;
                 }
                 Next::Name(name) => name,
@@ -1154,7 +1344,6 @@ where
             let last = !steps.more();
 
             if steps.creating && last && name.trailing() {
-                // Which macOS looks through first, like in `creatable`.
                 if !self.macos_separators() {
                     return error(ErrorKind::IsADirectory);
                 }
@@ -1162,45 +1351,66 @@ where
                 directory = true;
             }
 
-            let Some(next) = self.lookup(current, name.name(), last)? else {
-                if last && !directory {
-                    return Ok(Walked::Missing(current, name));
+            #[cfg(feature = "memory")]
+            if self.is_virtual_dir(&current) {
+                let Some((vp, entry)) = self.mount_child(&current, name.name()) else {
+                    return if last && !directory {
+                        Ok(Walked::MissingVirtual)
+                    } else {
+                        error(ErrorKind::NotFound)
+                    };
+                };
+
+                if let VirtualEntry::Symlink(target) = entry
+                    && (follow || !last)
+                {
+                    Self::follow_symlink(
+                        root,
+                        &mut current,
+                        &mut steps,
+                        &mut followed,
+                        trail,
+                        target,
+                    )?;
+                    continue;
                 }
 
+                if trail.wants() {
+                    trail.push(name.name());
+                }
+
+                current = Location::Virtual(vp);
+                continue;
+            }
+
+            let Some(current_id) = current.node() else {
                 return error(ErrorKind::NotFound);
             };
 
+            let Some(next) = self.lookup(current_id, name.name(), last)? else {
+                return if last && !directory {
+                    Ok(Walked::Missing(current_id, name))
+                } else {
+                    error(ErrorKind::NotFound)
+                };
+            };
+
             if self.is_link(next) && (follow || !last) {
-                followed = followed.saturating_add(1);
-
-                if followed > MAX_FOLLOW {
-                    return Err(filesystem_loop());
-                }
-
                 let target = self.target(next)?.ok_or(ErrorKind::InvalidInput)?;
-                path::check(&target)?;
-
-                // What is relative is from the directory that the link is in,
-                // which is where this is.
-                if path::is_absolute(&target) {
-                    current = root;
-                    trail.clear();
-                }
-
-                steps.follow(target);
+                Self::follow_symlink(root, &mut current, &mut steps, &mut followed, trail, target)?;
                 continue;
             }
 
             if trail.wants()
-                && let Some((stored, _)) = self.entry_of(self.dir(current)?, name.name())
+                && let Some((stored, _)) = self.entry_of(self.dir(current_id)?, name.name())
             {
                 trail.push(stored);
             }
 
-            current = next;
+            current = Location::Node(next);
         }
 
-        if directory && !self.is_dir(current) {
+        if directory && !self.is_location_dir(&current) {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -1208,59 +1418,83 @@ where
     }
 
     /// What a path leads to.
-    fn resolve(&mut self, path: &Path, follow: bool) -> io::Result<NodeId> {
+    fn resolve_location(&mut self, path: &Path, follow: bool) -> io::Result<Location> {
         path::check(path)?;
 
-        match self.walk(path, follow, &mut ())? {
-            Some(id) => Ok(id),
+        match self.walk_location(path, follow, &mut ())? {
+            Some(loc) => Ok(loc),
             None => error(ErrorKind::NotFound),
         }
     }
 
     /// What a path leads to, and where that is without links, written from the
     /// root, which is empty for the root.
-    fn resolve_traced(&mut self, path: &Path, follow: bool) -> io::Result<(PathBuf, NodeId)> {
+    fn resolve_traced_location(
+        &mut self,
+        path: &Path,
+        follow: bool,
+    ) -> io::Result<(PathBuf, Location)> {
         path::check(path)?;
         let mut trail = PathBuf::default();
 
-        match self.walk(path, follow, &mut trail)? {
-            Some(id) => Ok((trail, id)),
+        match self.walk_location(path, follow, &mut trail)? {
+            Some(loc) => Ok((trail, loc)),
             None => error(ErrorKind::NotFound),
         }
     }
 
-    /// The directory that the last part of a path is in, what that part is,
-    /// and whether separators come after it.
-    fn ending<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, Last<'p>, bool)> {
+    /// The directory location that the last part of a path is in, what that
+    /// part is, and whether separators come after it.
+    fn ending_location<'p>(&mut self, path: &'p Path) -> io::Result<(Location, Last<'p>, bool)> {
         let (leading, last, slash) = path::last(path)?;
 
         let dir = if path::is_empty(leading) {
-            self.walk(Path::new("."), true, &mut ())?
+            self.walk_location(Path::new("."), true, &mut ())?
         } else {
-            self.walk(leading, true, &mut ())?
+            self.walk_location(leading, true, &mut ())?
         };
 
         let Some(dir) = dir else {
             return error(ErrorKind::NotFound);
         };
 
-        if !self.is_dir(dir) {
+        if !self.is_location_dir(&dir) {
             return error(ErrorKind::NotADirectory);
         }
 
         Ok((dir, last, slash))
     }
 
-    /// The directory that the last name of a path is in, and that name, which
-    /// fails with `other` if it is not a name.
+    /// The directory location that the last name of a path is in, and that
+    /// name, which fails with `other` if it is not a name.
+    fn parent_location<'p>(
+        &mut self,
+        path: &'p Path,
+        other: ErrorKind,
+    ) -> io::Result<(Location, &'p [u8], bool)> {
+        match self.ending_location(path)? {
+            (dir, Last::Name(name), slash) => Ok((dir, name, slash)),
+            _ => error(other),
+        }
+    }
+
+    /// The mutable directory node that the last name of a path is in, and that
+    /// name, rejecting virtual mount directories with `PermissionDenied`.
     fn parent<'p>(
         &mut self,
         path: &'p Path,
         other: ErrorKind,
     ) -> io::Result<(NodeId, &'p [u8], bool)> {
-        match self.ending(path)? {
-            (dir, Last::Name(name), slash) => Ok((dir, name, slash)),
-            _ => error(other),
+        let (dir, name, slash) = self.parent_location(path, other)?;
+
+        if self.is_virtual_dir(&dir) {
+            return error(ErrorKind::PermissionDenied);
+        }
+
+        match dir {
+            Location::Node(id) => Ok((id, name, slash)),
+            #[cfg(feature = "memory")]
+            Location::Virtual(..) => error(ErrorKind::PermissionDenied),
         }
     }
 
@@ -1294,17 +1528,51 @@ where
             return Ok(None);
         }
 
-        let (dir, Last::Name(name), _) = self.ending(path)? else {
+        let (dir, Last::Name(name), _) = self.ending_location(path)? else {
             return Ok(None);
         };
 
-        match self.lookup(dir, name, true)? {
-            Some(id) if self.is_link(id) => {}
-            _ => return Ok(None),
+        let is_symlink = match &dir {
+            Location::Node(id) if !self.is_mount(*id) => self
+                .lookup(*id, name, true)?
+                .is_some_and(|entry| self.is_link(entry)),
+            #[cfg(feature = "memory")]
+            _ => self
+                .mount_child(&dir, name)
+                .is_some_and(|(_, entry)| matches!(entry, VirtualEntry::Symlink(..))),
+            #[cfg(not(feature = "memory"))]
+            _ => false,
+        };
+
+        if !is_symlink {
+            return Ok(None);
         }
 
-        let (trail, _) = self.resolve_traced(path, true)?;
+        let (trail, _) = self.resolve_traced_location(path, true)?;
         Ok(Some(path::rooted(trail)))
+    }
+
+    /// Validate that `path` can name a file to create without forbidding
+    /// virtual mounts yet (the walk checks whether the target or parent is
+    /// virtual, so `walk_creating` can still follow symlinks out of a mount).
+    fn creatable_check(&mut self, path: &Path, exclusive: bool) -> io::Result<()> {
+        let dots = if exclusive {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::IsADirectory
+        };
+
+        match self.parent_location(path, dots)? {
+            (_, _, true) if self.macos_separators() => {
+                match self.walk_location(path, true, &mut ())? {
+                    None => error(ErrorKind::NotFound),
+                    Some(..) if exclusive => error(ErrorKind::AlreadyExists),
+                    Some(..) => error(ErrorKind::IsADirectory),
+                }
+            }
+            (_, _, true) => error(ErrorKind::IsADirectory),
+            _ => Ok(()),
+        }
     }
 
     /// Where a file can be made by opening it, which is not where a path says
@@ -1321,11 +1589,13 @@ where
             // Like on macOS, what is written as a directory is looked
             // through to see that it is one, and nothing is made where
             // nothing is.
-            (_, _, true) if self.macos_separators() => match self.walk(path, true, &mut ())? {
-                None => error(ErrorKind::NotFound),
-                Some(..) if exclusive => error(ErrorKind::AlreadyExists),
-                Some(..) => error(ErrorKind::IsADirectory),
-            },
+            (_, _, true) if self.macos_separators() => {
+                match self.walk_location(path, true, &mut ())? {
+                    None => error(ErrorKind::NotFound),
+                    Some(..) if exclusive => error(ErrorKind::AlreadyExists),
+                    Some(..) => error(ErrorKind::IsADirectory),
+                }
+            }
             (_, _, true) => error(ErrorKind::IsADirectory),
             (dir, name, false) => Ok((dir, name)),
         }
@@ -1505,6 +1775,11 @@ where
         }
 
         names.reverse();
+        #[cfg(feature = "memory")]
+        if let Some(extra) = &self.current_virtual {
+            names.extend(extra.iter().map(|name| &**name));
+        }
+
         self.current = path::from_names(&names).into();
     }
 
@@ -1707,7 +1982,10 @@ where
         if let Some(id) = self.lookup(parent, name, true)? {
             // Like on macOS, what is written as a directory has to be one, and
             // is made where a link there leads if nothing is there.
-            if slash && self.macos_separators() && self.walk(path, true, &mut ())?.is_none() {
+            if slash
+                && self.macos_separators()
+                && self.walk_location(path, true, &mut ())?.is_none()
+            {
                 let at = self.dangling(path, id)?;
                 return self.create_dir(&at, mode);
             }
@@ -1734,7 +2012,7 @@ where
             } else {
                 leading
             };
-            let (dir, _) = self.resolve_traced(leading, true)?;
+            let (dir, _) = self.resolve_traced_location(leading, true)?;
             at.extend_from_slice(path::rooted(dir).as_bytes());
             at.push(b'/');
         }
@@ -1744,12 +2022,40 @@ where
         Ok(PathBuf::from(at))
     }
 
+    /// Follow a symlink encountered during [`Self::create_dirs`].
+    fn create_dirs_follow(
+        &mut self,
+        current: Location,
+        target: &Path,
+        last: bool,
+        taken: ErrorKind,
+    ) -> io::Result<Location> {
+        let found = path::check(target).and_then(|()| {
+            let steps = Walking::from_here(target);
+
+            Ok(match self.walk_from(current, steps, true, 1, &mut ())? {
+                Walked::At(loc) => Some(loc),
+                Walked::Missing(..) => None,
+                #[cfg(feature = "memory")]
+                Walked::MissingVirtual => None,
+            })
+        });
+
+        match found {
+            Ok(Some(loc)) if self.is_location_dir(&loc) => Ok(loc),
+            Ok(Some(..)) => error(taken),
+            Ok(None) => error(ErrorKind::AlreadyExists),
+            Err(e) if last || e.kind() == ErrorKind::NotFound => error(ErrorKind::AlreadyExists),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Make the directories that a path leads through. Those that are not
     /// there are made, on the way to where symbolic links lead as well, but
     /// not where a link leads to nothing.
     fn create_dirs(&mut self, path: &Path) -> io::Result<()> {
         let root = self.root()?;
-        let mut current = root;
+        let mut current = Location::Node(root);
         let mut steps = Walking::new(path, &self.current);
         let directory = path::trailing(path) && self.macos_separators();
 
@@ -1757,10 +2063,7 @@ where
             let name = match step {
                 Next::Current => continue,
                 Next::Parent => {
-                    if current != root {
-                        current = self.up(current)?;
-                    }
-
+                    self.step_parent(root, &mut current, &mut ())?;
                     continue;
                 }
                 Next::Name(name) => name,
@@ -1778,37 +2081,37 @@ where
                 ErrorKind::NotADirectory
             };
 
-            match self.lookup(current, name, true)? {
-                Some(id) if self.is_dir(id) => current = id,
-                Some(id) if self.is_link(id) => {
-                    let found = self.target(id).and_then(|target| {
-                        let target = target.ok_or(ErrorKind::InvalidInput)?;
-                        path::check(&target)?;
-                        let steps = Walking::from_here(&target);
-
-                        Ok(match self.walk_from(current, steps, true, 1, &mut ())? {
-                            Walked::At(id) => Some(id),
-                            Walked::Missing(..) => None,
-                        })
-                    });
-
-                    match found {
-                        Ok(Some(id)) if self.is_dir(id) => current = id,
-                        Ok(Some(..)) => return error(taken),
-                        // A link to nothing is not made into a directory.
-                        Ok(None) => return error(ErrorKind::AlreadyExists),
-                        Err(e) if last || e.kind() == ErrorKind::NotFound => {
-                            return error(ErrorKind::AlreadyExists);
-                        }
-                        Err(e) => return Err(e),
+            #[cfg(feature = "memory")]
+            if self.is_virtual_dir(&current) {
+                current = match self.mount_child(&current, name) {
+                    Some((vp, VirtualEntry::Dir)) => Location::Virtual(vp),
+                    Some((_, VirtualEntry::Symlink(target))) => {
+                        self.create_dirs_follow(current, &target, last, taken)?
                     }
+                    Some((_, VirtualEntry::File)) => return error(taken),
+                    None => return error(ErrorKind::PermissionDenied),
+                };
+
+                continue;
+            }
+
+            let Some(current_id) = current.node() else {
+                return error(ErrorKind::PermissionDenied);
+            };
+
+            match self.lookup(current_id, name, true)? {
+                Some(id) if self.is_dir(id) => current = Location::Node(id),
+                Some(id) if self.is_link(id) => {
+                    let target = self.target(id)?.ok_or(ErrorKind::InvalidInput)?;
+                    current =
+                        self.create_dirs_follow(Location::Node(current_id), &target, last, taken)?;
                 }
                 Some(..) => return error(taken),
                 None => {
-                    let device = self.dir(current)?.device;
-                    let id = self.insert(made_dir(current, device, None, self.now()));
-                    self.name(current, name.into(), id)?;
-                    current = id;
+                    let device = self.dir(current_id)?.device;
+                    let id = self.insert(made_dir(current_id, device, None, self.now()));
+                    self.name(current_id, name.into(), id)?;
+                    current = Location::Node(id);
                 }
             }
         }
@@ -1923,10 +2226,14 @@ impl Upper {
         state.create_dirs(leading)?;
 
         match state.walk_creating(path)? {
-            Walked::At(id) => match state.find(id)? {
+            Walked::At(Location::Node(id)) => match state.find(id)? {
                 Node::File(file, _) => file::replace(file, data, state.now()),
                 _ => return error(ErrorKind::IsADirectory),
             },
+            #[cfg(feature = "memory")]
+            Walked::At(Location::Virtual(..)) | Walked::MissingVirtual => {
+                return error(ErrorKind::PermissionDenied);
+            }
             Walked::Missing(dir, name) => {
                 state.made_at(dir, name.name(), file::memory(data.to_vec()))?;
             }
@@ -1948,7 +2255,13 @@ impl Upper {
             _ => Err(e),
         })?;
 
-        let id = state.resolve(path, true)?;
+        let Some(id) = state.resolve_location(path, true)?.node() else {
+            return error(ErrorKind::PermissionDenied);
+        };
+
+        if state.is_mount(id) {
+            return error(ErrorKind::ResourceBusy);
+        }
 
         // It already is one.
         if id == state.root || state.is_added(id) {
@@ -1965,13 +2278,56 @@ impl Upper {
         Ok(())
     }
 
+    /// Attach a read-only virtual mount at `path`, creating it and missing
+    /// parent directories.
+    #[cfg(feature = "memory")]
+    fn add_mount(&self, path: &Path, mount: Mount) -> io::Result<()> {
+        path::check(path)?;
+        let mut state = guard(&self.state);
+
+        state.create_dirs(path).or_else(|e| match e.kind() {
+            ErrorKind::AlreadyExists => error(ErrorKind::NotADirectory),
+            _ => Err(e),
+        })?;
+
+        let id = match state.resolve_location(path, true)? {
+            Location::Node(id) => id,
+            Location::Virtual(..) => return error(ErrorKind::PermissionDenied),
+        };
+
+        if id == state.root || state.is_added(id) {
+            return error(ErrorKind::ResourceBusy);
+        }
+
+        if !state.is_empty(id)? {
+            return error(ErrorKind::DirectoryNotEmpty);
+        }
+
+        let device = state.devices.saturating_add(1);
+        let dir = state.dir_mut(id)?;
+        dir.device = device;
+        dir.mode = Some(0o555);
+        state.devices = device;
+        state.mounts.insert(id, mount);
+        Ok(())
+    }
+
+    /// Mount a structured virtual procfs at `path`.
+    #[cfg(feature = "memory")]
+    pub(crate) fn add_procfs(&self, path: &Path) -> io::Result<ProcFs> {
+        let procfs = ProcFs::new();
+        self.add_mount(path, Mount::Proc(procfs.clone()))?;
+        Ok(procfs)
+    }
+
     pub(crate) fn set_capabilities(
         &self,
         path: &Path,
         capabilities: Capabilities,
     ) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let loc = state.resolve_location(path, true)?;
+        let id = state.mutable_node(&loc)?;
         let now = state.now();
         file::set_capabilities(state.file(id)?, capabilities, now);
         Ok(())
@@ -1979,7 +2335,8 @@ impl Upper {
 
     pub(crate) fn set_owner(&self, path: &Path, owner: Owner) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let loc = state.resolve_location(path, true)?;
+        let id = state.mutable_node(&loc)?;
         let now = state.now();
 
         match state.nodes.get_mut(&id) {
@@ -1999,8 +2356,20 @@ impl Upper {
         let mut state = guard(&self.state);
 
         let id = match state.walk_creating(path)? {
-            Walked::At(id) if state.is_dir(id) => return error(ErrorKind::IsADirectory),
-            Walked::At(id) => id,
+            Walked::At(Location::Node(id)) if state.is_dir(id) => {
+                return error(ErrorKind::IsADirectory);
+            }
+            Walked::At(Location::Node(id)) => id,
+            #[cfg(feature = "memory")]
+            Walked::At(loc @ Location::Virtual(..)) => {
+                if state.is_location_dir(&loc) {
+                    return error(ErrorKind::IsADirectory);
+                }
+
+                return error(ErrorKind::PermissionDenied);
+            }
+            #[cfg(feature = "memory")]
+            Walked::MissingVirtual => return error(ErrorKind::PermissionDenied),
             Walked::Missing(dir, name) => {
                 let file = state.made_at(dir, name.name(), file::memory(Vec::new()))?;
                 file::file_id(&file)
@@ -2086,7 +2455,7 @@ where
         path: &Path,
         create: impl FnOnce(PathBuf) -> OperationKind<PathBuf>,
     ) -> OperationKind<PathBuf> {
-        let found = guard(&self.state).walk(path, true, &mut ());
+        let found = guard(&self.state).walk_location(path, true, &mut ());
         let path = path.to_path_buf();
 
         match found {
@@ -2144,51 +2513,116 @@ where
 
     pub(crate) fn set_current_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let (at, id) = state.resolve_traced(path, true)?;
+        let (at, loc) = state.resolve_traced_location(path, true)?;
 
-        if !state.is_dir(id) {
+        if !state.is_location_dir(&loc) {
             return error(ErrorKind::NotADirectory);
         }
 
         state.current = path::rooted(at).into();
-        state.current_id = id;
+
+        match loc {
+            Location::Node(id) => {
+                state.current_id = id;
+                #[cfg(feature = "memory")]
+                {
+                    state.current_virtual = None;
+                }
+            }
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                state.current_id = vp.mount;
+                state.current_virtual = Some(vp.components);
+            }
+        }
+
         Ok(())
     }
 
     pub(crate) fn metadata(&self, path: &Path) -> io::Result<Stat> {
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let loc = state.resolve_location(path, true)?;
         state.looked = state.looked.saturating_add(1);
-        state.metadata(id)
+
+        match loc {
+            Location::Node(id) => state.metadata(id),
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                let device = state.dir(vp.mount)?.device;
+                let now = state.now();
+                state
+                    .mounts
+                    .get(&vp.mount)
+                    .and_then(|mount| mount.metadata(&vp.components, device, now))
+                    .ok_or_else(|| ErrorKind::NotFound.into())
+            }
+        }
     }
 
     pub(crate) fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut state = guard(&self.state);
-        state.resolve(path, false)?;
-        let (dir, name, _) = state.parent(path, ErrorKind::InvalidInput)?;
-        Ok(state.stored(dir, name)?.into_vec())
+        let loc = state.resolve_location(path, false)?;
+
+        match loc {
+            Location::Node(_) => {
+                let (dir, name, _) = state.parent(path, ErrorKind::InvalidInput)?;
+                Ok(state.stored(dir, name)?.into_vec())
+            }
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => vp
+                .components
+                .last()
+                .map(|name| name.to_vec())
+                .ok_or_else(|| ErrorKind::InvalidInput.into()),
+        }
     }
 
     pub(crate) fn symlink_metadata(&self, path: &Path) -> io::Result<Stat> {
         let mut state = guard(&self.state);
-        let id = state.resolve(path, false)?;
+        let loc = state.resolve_location(path, false)?;
         state.looked = state.looked.saturating_add(1);
-        state.metadata(id)
+
+        match loc {
+            Location::Node(id) => state.metadata(id),
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                let device = state.dir(vp.mount)?.device;
+                let now = state.now();
+                state
+                    .mounts
+                    .get(&vp.mount)
+                    .and_then(|mount| mount.metadata(&vp.components, device, now))
+                    .ok_or_else(|| ErrorKind::NotFound.into())
+            }
+        }
     }
 
     pub(crate) fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         let mut state = guard(&self.state);
         state.faults.read()?;
-        let id = state.resolve(path, false)?;
 
-        match state.target(id)? {
-            Some(target) => Ok(target.to_path_buf()),
-            None => error(ErrorKind::InvalidInput),
+        match state.resolve_location(path, false)? {
+            Location::Node(id) => match state.target(id)? {
+                Some(target) => Ok(target.to_path_buf()),
+                None => error(ErrorKind::InvalidInput),
+            },
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                match state
+                    .mounts
+                    .get(&vp.mount)
+                    .and_then(|mount| mount.lookup(&vp.components))
+                {
+                    Some(VirtualEntry::Symlink(target)) => Ok(target.to_path_buf()),
+                    Some(..) => error(ErrorKind::InvalidInput),
+                    None => error(ErrorKind::NotFound),
+                }
+            }
         }
     }
 
     pub(crate) fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        let (at, _) = guard(&self.state).resolve_traced(path, true)?;
+        let (at, _) = guard(&self.state).resolve_traced_location(path, true)?;
         Ok(path::rooted(at))
     }
 
@@ -2197,26 +2631,51 @@ where
     pub(crate) fn read_dir(&self, path: &Path) -> io::Result<ReadDir<L>> {
         let mut state = guard(&self.state);
         state.faults.read()?;
-        let id = state.resolve(path, true)?;
+        let loc = state.resolve_location(path, true)?;
 
-        if !state.is_dir(id) {
+        if !state.is_location_dir(&loc) {
             return error(ErrorKind::NotADirectory);
         }
 
-        // What the lower layer has is made known once, like a directory that
-        // is opened, rather than every time an entry is read.
-        state.fill(id)?;
+        let target = match loc {
+            Location::Node(id) => {
+                #[cfg(feature = "memory")]
+                if state.mounts.contains_key(&id) {
+                    DirTarget::Virtual(VirtualPath {
+                        mount: id,
+                        components: Vec::new(),
+                    })
+                } else {
+                    // What the lower layer has is made known once, like a directory
+                    // that is opened, rather than every time an entry is read.
+                    state.fill(id)?;
+                    DirTarget::Node(id)
+                }
+
+                #[cfg(not(feature = "memory"))]
+                {
+                    state.fill(id)?;
+                    DirTarget::Node(id)
+                }
+            }
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => DirTarget::Virtual(vp),
+        };
 
         Ok(ReadDir {
             upper: self.clone(),
-            dir: Some(id),
+            dir: Some(target),
             after: None,
         })
     }
 
     pub(crate) fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+
+        let Some(id) = state.resolve_location(path, true)?.node() else {
+            return Ok(Capabilities::NONE);
+        };
+
         let node = state.find(id)?;
 
         match (node, node.origin()) {
@@ -2251,7 +2710,8 @@ where
             mode: mode & mode::BITS,
         })?;
         let mut state = guard(&self.state);
-        let id = state.resolve(path, true)?;
+        let loc = state.resolve_location(path, true)?;
+        let id = state.mutable_node(&loc)?;
         state.set_mode(id, mode)
     }
 
@@ -2263,14 +2723,65 @@ where
             times,
         })?;
         let mut state = guard(&self.state);
-        let id = state.resolve(path, follow)?;
+        let loc = state.resolve_location(path, follow)?;
+        let id = state.mutable_node(&loc)?;
         state.set_times(id, times)
     }
 
     pub(crate) fn open(&self, path: &Path) -> io::Result<File> {
         let mut state = guard(&self.state);
         state.faults.read()?;
-        let (at, id) = state.resolve_traced(path, true)?;
+        let (at, loc) = state.resolve_traced_location(path, true)?;
+
+        #[cfg(feature = "memory")]
+        if let Location::Virtual(vp) = loc {
+            let device = state.dir(vp.mount)?.device;
+            let now = state.now();
+            let mount = state.mounts.get(&vp.mount).cloned();
+            let Some(mount) = mount else {
+                return error(ErrorKind::NotFound);
+            };
+            let Some(entry) = mount.lookup(&vp.components) else {
+                return error(ErrorKind::NotFound);
+            };
+            let Some(stat) = mount.metadata(&vp.components, device, now) else {
+                return error(ErrorKind::NotFound);
+            };
+
+            let file = match entry {
+                VirtualEntry::File => {
+                    let Some(bytes) = mount.read(&vp.components) else {
+                        return error(ErrorKind::NotFound);
+                    };
+                    crate::file::from_reader(bytes, Platform::Unix, move || Ok(stat))
+                }
+                VirtualEntry::Dir => file::directory(move || Ok(stat)),
+                VirtualEntry::Symlink(..) => return error(ErrorKind::NotFound),
+            };
+
+            if let Some(opened) = &mut state.opened {
+                opened.push(path::rooted(at));
+            }
+
+            drop(state);
+            return Ok(self.checked(file));
+        }
+
+        let Some(id) = loc.node() else {
+            return error(ErrorKind::NotFound);
+        };
+
+        if state.is_mount(id) {
+            let stat = state.metadata(id)?;
+
+            if let Some(opened) = &mut state.opened {
+                opened.push(path::rooted(at));
+            }
+
+            drop(state);
+            return Ok(self.checked(file::directory(move || Ok(stat))));
+        }
+
         let mut below = false;
 
         let file = match state.find(id)? {
@@ -2353,11 +2864,31 @@ where
             Ok(state.made(path, data)?)
         } else if options.creates() {
             match state.walk_creating(path)? {
-                Walked::At(id) => Err(id),
+                Walked::At(Location::Node(id)) => Err(id),
+                #[cfg(feature = "memory")]
+                Walked::At(loc @ Location::Virtual(..)) => {
+                    if state.is_location_dir(&loc) {
+                        return error(ErrorKind::IsADirectory);
+                    }
+
+                    return error(ErrorKind::PermissionDenied);
+                }
+                #[cfg(feature = "memory")]
+                Walked::MissingVirtual => return error(ErrorKind::PermissionDenied),
                 Walked::Missing(dir, name) => Ok(state.made_at(dir, name.name(), data)?),
             }
         } else {
-            Err(state.resolve(path, true)?)
+            match state.resolve_location(path, true)? {
+                Location::Node(id) => Err(id),
+                #[cfg(feature = "memory")]
+                loc @ Location::Virtual(..) => {
+                    if state.is_location_dir(&loc) {
+                        return error(ErrorKind::IsADirectory);
+                    }
+
+                    return error(ErrorKind::PermissionDenied);
+                }
+            }
         };
 
         let (id, file) = match made {
@@ -2439,18 +2970,34 @@ where
             return error(ErrorKind::Unsupported);
         }
 
-        let id = state.resolve(original, false)?;
+        let orig_loc = state.resolve_location(original, false)?;
 
-        if state.is_dir(id) {
+        if state.is_location_dir(&orig_loc) {
             return error(ErrorKind::PermissionDenied);
         }
 
-        let (dir, name) = state.vacant(path)?;
+        let (to_dir, name, slash) = state.parent_location(path, ErrorKind::AlreadyExists)?;
 
-        // What is not a directory is where what it is in is.
+        // Check cross-device before read-only virtual mount rejection.
         if state.devices > 0 {
-            let (original_dir, ..) = state.ending(original)?;
-            state.same_filesystem(original_dir, dir)?;
+            let (original_dir, ..) = state.ending_location(original)?;
+            state.same_filesystem_loc(&original_dir, &to_dir)?;
+        }
+
+        if state.is_virtual_dir(&to_dir) {
+            return error(ErrorKind::PermissionDenied);
+        }
+
+        let (Some(id), Some(dir)) = (orig_loc.node(), to_dir.node()) else {
+            return error(ErrorKind::PermissionDenied);
+        };
+
+        if state.lookup(dir, name, true)?.is_some() {
+            return error(ErrorKind::AlreadyExists);
+        }
+
+        if slash {
+            return error(ErrorKind::NotFound);
         }
 
         state.renamed(id)?;
@@ -2467,29 +3014,42 @@ where
 
         // Like what is real, it fails if something is there before what is
         // copied is looked at, and is then made only if nothing is.
-        if state.walk(to, false, &mut ())?.is_some() {
+        if state.walk_location(to, false, &mut ())?.is_some() {
             return error(ErrorKind::AlreadyExists);
         }
 
-        let id = state.resolve(from, true)?;
+        let from_loc = state.resolve_location(from, true)?;
 
-        if state.is_dir(id) {
+        if state.is_location_dir(&from_loc) {
             return error(ErrorKind::IsADirectory);
         }
 
         let (dir, name) = state.creatable(to, true)?;
 
-        let (data, metadata) = match state.find(id)? {
-            Node::File(file, _) => {
-                let data = guard(file).data.clone();
-                (data, file::file_metadata(file))
+        let (data, mode) = match from_loc {
+            Location::Node(id) => match state.find(id)? {
+                Node::File(file, _) => {
+                    let data = guard(file).data.clone();
+                    (data, file::file_metadata(file).mode)
+                }
+                Node::Below(_, origin, Kind::File) => {
+                    let metadata = state.lower.metadata(*origin)?;
+                    (MemoryData::Base(*origin, metadata.len()), metadata.mode)
+                }
+                Node::Below(..) => return error(ErrorKind::InvalidInput),
+                _ => return error(ErrorKind::IsADirectory),
+            },
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => {
+                let Some(bytes) = state
+                    .mounts
+                    .get(&vp.mount)
+                    .and_then(|mount| mount.read(&vp.components))
+                else {
+                    return error(ErrorKind::NotFound);
+                };
+                (file::memory(bytes), Some(0o444))
             }
-            Node::Below(_, origin, Kind::File) => {
-                let metadata = state.lower.metadata(*origin)?;
-                (MemoryData::Base(*origin, metadata.len()), metadata)
-            }
-            Node::Below(..) => return error(ErrorKind::InvalidInput),
-            _ => return error(ErrorKind::IsADirectory),
         };
 
         // What it is a copy of is relied on, which goes for a copy of a copy
@@ -2502,7 +3062,7 @@ where
         let known = state.known(id, state.dir(dir)?.device);
         let copy = file::new_file(known, data, state.now(), Platform::Unix);
 
-        guard(&copy).mode = metadata.mode;
+        guard(&copy).mode = mode;
 
         let id = state.insert(Node::File(copy, None));
         state.name(dir, name.into(), id)
@@ -2525,11 +3085,19 @@ where
 
         let followed = state.through(from)?;
         let from = followed.as_deref().unwrap_or(from);
-        let (from_dir, from_given, from_slash) = state.parent(from, dots)?;
-        let (to_dir, to_given, to_slash) = state.parent(to, dots)?;
+        let (from_dir, from_given, from_slash) = state.parent_location(from, dots)?;
+        let (to_dir, to_given, to_slash) = state.parent_location(to, dots)?;
 
         // Which Linux looks at before what is there.
-        state.same_filesystem(from_dir, to_dir)?;
+        state.same_filesystem_loc(&from_dir, &to_dir)?;
+
+        if state.is_virtual_dir(&from_dir) || state.is_virtual_dir(&to_dir) {
+            return error(ErrorKind::PermissionDenied);
+        }
+
+        let (Some(from_dir), Some(to_dir)) = (from_dir.node(), to_dir.node()) else {
+            return error(ErrorKind::PermissionDenied);
+        };
 
         let from_entry = state.lookup(from_dir, from_given, true)?;
         let existing = state.lookup(to_dir, to_given, true)?;
@@ -2647,9 +3215,17 @@ where
 
         // Both lead somewhere before either has to be there, and neither can
         // be `.` or `..`.
-        let (a_dir, a_given, a_slash) = state.parent(a, ErrorKind::ResourceBusy)?;
-        let (b_dir, b_given, b_slash) = state.parent(b, ErrorKind::ResourceBusy)?;
-        state.same_filesystem(a_dir, b_dir)?;
+        let (a_dir, a_given, a_slash) = state.parent_location(a, ErrorKind::ResourceBusy)?;
+        let (b_dir, b_given, b_slash) = state.parent_location(b, ErrorKind::ResourceBusy)?;
+        state.same_filesystem_loc(&a_dir, &b_dir)?;
+
+        if state.is_virtual_dir(&a_dir) || state.is_virtual_dir(&b_dir) {
+            return error(ErrorKind::PermissionDenied);
+        }
+
+        let (Some(a_dir), Some(b_dir)) = (a_dir.node(), b_dir.node()) else {
+            return error(ErrorKind::PermissionDenied);
+        };
 
         let Some(a_id) = state.lookup(a_dir, a_given, true)? else {
             return error(ErrorKind::NotFound);
@@ -2701,7 +3277,29 @@ where
         };
 
         // `.` and `..` are directories.
-        let (dir, name, slash) = state.parent(path, dirs)?;
+        let (dir, name, slash) = state.parent_location(path, dirs)?;
+
+        #[cfg(feature = "memory")]
+        if state.is_virtual_dir(&dir) {
+            return match state.mount_child(&dir, name) {
+                None => error(ErrorKind::NotFound),
+                Some((_, VirtualEntry::Dir)) => error(dirs),
+                Some((_, VirtualEntry::Symlink(..) | VirtualEntry::File)) if slash => {
+                    if state.through(path)?.is_some() {
+                        error(dirs)
+                    } else {
+                        error(ErrorKind::NotADirectory)
+                    }
+                }
+                Some((_, VirtualEntry::Symlink(..) | VirtualEntry::File)) => {
+                    error(ErrorKind::PermissionDenied)
+                }
+            };
+        }
+
+        let Some(dir) = dir.node() else {
+            return error(ErrorKind::PermissionDenied);
+        };
 
         let Some(id) = state.lookup(dir, name, true)? else {
             return error(ErrorKind::NotFound);
@@ -2742,11 +3340,24 @@ where
 
         // `.` can't remove what it is in, `..` has that in it, and the root
         // is busy being the root.
-        let (dir, name) = match state.ending(path)? {
+        let (dir, name) = match state.ending_location(path)? {
             (dir, Last::Name(name), _) => (dir, name),
             (_, Last::Current, _) => return error(ErrorKind::InvalidInput),
             (_, Last::Parent, _) => return error(ErrorKind::DirectoryNotEmpty),
             (_, Last::Root, _) => return error(ErrorKind::ResourceBusy),
+        };
+
+        #[cfg(feature = "memory")]
+        if state.is_virtual_dir(&dir) {
+            return match state.mount_child(&dir, name) {
+                None => error(ErrorKind::NotFound),
+                Some((_, VirtualEntry::Dir)) => error(ErrorKind::PermissionDenied),
+                Some(..) => error(ErrorKind::NotADirectory),
+            };
+        }
+
+        let Some(dir) = dir.node() else {
+            return error(ErrorKind::PermissionDenied);
         };
 
         let Some(id) = state.lookup(dir, name, true)? else {
