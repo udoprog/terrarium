@@ -513,6 +513,37 @@ impl Memory {
         self.inner.add_procfs(&*native::path(path.as_ref()))
     }
 
+    /// Mount a structured virtual sysfs at `path`, creating it and any missing
+    /// parent directories.
+    ///
+    /// See [`unix::Memory::add_sysfs`](crate::unix::Memory::add_sysfs).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::DirectoryNotEmpty`] if the directory is not
+    /// empty, [`io::ErrorKind::NotADirectory`] if a non-directory exists at
+    /// `path`, [`io::ErrorKind::ResourceBusy`] if `path` is `/` or already a
+    /// mountpoint, or [`io::ErrorKind::PermissionDenied`] if `path` lies inside
+    /// an existing virtual mount.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+    /// use terrarium::Memory;
+    ///
+    /// let fs = Memory::new();
+    /// let sysfs = fs.add_sysfs("/sys")?;
+    /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+    /// assert_eq!(fs.read_to_string("/sys/devices/system/cpu/online")?, "0-3\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[cfg(unix)]
+    #[cfg_attr(docsrs, doc(cfg(unix)))]
+    pub fn add_sysfs(&self, path: impl AsRef<Path>) -> io::Result<crate::unix::SysFs> {
+        self.inner.add_sysfs(&*native::path(path.as_ref()))
+    }
+
     /// Every file that has been read since the last time.
     ///
     /// Each time that one is opened is kept until this takes it, which is

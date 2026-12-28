@@ -39,6 +39,8 @@ use super::mount::{Mount, VirtualEntry, VirtualPath};
 use super::rules::{Rules, TrailingSeparators};
 #[cfg(feature = "memory")]
 use crate::unix::procfs::ProcFs;
+#[cfg(feature = "memory")]
+use crate::unix::sysfs::SysFs;
 
 type Name = Box<[u8]>;
 
@@ -2318,6 +2320,14 @@ impl Upper {
         let procfs = ProcFs::new();
         self.add_mount(path, Mount::Proc(procfs.clone()))?;
         Ok(procfs)
+    }
+
+    /// Mount a structured virtual sysfs at `path`.
+    #[cfg(feature = "memory")]
+    pub(crate) fn add_sysfs(&self, path: &Path) -> io::Result<SysFs> {
+        let sysfs = SysFs::new();
+        self.add_mount(path, Mount::Sys(sysfs.clone()))?;
+        Ok(sysfs)
     }
 
     pub(crate) fn set_capabilities(

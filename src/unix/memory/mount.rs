@@ -14,6 +14,7 @@ use crate::metadata::{Owner, Stat, blocks};
 use crate::time::Time;
 use crate::unix::Path;
 use crate::unix::procfs::ProcFs;
+use crate::unix::sysfs::SysFs;
 use crate::{FileId, Kind};
 
 pub(crate) type Name = Box<[u8]>;
@@ -22,6 +23,7 @@ pub(crate) type Name = Box<[u8]>;
 #[derive(Clone)]
 pub(crate) enum Mount {
     Proc(ProcFs),
+    Sys(SysFs),
 }
 
 /// What a virtual path resolves to inside a [`Mount`].
@@ -55,24 +57,28 @@ impl Mount {
     fn tag(&self) -> u64 {
         match self {
             Self::Proc(..) => 1,
+            Self::Sys(..) => 2,
         }
     }
 
     pub(crate) fn lookup(&self, components: &[Name]) -> Option<VirtualEntry> {
         match self {
             Self::Proc(procfs) => procfs.lookup(components),
+            Self::Sys(sysfs) => sysfs.lookup(components),
         }
     }
 
     pub(crate) fn next_child(&self, dir: &[Name], after: Option<&[u8]>) -> Option<(Name, Kind)> {
         match self {
             Self::Proc(procfs) => procfs.next_child(dir, after),
+            Self::Sys(sysfs) => sysfs.next_child(dir, after),
         }
     }
 
     pub(crate) fn read(&self, components: &[Name]) -> Option<Vec<u8>> {
         match self {
             Self::Proc(procfs) => procfs.read(components),
+            Self::Sys(sysfs) => sysfs.read(components),
         }
     }
 

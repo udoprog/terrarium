@@ -62,6 +62,9 @@ pub(crate) mod real;
 #[cfg(feature = "staged")]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub(crate) mod staged;
+#[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
+pub(crate) mod sysfs;
 
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
@@ -77,6 +80,9 @@ pub use self::real::Real;
 #[cfg(feature = "staged")]
 #[cfg_attr(docsrs, doc(cfg(feature = "staged")))]
 pub use self::staged::Staged;
+#[cfg(feature = "memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
+pub use self::sysfs::{Cgroup, MemoryEvents, MemoryLimit, MemoryStat, SysFs};
 
 #[cfg(target_vendor = "apple")]
 #[doc(inline)]

@@ -1,0 +1,308 @@
+use std::io::{ErrorKind, Read};
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::unix::{self, Cgroup, MemoryEvents, MemoryLimit, MemoryStat, Path};
+
+fn names(fs: &unix::Filesystem, path: &[u8]) -> Vec<Vec<u8>> {
+    fs.read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_vec())
+        .collect()
+}
+
+fn read_text(fs: &unix::Filesystem, path: &[u8]) -> String {
+    let mut out = String::new();
+    fs.open(path).unwrap().read_to_string(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn empty_sysfs_omits_unconfigured_trees() {
+    let mem = unix::Memory::new();
+    let _sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    assert!(fs.is_dir(b"/sys"));
+    assert!(names(&fs, b"/sys").is_empty());
+
+    for missing in [
+        &b"/sys/devices"[..],
+        b"/sys/devices/system/cpu/online",
+        b"/sys/fs",
+        b"/sys/fs/cgroup",
+    ] {
+        assert_eq!(
+            fs.metadata(missing).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn cpu_topology_range_formatting_and_removal() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+    sysfs.set_possible_cpus(Some(&[5, 0, 2, 3, 2]));
+    sysfs.set_present_cpus(Some(&[7]));
+
+    assert_eq!(names(&fs, b"/sys"), vec![b"devices".to_vec()]);
+    assert_eq!(names(&fs, b"/sys/devices"), vec![b"system".to_vec()]);
+    assert_eq!(names(&fs, b"/sys/devices/system"), vec![b"cpu".to_vec()]);
+    assert_eq!(
+        names(&fs, b"/sys/devices/system/cpu"),
+        vec![
+            b"online".to_vec(),
+            b"possible".to_vec(),
+            b"present".to_vec()
+        ]
+    );
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0-3\n");
+    assert_eq!(
+        read_text(&fs, b"/sys/devices/system/cpu/possible"),
+        "0,2-3,5\n"
+    );
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/present"), "7\n");
+
+    sysfs.set_online_cpus(None);
+    sysfs.set_possible_cpus(None);
+    sysfs.set_present_cpus(None);
+    assert_eq!(
+        fs.metadata(b"/sys/devices").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn cgroup_hierarchy_and_dynamic_edits() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    let mut extra = BTreeMap::new();
+    extra.insert(String::from("slab"), 128);
+
+    assert!(
+        sysfs.set_cgroup(
+            b"/user.slice/user@1000.service/app.slice",
+            Cgroup::default()
+                .with_controllers(["cpu", "memory", "pids"])
+                .with_procs(&[100, 101])
+                .with_memory_current(1000)
+                .with_memory_max(MemoryLimit::Bytes(900))
+                .with_memory_stat(MemoryStat {
+                    anon: Some(500),
+                    file: Some(450),
+                    shmem: Some(150),
+                    extra,
+                })
+                .with_memory_events(MemoryEvents {
+                    low: 0,
+                    high: 1,
+                    max: 9,
+                    oom: 2,
+                    oom_kill: 5,
+                    oom_group_kill: 2,
+                })
+                .with_memory_events_local(MemoryEvents {
+                    max: 9,
+                    oom: 1,
+                    ..MemoryEvents::default()
+                }),
+        )
+    );
+    assert!(!sysfs.set_cgroup(b"../escape", Cgroup::default()));
+
+    // Intermediate ancestor directories are synthesized automatically.
+    assert!(fs.is_dir(b"/sys/fs"));
+    assert!(fs.is_dir(b"/sys/fs/cgroup"));
+    assert!(fs.is_dir(b"/sys/fs/cgroup/user.slice"));
+    assert!(fs.is_dir(b"/sys/fs/cgroup/user.slice/user@1000.service"));
+    assert_eq!(names(&fs, b"/sys/fs/cgroup"), vec![b"user.slice".to_vec()]);
+
+    let base = b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice";
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/cgroup.controllers"
+        ),
+        "cpu memory pids\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/cgroup.procs"
+        ),
+        "100\n101\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.current"
+        ),
+        "1000\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.max"
+        ),
+        "900\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.stat"
+        ),
+        "anon 500\nfile 450\nshmem 150\nslab 128\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.events"
+        ),
+        "low 0\nhigh 1\nmax 9\noom 2\noom_kill 5\noom_group_kill 2\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.events.local"
+        ),
+        "low 0\nhigh 0\nmax 9\noom 1\noom_kill 0\noom_group_kill 0\n"
+    );
+    assert!(fs.is_dir(base));
+
+    // Root cgroup works via empty path.
+    assert!(sysfs.set_cgroup(
+        b"",
+        Cgroup::default().with_controllers(["cpu", "io", "memory", "pids"]),
+    ));
+    assert_eq!(
+        read_text(&fs, b"/sys/fs/cgroup/cgroup.controllers"),
+        "cpu io memory pids\n"
+    );
+
+    // Dynamic edit is reflected immediately.
+    assert!(
+        sysfs.edit_cgroup(b"user.slice/user@1000.service/app.slice", |cg| {
+            cg.memory_max = Some(MemoryLimit::Max);
+            cg.memory_current = Some(2048);
+        })
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.max"
+        ),
+        "max\n"
+    );
+    assert_eq!(
+        read_text(
+            &fs,
+            b"/sys/fs/cgroup/user.slice/user@1000.service/app.slice/memory.current"
+        ),
+        "2048\n"
+    );
+
+    sysfs.remove_cgroup(b"user.slice/user@1000.service/app.slice");
+    assert_eq!(
+        fs.metadata(b"/sys/fs/cgroup/user.slice")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn custom_mountpoint_raw_escape_hatch_and_errors() {
+    let mem = unix::Memory::new();
+    mem.put(b"/host", b"data").unwrap();
+    let sysfs = mem.add_sysfs(b"/alt/sys").unwrap();
+    let procfs = mem.add_procfs(b"/alt/proc").unwrap();
+    let fs = unix::Filesystem::from(mem.clone());
+
+    assert!(sysfs.set_raw(
+        b"kernel/mm/transparent_hugepage/enabled",
+        b"[madvise]\n".to_vec()
+    ));
+    assert_eq!(
+        read_text(&fs, b"/alt/sys/kernel/mm/transparent_hugepage/enabled"),
+        "[madvise]\n"
+    );
+    assert_eq!(
+        fs.canonicalize(b"/alt/sys/kernel/mm/../mm/transparent_hugepage/enabled")
+            .unwrap(),
+        Path::new("/alt/sys/kernel/mm/transparent_hugepage/enabled")
+    );
+
+    // ProcFs and SysFs get distinct device IDs.
+    procfs.set_raw(b"version", b"Linux\n".to_vec());
+    assert_ne!(
+        fs.metadata(b"/alt/sys").unwrap().dev(),
+        fs.metadata(b"/alt/proc").unwrap().dev()
+    );
+    assert_eq!(
+        fs.rename(
+            b"/alt/sys/kernel/mm/transparent_hugepage/enabled",
+            b"/host2"
+        )
+        .unwrap_err()
+        .kind(),
+        ErrorKind::CrossesDevices
+    );
+    assert_eq!(
+        fs.remove_dir(b"/alt/sys").unwrap_err().kind(),
+        ErrorKind::ResourceBusy
+    );
+    assert_eq!(
+        mem.put(b"/alt/sys/new", b"nope").unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+
+    sysfs.remove_raw(b"kernel/mm/transparent_hugepage/enabled");
+    assert_eq!(
+        fs.metadata(b"/alt/sys/kernel").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[cfg(feature = "staged")]
+#[test]
+fn staged_reads_through_sysfs_and_rejects_apply() {
+    let base = unix::Memory::new();
+    let sysfs = base.add_sysfs(b"/sys").unwrap();
+    sysfs.set_online_cpus(Some(&[0, 1]));
+
+    let staged = unix::Staged::new(base.clone());
+    let fs = unix::Filesystem::from(staged.clone());
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0-1\n");
+
+    sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0-3\n");
+
+    fs.create_dir_with(b"/sys/bogus", &unix::DirBuilder::new())
+        .unwrap();
+    assert!(staged.apply().is_err());
+    assert_eq!(
+        base.metadata(b"/sys/bogus").unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn platform_memory_forwards_add_sysfs() {
+    let fs = crate::Memory::new();
+    let sysfs = fs.add_sysfs("/sys").unwrap();
+    sysfs.set_online_cpus(Some(&[0, 2, 3]));
+    assert_eq!(
+        fs.read_to_string("/sys/devices/system/cpu/online").unwrap(),
+        "0,2-3\n"
+    );
+}

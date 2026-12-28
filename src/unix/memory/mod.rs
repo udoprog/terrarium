@@ -668,6 +668,40 @@ mod public {
             self.inner.add_procfs(path.as_ref())
         }
 
+        /// Mount a structured virtual sysfs at `path`, creating it and any
+        /// missing parent directories.
+        ///
+        /// Returns a cloneable [`SysFs`](crate::unix::SysFs) handle whose CPU
+        /// topology and cgroup v2 state are synthesized into virtual files and
+        /// directories on every read.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`io::ErrorKind::DirectoryNotEmpty`] if the directory is not
+        /// empty, [`io::ErrorKind::NotADirectory`] if a non-directory exists at
+        /// `path`, [`io::ErrorKind::ResourceBusy`] if `path` is `/` or already a
+        /// mountpoint, or [`io::ErrorKind::PermissionDenied`] if `path` lies
+        /// inside an existing virtual mount.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use std::io::Read;
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// let sysfs = fs.add_sysfs(b"/sys")?;
+        /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+        ///
+        /// let mut cpus = String::new();
+        /// fs.open(b"/sys/devices/system/cpu/online")?.read_to_string(&mut cpus)?;
+        /// assert_eq!(cpus, "0-3\n");
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn add_sysfs(&self, path: impl AsRef<Path>) -> io::Result<unix::SysFs> {
+            self.inner.add_sysfs(path.as_ref())
+        }
+
         /// Every file that has been opened to be read since the last time.
         ///
         /// Each time that one is opened is kept until this takes it, which is

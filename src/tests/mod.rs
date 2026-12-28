@@ -23,6 +23,8 @@ mod paths;
 mod procfs;
 mod read_dir;
 mod staged;
+#[cfg(feature = "memory")]
+mod sysfs;
 #[cfg(unix)]
 mod unix_real;
 mod vtable;
