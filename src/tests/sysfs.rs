@@ -1,6 +1,5 @@
 use std::io::{ErrorKind, Read};
 
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -85,9 +84,6 @@ fn cgroup_hierarchy_and_dynamic_edits() {
     let sysfs = mem.add_sysfs(b"/sys").unwrap();
     let fs = unix::Filesystem::from(mem);
 
-    let mut extra = BTreeMap::new();
-    extra.insert(String::from("slab"), 128);
-
     assert!(
         sysfs.set_cgroup(
             b"/user.slice/user@1000.service/app.slice",
@@ -96,25 +92,22 @@ fn cgroup_hierarchy_and_dynamic_edits() {
                 .with_procs(&[100, 101])
                 .with_memory_current(1000)
                 .with_memory_max(MemoryLimit::Bytes(900))
-                .with_memory_stat(MemoryStat {
-                    anon: Some(500),
-                    file: Some(450),
-                    shmem: Some(150),
-                    extra,
-                })
-                .with_memory_events(MemoryEvents {
-                    low: 0,
-                    high: 1,
-                    max: 9,
-                    oom: 2,
-                    oom_kill: 5,
-                    oom_group_kill: 2,
-                })
-                .with_memory_events_local(MemoryEvents {
-                    max: 9,
-                    oom: 1,
-                    ..MemoryEvents::default()
-                }),
+                .with_memory_stat(
+                    MemoryStat::new()
+                        .with_anon(500)
+                        .with_file(450)
+                        .with_shmem(150)
+                        .with_entry("slab", 128)
+                )
+                .with_memory_events(
+                    MemoryEvents::new()
+                        .with_high(1)
+                        .with_max(9)
+                        .with_oom(2)
+                        .with_oom_kill(5)
+                        .with_oom_group_kill(2)
+                )
+                .with_memory_events_local(MemoryEvents::new().with_max(9).with_oom(1)),
         )
     );
     assert!(!sysfs.set_cgroup(b"../escape", Cgroup::default()));
@@ -191,8 +184,8 @@ fn cgroup_hierarchy_and_dynamic_edits() {
     // Dynamic edit is reflected immediately.
     assert!(
         sysfs.edit_cgroup(b"user.slice/user@1000.service/app.slice", |cg| {
-            cg.memory_max = Some(MemoryLimit::Max);
-            cg.memory_current = Some(2048);
+            cg.set_memory_max(Some(MemoryLimit::Max));
+            cg.set_memory_current(Some(2048));
         })
     );
     assert_eq!(

@@ -1,5 +1,5 @@
 //! Virtual mount abstraction shared by [`ProcFs`](crate::unix::ProcFs) and
-//! other read-only synthetic mounts inside [`unix::Memory`](crate::unix::Memory).
+//! [`SysFs`](crate::unix::SysFs) inside [`unix::Memory`](crate::unix::Memory).
 
 use core::fmt::Write as _;
 
@@ -19,7 +19,7 @@ use crate::{FileId, Kind};
 
 pub(crate) type Name = Box<[u8]>;
 
-/// A read-only virtual filesystem mounted at a directory node in [`Upper`].
+/// A read-only virtual filesystem mounted at a directory node in `Upper`.
 #[derive(Clone)]
 pub(crate) enum Mount {
     Proc(ProcFs),
@@ -82,14 +82,15 @@ impl Mount {
         }
     }
 
-    pub(crate) fn metadata(&self, components: &[Name], device: u64, now: Time) -> Option<Stat> {
+    pub(crate) fn metadata(&self, components: &[Name], device: u64, time: Time) -> Option<Stat> {
         let entry = self.lookup(components)?;
         let ino = virtual_ino(self.tag(), components);
-        Some(virtual_metadata(device, ino, &entry, now))
+        Some(virtual_metadata(device, ino, &entry, time))
     }
 }
 
-/// Deterministic non-zero inode number for a virtual path inside a mount.
+/// Deterministic inode number for a virtual path inside a mount, disjoint from
+/// sequential [`NodeId`] values via the top bit.
 fn virtual_ino(tag: u64, components: &[Name]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ tag;
 
@@ -103,14 +104,14 @@ fn virtual_ino(tag: u64, components: &[Name]) -> u64 {
         }
     }
 
-    if hash == 0 { 1 } else { hash }
+    hash | (1 << 63)
 }
 
 /// Build metadata for a virtual entry.
 ///
 /// Virtual files report `len == 0` (matching Linux procfs and cgroup v2 files),
 /// while opening and reading them yields the full synthesized content.
-pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, now: Time) -> Stat {
+pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, time: Time) -> Stat {
     let id = FileId::new(device, ino);
     let owner = Some(Owner::process());
 
@@ -125,9 +126,9 @@ pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, now:
             blocks: Some(0),
             only_read: false,
             attributes: None,
-            changed: now,
-            modified: now,
-            created: Some(now),
+            changed: time,
+            modified: time,
+            created: Some(time),
             id,
         },
         VirtualEntry::File => Stat {
@@ -140,9 +141,9 @@ pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, now:
             blocks: Some(0),
             only_read: false,
             attributes: None,
-            changed: now,
-            modified: now,
-            created: Some(now),
+            changed: time,
+            modified: time,
+            created: Some(time),
             id,
         },
         VirtualEntry::Symlink(target) => {
@@ -157,9 +158,9 @@ pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, now:
                 blocks: Some(blocks(len)),
                 only_read: false,
                 attributes: None,
-                changed: now,
-                modified: now,
-                created: Some(now),
+                changed: time,
+                modified: time,
+                created: Some(time),
                 id,
             }
         }
@@ -242,7 +243,9 @@ pub(crate) fn raw_lookup(
     is_prefix.then_some(VirtualEntry::Dir)
 }
 
-/// Merge immediate children of `dir` from `raw` into `entries`.
+/// Merge immediate children of `dir` from `raw` into `entries`, keeping raw
+/// files on top while avoiding overriding an existing structured non-directory
+/// with a synthetic raw directory.
 pub(crate) fn raw_children(
     raw: &BTreeMap<Vec<Name>, Vec<u8>>,
     dir: &[Name],
@@ -259,12 +262,10 @@ pub(crate) fn raw_children(
             continue;
         };
 
-        let kind = if key.len() == depth.saturating_add(1) {
-            Kind::File
+        if key.len() == depth.saturating_add(1) {
+            entries.insert(name.clone(), Kind::File);
         } else {
-            Kind::Dir
-        };
-
-        entries.insert(name.clone(), kind);
+            entries.entry(name.clone()).or_insert(Kind::Dir);
+        }
     }
 }

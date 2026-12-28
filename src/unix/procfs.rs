@@ -1,10 +1,10 @@
 //! Structured virtual procfs mount for [`unix::Memory`](crate::unix::Memory).
 //!
 //! Mounted at a configurable directory with
-//! [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs) (or
-//! [`Memory::add_procfs`](crate::Memory::add_procfs) on Unix). File contents,
-//! directories, and symbolic links are synthesized dynamically on each
-//! filesystem read from the structured state held by [`ProcFs`].
+//! [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs) on every
+//! platform (or [`Memory::add_procfs`](crate::Memory::add_procfs) on Unix).
+//! File contents, directories, and symbolic links are synthesized dynamically
+//! on each filesystem read from the structured state held by [`ProcFs`].
 
 use core::fmt::{self, Write as _};
 use core::net::{Ipv4Addr, Ipv6Addr};
@@ -40,13 +40,11 @@ use crate::unix::{Path, PathBuf};
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_meminfo(Some(MemInfo {
-///     total: 16 << 30,
-///     available: 8 << 30,
-///     swap_total: None,
-///     swap_free: None,
-/// }));
-/// procfs.insert_process(42, Process::new(42, 1, ["/bin/sh", "-c", "true"]));
+/// procfs.set_meminfo(Some(MemInfo::new(16 << 30, 8 << 30)));
+/// procfs.insert_process(
+///     42,
+///     Process::new().with_ppid(1).with_args(["/bin/sh", "-c", "true"]),
+/// );
 /// procfs.set_current_pid(Some(42));
 ///
 /// let mut meminfo = String::new();
@@ -66,85 +64,99 @@ impl fmt::Debug for ProcFs {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Exe {
+    /// Derive `exe` from the first non-empty entry of `args`.
+    #[default]
+    FromArgs,
+    /// Explicitly configured `exe` target.
+    Path(PathBuf),
+    /// Explicitly omit `<pid>/exe`.
+    None,
+}
+
 /// Structured state for one process under `<mount>/<pid>`.
+///
+/// Constructed with [`Process::new`] and configured via fluent `with_*` builder
+/// methods, or mutated in place inside [`ProcFs::edit_process`] with `set_*`
+/// methods.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, Process};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.insert_process(
+///     12,
+///     Process::new()
+///         .with_ppid(1)
+///         .with_args(["/bin/sh", "-c", "sleep 1"])
+///         .with_cwd(b"/work")
+///         .with_fd(1, b"/tmp/out"),
+/// );
+///
+/// let mut stat = String::new();
+/// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
+/// assert!(stat.starts_with("12 (sh) S 1 12 12 "));
+/// assert_eq!(fs.read_link(b"/proc/12/cwd")?, unix::Path::new("/work"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
-    /// Parent process ID (`ppid`).
-    pub ppid: u32,
-    /// Process group ID (`pgrp`).
-    pub pgrp: u32,
-    /// Session ID (`session`).
-    pub session: u32,
-    /// Command name (`comm`). Derived from the basename of `args[0]` or `exe`
-    /// when `None`.
-    pub comm: Option<String>,
-    /// Single-character process state (`'S'`, `'R'`, `'Z'`, ...).
-    pub state: char,
-    /// Process start time in clock ticks after boot (field 22 of `stat`).
-    pub start_time: u64,
-    /// Command-line arguments, synthesized into `cmdline` as NUL-terminated entries.
-    pub args: Vec<Vec<u8>>,
-    /// Executable symlink target (`exe`), omitted when `None`.
-    pub exe: Option<PathBuf>,
-    /// Working directory symlink target (`cwd`), omitted when `None`.
-    pub cwd: Option<PathBuf>,
-    /// Environment variables `(key, value)`, synthesized into `environ` as `KEY=VALUE\0`.
-    pub environ: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Cgroup v2 path (for example `"/user.slice/app.slice"`), synthesized into
-    /// `cgroup` when `Some`.
-    pub cgroup: Option<String>,
-    /// Allowed CPU IDs, synthesized as `Cpus_allowed_list` in `status` when `Some`.
-    pub cpus_allowed: Option<Vec<usize>>,
-    /// Open file descriptors and their symlink targets (file paths or synthetic
-    /// targets such as `b"socket:[12345]"`).
-    pub fds: BTreeMap<u32, PathBuf>,
+    ppid: u32,
+    pgrp: Option<u32>,
+    session: Option<u32>,
+    comm: Option<String>,
+    state: char,
+    start_time: u64,
+    args: Vec<Vec<u8>>,
+    exe: Exe,
+    cwd: Option<PathBuf>,
+    environ: Vec<(Vec<u8>, Vec<u8>)>,
+    cgroup: Option<String>,
+    cpus_allowed: Option<Vec<usize>>,
+    fds: BTreeMap<u32, PathBuf>,
 }
 
 impl Default for Process {
     fn default() -> Self {
-        Self {
-            ppid: 0,
-            pgrp: 0,
-            session: 0,
-            comm: None,
-            state: 'S',
-            start_time: 0,
-            args: Vec::new(),
-            exe: None,
-            cwd: None,
-            environ: Vec::new(),
-            cgroup: None,
-            cpus_allowed: None,
-            fds: BTreeMap::new(),
-        }
+        Self::new()
     }
 }
 
 impl Process {
-    /// Construct a sleeping process (`state = 'S'`) with `pgrp` and `session`
-    /// set to `pid`, `args` populated from `args`, and `exe` defaulted to the
-    /// first non-empty argument.
+    /// Construct a default sleeping process (`state = 'S'`, `ppid = 0`,
+    /// `pgrp` and `session` defaulting to its PID when inserted).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(5, Process::new().with_ppid(1).with_comm("init"));
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/5/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("5 (init) S 1 5 5 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
-    pub fn new<I, A>(pid: u32, parent_pid: u32, args: I) -> Self
-    where
-        I: IntoIterator<Item = A>,
-        A: AsRef<[u8]>,
-    {
-        let args: Vec<Vec<u8>> = args.into_iter().map(|arg| arg.as_ref().to_vec()).collect();
-        let exe = args
-            .first()
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| PathBuf::from(arg.clone()));
-
+    pub fn new() -> Self {
         Self {
-            ppid: parent_pid,
-            pgrp: pid,
-            session: pid,
+            ppid: 0,
+            pgrp: None,
+            session: None,
             comm: None,
             state: 'S',
             start_time: 0,
-            args,
-            exe,
+            args: Vec::new(),
+            exe: Exe::FromArgs,
             cwd: None,
             environ: Vec::new(),
             cgroup: None,
@@ -153,82 +165,681 @@ impl Process {
         }
     }
 
-    /// Set the process group ID.
+    /// Set the parent process ID (`ppid`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(10, Process::new().with_ppid(4));
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/10/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("PPid:\t4\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_ppid(mut self, ppid: u32) -> Self {
+        self.ppid = ppid;
+        self
+    }
+
+    /// Set the process group ID (`pgrp`). Defaults to the process's PID when
+    /// unset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new().with_ppid(10).with_pgrp(10));
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("12 () S 10 10 10 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn with_pgrp(mut self, pgrp: u32) -> Self {
-        self.pgrp = pgrp;
+        self.pgrp = Some(pgrp);
         self
     }
 
-    /// Set the session ID.
+    /// Set the session ID (`session`). Defaults to the process's effective
+    /// `pgrp` when unset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new().with_ppid(1).with_session(7));
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("12 () S 1 12 7 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn with_session(mut self, session: u32) -> Self {
-        self.session = session;
+        self.session = Some(session);
         self
     }
 
-    /// Set an explicit command name (`comm`).
+    /// Set an explicit command name (`comm`). Derived from the basename of
+    /// `args[0]` or `exe` when unset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_comm("worker"));
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("Name:\tworker\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_comm(mut self, comm: impl Into<String>) -> Self {
         self.comm = Some(comm.into());
         self
     }
 
-    /// Set the process state character.
+    /// Set the single-character process state (`'S'`, `'R'`, `'Z'`, ...).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_state('Z'));
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("State:\tZ\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn with_state(mut self, state: char) -> Self {
         self.state = state;
         self
     }
 
-    /// Set the start time in clock ticks after boot.
+    /// Set the process start time in clock ticks after boot (field 22 of
+    /// `stat`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_start_time(12_345));
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.contains(" 12345 0 0\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub const fn with_start_time(mut self, start_time: u64) -> Self {
         self.start_time = start_time;
         self
     }
 
-    /// Set or clear the `exe` symlink target.
+    /// Set the command-line arguments synthesized into `<pid>/cmdline`.
+    ///
+    /// Unless [`Self::with_exe`] or [`Self::without_exe`] is used, `<pid>/exe`
+    /// defaults to the first non-empty argument.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_args(["/bin/echo", "hi"]));
+    ///
+    /// let mut cmdline = Vec::new();
+    /// fs.open(b"/proc/8/cmdline")?.read_to_end(&mut cmdline)?;
+    /// assert_eq!(cmdline, b"/bin/echo\0hi\0");
+    /// assert_eq!(fs.read_link(b"/proc/8/exe")?, unix::Path::new("/bin/echo"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
-    pub fn with_exe(mut self, exe: Option<impl AsRef<Path>>) -> Self {
-        self.exe = exe.map(|path| path.as_ref().to_path_buf());
+    pub fn with_args<I, A>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = A>,
+        A: AsRef<[u8]>,
+    {
+        self.set_args(args);
         self
     }
 
-    /// Set the `cwd` symlink target.
+    /// Set an explicit `<pid>/exe` symbolic link target.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_exe(b"/usr/bin/app"));
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/exe")?, unix::Path::new("/usr/bin/app"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_exe(mut self, exe: impl AsRef<Path>) -> Self {
+        self.exe = Exe::Path(exe.as_ref().to_path_buf());
+        self
+    }
+
+    /// Omit the `<pid>/exe` symbolic link even when `args` is non-empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_args(["/bin/sh"]).without_exe());
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/exe").unwrap_err().kind(), ErrorKind::NotFound);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn without_exe(mut self) -> Self {
+        self.exe = Exe::None;
+        self
+    }
+
+    /// Set the `<pid>/cwd` symbolic link target.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_cwd(b"/work"));
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/work"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Self {
         self.cwd = Some(cwd.as_ref().to_path_buf());
         self
     }
 
-    /// Append an environment variable entry.
+    /// Append an environment variable entry synthesized into `<pid>/environ`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_env("LANG", "C"));
+    ///
+    /// let mut environ = Vec::new();
+    /// fs.open(b"/proc/8/environ")?.read_to_end(&mut environ)?;
+    /// assert_eq!(environ, b"LANG=C\0");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_env(mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Self {
-        self.environ
-            .push((key.as_ref().to_vec(), value.as_ref().to_vec()));
+        self.set_env(key, value);
         self
     }
 
-    /// Set the cgroup v2 path.
+    /// Set the cgroup v2 path synthesized into `<pid>/cgroup`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_cgroup("/user.slice/app.slice"));
+    ///
+    /// let mut cgroup = String::new();
+    /// fs.open(b"/proc/8/cgroup")?.read_to_string(&mut cgroup)?;
+    /// assert_eq!(cgroup, "0::/user.slice/app.slice\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_cgroup(mut self, cgroup: impl Into<String>) -> Self {
         self.cgroup = Some(cgroup.into());
         self
     }
 
-    /// Set the allowed CPU list (`Cpus_allowed_list`).
+    /// Set the allowed CPU list (`Cpus_allowed_list`) in `<pid>/status`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_cpus_allowed(&[0, 1, 2, 4]));
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("Cpus_allowed_list:\t0-2,4\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_cpus_allowed(mut self, cpus: &[usize]) -> Self {
         self.cpus_allowed = Some(cpus.to_vec());
         self
     }
 
-    /// Add an open file descriptor symlink.
+    /// Add an open file descriptor symbolic link at `<pid>/fd/<fd>`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_fd(3, b"socket:[12345]"));
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/fd/3")?, unix::Path::new("socket:[12345]"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn with_fd(mut self, fd: u32, target: impl AsRef<Path>) -> Self {
+        self.set_fd(fd, target);
+        self
+    }
+
+    /// Update the parent process ID (`ppid`) in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_ppid(2); });
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("PPid:\t2\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_ppid(&mut self, ppid: u32) -> &mut Self {
+        self.ppid = ppid;
+        self
+    }
+
+    /// Update or reset the process group ID (`pgrp`) in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_pgrp(Some(4)); });
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("8 () S 0 4 4 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_pgrp(&mut self, pgrp: Option<u32>) -> &mut Self {
+        self.pgrp = pgrp;
+        self
+    }
+
+    /// Update or reset the session ID (`session`) in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_session(Some(3)); });
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("8 () S 0 8 3 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_session(&mut self, session: Option<u32>) -> &mut Self {
+        self.session = session;
+        self
+    }
+
+    /// Update or clear the command name (`comm`) in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_comm(Some("renamed")); });
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("Name:\trenamed\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_comm(&mut self, comm: Option<impl Into<String>>) -> &mut Self {
+        self.comm = comm.map(Into::into);
+        self
+    }
+
+    /// Update the process state character in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_state('Z'); });
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("State:\tZ\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_state(&mut self, state: char) -> &mut Self {
+        self.state = state;
+        self
+    }
+
+    /// Update the start time in clock ticks after boot in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_start_time(500); });
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.contains(" 500 0 0\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_start_time(&mut self, start_time: u64) -> &mut Self {
+        self.start_time = start_time;
+        self
+    }
+
+    /// Replace the command-line arguments in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_args(["/bin/true"]); });
+    ///
+    /// let mut cmdline = Vec::new();
+    /// fs.open(b"/proc/8/cmdline")?.read_to_end(&mut cmdline)?;
+    /// assert_eq!(cmdline, b"/bin/true\0");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_args<I, A>(&mut self, args: I) -> &mut Self
+    where
+        I: IntoIterator<Item = A>,
+        A: AsRef<[u8]>,
+    {
+        self.args = args.into_iter().map(|arg| arg.as_ref().to_vec()).collect();
+        self
+    }
+
+    /// Set or omit the `<pid>/exe` symbolic link target in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_exe(Some(b"/usr/bin/app")); });
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/exe")?, unix::Path::new("/usr/bin/app"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_exe(&mut self, exe: Option<impl AsRef<Path>>) -> &mut Self {
+        self.exe = match exe {
+            Some(path) => Exe::Path(path.as_ref().to_path_buf()),
+            None => Exe::None,
+        };
+        self
+    }
+
+    /// Set or clear the `<pid>/cwd` symbolic link target in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_cwd(Some(b"/tmp")); });
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/tmp"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_cwd(&mut self, cwd: Option<impl AsRef<Path>>) -> &mut Self {
+        self.cwd = cwd.map(|path| path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Append an environment variable entry in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_env("KEY", "VAL"); });
+    ///
+    /// let mut env = Vec::new();
+    /// fs.open(b"/proc/8/environ")?.read_to_end(&mut env)?;
+    /// assert_eq!(env, b"KEY=VAL\0");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_env(&mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> &mut Self {
+        self.environ
+            .push((key.as_ref().to_vec(), value.as_ref().to_vec()));
+        self
+    }
+
+    /// Remove all environment variables in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_env("KEY", "VAL"));
+    /// procfs.edit_process(8, |p| { p.clear_environ(); });
+    ///
+    /// let mut env = Vec::new();
+    /// fs.open(b"/proc/8/environ")?.read_to_end(&mut env)?;
+    /// assert!(env.is_empty());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_environ(&mut self) -> &mut Self {
+        self.environ.clear();
+        self
+    }
+
+    /// Set or clear the cgroup v2 path in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_cgroup(Some("/app.slice")); });
+    ///
+    /// let mut cgroup = String::new();
+    /// fs.open(b"/proc/8/cgroup")?.read_to_string(&mut cgroup)?;
+    /// assert_eq!(cgroup, "0::/app.slice\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_cgroup(&mut self, cgroup: Option<impl Into<String>>) -> &mut Self {
+        self.cgroup = cgroup.map(Into::into);
+        self
+    }
+
+    /// Set or clear the allowed CPU list in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_cpus_allowed(Some(&[1, 2])); });
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("Cpus_allowed_list:\t1-2\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_cpus_allowed(&mut self, cpus: Option<&[usize]>) -> &mut Self {
+        self.cpus_allowed = cpus.map(<[usize]>::to_vec);
+        self
+    }
+
+    /// Add or replace an open file descriptor symbolic link in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new());
+    /// procfs.edit_process(8, |p| { p.set_fd(1, b"/tmp/out"); });
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/fd/1")?, unix::Path::new("/tmp/out"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_fd(&mut self, fd: u32, target: impl AsRef<Path>) -> &mut Self {
         self.fds.insert(fd, target.as_ref().to_path_buf());
         self
+    }
+
+    /// Remove an open file descriptor symbolic link in place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(8, Process::new().with_fd(1, b"/tmp/out"));
+    /// procfs.edit_process(8, |p| { p.remove_fd(1); });
+    ///
+    /// assert_eq!(fs.read_link(b"/proc/8/fd/1").unwrap_err().kind(), ErrorKind::NotFound);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn remove_fd(&mut self, fd: u32) -> &mut Self {
+        self.fds.remove(&fd);
+        self
+    }
+
+    fn effective_exe(&self) -> Option<&Path> {
+        match &self.exe {
+            Exe::FromArgs => self
+                .args
+                .first()
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| Path::new(arg.as_slice())),
+            Exe::Path(path) => Some(path.as_path()),
+            Exe::None => None,
+        }
     }
 
     fn effective_comm(&self) -> String {
@@ -240,7 +851,7 @@ impl Process {
             .args
             .first()
             .map(Vec::as_slice)
-            .or_else(|| self.exe.as_ref().map(|path| path.as_bytes()))
+            .or_else(|| self.effective_exe().map(Path::as_bytes))
             .unwrap_or_default();
 
         let base = source.rsplit(|&byte| byte == b'/').next().unwrap_or(source);
@@ -249,9 +860,11 @@ impl Process {
 
     fn format_stat(&self, pid: u32) -> Vec<u8> {
         let comm = self.effective_comm();
+        let pgrp = self.pgrp.unwrap_or(pid);
+        let session = self.session.unwrap_or(pgrp);
         format!(
-            "{pid} ({comm}) {} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {} 0 0\n",
-            self.state, self.ppid, self.pgrp, self.session, self.start_time
+            "{pid} ({comm}) {} {} {pgrp} {session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {} 0 0\n",
+            self.state, self.ppid, self.start_time
         )
         .into_bytes()
     }
@@ -305,29 +918,144 @@ impl Process {
             }
 
             Some(out.into_bytes())
-        } else {
+        } else if cgroup.starts_with('/') {
             Some(format!("0::{cgroup}\n").into_bytes())
+        } else {
+            Some(format!("0::/{cgroup}\n").into_bytes())
         }
     }
 }
 
 /// Memory statistics synthesized into `<mount>/meminfo`.
 ///
-/// All fields are specified in **bytes** and formatted in KiB (`bytes / 1024`)
+/// All sizes are specified in **bytes** and formatted in KiB (`bytes / 1024`)
 /// with the `kB` suffix used by Linux `/proc/meminfo`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, MemInfo};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_meminfo(Some(
+///     MemInfo::new(32 << 30, 24 << 30).with_swap(8 << 30, 6 << 30),
+/// ));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+/// assert!(text.contains("MemTotal:       33554432 kB\n"));
+/// assert!(text.contains("SwapFree:       6291456 kB\n"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemInfo {
-    /// Total usable memory in bytes (`MemTotal`).
-    pub total: u64,
-    /// Estimated available memory in bytes (`MemAvailable`).
-    pub available: u64,
-    /// Total swap space in bytes (`SwapTotal`), omitted when `None`.
-    pub swap_total: Option<u64>,
-    /// Free swap space in bytes (`SwapFree`), omitted when `None`.
-    pub swap_free: Option<u64>,
+    total: u64,
+    available: u64,
+    swap_total: Option<u64>,
+    swap_free: Option<u64>,
 }
 
 impl MemInfo {
+    /// Construct memory statistics with total and available RAM in bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemInfo};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("MemAvailable:   4194304 kB\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn new(total: u64, available: u64) -> Self {
+        Self {
+            total,
+            available,
+            swap_total: None,
+            swap_free: None,
+        }
+    }
+
+    /// Set `SwapTotal` in bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemInfo};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap_total(2 << 30)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("SwapTotal:      2097152 kB\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_swap_total(mut self, bytes: u64) -> Self {
+        self.swap_total = Some(bytes);
+        self
+    }
+
+    /// Set `SwapFree` in bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemInfo};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap_free(1 << 30)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("SwapFree:       1048576 kB\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_swap_free(mut self, bytes: u64) -> Self {
+        self.swap_free = Some(bytes);
+        self
+    }
+
+    /// Set both `SwapTotal` and `SwapFree` in bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemInfo};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap(4 << 30, 3 << 30)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("SwapTotal:      4194304 kB\n"));
+    /// assert!(text.contains("SwapFree:       3145728 kB\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_swap(mut self, total: u64, free: u64) -> Self {
+        self.swap_total = Some(total);
+        self.swap_free = Some(free);
+        self
+    }
+
     fn format(self) -> Vec<u8> {
         let mut out = format!(
             "MemTotal:       {} kB\nMemAvailable:   {} kB\n",
@@ -348,23 +1076,111 @@ impl MemInfo {
 }
 
 /// System load averages synthesized into `<mount>/loadavg`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, LoadAvg};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_loadavg(Some(
+///     LoadAvg::new(0.5, 1.25, 2.0).with_entities(2, 300).with_last_pid(4321),
+/// ));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
+/// assert_eq!(text, "0.50 1.25 2.00 2/300 4321\n");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoadAvg {
-    /// 1-minute load average.
-    pub one: f64,
-    /// 5-minute load average.
-    pub five: f64,
-    /// 15-minute load average.
-    pub fifteen: f64,
-    /// Number of currently runnable scheduling entities.
-    pub running: u64,
-    /// Total number of scheduling entities.
-    pub total: u64,
-    /// PID of the most recently created process.
-    pub last_pid: u32,
+    one: f64,
+    five: f64,
+    fifteen: f64,
+    running: u64,
+    total: u64,
+    last_pid: u32,
 }
 
 impl LoadAvg {
+    /// Construct load averages for the 1-, 5-, and 15-minute windows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LoadAvg};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_loadavg(Some(LoadAvg::new(1.0, 0.5, 0.25)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "1.00 0.50 0.25 0/0 0\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn new(one: f64, five: f64, fifteen: f64) -> Self {
+        Self {
+            one,
+            five,
+            fifteen,
+            running: 0,
+            total: 0,
+            last_pid: 0,
+        }
+    }
+
+    /// Set the runnable and total scheduling entity counts (`running/total`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LoadAvg};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_loadavg(Some(LoadAvg::new(0.1, 0.2, 0.3).with_entities(3, 150)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "0.10 0.20 0.30 3/150 0\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_entities(mut self, running: u64, total: u64) -> Self {
+        self.running = running;
+        self.total = total;
+        self
+    }
+
+    /// Set the PID of the most recently created process.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LoadAvg};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_loadavg(Some(LoadAvg::new(0.1, 0.2, 0.3).with_last_pid(999)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "0.10 0.20 0.30 0/0 999\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_last_pid(mut self, last_pid: u32) -> Self {
+        self.last_pid = last_pid;
+        self
+    }
+
     fn format(self) -> Vec<u8> {
         format!(
             "{:.2} {:.2} {:.2} {}/{} {}\n",
@@ -375,41 +1191,235 @@ impl LoadAvg {
 }
 
 /// Kernel-wide statistics synthesized into `<mount>/stat`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, ProcStat};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
+/// assert!(text.contains("btime 1700000000\n"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProcStat {
-    /// System boot time in seconds since the Unix epoch (`btime`).
-    pub boot_time: u64,
+    boot_time: u64,
 }
 
 impl ProcStat {
+    /// Construct default kernel statistics (`boot_time = 0`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, ProcStat};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_stat(Some(ProcStat::new()));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("btime 0\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { boot_time: 0 }
+    }
+
+    /// Set the system boot time in seconds since the Unix epoch (`btime`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, ProcStat};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1234)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("btime 1234\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_boot_time(mut self, boot_time: u64) -> Self {
+        self.boot_time = boot_time;
+        self
+    }
+
     fn format(self) -> Vec<u8> {
         format!("cpu  0 0 0 0 0 0 0 0 0 0\nbtime {}\n", self.boot_time).into_bytes()
     }
 }
 
 /// One PSI stall metric line (`avg10`, `avg60`, `avg300`, `total`).
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, MemoryPressure, Stall};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_memory_pressure(Some(MemoryPressure::new(
+///     Stall::new(1.5, 0.75, 0.25).with_total(42_000),
+/// )));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+/// assert_eq!(text, "some avg10=1.50 avg60=0.75 avg300=0.25 total=42000\n");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Stall {
-    /// Percent of time stalled over the last 10 seconds.
-    pub avg10: f64,
-    /// Percent of time stalled over the last 60 seconds.
-    pub avg60: f64,
-    /// Percent of time stalled over the last 300 seconds.
-    pub avg300: f64,
-    /// Cumulative stall time in microseconds.
-    pub total: u64,
+    avg10: f64,
+    avg60: f64,
+    avg300: f64,
+    total: u64,
+}
+
+impl Stall {
+    /// Construct a stall reading with 10-, 60-, and 300-second percentages.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemoryPressure, Stall};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(2.0, 1.0, 0.5))));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "some avg10=2.00 avg60=1.00 avg300=0.50 total=0\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn new(avg10: f64, avg60: f64, avg300: f64) -> Self {
+        Self {
+            avg10,
+            avg60,
+            avg300,
+            total: 0,
+        }
+    }
+
+    /// Set the cumulative stall time in microseconds (`total`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemoryPressure, Stall};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(
+    ///     Stall::new(0.0, 0.0, 0.0).with_total(500),
+    /// )));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "some avg10=0.00 avg60=0.00 avg300=0.00 total=500\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_total(mut self, total: u64) -> Self {
+        self.total = total;
+        self
+    }
 }
 
 /// Memory PSI readings synthesized into `<mount>/pressure/memory`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, MemoryPressure, Stall};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_memory_pressure(Some(
+///     MemoryPressure::new(Stall::new(1.5, 0.5, 0.1))
+///         .with_full(Stall::new(0.2, 0.1, 0.0)),
+/// ));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+/// assert!(text.contains("some avg10=1.50"));
+/// assert!(text.contains("full avg10=0.20"));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryPressure {
-    /// Time in which at least one task stalled on memory (`some`).
-    pub some: Stall,
-    /// Time in which all non-idle tasks stalled on memory (`full`), omitted when `None`.
-    pub full: Option<Stall>,
+    some: Stall,
+    full: Option<Stall>,
 }
 
 impl MemoryPressure {
+    /// Construct memory pressure readings with the `some` stall line.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemoryPressure, Stall};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.25, 0.1))));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+    /// assert!(!text.contains("full"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn new(some: Stall) -> Self {
+        Self { some, full: None }
+    }
+
+    /// Add the `full` stall line.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemoryPressure, Stall};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_memory_pressure(Some(
+    ///     MemoryPressure::new(Stall::new(1.0, 0.5, 0.2))
+    ///         .with_full(Stall::new(0.3, 0.1, 0.0)),
+    /// ));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("full avg10=0.30"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_full(mut self, full: Stall) -> Self {
+        self.full = Some(full);
+        self
+    }
+
     fn format(self) -> Vec<u8> {
         let mut out = format!(
             "some avg10={:.2} avg60={:.2} avg300={:.2} total={}\n",
@@ -429,22 +1439,36 @@ impl MemoryPressure {
 }
 
 /// One IPv4 TCP socket row synthesized into `<mount>/net/tcp`.
+///
+/// # Examples
+///
+/// ```
+/// use core::net::Ipv4Addr;
+/// use std::io::Read;
+/// use terrarium::unix::{self, TcpEntry};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_tcp(Some(vec![
+///     TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 12345).with_uid(1000),
+/// ]));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+/// assert!(text.contains(":1F90 "));
+/// assert!(text.contains(" 0A "));
+/// assert!(text.contains(" 12345 "));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TcpEntry {
-    /// Local IPv4 address.
-    pub local_addr: Ipv4Addr,
-    /// Local port number.
-    pub local_port: u16,
-    /// Remote IPv4 address.
-    pub remote_addr: Ipv4Addr,
-    /// Remote port number.
-    pub remote_port: u16,
-    /// Kernel TCP state byte (for example [`TcpEntry::LISTEN`] or [`TcpEntry::ESTABLISHED`]).
-    pub state: u8,
-    /// Owning user ID.
-    pub uid: u32,
-    /// Socket inode number (matching `socket:[<inode>]` under `<pid>/fd`).
-    pub inode: u64,
+    local_addr: Ipv4Addr,
+    local_port: u16,
+    remote_addr: Ipv4Addr,
+    remote_port: u16,
+    state: u8,
+    uid: u32,
+    inode: u64,
 }
 
 impl TcpEntry {
@@ -453,9 +1477,25 @@ impl TcpEntry {
     /// Kernel state byte for `TCP_LISTEN`.
     pub const LISTEN: u8 = 0x0A;
 
-    /// Construct a listening IPv4 socket row.
+    /// Construct an IPv4 socket row bound to `local_addr:local_port` in the
+    /// `LISTEN` state.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use terrarium::unix::TcpEntry;
+    ///
+    /// let entry = TcpEntry::new(Ipv4Addr::LOCALHOST, 80)
+    ///     .with_remote(Ipv4Addr::LOCALHOST, 40000)
+    ///     .with_state(TcpEntry::ESTABLISHED)
+    ///     .with_inode(99);
+    /// assert_eq!(entry, TcpEntry::listen(Ipv4Addr::LOCALHOST, 80, 99)
+    ///     .with_remote(Ipv4Addr::LOCALHOST, 40000)
+    ///     .with_state(TcpEntry::ESTABLISHED));
+    /// ```
     #[must_use]
-    pub const fn listen(local_addr: Ipv4Addr, local_port: u16, inode: u64) -> Self {
+    pub const fn new(local_addr: Ipv4Addr, local_port: u16) -> Self {
         Self {
             local_addr,
             local_port,
@@ -463,28 +1503,161 @@ impl TcpEntry {
             remote_port: 0,
             state: Self::LISTEN,
             uid: 0,
-            inode,
+            inode: 0,
         }
+    }
+
+    /// Construct a listening IPv4 socket row with the given socket `inode`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8160, 77)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":1FE0 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn listen(local_addr: Ipv4Addr, local_port: u16, inode: u64) -> Self {
+        Self::new(local_addr, local_port).with_inode(inode)
+    }
+
+    /// Set the remote IPv4 address and port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use terrarium::unix::TcpEntry;
+    ///
+    /// let entry = TcpEntry::new(Ipv4Addr::LOCALHOST, 8080)
+    ///     .with_remote(Ipv4Addr::LOCALHOST, 54321);
+    /// assert_eq!(entry, TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 0)
+    ///     .with_remote(Ipv4Addr::LOCALHOST, 54321));
+    /// ```
+    #[must_use]
+    pub const fn with_remote(mut self, addr: Ipv4Addr, port: u16) -> Self {
+        self.remote_addr = addr;
+        self.remote_port = port;
+        self
+    }
+
+    /// Set the kernel TCP state byte (for example [`Self::LISTEN`] or
+    /// [`Self::ESTABLISHED`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![
+    ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 80).with_state(TcpEntry::ESTABLISHED),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 01 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_state(mut self, state: u8) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Set the owning user ID.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![
+    ///     TcpEntry::listen(Ipv4Addr::LOCALHOST, 80, 1).with_uid(1000),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 1000 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_uid(mut self, uid: u32) -> Self {
+        self.uid = uid;
+        self
+    }
+
+    /// Set the socket inode number (matching `socket:[<inode>]` in `<pid>/fd`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![
+    ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 80).with_inode(4242),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 4242 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_inode(mut self, inode: u64) -> Self {
+        self.inode = inode;
+        self
     }
 }
 
 /// One IPv6 TCP socket row synthesized into `<mount>/net/tcp6`.
+///
+/// # Examples
+///
+/// ```
+/// use core::net::Ipv6Addr;
+/// use std::io::Read;
+/// use terrarium::unix::{self, Tcp6Entry};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 555)]));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+/// assert!(text.contains(":1F90 "));
+/// assert!(text.contains(" 555 "));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tcp6Entry {
-    /// Local IPv6 address.
-    pub local_addr: Ipv6Addr,
-    /// Local port number.
-    pub local_port: u16,
-    /// Remote IPv6 address.
-    pub remote_addr: Ipv6Addr,
-    /// Remote port number.
-    pub remote_port: u16,
-    /// Kernel TCP state byte (for example [`Tcp6Entry::LISTEN`] or [`Tcp6Entry::ESTABLISHED`]).
-    pub state: u8,
-    /// Owning user ID.
-    pub uid: u32,
-    /// Socket inode number (matching `socket:[<inode>]` under `<pid>/fd`).
-    pub inode: u64,
+    local_addr: Ipv6Addr,
+    local_port: u16,
+    remote_addr: Ipv6Addr,
+    remote_port: u16,
+    state: u8,
+    uid: u32,
+    inode: u64,
 }
 
 impl Tcp6Entry {
@@ -493,9 +1666,20 @@ impl Tcp6Entry {
     /// Kernel state byte for `TCP_LISTEN`.
     pub const LISTEN: u8 = 0x0A;
 
-    /// Construct a listening IPv6 socket row.
+    /// Construct an IPv6 socket row bound to `local_addr:local_port` in the
+    /// `LISTEN` state.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use terrarium::unix::Tcp6Entry;
+    ///
+    /// let entry = Tcp6Entry::new(Ipv6Addr::LOCALHOST, 443).with_inode(10);
+    /// assert_eq!(entry, Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 443, 10));
+    /// ```
     #[must_use]
-    pub const fn listen(local_addr: Ipv6Addr, local_port: u16, inode: u64) -> Self {
+    pub const fn new(local_addr: Ipv6Addr, local_port: u16) -> Self {
         Self {
             local_addr,
             local_port,
@@ -503,8 +1687,130 @@ impl Tcp6Entry {
             remote_port: 0,
             state: Self::LISTEN,
             uid: 0,
-            inode,
+            inode: 0,
         }
+    }
+
+    /// Construct a listening IPv6 socket row with the given socket `inode`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8160, 555)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":1FE0 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn listen(local_addr: Ipv6Addr, local_port: u16, inode: u64) -> Self {
+        Self::new(local_addr, local_port).with_inode(inode)
+    }
+
+    /// Set the remote IPv6 address and port.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use terrarium::unix::Tcp6Entry;
+    ///
+    /// let entry = Tcp6Entry::new(Ipv6Addr::LOCALHOST, 8080)
+    ///     .with_remote(Ipv6Addr::LOCALHOST, 54321);
+    /// assert_eq!(entry, Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 0)
+    ///     .with_remote(Ipv6Addr::LOCALHOST, 54321));
+    /// ```
+    #[must_use]
+    pub const fn with_remote(mut self, addr: Ipv6Addr, port: u16) -> Self {
+        self.remote_addr = addr;
+        self.remote_port = port;
+        self
+    }
+
+    /// Set the kernel TCP state byte (for example [`Self::LISTEN`] or
+    /// [`Self::ESTABLISHED`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![
+    ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 80).with_state(Tcp6Entry::ESTABLISHED),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 01 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_state(mut self, state: u8) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Set the owning user ID.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![
+    ///     Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 80, 1).with_uid(1000),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 1000 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_uid(mut self, uid: u32) -> Self {
+        self.uid = uid;
+        self
+    }
+
+    /// Set the socket inode number (matching `socket:[<inode>]` in `<pid>/fd`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![
+    ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 80).with_inode(9001),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(" 9001 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_inode(mut self, inode: u64) -> Self {
+        self.inode = inode;
+        self
     }
 }
 
@@ -562,6 +1868,15 @@ fn format_tcp6(entries: &[Tcp6Entry]) -> Vec<u8> {
 }
 
 /// File lock API kind in `<mount>/locks`.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix::{LockAccess, LockKind, ProcLock};
+///
+/// let lock = ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99);
+/// assert_eq!(lock, ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockKind {
     /// BSD `flock(2)` lock (`FLOCK`).
@@ -583,6 +1898,16 @@ impl LockKind {
 }
 
 /// File lock enforcement mode in `<mount>/locks`.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix::{LockAccess, LockKind, LockMode, ProcLock};
+///
+/// let lock = ProcLock::new(LockKind::Flock, LockAccess::Write, 12, 99)
+///     .with_mode(LockMode::Advisory);
+/// assert_eq!(lock, ProcLock::new(LockKind::Flock, LockAccess::Write, 12, 99));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
     /// Advisory lock (`ADVISORY`).
@@ -601,6 +1926,15 @@ impl LockMode {
 }
 
 /// File lock access direction in `<mount>/locks`.
+///
+/// # Examples
+///
+/// ```
+/// use terrarium::unix::{LockAccess, ProcLock};
+///
+/// let lock = ProcLock::flock(LockAccess::Write, 42, 0, 0, 123);
+/// assert_eq!(lock, ProcLock::flock(LockAccess::Write, 42, 0, 0, 123));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockAccess {
     /// Shared read lock (`READ`).
@@ -619,40 +1953,174 @@ impl LockAccess {
 }
 
 /// One file lock entry synthesized into `<mount>/locks`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Read;
+/// use terrarium::unix::{self, LockAccess, LockKind, ProcLock};
+///
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_locks(Some(vec![
+///     ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 2_124_483),
+///     ProcLock::new(LockKind::Posix, LockAccess::Read, 99, 7)
+///         .with_device(0xfe, 0x01)
+///         .with_waiting(true),
+/// ]));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+/// assert_eq!(
+///     text,
+///     "1: FLOCK  ADVISORY  WRITE 42 00:39:2124483 0 EOF\n\
+///      2: -> POSIX  ADVISORY  READ 99 fe:01:7 0 EOF\n"
+/// );
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcLock {
-    /// Lock API kind (`FLOCK`, `POSIX`, `OFDLCK`).
-    pub kind: LockKind,
-    /// Lock enforcement mode (`ADVISORY`, `MANDATORY`).
-    pub mode: LockMode,
-    /// Access direction (`READ`, `WRITE`).
-    pub access: LockAccess,
-    /// Whether this entry represents a waiter (`->` prefix).
-    pub waiting: bool,
-    /// Process ID holding or waiting on the lock.
-    pub pid: u32,
-    /// Device major number.
-    pub major: u32,
-    /// Device minor number.
-    pub minor: u32,
-    /// Target file inode number.
-    pub inode: u64,
+    kind: LockKind,
+    mode: LockMode,
+    access: LockAccess,
+    waiting: bool,
+    pid: u32,
+    major: u32,
+    minor: u32,
+    inode: u64,
 }
 
 impl ProcLock {
-    /// Construct a held advisory `FLOCK` lock.
+    /// Construct a held advisory lock with device `00:00`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, LockKind, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::Ofd, LockAccess::Write, 5, 100)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "1: OFDLCK  ADVISORY  WRITE 5 00:00:100 0 EOF\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
-    pub const fn flock(access: LockAccess, pid: u32, major: u32, minor: u32, inode: u64) -> Self {
+    pub const fn new(kind: LockKind, access: LockAccess, pid: u32, inode: u64) -> Self {
         Self {
-            kind: LockKind::Flock,
+            kind,
             mode: LockMode::Advisory,
             access,
             waiting: false,
             pid,
-            major,
-            minor,
+            major: 0,
+            minor: 0,
             inode,
         }
+    }
+
+    /// Construct a held advisory `FLOCK` lock with explicit `major` and `minor`
+    /// device numbers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 99)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "1: FLOCK  ADVISORY  WRITE 42 00:39:99 0 EOF\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn flock(access: LockAccess, pid: u32, major: u32, minor: u32, inode: u64) -> Self {
+        Self::new(LockKind::Flock, access, pid, inode).with_device(major, minor)
+    }
+
+    /// Set the lock enforcement mode (`ADVISORY` or `MANDATORY`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, LockKind, LockMode, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![
+    ///     ProcLock::new(LockKind::Posix, LockAccess::Write, 5, 10)
+    ///         .with_mode(LockMode::Mandatory),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("MANDATORY"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_mode(mut self, mode: LockMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Mark whether a process is blocked waiting to acquire the lock (`->`
+    /// prefix).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, LockKind, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![
+    ///     ProcLock::new(LockKind::Flock, LockAccess::Write, 5, 10).with_waiting(true),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert!(text.starts_with("1: -> FLOCK"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_waiting(mut self, waiting: bool) -> Self {
+        self.waiting = waiting;
+        self
+    }
+
+    /// Set the device `major` and `minor` numbers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, LockKind, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![
+    ///     ProcLock::new(LockKind::Flock, LockAccess::Read, 5, 10).with_device(0x08, 0x01),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("08:01:10"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn with_device(mut self, major: u32, minor: u32) -> Self {
+        self.major = major;
+        self.minor = minor;
+        self
     }
 }
 
@@ -680,6 +2148,7 @@ fn format_locks(locks: &[ProcLock]) -> Vec<u8> {
 
 #[derive(Debug, Default)]
 struct ProcState {
+    revision: u64,
     current_pid: Option<u32>,
     processes: BTreeMap<u32, Process>,
     meminfo: Option<MemInfo>,
@@ -693,11 +2162,13 @@ struct ProcState {
 }
 
 impl ProcState {
+    fn touch(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
     fn ensure_current_process(&mut self) -> &mut Process {
         let pid = *self.current_pid.get_or_insert(1);
-        self.processes
-            .entry(pid)
-            .or_insert_with(|| Process::new(pid, 0, Vec::<&[u8]>::new()))
+        self.processes.entry(pid).or_default()
     }
 }
 
@@ -710,11 +2181,39 @@ impl ProcFs {
 
     /// Configure the current process ID, exposing `<mount>/self` as a symbolic
     /// link to `<pid>` when `Some`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(42, Process::new());
+    /// procfs.set_current_pid(Some(42));
+    /// assert_eq!(fs.read_link(b"/proc/self")?, unix::Path::new("42"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_current_pid(&self, pid: Option<u32>) {
-        guard(&self.inner).current_pid = pid;
+        let mut state = guard(&self.inner);
+        state.current_pid = pid;
+        state.touch();
     }
 
     /// Return the configured current process ID, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// assert_eq!(procfs.current_pid(), None);
+    /// procfs.set_current_pid(Some(7));
+    /// assert_eq!(procfs.current_pid(), Some(7));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     #[must_use]
     pub fn current_pid(&self) -> Option<u32> {
         guard(&self.inner).current_pid
@@ -724,27 +2223,62 @@ impl ProcFs {
     ///
     /// If no current process is configured yet, sets `current_pid` to `1` and
     /// inserts a default process entry for it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_parent_pid(77);
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("PPid:\t77\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_parent_pid(&self, ppid: u32) {
         let mut state = guard(&self.inner);
         state.ensure_current_process().ppid = ppid;
+        state.touch();
     }
 
     /// Set or clear the current process's cgroup v2 path (`<mount>/self/cgroup`).
     ///
     /// When `Some`, ensures a current process entry exists (defaulting to PID `1`
     /// if `current_pid` was unset).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_own_cgroup(Some("/user.slice/app.slice"));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/self/cgroup")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "0::/user.slice/app.slice\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_own_cgroup(&self, cgroup: Option<&str>) {
         let mut state = guard(&self.inner);
 
         match cgroup {
             Some(cgroup) => {
                 state.ensure_current_process().cgroup = Some(cgroup.to_string());
+                state.touch();
             }
             None => {
                 if let Some(pid) = state.current_pid
                     && let Some(process) = state.processes.get_mut(&pid)
                 {
                     process.cgroup = None;
+                    state.touch();
                 }
             }
         }
@@ -755,36 +2289,86 @@ impl ProcFs {
     ///
     /// When `Some`, ensures a current process entry exists (defaulting to PID `1`
     /// if `current_pid` was unset).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_allowed_cpus(Some(&[0, 2, 3]));
+    ///
+    /// let mut status = String::new();
+    /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
+    /// assert!(status.contains("Cpus_allowed_list:\t0,2-3\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_allowed_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
 
         match cpus {
             Some(cpus) => {
                 state.ensure_current_process().cpus_allowed = Some(cpus.to_vec());
+                state.touch();
             }
             None => {
                 if let Some(pid) = state.current_pid
                     && let Some(process) = state.processes.get_mut(&pid)
                 {
                     process.cpus_allowed = None;
+                    state.touch();
                 }
             }
         }
     }
 
     /// Insert or replace the process entry at `<mount>/<pid>`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new().with_ppid(1).with_args(["/bin/sh"]));
+    /// assert!(fs.is_dir(b"/proc/12"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn insert_process(&self, pid: u32, process: Process) {
-        guard(&self.inner).processes.insert(pid, process);
+        let mut state = guard(&self.inner);
+        state.processes.insert(pid, process);
+        state.touch();
     }
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
     /// if the process existed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new().with_args(["/bin/sh"]));
+    /// assert!(procfs.edit_process(12, |p| { p.set_state('Z'); }));
+    ///
+    /// let mut stat = String::new();
+    /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
+    /// assert!(stat.starts_with("12 (sh) Z "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn edit_process(&self, pid: u32, f: impl FnOnce(&mut Process)) -> bool {
         let mut state = guard(&self.inner);
 
         match state.processes.get_mut(&pid) {
             Some(process) => {
                 f(process);
+                state.touch();
                 true
             }
             None => false,
@@ -792,79 +2376,290 @@ impl ProcFs {
     }
 
     /// Remove the process entry at `<mount>/<pid>`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new());
+    /// procfs.remove_process(12);
+    /// assert!(!fs.exists(b"/proc/12"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_process(&self, pid: u32) {
-        guard(&self.inner).processes.remove(&pid);
+        let mut state = guard(&self.inner);
+
+        if state.processes.remove(&pid).is_some() {
+            state.touch();
+        }
     }
 
     /// Add or replace an open file descriptor symlink at `<mount>/<pid>/fd/<fd>`.
     /// Returns `true` if process `pid` existed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new());
+    /// assert!(procfs.set_fd(12, 3, b"socket:[999]"));
+    /// assert_eq!(fs.read_link(b"/proc/12/fd/3")?, unix::Path::new("socket:[999]"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_fd(&self, pid: u32, fd: u32, target: impl AsRef<Path>) -> bool {
         let target = target.as_ref().to_path_buf();
         self.edit_process(pid, |process| {
-            process.fds.insert(fd, target);
+            process.set_fd(fd, target);
         })
     }
 
     /// Remove file descriptor `<fd>` from process `<pid>`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::ErrorKind;
+    /// use terrarium::unix::{self, Process};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.insert_process(12, Process::new().with_fd(3, b"pipe:[1]"));
+    /// procfs.remove_fd(12, 3);
+    /// assert_eq!(fs.read_link(b"/proc/12/fd/3").unwrap_err().kind(), ErrorKind::NotFound);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_fd(&self, pid: u32, fd: u32) {
-        if let Some(process) = guard(&self.inner).processes.get_mut(&pid) {
-            process.fds.remove(&fd);
+        let mut state = guard(&self.inner);
+
+        if let Some(process) = state.processes.get_mut(&pid)
+            && process.fds.remove(&fd).is_some()
+        {
+            state.touch();
         }
     }
 
     /// Set or remove `<mount>/meminfo`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemInfo};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 6 << 30)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("MemTotal:"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_meminfo(&self, meminfo: Option<MemInfo>) {
-        guard(&self.inner).meminfo = meminfo;
+        let mut state = guard(&self.inner);
+        state.meminfo = meminfo;
+        state.touch();
     }
 
     /// Set or remove `<mount>/loadavg`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LoadAvg};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_loadavg(Some(LoadAvg::new(0.25, 0.5, 0.75)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
+    /// assert!(text.starts_with("0.25 0.50 0.75 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_loadavg(&self, loadavg: Option<LoadAvg>) {
-        guard(&self.inner).loadavg = loadavg;
+        let mut state = guard(&self.inner);
+        state.loadavg = loadavg;
+        state.touch();
     }
 
     /// Set or remove `<mount>/stat`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, ProcStat};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("btime 1700000000\n"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_stat(&self, stat: Option<ProcStat>) {
-        guard(&self.inner).stat = stat;
+        let mut state = guard(&self.inner);
+        state.stat = stat;
+        state.touch();
     }
 
     /// Set or remove `<mount>/pressure/memory`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, MemoryPressure, Stall};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.2, 0.1))));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
+    /// assert!(text.starts_with("some avg10=0.50"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_memory_pressure(&self, pressure: Option<MemoryPressure>) {
-        guard(&self.inner).memory_pressure = pressure;
+        let mut state = guard(&self.inner);
+        state.memory_pressure = pressure;
+        state.touch();
     }
 
     /// Set or remove `<mount>/net/tcp`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv4Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 42)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":1F90 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_tcp(&self, entries: Option<Vec<TcpEntry>>) {
-        guard(&self.inner).tcp = entries;
+        let mut state = guard(&self.inner);
+        state.tcp = entries;
+        state.touch();
     }
 
     /// Set or remove `<mount>/net/tcp6`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::net::Ipv6Addr;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 42)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":1F90 "));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_tcp6(&self, entries: Option<Vec<Tcp6Entry>>) {
-        guard(&self.inner).tcp6 = entries;
+        let mut state = guard(&self.inner);
+        state.tcp6 = entries;
+        state.touch();
     }
 
     /// Set or remove `<mount>/locks`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, LockAccess, ProcLock};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Write, 10, 0, 1, 55)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("FLOCK  ADVISORY  WRITE 10"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_locks(&self, locks: Option<Vec<ProcLock>>) {
-        guard(&self.inner).locks = locks;
+        let mut state = guard(&self.inner);
+        state.locks = locks;
+        state.touch();
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
     /// intermediate directories automatically).
     ///
     /// Returns `false` if `path` is empty or contains `.`, `..`, or NUL bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// assert!(procfs.set_raw(b"sys/kernel/pid_max", b"4194304\n".to_vec()));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/sys/kernel/pid_max")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "4194304\n");
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> bool {
         let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty())
         else {
             return false;
         };
 
-        guard(&self.inner).raw.insert(components, data.into());
+        let mut state = guard(&self.inner);
+        state.raw.insert(components, data.into());
+        state.touch();
         true
     }
 
     /// Remove a raw file previously added with [`Self::set_raw`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_raw(b"version", b"Linux\n".to_vec());
+    /// procfs.remove_raw(b"version");
+    /// assert!(!fs.exists(b"/proc/version"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn remove_raw(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            guard(&self.inner).raw.remove(&components);
+            let mut state = guard(&self.inner);
+
+            if state.raw.remove(&components).is_some() {
+                state.touch();
+            }
         }
     }
 
@@ -876,8 +2671,6 @@ impl ProcFs {
                 return Some(entry);
             }
 
-            // A raw prefix directory may coincide with a structured directory;
-            // if a structured entry exists it is either Dir or overridden below.
             if state.lookup_structured(components).is_none() {
                 return Some(entry);
             }
@@ -958,9 +2751,8 @@ impl ProcState {
                         b"stat" | b"status" | b"cmdline" | b"environ" => Some(VirtualEntry::File),
                         b"cgroup" => process.cgroup.as_ref().map(|_| VirtualEntry::File),
                         b"exe" => process
-                            .exe
-                            .as_ref()
-                            .map(|path| VirtualEntry::Symlink(Arc::from(path.as_path()))),
+                            .effective_exe()
+                            .map(|path| VirtualEntry::Symlink(Arc::from(path))),
                         b"cwd" => process
                             .cwd
                             .as_ref()
@@ -1075,7 +2867,7 @@ impl ProcState {
                             entries.insert(Name::from(&b"cgroup"[..]), Kind::File);
                         }
 
-                        if process.exe.is_some() {
+                        if process.effective_exe().is_some() {
                             entries.insert(Name::from(&b"exe"[..]), Kind::Symlink);
                         }
 

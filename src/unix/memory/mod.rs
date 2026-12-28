@@ -656,7 +656,7 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// let procfs = fs.add_procfs(b"/proc")?;
-        /// procfs.insert_process(10, Process::new(10, 1, ["/bin/sh"]));
+        /// procfs.insert_process(10, Process::new().with_ppid(1).with_args(["/bin/sh"]));
         /// procfs.set_current_pid(Some(10));
         ///
         /// let mut stat = String::new();
