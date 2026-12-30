@@ -24,7 +24,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! terrarium-core = "1.1.1"
+//! terrarium-core = "1.2.0"
 //!
 //! [dev-dependencies]
 //! terrarium = "0.10.0"
