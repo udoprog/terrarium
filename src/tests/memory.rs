@@ -1,4 +1,5 @@
 use super::*;
+use core::num::NonZero;
 
 #[test]
 fn waits_for_lock() {
@@ -2293,8 +2294,8 @@ mod room {
         fs.set_user_quota(b"/", 1000, quota).unwrap();
 
         let quota = fs.user_quota(b"/file", 1000).unwrap();
-        assert_eq!(quota.hard_limit(), 24 * GIB);
-        assert_eq!(quota.soft_limit(), 2048);
+        assert_eq!(quota.hard_limit(), NonZero::new(24 * GIB));
+        assert_eq!(quota.soft_limit(), NonZero::new(2048));
         assert_eq!(quota.used(), 20 * GIB + BLOCK);
         no_quota(fs.user_quota(b"/", 1001));
 
@@ -2304,7 +2305,7 @@ mod room {
 
         fs.set_user_quota(b"/", 1000, QuotaConfig::new()).unwrap();
         let quota = fs.user_quota(b"/", 1000).unwrap();
-        assert_eq!((quota.hard_limit(), quota.soft_limit()), (0, 0));
+        assert_eq!((quota.hard_limit(), quota.soft_limit()), (None, None));
         assert_eq!(quota.used(), 2 * BLOCK);
 
         fs.clear_user_quota(b"/", 1000).unwrap();

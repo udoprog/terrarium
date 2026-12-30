@@ -6,6 +6,8 @@
 
 use core::ffi::{CStr, c_char, c_int, c_uint};
 use core::mem::MaybeUninit;
+#[cfg(target_os = "linux")]
+use core::num::NonZero;
 use core::ptr::{self, NonNull};
 
 use std::ffi::CString;
@@ -1074,9 +1076,12 @@ fn user_quota(path: &Path, uid: u32) -> io::Result<DiskQuota> {
     // SAFETY: Every field is an integer, which zero is, and it was written to.
     let out = unsafe { out.assume_init() };
 
+    // There is no limit if it is zero.
+    let limit = |blocks: u64| NonZero::new(blocks.saturating_mul(QUOTA_BLOCK));
+
     Ok(DiskQuota::new(out.dqb_curspace)
-        .with_hard_limit(out.dqb_bhardlimit.saturating_mul(QUOTA_BLOCK))
-        .with_soft_limit(out.dqb_bsoftlimit.saturating_mul(QUOTA_BLOCK)))
+        .with_hard_limit(limit(out.dqb_bhardlimit))
+        .with_soft_limit(limit(out.dqb_bsoftlimit)))
 }
 
 #[cfg(not(target_os = "linux"))]

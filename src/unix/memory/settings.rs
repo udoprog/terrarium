@@ -3,6 +3,7 @@
 //!
 //! [`Memory`]: crate::unix::Memory
 
+use core::num::NonZero;
 use std::collections::HashMap;
 
 use crate::unix::{DiskQuota, StatVfs};
@@ -68,6 +69,8 @@ pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 /// # Examples
 ///
 /// ```
+/// use std::num::NonZero;
+///
 /// use terrarium::unix::{self, QuotaConfig};
 ///
 /// let fs = unix::Memory::new();
@@ -80,7 +83,7 @@ pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 /// fs.set_user_quota(b"/", 1000, quota)?;
 ///
 /// let quota = fs.user_quota(b"/", 1000)?;
-/// assert_eq!(quota.hard_limit(), 24 << 30);
+/// assert_eq!(quota.hard_limit(), NonZero::new(24 << 30));
 /// assert_eq!(quota.used(), (20 << 30) + 4096);
 /// # Ok::<(), std::io::Error>(())
 /// ```
@@ -101,7 +104,7 @@ impl QuotaConfig {
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), 0);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), None);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -119,11 +122,13 @@ impl QuotaConfig {
     /// # Examples
     ///
     /// ```
+    /// use std::num::NonZero;
+    ///
     /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), 1 << 20);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), NonZero::new(1 << 20));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -139,11 +144,13 @@ impl QuotaConfig {
     /// # Examples
     ///
     /// ```
+    /// use std::num::NonZero;
+    ///
     /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_soft_limit(1 << 20))?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.soft_limit(), 1 << 20);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.soft_limit(), NonZero::new(1 << 20));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -174,12 +181,17 @@ impl QuotaConfig {
     /// What it is with this many bytes of blocks in use by files.
     pub(super) const fn disk_quota(&self, used: u64) -> DiskQuota {
         DiskQuota::new(self.used_elsewhere.saturating_add(used))
-            .with_hard_limit(whole_blocks(self.hard_limit))
-            .with_soft_limit(whole_blocks(self.soft_limit))
+            .with_hard_limit(limit(self.hard_limit))
+            .with_soft_limit(limit(self.soft_limit))
     }
 }
 
 /// A limit in bytes, rounded up to the blocks it is counted in.
 const fn whole_blocks(bytes: u64) -> u64 {
     bytes.div_ceil(QUOTA_BLOCK).saturating_mul(QUOTA_BLOCK)
+}
+
+/// The limit that a quota has, which zero is none of.
+const fn limit(bytes: u64) -> Option<NonZero<u64>> {
+    NonZero::new(whole_blocks(bytes))
 }

@@ -24,14 +24,17 @@
 //! * A type here can get any method later, which is then what is called rather
 //!   than one of the same name in an extension trait. So nothing calls a
 //!   method on one of them that is not from here.
-//! * A method that is added to [`FilesystemExt`] has a body, which fails with
-//!   [`Unsupported`], since `terrarium` implements it as well.
+//! * A method that is added to the `FilesystemExt` of [`unix`] or [`linux`] has
+//!   a body, which fails with [`Unsupported`], since `terrarium` implements
+//!   them as well. That is also why [`Sealed`] can be named from outside.
 //!
 //! The signature of an entry never changes. One that needs another is a new
 //! entry, which the old one is used in place of where it is not there.
 //!
 //! [`DirBuilder`]: crate::unix::DirBuilder
-//! [`FilesystemExt`]: https://docs.rs/terrarium-core/latest/terrarium_core/unix/trait.FilesystemExt.html
+//! [`linux`]: https://docs.rs/terrarium-core/latest/terrarium_core/linux/trait.FilesystemExt.html
+//! [`unix`]: https://docs.rs/terrarium-core/latest/terrarium_core/unix/trait.FilesystemExt.html
+//! [`Sealed`]: https://docs.rs/terrarium-core/latest/terrarium_core/backend/unix/trait.Sealed.html
 //! [`FileTimes`]: crate::unix::FileTimes
 //! [`OpenOptions`]: crate::unix::OpenOptions
 //! [`Unsupported`]: std::io::ErrorKind::Unsupported

@@ -2,6 +2,7 @@
 //! Miri runs these.
 
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::num::NonZero;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -101,8 +102,8 @@ static UNIX: backend::unix::VTable = UNIX_BUILDER
     .statfs(|_, _| Ok(StatFs::new(5)))
     .user_quota(|_, _, uid| {
         Ok(DiskQuota::new(uid.into())
-            .with_hard_limit(6)
-            .with_soft_limit(7))
+            .with_hard_limit(NonZero::new(6))
+            .with_soft_limit(NonZero::new(7)))
     })
     .build();
 
@@ -307,7 +308,10 @@ fn what_entries_give() {
     assert_eq!((room.blocks_free(), room.blocks_available()), (3, 4));
     assert_eq!(fs.statfs("/a").unwrap().fs_type(), 5);
     let quota = fs.user_quota("/a", 8).unwrap();
-    assert_eq!((quota.hard_limit(), quota.soft_limit()), (6, 7));
+    assert_eq!(
+        (quota.hard_limit(), quota.soft_limit()),
+        (NonZero::new(6), NonZero::new(7))
+    );
     assert_eq!(quota.used(), 8);
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
