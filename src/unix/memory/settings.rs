@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::unix::{Dqblk, Statvfs};
+use crate::unix::{DiskQuota, StatVfs};
 
 /// How large a block is, which is what every file takes a whole number of.
 const BLOCK: u64 = 4096;
@@ -26,7 +26,7 @@ pub(super) struct Settings {
     pub(super) reserved: u64,
     pub(super) f_type: u64,
     /// By the user that has it.
-    pub(super) quotas: HashMap<u32, UserQuota>,
+    pub(super) quotas: HashMap<u32, QuotaConfig>,
 }
 
 impl Default for Settings {
@@ -42,12 +42,12 @@ impl Default for Settings {
 
 impl Settings {
     /// How much room there is with this many bytes of blocks in use.
-    pub(super) const fn statvfs(&self, used: u64) -> Statvfs {
+    pub(super) const fn statvfs(&self, used: u64) -> StatVfs {
         let blocks = self.capacity / BLOCK;
         let bfree = blocks.saturating_sub(used.div_ceil(BLOCK));
         let bavail = bfree.saturating_sub(self.reserved.div_ceil(BLOCK));
 
-        Statvfs::new(BLOCK)
+        StatVfs::new(BLOCK)
             .with_blocks(blocks)
             .with_bfree(bfree)
             .with_bavail(bavail)
@@ -55,7 +55,7 @@ impl Settings {
 }
 
 /// How much room there is on a filesystem that has none, such as procfs.
-pub(super) const NO_ROOM: Statvfs = Statvfs::new(BLOCK);
+pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 
 /// The disk quota that a user is given with [`Memory::set_user_quota`].
 ///
@@ -68,13 +68,13 @@ pub(super) const NO_ROOM: Statvfs = Statvfs::new(BLOCK);
 /// # Examples
 ///
 /// ```
-/// use terrarium::unix::{self, UserQuota};
+/// use terrarium::unix::{self, QuotaConfig};
 ///
 /// let fs = unix::Memory::new();
 /// fs.put(b"/file", b"hello")?;
 /// fs.set_owner(b"/file", 1000, 1000)?;
 ///
-/// let quota = UserQuota::new()
+/// let quota = QuotaConfig::new()
 ///     .with_hard_limit(24 << 30)
 ///     .with_used_elsewhere(20 << 30);
 /// fs.set_user_quota(b"/", 1000, quota)?;
@@ -85,22 +85,22 @@ pub(super) const NO_ROOM: Statvfs = Statvfs::new(BLOCK);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct UserQuota {
+pub struct QuotaConfig {
     hard_limit: u64,
     soft_limit: u64,
     used_elsewhere: u64,
 }
 
-impl UserQuota {
+impl QuotaConfig {
     /// Construct a quota without limits.
     ///
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UserQuota};
+    /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, UserQuota::new())?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 0);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -119,10 +119,10 @@ impl UserQuota {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UserQuota};
+    /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, UserQuota::new().with_hard_limit(1 << 20))?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -139,10 +139,10 @@ impl UserQuota {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UserQuota};
+    /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, UserQuota::new().with_soft_limit(1 << 20))?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_soft_limit(1 << 20))?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bsoftlimit(), 1024);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -158,10 +158,10 @@ impl UserQuota {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UserQuota};
+    /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, UserQuota::new().with_used_elsewhere(20 << 30))?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_used_elsewhere(20 << 30))?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_curspace(), 20 << 30);
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -172,8 +172,8 @@ impl UserQuota {
     }
 
     /// What it is with this many bytes of blocks in use by files.
-    pub(super) const fn dqblk(&self, used: u64) -> Dqblk {
-        Dqblk::new(self.used_elsewhere.saturating_add(used))
+    pub(super) const fn disk_quota(&self, used: u64) -> DiskQuota {
+        DiskQuota::new(self.used_elsewhere.saturating_add(used))
             .with_dqb_bhardlimit(self.hard_limit.div_ceil(QUOTA_BLOCK))
             .with_dqb_bsoftlimit(self.soft_limit.div_ceil(QUOTA_BLOCK))
     }

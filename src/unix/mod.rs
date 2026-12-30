@@ -71,7 +71,7 @@ pub(crate) mod sysfs;
 
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
-pub use self::memory::{CaseFolding, Memory, TrailingSeparators, UserQuota};
+pub use self::memory::{CaseFolding, Memory, QuotaConfig, TrailingSeparators};
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::procfs::{
@@ -92,8 +92,8 @@ pub use self::sysfs::{Cgroup, MemoryEvents, MemoryLimit, MemoryStat, SysFs};
 pub use terrarium_core::unix::FileTimesExt;
 #[doc(inline)]
 pub use terrarium_core::unix::{
-    DirBuilder, DirEntry, Dqblk, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path,
-    PathBuf, Permissions, ReadDir, Statfs, Statvfs, SystemTime,
+    DirBuilder, DirEntry, DiskQuota, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path,
+    PathBuf, Permissions, ReadDir, StatFs, StatVfs, SystemTime,
 };
 #[cfg(unix)]
 #[doc(inline)]

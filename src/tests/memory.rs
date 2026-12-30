@@ -2142,7 +2142,7 @@ mod room {
     use std::io::Write;
 
     use super::*;
-    use crate::unix::{self, UserQuota};
+    use crate::unix::{self, DiskQuota, QuotaConfig};
 
     const BLOCK: u64 = 4096;
 
@@ -2251,7 +2251,7 @@ mod room {
 
         fs.set_capacity(b"/link/dir/file", 10 * BLOCK).unwrap();
         fs.set_fs_type(b"/", EXT4_SUPER_MAGIC).unwrap();
-        fs.set_user_quota(b"/mnt", 1, UserQuota::new()).unwrap();
+        fs.set_user_quota(b"/mnt", 1, QuotaConfig::new()).unwrap();
 
         assert_eq!(used(&fs, b"/"), 0);
 
@@ -2267,7 +2267,7 @@ mod room {
         no_quota(fs.user_quota(b"/", 1));
     }
 
-    fn no_quota(result: std::io::Result<unix::Dqblk>) {
+    fn no_quota(result: std::io::Result<DiskQuota>) {
         let error = result.unwrap_err();
         #[cfg(unix)]
         assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
@@ -2286,7 +2286,7 @@ mod room {
         fs.set_owner(b"/theirs", 1001, 1000).unwrap();
         no_quota(fs.user_quota(b"/", 1000));
 
-        let quota = UserQuota::new()
+        let quota = QuotaConfig::new()
             .with_hard_limit(24 * GIB)
             .with_soft_limit(1025)
             .with_used_elsewhere(20 * GIB);
@@ -2302,7 +2302,7 @@ mod room {
         let quota = fs.user_quota(b"/", 1000).unwrap();
         assert_eq!(quota.dqb_curspace(), 20 * GIB + 2 * BLOCK);
 
-        fs.set_user_quota(b"/", 1000, UserQuota::new()).unwrap();
+        fs.set_user_quota(b"/", 1000, QuotaConfig::new()).unwrap();
         let quota = fs.user_quota(b"/", 1000).unwrap();
         assert_eq!((quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()), (0, 0));
         assert_eq!(quota.dqb_curspace(), 2 * BLOCK);
@@ -2338,7 +2338,7 @@ mod room {
             denied(fs.set_capacity(path, 1));
             denied(fs.set_reserved(path, 1));
             denied(fs.set_fs_type(path, 1));
-            denied(fs.set_user_quota(path, 0, UserQuota::new()));
+            denied(fs.set_user_quota(path, 0, QuotaConfig::new()));
             denied(fs.clear_user_quota(path, 0));
         }
 
@@ -2379,7 +2379,7 @@ mod room {
         fs.put("/file", b"hello").unwrap();
         let inner = unix::Memory::from(fs.clone());
         inner.set_capacity(b"/", 10 * BLOCK).unwrap();
-        inner.set_user_quota(b"/", 1, UserQuota::new()).unwrap();
+        inner.set_user_quota(b"/", 1, QuotaConfig::new()).unwrap();
         assert_eq!(fs.statvfs("/file").unwrap().bfree(), 9);
 
         #[cfg(target_os = "linux")]

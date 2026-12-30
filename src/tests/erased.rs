@@ -17,7 +17,7 @@ use crate::Capabilities;
 #[cfg(unix)]
 use crate::unix::filesystem::{Dispatch as NativeDispatch, erase as erase_native, sealed::Sealed};
 #[cfg(unix)]
-use crate::unix::{self as native, DirBuilderExt, OpenOptionsExt};
+use crate::unix::{self as native, DirBuilderExt, DiskQuota, OpenOptionsExt, StatFs, StatVfs};
 #[cfg(windows)]
 use crate::windows::filesystem::{
     Dispatch as NativeDispatch, erase as erase_native, sealed::Sealed,
@@ -183,17 +183,17 @@ where
     }
 
     #[cfg(unix)]
-    fn statvfs(&self, _: &native::Path) -> io::Result<native::Statvfs> {
+    fn statvfs(&self, _: &native::Path) -> io::Result<StatVfs> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
     #[cfg(unix)]
-    fn statfs(&self, _: &native::Path) -> io::Result<native::Statfs> {
+    fn statfs(&self, _: &native::Path) -> io::Result<StatFs> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
     #[cfg(unix)]
-    fn user_quota(&self, _: &native::Path, _: u32) -> io::Result<native::Dqblk> {
+    fn user_quota(&self, _: &native::Path, _: u32) -> io::Result<DiskQuota> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

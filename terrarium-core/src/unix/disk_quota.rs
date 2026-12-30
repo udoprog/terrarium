@@ -6,13 +6,13 @@
 /// [`unix::Filesystem::user_quota`]: crate::unix::Filesystem::user_quota
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_field_names, reason = "they are called this in C")]
-pub struct Dqblk {
+pub struct DiskQuota {
     dqb_bhardlimit: u64,
     dqb_bsoftlimit: u64,
     dqb_curspace: u64,
 }
 
-impl Dqblk {
+impl DiskQuota {
     /// There are no limits until they are set.
     #[doc(hidden)]
     #[must_use]

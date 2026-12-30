@@ -24,7 +24,7 @@ use crate::metadata::{Owner, Stat};
 use crate::time::Time;
 use crate::unix;
 use crate::unix::path::{self, Last};
-use crate::unix::{Path, PathBuf};
+use crate::unix::{DiskQuota, Path, PathBuf, StatFs, StatVfs};
 use crate::{File, FileId, Kind, Lock};
 
 // Where the C library has both, these are the ones which are not limited to
@@ -972,7 +972,7 @@ fn capabilities(_: &Path) -> io::Result<Capabilities> {
     clippy::cast_lossless,
     reason = "what these are differs between platforms"
 )]
-fn path_statvfs(path: &Path) -> io::Result<unix::Statvfs> {
+fn path_statvfs(path: &Path) -> io::Result<StatVfs> {
     let mut out = MaybeUninit::<statvfs>::uninit();
 
     with_path(path, |path| {
@@ -988,7 +988,7 @@ fn path_statvfs(path: &Path) -> io::Result<unix::Statvfs> {
         frsize => frsize,
     };
 
-    Ok(unix::Statvfs::new(frsize)
+    Ok(StatVfs::new(frsize)
         .with_blocks(out.f_blocks as u64)
         .with_bfree(out.f_bfree as u64)
         .with_bavail(out.f_bavail as u64))
@@ -1001,7 +1001,7 @@ fn path_statvfs(path: &Path) -> io::Result<unix::Statvfs> {
     clippy::cast_possible_truncation,
     reason = "what this is differs between platforms"
 )]
-fn path_statfs(path: &Path) -> io::Result<unix::Statfs> {
+fn path_statfs(path: &Path) -> io::Result<StatFs> {
     let mut out = MaybeUninit::<statfs>::uninit();
 
     with_path(path, |path| {
@@ -1014,16 +1014,16 @@ fn path_statfs(path: &Path) -> io::Result<unix::Statfs> {
 
     // It is signed and as wide as a pointer on most platforms, so going by way
     // of one that is not keeps the highest of 32 bits from being a sign.
-    Ok(unix::Statfs::new(out.f_type as usize as u64))
+    Ok(StatFs::new(out.f_type as usize as u64))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn path_statfs(_: &Path) -> io::Result<unix::Statfs> {
+fn path_statfs(_: &Path) -> io::Result<StatFs> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(target_os = "linux")]
-fn user_quota(path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+fn user_quota(path: &Path, uid: u32) -> io::Result<DiskQuota> {
     #[cfg(not(all(
         target_env = "musl",
         any(
@@ -1071,13 +1071,13 @@ fn user_quota(path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
     // SAFETY: Every field is an integer, which zero is, and it was written to.
     let out = unsafe { out.assume_init() };
 
-    Ok(unix::Dqblk::new(out.dqb_curspace)
+    Ok(DiskQuota::new(out.dqb_curspace)
         .with_dqb_bhardlimit(out.dqb_bhardlimit)
         .with_dqb_bsoftlimit(out.dqb_bsoftlimit))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn user_quota(_: &Path, _: u32) -> io::Result<unix::Dqblk> {
+fn user_quota(_: &Path, _: u32) -> io::Result<DiskQuota> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -1272,15 +1272,15 @@ impl crate::unix::filesystem::Dispatch for Real {
         capabilities(path)
     }
 
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+    fn statvfs(&self, path: &Path) -> io::Result<StatVfs> {
         path_statvfs(path)
     }
 
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+    fn statfs(&self, path: &Path) -> io::Result<StatFs> {
         path_statfs(path)
     }
 
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota> {
         user_quota(path, uid)
     }
 

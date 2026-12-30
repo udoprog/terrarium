@@ -4458,6 +4458,8 @@ fn windows_always_created() {
 /// it is not counted until it is applied.
 #[test]
 fn room_below() {
+    use crate::unix::QuotaConfig;
+
     let base = unix::Memory::new();
     base.add_filesystem(b"/mnt").unwrap();
     base.put(b"/mnt/dir/file", b"hello").unwrap();
@@ -4467,7 +4469,7 @@ fn room_below() {
     base.put(b"/mnt/replaced/file", b"hello").unwrap();
     base.set_capacity(b"/mnt", 40960).unwrap();
     base.set_fs_type(b"/mnt", 1).unwrap();
-    let quota = unix::UserQuota::new().with_used_elsewhere(1);
+    let quota = QuotaConfig::new().with_used_elsewhere(1);
     base.set_user_quota(b"/mnt", 1, quota).unwrap();
 
     let staged = unix::Staged::new(base.clone());

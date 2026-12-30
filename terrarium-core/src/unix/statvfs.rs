@@ -7,14 +7,14 @@
 ///
 /// [`unix::Filesystem::statvfs`]: crate::unix::Filesystem::statvfs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Statvfs {
+pub struct StatVfs {
     frsize: u64,
     blocks: u64,
     bfree: u64,
     bavail: u64,
 }
 
-impl Statvfs {
+impl StatVfs {
     /// There are no blocks until they are set.
     #[doc(hidden)]
     #[must_use]
@@ -82,11 +82,11 @@ impl Statvfs {
 ///
 /// [`unix::Filesystem::statfs`]: crate::unix::Filesystem::statfs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Statfs {
+pub struct StatFs {
     f_type: u64,
 }
 
-impl Statfs {
+impl StatFs {
     #[doc(hidden)]
     #[must_use]
     pub const fn new(f_type: u64) -> Self {

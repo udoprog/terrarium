@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use crate::unix::SystemTime;
 use crate::unix::rules::Rules;
 use crate::unix::{
-    DirBuilder, Dqblk, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions,
-    ReadDir, Statfs, Statvfs,
+    DirBuilder, DiskQuota, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions,
+    ReadDir, StatFs, StatVfs,
 };
 use crate::{Capabilities, File, Lock};
 
@@ -61,9 +61,9 @@ pub struct VTable {
     pub(crate) lock: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
     pub(crate) try_lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     pub(crate) lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
-    pub(crate) statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>>,
-    pub(crate) statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>>,
-    pub(crate) user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>>,
+    pub(crate) statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<StatVfs>>,
+    pub(crate) statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<StatFs>>,
+    pub(crate) user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<DiskQuota>>,
 }
 
 impl VTable {
@@ -162,9 +162,9 @@ pub struct VTableBuilder {
     lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
     try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
     lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
-    statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>>,
-    statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>>,
-    user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>>,
+    statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<StatVfs>>,
+    statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<StatFs>>,
+    user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<DiskQuota>>,
 }
 
 #[allow(
@@ -423,7 +423,7 @@ impl VTableBuilder {
     #[must_use]
     pub const fn statvfs(
         mut self,
-        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<StatVfs>,
     ) -> Self {
         self.statvfs = Some(f);
         self
@@ -431,7 +431,7 @@ impl VTableBuilder {
 
     /// Without it, asking about the filesystem fails with [`io::ErrorKind::Unsupported`].
     #[must_use]
-    pub const fn statfs(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>) -> Self {
+    pub const fn statfs(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<StatFs>) -> Self {
         self.statfs = Some(f);
         self
     }
@@ -440,7 +440,7 @@ impl VTableBuilder {
     #[must_use]
     pub const fn user_quota(
         mut self,
-        f: unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>,
+        f: unsafe fn(NonNull<()>, &Path, u32) -> io::Result<DiskQuota>,
     ) -> Self {
         self.user_quota = Some(f);
         self

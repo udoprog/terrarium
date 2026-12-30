@@ -13,7 +13,7 @@ use crate::Capabilities;
 use crate::erased;
 use crate::unix;
 use crate::unix::path;
-use crate::unix::{Filesystem, Path, PathBuf};
+use crate::unix::{DiskQuota, Filesystem, Path, PathBuf, StatFs, StatVfs};
 use crate::{File, Lock};
 
 /// What every filesystem that behaves like on Unix does, which
@@ -37,11 +37,11 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs>;
+    fn statvfs(&self, path: &Path) -> io::Result<StatVfs>;
 
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs>;
+    fn statfs(&self, path: &Path) -> io::Result<StatFs>;
 
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk>;
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota>;
 
     /// Create a directory by itself, with `mode` less the umask.
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()>;
@@ -320,17 +320,17 @@ impl Dispatch for Filesystem {
     }
 
     #[inline]
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+    fn statvfs(&self, path: &Path) -> io::Result<StatVfs> {
         Filesystem::statvfs(self, path)
     }
 
     #[inline]
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+    fn statfs(&self, path: &Path) -> io::Result<StatFs> {
         Filesystem::statfs(self, path)
     }
 
     #[inline]
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota> {
         Filesystem::user_quota(self, path, uid)
     }
 
@@ -796,7 +796,7 @@ impl unix::Real {
     /// assert!(stat.bfree() <= stat.blocks());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
         Dispatch::statvfs(self, path.as_ref())
     }
 
@@ -818,7 +818,7 @@ impl unix::Real {
     /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         Dispatch::statfs(self, path.as_ref())
     }
 
@@ -839,7 +839,7 @@ impl unix::Real {
     /// println!("{} bytes used", quota.dqb_curspace());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         Dispatch::user_quota(self, path.as_ref(), uid)
     }
 
@@ -1419,15 +1419,15 @@ impl Dispatch for unix::Memory {
         unix::Memory::capabilities(self, path)
     }
 
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+    fn statvfs(&self, path: &Path) -> io::Result<StatVfs> {
         unix::Memory::statvfs(self, path)
     }
 
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+    fn statfs(&self, path: &Path) -> io::Result<StatFs> {
         unix::Memory::statfs(self, path)
     }
 
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota> {
         unix::Memory::user_quota(self, path, uid)
     }
 
@@ -1542,15 +1542,15 @@ impl Dispatch for unix::Staged {
         unix::Staged::capabilities(self, path)
     }
 
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+    fn statvfs(&self, path: &Path) -> io::Result<StatVfs> {
         unix::Staged::statvfs(self, path)
     }
 
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+    fn statfs(&self, path: &Path) -> io::Result<StatFs> {
         unix::Staged::statfs(self, path)
     }
 
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota> {
         unix::Staged::user_quota(self, path, uid)
     }
 

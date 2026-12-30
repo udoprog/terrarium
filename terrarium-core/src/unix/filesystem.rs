@@ -13,7 +13,7 @@ use crate::unix::SystemTime;
 use crate::unix::path;
 use crate::unix::rules::Rules;
 use crate::unix::vtable::VTable;
-use crate::unix::{Path, PathBuf};
+use crate::unix::{DiskQuota, Path, PathBuf, StatFs, StatVfs};
 use crate::vtable::call;
 use crate::{File, Lock};
 
@@ -465,7 +465,7 @@ impl Filesystem {
     /// assert!(stat.bfree() <= stat.blocks());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
         let Some(statvfs) = self.vtable.statvfs else {
             return Err(io::ErrorKind::Unsupported.into());
         };
@@ -496,7 +496,7 @@ impl Filesystem {
     /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         let Some(statfs) = self.vtable.statfs else {
             return Err(io::ErrorKind::Unsupported.into());
         };
@@ -532,7 +532,7 @@ impl Filesystem {
     /// println!("{} bytes used", quota.dqb_curspace());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         let Some(user_quota) = self.vtable.user_quota else {
             return Err(io::ErrorKind::Unsupported.into());
         };

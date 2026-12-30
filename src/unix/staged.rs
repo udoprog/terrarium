@@ -53,7 +53,7 @@ use crate::unix::filesystem::Dispatch;
 use crate::unix::filesystem::sealed::Sealed;
 use crate::unix::memory::{CaseFolding, Dir, Node, Overlay, Rules, Slot, Upper};
 use crate::unix::path::{self};
-use crate::unix::{Path, PathBuf};
+use crate::unix::{DiskQuota, Path, PathBuf, StatFs, StatVfs};
 use crate::{File, FileId, Kind, Lock};
 
 use crate::staged::common::{
@@ -3038,7 +3038,7 @@ impl Staged {
     /// assert_eq!(staged.statvfs(b"/file")?, base.statvfs(b"/")?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
         self.below(path.as_ref(), |base, path| base.statvfs(path))
     }
 
@@ -3061,7 +3061,7 @@ impl Staged {
     /// assert_eq!(staged.statfs(b"/file")?, base.statfs(b"/")?);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         self.below(path.as_ref(), |base, path| base.statfs(path))
     }
 
@@ -3078,15 +3078,15 @@ impl Staged {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::{self, UserQuota};
+    /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let base = unix::Memory::new();
-    /// base.set_user_quota(b"/", 1000, UserQuota::new().with_hard_limit(1 << 20))?;
+    /// base.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
     /// let staged = unix::Staged::new(base);
     /// assert_eq!(staged.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         self.below(path.as_ref(), |base, path| base.user_quota(path, uid))
     }
 

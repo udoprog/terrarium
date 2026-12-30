@@ -40,11 +40,13 @@ use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 use super::mount::{Content, Mount, Mounted, VirtualEntry, VirtualPath};
 use super::rules::{Rules, TrailingSeparators};
 #[cfg(feature = "memory")]
-use super::settings::{self, Settings, UserQuota};
+use super::settings::{self, QuotaConfig, Settings};
 #[cfg(feature = "memory")]
 use crate::unix::procfs::ProcFs;
 #[cfg(feature = "memory")]
 use crate::unix::sysfs::SysFs;
+#[cfg(feature = "memory")]
+use crate::unix::{DiskQuota, StatFs, StatVfs};
 
 type Name = Box<[u8]>;
 
@@ -2465,7 +2467,7 @@ impl Upper {
         &self,
         path: &Path,
         uid: u32,
-        quota: Option<UserQuota>,
+        quota: Option<QuotaConfig>,
     ) -> io::Result<()> {
         self.set_up(path, |settings| {
             match quota {
@@ -2476,7 +2478,7 @@ impl Upper {
     }
 
     #[cfg(feature = "memory")]
-    pub(crate) fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+    pub(crate) fn statvfs(&self, path: &Path) -> io::Result<StatVfs> {
         let mut state = guard(&self.state);
         let loc = state.resolve_location(path, true)?;
 
@@ -2494,24 +2496,24 @@ impl Upper {
     }
 
     #[cfg(feature = "memory")]
-    pub(crate) fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+    pub(crate) fn statfs(&self, path: &Path) -> io::Result<StatFs> {
         let mut state = guard(&self.state);
         let loc = state.resolve_location(path, true)?;
 
         if let Some(mounted) = state.mounted(&loc) {
-            return Ok(unix::Statfs::new(mounted.f_type()));
+            return Ok(StatFs::new(mounted.f_type()));
         }
 
         let device = state.location_device(&loc)?;
 
-        Ok(unix::Statfs::new(match state.settings.get(&device) {
+        Ok(StatFs::new(match state.settings.get(&device) {
             Some(settings) => settings.f_type,
             None => Settings::default().f_type,
         }))
     }
 
     #[cfg(feature = "memory")]
-    pub(crate) fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    pub(crate) fn user_quota(&self, path: &Path, uid: u32) -> io::Result<DiskQuota> {
         let mut state = guard(&self.state);
         let loc = state.resolve_location(path, true)?;
 
@@ -2523,7 +2525,7 @@ impl Upper {
         let settings = state.settings.get(&device);
 
         match settings.and_then(|settings| settings.quotas.get(&uid)) {
-            Some(quota) => Ok(quota.dqblk(state.used(device, Some(uid)))),
+            Some(quota) => Ok(quota.disk_quota(state.used(device, Some(uid)))),
             None => Err(no_quota()),
         }
     }

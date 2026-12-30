@@ -16,9 +16,9 @@ use crate::Capabilities;
 use crate::metadata::found;
 use crate::native::{self, NativeFilesystem, NativeStaged};
 #[cfg(target_os = "linux")]
-use crate::unix::{Dqblk, Statfs};
+use crate::unix::{DiskQuota, StatFs};
 #[cfg(unix)]
-use crate::unix::{FilesystemExt, Statvfs};
+use crate::unix::{FilesystemExt, StatVfs};
 use crate::{
     DirBuilder, File, FileTimes, Filesystem, Lock, Metadata, OpenOptions, Permissions, ReadDir,
 };
@@ -1232,7 +1232,7 @@ impl FilesystemExt for Staged {
     }
 
     #[inline]
-    fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<Statvfs> {
+    fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
         self.inner.statvfs(&*native::path(path.as_ref()))
     }
 }
@@ -1241,12 +1241,12 @@ impl FilesystemExt for Staged {
 #[cfg_attr(docsrs, doc(cfg(all(target_os = "linux", feature = "staged"))))]
 impl crate::linux::FilesystemExt for Staged {
     #[inline]
-    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<Statfs> {
+    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         self.inner.statfs(&*native::path(path.as_ref()))
     }
 
     #[inline]
-    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<Dqblk> {
+    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         self.inner.user_quota(&*native::path(path.as_ref()), uid)
     }
 }

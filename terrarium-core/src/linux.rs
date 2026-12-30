@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::backend::unix::Sealed;
 use crate::native;
-use crate::unix::{Dqblk, Statfs};
+use crate::unix::{DiskQuota, StatFs};
 
 /// What only Linux has of what a [`Filesystem`](crate::Filesystem) does. Those
 /// in [terrarium](https://docs.rs/terrarium) have it as well. It can't be
@@ -45,7 +45,7 @@ pub trait FilesystemExt: Sealed {
     /// assert_eq!(Real::new().statfs("/proc")?.f_type(), PROC_SUPER_MAGIC);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<Statfs> {
+    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         _ = path;
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -75,7 +75,7 @@ pub trait FilesystemExt: Sealed {
     /// println!("{} bytes used", quota.dqb_curspace());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<Dqblk> {
+    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         _ = (path, uid);
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -83,12 +83,12 @@ pub trait FilesystemExt: Sealed {
 
 impl FilesystemExt for crate::Filesystem {
     #[inline]
-    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<Statfs> {
+    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         self.inner.statfs(&*native::path(path.as_ref()))
     }
 
     #[inline]
-    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<Dqblk> {
+    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         self.inner.user_quota(&*native::path(path.as_ref()), uid)
     }
 }

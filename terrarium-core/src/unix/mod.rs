@@ -3,7 +3,7 @@
 //! gives more to the types for the platform that this is built for.
 
 mod dir_builder;
-mod dqblk;
+mod disk_quota;
 mod file_times;
 pub(crate) mod file_type;
 mod filesystem;
@@ -18,7 +18,7 @@ mod time;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;
-pub use self::dqblk::Dqblk;
+pub use self::disk_quota::DiskQuota;
 pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
@@ -27,7 +27,7 @@ pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
 pub use self::permissions::Permissions;
 pub use self::read_dir::{DirEntry, ReadDir};
-pub use self::statvfs::{Statfs, Statvfs};
+pub use self::statvfs::{StatFs, StatVfs};
 pub use self::time::SystemTime;
 
 #[cfg(unix)]
@@ -101,7 +101,7 @@ pub trait FilesystemExt: Sealed {
     /// assert!(stat.bfree() <= stat.blocks());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<Statvfs> {
+    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<StatVfs> {
         _ = path;
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -115,7 +115,7 @@ impl FilesystemExt for crate::Filesystem {
     }
 
     #[inline]
-    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<Statvfs> {
+    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<StatVfs> {
         self.inner.statvfs(&*native::path(path.as_ref()))
     }
 }

@@ -17,9 +17,9 @@ use crate::Capabilities;
 use crate::metadata::{Stat, found};
 use crate::native::{self, NativeReal};
 #[cfg(target_os = "linux")]
-use crate::unix::{Dqblk, Statfs};
+use crate::unix::{DiskQuota, StatFs};
 #[cfg(unix)]
-use crate::unix::{FilesystemExt, Statvfs};
+use crate::unix::{FilesystemExt, StatVfs};
 use crate::{DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Permissions, ReadDir};
 
 /// What is known about a file of the operating system, the way that the
@@ -972,7 +972,7 @@ impl FilesystemExt for Real {
     }
 
     #[inline]
-    fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<Statvfs> {
+    fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
         NativeReal::new().statvfs(&*native::path(path.as_ref()))
     }
 }
@@ -981,12 +981,12 @@ impl FilesystemExt for Real {
 #[cfg_attr(docsrs, doc(cfg(target_os = "linux")))]
 impl crate::linux::FilesystemExt for Real {
     #[inline]
-    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<Statfs> {
+    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
         NativeReal::new().statfs(&*native::path(path.as_ref()))
     }
 
     #[inline]
-    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<Dqblk> {
+    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
         NativeReal::new().user_quota(&*native::path(path.as_ref()), uid)
     }
 }

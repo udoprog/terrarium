@@ -9,6 +9,7 @@ use std::sync::Arc;
 use terrarium_core::backend::{
     self, AnyPermissions, FileVTable, FileVTableBuilder, Kind, LockVTable, Stat, Times,
 };
+use terrarium_core::unix::{DiskQuota, StatFs, StatVfs};
 use terrarium_core::{File, FileId, Lock, unix, windows};
 
 /// What is erased, which is kept by as many as there are clones.
@@ -91,15 +92,10 @@ static UNIX: backend::unix::VTable = UNIX_BUILDER
     .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
-    .statvfs(|_, _| {
-        Ok(unix::Statvfs::new(1)
-            .with_blocks(2)
-            .with_bfree(3)
-            .with_bavail(4))
-    })
-    .statfs(|_, _| Ok(unix::Statfs::new(5)))
+    .statvfs(|_, _| Ok(StatVfs::new(1).with_blocks(2).with_bfree(3).with_bavail(4)))
+    .statfs(|_, _| Ok(StatFs::new(5)))
     .user_quota(|_, _, uid| {
-        Ok(unix::Dqblk::new(uid.into())
+        Ok(DiskQuota::new(uid.into())
             .with_dqb_bhardlimit(6)
             .with_dqb_bsoftlimit(7))
     })
@@ -660,9 +656,9 @@ fn auto_traits() {
     all::<unix::DirBuilder>();
     all::<unix::FileTimes>();
     all::<unix::PathBuf>();
-    all::<unix::Statvfs>();
-    all::<unix::Statfs>();
-    all::<unix::Dqblk>();
+    all::<StatVfs>();
+    all::<StatFs>();
+    all::<DiskQuota>();
     moved::<unix::ReadDir>();
     all::<windows::Filesystem>();
     all::<windows::Metadata>();

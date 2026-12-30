@@ -13,7 +13,7 @@ pub(crate) use self::rules::Rules;
 #[cfg(feature = "memory")]
 pub use self::rules::TrailingSeparators;
 #[cfg(feature = "memory")]
-pub use self::settings::UserQuota;
+pub use self::settings::QuotaConfig;
 pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
@@ -31,7 +31,7 @@ mod public {
     use crate::metadata::Owner;
     use crate::unix;
     use crate::unix::filesystem::Dispatch;
-    use crate::unix::{CaseFolding, TrailingSeparators, UserQuota};
+    use crate::unix::{CaseFolding, DiskQuota, QuotaConfig, StatFs, StatVfs, TrailingSeparators};
     use crate::unix::{Path, PathBuf};
     use crate::{Clock, File, Lock, Operation};
 
@@ -480,8 +480,8 @@ mod public {
         /// only the superuser can use, which is how much less [`bavail`] is than
         /// [`bfree`], rounded up to whole blocks. To begin with there are none.
         ///
-        /// [`bavail`]: unix::Statvfs::bavail
-        /// [`bfree`]: unix::Statvfs::bfree
+        /// [`bavail`]: StatVfs::bavail
+        /// [`bfree`]: StatVfs::bfree
         ///
         /// # Errors
         ///
@@ -509,7 +509,7 @@ mod public {
         /// Set what type of filesystem a path is on, which is the [`f_type`] that
         /// [`Memory::statfs`] gives. To begin with it is that of tmpfs, `0x01021994`.
         ///
-        /// [`f_type`]: unix::Statfs::f_type
+        /// [`f_type`]: StatFs::f_type
         ///
         /// # Errors
         ///
@@ -548,10 +548,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::unix::{self, UserQuota};
+        /// use terrarium::unix::{self, QuotaConfig};
         ///
         /// let fs = unix::Memory::new();
-        /// fs.set_user_quota(b"/", 1000, UserQuota::new().with_hard_limit(1 << 20))?;
+        /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
         /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
         /// # Ok::<(), std::io::Error>(())
         /// ```
@@ -559,7 +559,7 @@ mod public {
             &self,
             path: impl AsRef<Path>,
             uid: u32,
-            quota: UserQuota,
+            quota: QuotaConfig,
         ) -> io::Result<()> {
             self.inner.set_user_quota(path.as_ref(), uid, Some(quota))
         }
@@ -576,10 +576,10 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::unix::{self, UserQuota};
+        /// use terrarium::unix::{self, QuotaConfig};
         ///
         /// let fs = unix::Memory::new();
-        /// fs.set_user_quota(b"/", 1000, UserQuota::new())?;
+        /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
         /// fs.clear_user_quota(b"/", 1000)?;
         /// assert!(fs.user_quota(b"/", 1000).is_err());
         /// # Ok::<(), std::io::Error>(())
@@ -1263,7 +1263,7 @@ mod public {
         /// assert_eq!(fs.statvfs(b"/")?.bfree(), before.bfree() - 1);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+        pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
             self.inner.statvfs(path.as_ref())
         }
 
@@ -1286,7 +1286,7 @@ mod public {
         /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+        pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
             self.inner.statfs(path.as_ref())
         }
 
@@ -1305,18 +1305,18 @@ mod public {
         /// # Examples
         ///
         /// ```
-        /// use terrarium::unix::{self, UserQuota};
+        /// use terrarium::unix::{self, QuotaConfig};
         ///
         /// let fs = unix::Memory::new();
         /// assert!(fs.user_quota(b"/", 1000).is_err());
         ///
-        /// fs.set_user_quota(b"/", 1000, UserQuota::new())?;
+        /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
         /// fs.put(b"/file", b"hello")?;
         /// fs.set_owner(b"/file", 1000, 1000)?;
         /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_curspace(), 4096);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+        pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {
             self.inner.user_quota(path.as_ref(), uid)
         }
 
