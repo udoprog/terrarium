@@ -23,11 +23,20 @@ use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list,
 ///
 /// Created by [`unix::Memory::add_sysfs`](crate::unix::Memory::add_sysfs).
 /// Clones share the same underlying state; updates made through any handle are
-/// immediately visible on subsequent reads.
+/// visible the next time that something is looked at or opened.
 ///
-/// Virtual files synthesized by `SysFs` report `len() == 0` in metadata (like
-/// Linux cgroup v2 virtual files), while reading them returns the full
-/// synthesized bytes.
+/// The mount is empty to begin with. Each CPU list and cgroup appears once it
+/// is set, along with the directories that it is in. Anything that is not
+/// emulated can be added with [`Self::set_raw`].
+///
+/// It is read-only, and its [files], [precedence], [times] and [staging] work
+/// like those of a [`ProcFs`].
+///
+/// [`ProcFs`]: crate::unix::ProcFs
+/// [files]: crate::unix::ProcFs#files
+/// [precedence]: crate::unix::ProcFs#precedence
+/// [staging]: crate::unix::ProcFs#staging
+/// [times]: crate::unix::ProcFs#times
 ///
 /// # Examples
 ///
@@ -65,7 +74,7 @@ impl fmt::Debug for SysFs {
     }
 }
 
-/// Hard memory limit synthesized into `memory.max`.
+/// Hard memory limit synthesized into `memory.max`. It is not enforced.
 ///
 /// # Examples
 ///
@@ -100,6 +109,9 @@ impl MemoryLimit {
 }
 
 /// Cgroup v2 memory breakdown synthesized into `memory.stat`.
+///
+/// Only counters that have been set are there: `anon`, `file` and `shmem`
+/// first, then the others by name.
 ///
 /// # Examples
 ///
@@ -139,10 +151,17 @@ impl MemoryStat {
     /// # Examples
     ///
     /// ```
-    /// use terrarium::unix::MemoryStat;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Cgroup, MemoryStat};
     ///
-    /// let stat = MemoryStat::new().with_file(1024);
-    /// assert_eq!(stat, MemoryStat::default().with_file(1024));
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new()));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "");
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub fn new() -> Self {
@@ -218,7 +237,8 @@ impl MemoryStat {
         self
     }
 
-    /// Add an arbitrary `key value` counter line.
+    /// Add an arbitrary `key value` counter line, replacing any other with the
+    /// same key.
     ///
     /// # Examples
     ///
@@ -274,7 +294,7 @@ impl MemoryStat {
 }
 
 /// Cgroup v2 memory event counters synthesized into `memory.events` and
-/// `memory.events.local`.
+/// `memory.events.local`, where all of them are always there.
 ///
 /// # Examples
 ///
@@ -486,6 +506,9 @@ impl MemoryEvents {
 /// Each attribute file appears only when configured. Constructed with
 /// [`Cgroup::new`] and `with_*` builders, or edited in place inside
 /// [`SysFs::edit_cgroup`] with `set_*` methods.
+///
+/// Values are shown as they are set. They are not derived from those of other
+/// cgroups or from the processes of a [`ProcFs`](crate::unix::ProcFs).
 ///
 /// # Examples
 ///
@@ -964,7 +987,7 @@ impl SysFs {
         Self::default()
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/online`.
+    /// Set or remove `<mount>/devices/system/cpu/online`, given in any order.
     ///
     /// # Examples
     ///
@@ -986,7 +1009,7 @@ impl SysFs {
         state.online_cpus = cpus.map(<[usize]>::to_vec);
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/possible`.
+    /// Set or remove `<mount>/devices/system/cpu/possible`, given in any order.
     ///
     /// # Examples
     ///
@@ -1008,7 +1031,7 @@ impl SysFs {
         state.possible_cpus = cpus.map(<[usize]>::to_vec);
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/present`.
+    /// Set or remove `<mount>/devices/system/cpu/present`, given in any order.
     ///
     /// # Examples
     ///
@@ -1032,9 +1055,10 @@ impl SysFs {
 
     /// Insert or replace the cgroup at `<mount>/fs/cgroup/<path>`.
     ///
-    /// Pass `b""` or `b"/"` for the root cgroup. Intermediate ancestor slice
-    /// directories are synthesized automatically. Returns `false` if `path`
-    /// contains `.`, `..`, or NUL bytes.
+    /// Pass `b""` or `b"/"` for the root cgroup; a leading `/` makes no
+    /// difference. Ancestors that have not been set are empty directories apart
+    /// from what is below them. Returns `false` and does nothing if `path` has a
+    /// `.` or `..` component or contains a NUL byte.
     ///
     /// # Examples
     ///
@@ -1066,7 +1090,11 @@ impl SysFs {
     }
 
     /// Mutate the cgroup at `<mount>/fs/cgroup/<path>` in place, returning
-    /// `true` if one existed.
+    /// `true` if one existed, which does not include ancestors that have not been
+    /// set.
+    ///
+    /// The mount is locked while `f` runs, so using it in there, through a handle
+    /// or the filesystem, is a deadlock.
     ///
     /// # Examples
     ///
@@ -1100,7 +1128,8 @@ impl SysFs {
         }
     }
 
-    /// Remove the cgroup at `<mount>/fs/cgroup/<path>`.
+    /// Remove the cgroup at `<mount>/fs/cgroup/<path>`. Those below it stay, and
+    /// so does its directory if there are any.
     ///
     /// # Examples
     ///
@@ -1123,7 +1152,10 @@ impl SysFs {
     /// Set raw bytes for an arbitrary mount-relative file path (creating
     /// intermediate directories automatically).
     ///
-    /// Returns `false` if `path` is empty or contains `.`, `..`, or NUL bytes.
+    /// This replaces a structured entry at the same path, see
+    /// [precedence](crate::unix::ProcFs#precedence). Returns `false` and does
+    /// nothing if `path` is empty, has a `.` or `..` component, or contains a NUL
+    /// byte.
     ///
     /// # Examples
     ///
@@ -1152,7 +1184,8 @@ impl SysFs {
         true
     }
 
-    /// Remove a raw file previously added with [`Self::set_raw`].
+    /// Remove a raw file previously added with [`Self::set_raw`], which brings back
+    /// a structured entry that it replaced.
     ///
     /// # Examples
     ///

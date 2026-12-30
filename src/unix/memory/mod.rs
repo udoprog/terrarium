@@ -52,6 +52,7 @@ mod public {
     /// when it was changed. A directory's times both move whenever something in it
     /// gets or loses a name. Give it a [`Clock::manual`] or a [`Clock::frozen`]
     /// with [`Memory::set_clock`] to have time move only when a test moves it.
+    /// What is in a virtual mount has [times of its own](crate::unix::ProcFs#times).
     ///
     /// [`Memory`]: crate::Memory
     ///
@@ -638,7 +639,8 @@ mod public {
         ///
         /// Returns a cloneable [`ProcFs`](crate::unix::ProcFs) handle whose
         /// structured state is synthesized into virtual files, directories, and
-        /// symbolic links on every read.
+        /// symbolic links on every read. It is empty until something is added
+        /// through the handle, and read-only through the filesystem.
         ///
         /// # Errors
         ///
@@ -673,7 +675,8 @@ mod public {
         ///
         /// Returns a cloneable [`SysFs`](crate::unix::SysFs) handle whose CPU
         /// topology and cgroup v2 state are synthesized into virtual files and
-        /// directories on every read.
+        /// directories on every read. It is empty until something is added
+        /// through the handle, and read-only through the filesystem.
         ///
         /// # Errors
         ///

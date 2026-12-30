@@ -132,6 +132,10 @@ impl Clock {
     /// again if its size stays the same, as with a real filesystem whose clock
     /// is too coarse to tell the changes apart.
     ///
+    /// The exception is what is in a virtual mount, like that of
+    /// `unix::Memory::add_procfs`, which gets a time at least a nanosecond later
+    /// whenever it is seen to have changed.
+    ///
     /// [`Staged`]: crate::Staged
     ///
     /// # Examples

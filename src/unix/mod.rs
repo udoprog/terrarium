@@ -11,6 +11,9 @@
 //!   when this is built for Unix. It calls the C library directly, so that a
 //!   path does not have to be allocated to be used.
 //!
+//! A [`Memory`] can also have a structured `/proc` and `/sys` that a test
+//! changes as it goes, with [`Memory::add_procfs`] and [`Memory::add_sysfs`].
+//!
 //! What they say about what is in them is a [`Metadata`], a [`FileType`], a
 //! [`ReadDir`] and a [`DirEntry`], and files are opened with
 //! [`OpenOptions`].

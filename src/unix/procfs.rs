@@ -24,10 +24,46 @@ use crate::unix::{Path, PathBuf};
 ///
 /// Created by [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs).
 /// Clones share the same underlying state; updates made through any handle are
-/// immediately visible on subsequent reads.
+/// visible the next time that something is looked at or opened.
 ///
-/// Virtual files synthesized by `ProcFs` report `len() == 0` in metadata (like
-/// Linux `/proc` files), while reading them returns the full synthesized bytes.
+/// The mount is empty to begin with. Processes appear when inserted, and
+/// `self` and each system-wide file once set, until they are set to `None`.
+/// Only the files and fields documented here are emulated; anything else can
+/// be added with [`Self::set_raw`].
+///
+/// # Files
+///
+/// The mount is read-only, so changing what is in it through the filesystem
+/// fails, in most cases with [`PermissionDenied`].
+///
+/// Files report `len() == 0` in metadata, like on Linux, while reading them
+/// returns all of their content and seeking from the end goes by its actual
+/// length. An open file keeps the content from when it was opened, but its
+/// metadata follows what is at its path.
+///
+/// # Precedence
+///
+/// A raw file replaces a structured entry at the same path, along with
+/// everything below it. A structured entry in turn goes before a directory
+/// that is only there because raw files are in it, so nothing is found below a
+/// structured file or link.
+///
+/// # Times
+///
+/// An entry keeps its times until its own content changes, which for a
+/// directory is the names and kinds of what is in it. It gets its new time
+/// from the [`Clock`] when it is next looked at, not when the change was made,
+/// and always at least a nanosecond later than its last one, even if the clock
+/// is [frozen](crate::Clock::frozen) or has been set back.
+///
+/// # Staging
+///
+/// A `Staged` on top does not know that the mount is read-only. It may accept
+/// changes in it, which only fail once they are applied, and by then what was
+/// staged before them may have been done.
+///
+/// [`Clock`]: crate::Clock
+/// [`PermissionDenied`]: std::io::ErrorKind::PermissionDenied
 ///
 /// # Examples
 ///
@@ -63,7 +99,7 @@ impl fmt::Debug for ProcFs {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum Exe {
-    /// Derive `exe` from the first non-empty entry of `args`.
+    /// Derive `exe` from the first entry of `args`, unless it is empty.
     #[default]
     FromArgs,
     /// Explicitly configured `exe` target.
@@ -77,6 +113,17 @@ enum Exe {
 /// Constructed with [`Process::new`] and configured via fluent `with_*` builder
 /// methods, or mutated in place inside [`ProcFs::edit_process`] with `set_*`
 /// methods.
+///
+/// `stat`, `status`, `cmdline`, `environ` and the directory `fd` are always
+/// there, while `cgroup`, `exe` and `cwd` are only there if they have a value.
+///
+/// * `stat` ends after its 24th field, `rss`. Fields without a setter have
+///   fixed values.
+/// * `status` only has `Name`, `State` (just the character), `Pid`, `PPid` and,
+///   if set, `Cpus_allowed_list`.
+/// * Links are ordinary symbolic links, so a relative target is relative to
+///   the directory that the link is in, and one like `socket:[1]` can be read
+///   but not followed.
 ///
 /// # Examples
 ///
@@ -126,7 +173,8 @@ impl Default for Process {
 
 impl Process {
     /// Construct a default sleeping process (`state = 'S'`, `ppid = 0`,
-    /// `pgrp` and `session` defaulting to its PID when inserted).
+    /// `pgrp` and `session` defaulting to its PID when inserted), with no
+    /// arguments, environment, open files or optional entries.
     ///
     /// # Examples
     ///
@@ -233,8 +281,11 @@ impl Process {
         self
     }
 
-    /// Set an explicit command name (`comm`). Derived from the basename of
-    /// `args[0]` or `exe` when unset.
+    /// Set an explicit command name (`comm`). When unset, it is the basename of
+    /// the first argument, or of `exe` if there are no arguments.
+    ///
+    /// It is used as it is, and neither cut off after 15 bytes nor escaped like
+    /// on Linux.
     ///
     /// # Examples
     ///
@@ -307,7 +358,9 @@ impl Process {
     /// Set the command-line arguments synthesized into `<pid>/cmdline`.
     ///
     /// Unless [`Self::with_exe`] or [`Self::without_exe`] is used, `<pid>/exe`
-    /// defaults to the first non-empty argument.
+    /// links to the first argument as it is, or is absent if that is empty. It
+    /// is not searched for in `PATH`, so for `sh` the link is relative and does
+    /// not lead to an executable. Use [`Self::with_exe`] if it has to.
     ///
     /// # Examples
     ///
@@ -398,6 +451,8 @@ impl Process {
 
     /// Append an environment variable entry synthesized into `<pid>/environ`.
     ///
+    /// An entry with the same key is kept, not replaced.
+    ///
     /// # Examples
     ///
     /// ```
@@ -421,6 +476,10 @@ impl Process {
 
     /// Set the cgroup v2 path synthesized into `<pid>/cgroup`.
     ///
+    /// It is written as `0::<path>`, with a leading `/` added if it is missing.
+    /// A value that starts with `0::` or has several lines is taken to be the
+    /// content of the file instead.
+    ///
     /// # Examples
     ///
     /// ```
@@ -442,7 +501,8 @@ impl Process {
         self
     }
 
-    /// Set the allowed CPU list (`Cpus_allowed_list`) in `<pid>/status`.
+    /// Set the allowed CPU list (`Cpus_allowed_list`) in `<pid>/status`, in any
+    /// order.
     ///
     /// # Examples
     ///
@@ -508,7 +568,8 @@ impl Process {
         self
     }
 
-    /// Update or reset the process group ID (`pgrp`) in place.
+    /// Update the process group ID (`pgrp`) in place, or reset it to the default
+    /// with `None`.
     ///
     /// # Examples
     ///
@@ -531,7 +592,8 @@ impl Process {
         self
     }
 
-    /// Update or reset the session ID (`session`) in place.
+    /// Update the session ID (`session`) in place, or reset it to the default
+    /// with `None`.
     ///
     /// # Examples
     ///
@@ -554,7 +616,8 @@ impl Process {
         self
     }
 
-    /// Update or clear the command name (`comm`) in place.
+    /// Update the command name (`comm`) in place, or derive it with `None`. See
+    /// [`Self::with_comm`].
     ///
     /// # Examples
     ///
@@ -623,7 +686,8 @@ impl Process {
         self
     }
 
-    /// Replace the command-line arguments in place.
+    /// Replace the command-line arguments in place, which also changes `exe`
+    /// unless it was set. See [`Self::with_args`].
     ///
     /// # Examples
     ///
@@ -650,7 +714,8 @@ impl Process {
         self
     }
 
-    /// Set or omit the `<pid>/exe` symbolic link target in place.
+    /// Set the `<pid>/exe` symbolic link target in place, or omit the link with
+    /// `None`, whatever the arguments are.
     ///
     /// # Examples
     ///
@@ -693,7 +758,8 @@ impl Process {
         self
     }
 
-    /// Append an environment variable entry in place.
+    /// Append an environment variable entry in place. An entry with the same key
+    /// is kept, not replaced.
     ///
     /// # Examples
     ///
@@ -740,7 +806,7 @@ impl Process {
         self
     }
 
-    /// Set or clear the cgroup v2 path in place.
+    /// Set or clear the cgroup v2 path in place. See [`Self::with_cgroup`].
     ///
     /// # Examples
     ///
@@ -925,8 +991,11 @@ impl Process {
 
 /// Memory statistics synthesized into `<mount>/meminfo`.
 ///
-/// All sizes are specified in **bytes** and formatted in KiB (`bytes / 1024`)
+/// All sizes are specified in **bytes** and formatted in KiB, rounded down,
 /// with the `kB` suffix used by Linux `/proc/meminfo`.
+///
+/// Only `MemTotal`, `MemAvailable` and, if set, `SwapTotal` and `SwapFree` are
+/// there.
 ///
 /// # Examples
 ///
@@ -1072,7 +1141,7 @@ impl MemInfo {
     }
 }
 
-/// System load averages synthesized into `<mount>/loadavg`.
+/// System load averages synthesized into `<mount>/loadavg`, with two decimals.
 ///
 /// # Examples
 ///
@@ -1189,6 +1258,8 @@ impl LoadAvg {
 
 /// Kernel-wide statistics synthesized into `<mount>/stat`.
 ///
+/// This only has a `cpu` line, which is all zeros, and `btime`.
+///
 /// # Examples
 ///
 /// ```
@@ -1260,7 +1331,8 @@ impl ProcStat {
     }
 }
 
-/// One PSI stall metric line (`avg10`, `avg60`, `avg300`, `total`).
+/// One PSI stall metric line (`avg10`, `avg60`, `avg300`, `total`), whose
+/// averages are percentages.
 ///
 /// # Examples
 ///
@@ -1437,6 +1509,8 @@ impl MemoryPressure {
 
 /// One IPv4 TCP socket row synthesized into `<mount>/net/tcp`.
 ///
+/// Columns without a setter, such as the queues and timers, have fixed values.
+///
 /// # Examples
 ///
 /// ```
@@ -1481,15 +1555,17 @@ impl TcpEntry {
     ///
     /// ```
     /// use core::net::Ipv4Addr;
-    /// use terrarium::unix::TcpEntry;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
     ///
-    /// let entry = TcpEntry::new(Ipv4Addr::LOCALHOST, 80)
-    ///     .with_remote(Ipv4Addr::LOCALHOST, 40000)
-    ///     .with_state(TcpEntry::ESTABLISHED)
-    ///     .with_inode(99);
-    /// assert_eq!(entry, TcpEntry::listen(Ipv4Addr::LOCALHOST, 80, 99)
-    ///     .with_remote(Ipv4Addr::LOCALHOST, 40000)
-    ///     .with_state(TcpEntry::ESTABLISHED));
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![TcpEntry::new(Ipv4Addr::UNSPECIFIED, 80)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains("0: 00000000:0050 00000000:0000 0A "));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn new(local_addr: Ipv4Addr, local_port: u16) -> Self {
@@ -1527,18 +1603,28 @@ impl TcpEntry {
         Self::new(local_addr, local_port).with_inode(inode)
     }
 
-    /// Set the remote IPv4 address and port.
+    /// Set the remote IPv4 address and port, which are zero otherwise. This does
+    /// not change the state.
     ///
     /// # Examples
     ///
     /// ```
     /// use core::net::Ipv4Addr;
-    /// use terrarium::unix::TcpEntry;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, TcpEntry};
     ///
-    /// let entry = TcpEntry::new(Ipv4Addr::LOCALHOST, 8080)
-    ///     .with_remote(Ipv4Addr::LOCALHOST, 54321);
-    /// assert_eq!(entry, TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 0)
-    ///     .with_remote(Ipv4Addr::LOCALHOST, 54321));
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp(Some(vec![
+    ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 8080)
+    ///         .with_remote(Ipv4Addr::LOCALHOST, 54321)
+    ///         .with_state(TcpEntry::ESTABLISHED),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":D431 01 "));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn with_remote(mut self, addr: Ipv4Addr, port: u16) -> Self {
@@ -1629,6 +1715,8 @@ impl TcpEntry {
 
 /// One IPv6 TCP socket row synthesized into `<mount>/net/tcp6`.
 ///
+/// Columns without a setter, such as the queues and timers, have fixed values.
+///
 /// # Examples
 ///
 /// ```
@@ -1670,10 +1758,18 @@ impl Tcp6Entry {
     ///
     /// ```
     /// use core::net::Ipv6Addr;
-    /// use terrarium::unix::Tcp6Entry;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
     ///
-    /// let entry = Tcp6Entry::new(Ipv6Addr::LOCALHOST, 443).with_inode(10);
-    /// assert_eq!(entry, Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 443, 10));
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::new(Ipv6Addr::LOCALHOST, 443)]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":01BB "));
+    /// assert!(text.contains(":0000 0A "));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn new(local_addr: Ipv6Addr, local_port: u16) -> Self {
@@ -1711,18 +1807,28 @@ impl Tcp6Entry {
         Self::new(local_addr, local_port).with_inode(inode)
     }
 
-    /// Set the remote IPv6 address and port.
+    /// Set the remote IPv6 address and port, which are zero otherwise. This does
+    /// not change the state.
     ///
     /// # Examples
     ///
     /// ```
     /// use core::net::Ipv6Addr;
-    /// use terrarium::unix::Tcp6Entry;
+    /// use std::io::Read;
+    /// use terrarium::unix::{self, Tcp6Entry};
     ///
-    /// let entry = Tcp6Entry::new(Ipv6Addr::LOCALHOST, 8080)
-    ///     .with_remote(Ipv6Addr::LOCALHOST, 54321);
-    /// assert_eq!(entry, Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 0)
-    ///     .with_remote(Ipv6Addr::LOCALHOST, 54321));
+    /// let fs = unix::Memory::new();
+    /// let procfs = fs.add_procfs(b"/proc")?;
+    /// procfs.set_tcp6(Some(vec![
+    ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 8080)
+    ///         .with_remote(Ipv6Addr::LOCALHOST, 54321)
+    ///         .with_state(Tcp6Entry::ESTABLISHED),
+    /// ]));
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
+    /// assert!(text.contains(":D431 01 "));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn with_remote(mut self, addr: Ipv6Addr, port: u16) -> Self {
@@ -1869,10 +1975,17 @@ fn format_tcp6(entries: &[Tcp6Entry]) -> Vec<u8> {
 /// # Examples
 ///
 /// ```
-/// use terrarium::unix::{LockAccess, LockKind, ProcLock};
+/// use std::io::Read;
+/// use terrarium::unix::{self, LockAccess, LockKind, ProcLock};
 ///
-/// let lock = ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99);
-/// assert_eq!(lock, ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99));
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_locks(Some(vec![ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99)]));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+/// assert!(text.starts_with("1: POSIX "));
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockKind {
@@ -1901,9 +2014,10 @@ impl LockKind {
 /// ```
 /// use terrarium::unix::{LockAccess, LockKind, LockMode, ProcLock};
 ///
-/// let lock = ProcLock::new(LockKind::Flock, LockAccess::Write, 12, 99)
-///     .with_mode(LockMode::Advisory);
-/// assert_eq!(lock, ProcLock::new(LockKind::Flock, LockAccess::Write, 12, 99));
+/// // Locks are advisory unless something else is asked for.
+/// let lock = ProcLock::new(LockKind::Posix, LockAccess::Write, 12, 99);
+/// assert_eq!(lock, lock.with_mode(LockMode::Advisory));
+/// assert_ne!(lock, lock.with_mode(LockMode::Mandatory));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
@@ -1927,10 +2041,17 @@ impl LockMode {
 /// # Examples
 ///
 /// ```
-/// use terrarium::unix::{LockAccess, ProcLock};
+/// use std::io::Read;
+/// use terrarium::unix::{self, LockAccess, ProcLock};
 ///
-/// let lock = ProcLock::flock(LockAccess::Write, 42, 0, 0, 123);
-/// assert_eq!(lock, ProcLock::flock(LockAccess::Write, 42, 0, 0, 123));
+/// let fs = unix::Memory::new();
+/// let procfs = fs.add_procfs(b"/proc")?;
+/// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Read, 42, 0, 0, 123)]));
+///
+/// let mut text = String::new();
+/// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
+/// assert!(text.contains(" READ 42 "));
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockAccess {
@@ -1950,6 +2071,9 @@ impl LockAccess {
 }
 
 /// One file lock entry synthesized into `<mount>/locks`.
+///
+/// Entries are numbered in order, and always cover the whole file (`0 EOF`).
+/// They are only listed, and do not lock anything in the filesystem.
 ///
 /// # Examples
 ///
@@ -2174,6 +2298,9 @@ impl ProcFs {
     /// Configure the current process ID, exposing `<mount>/self` as a symbolic
     /// link to `<pid>` when `Some`.
     ///
+    /// This does not insert a process, so the link leads nowhere until there is
+    /// one with that ID.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2212,8 +2339,8 @@ impl ProcFs {
 
     /// Set the parent process ID (`ppid`) of the current process.
     ///
-    /// If no current process is configured yet, sets `current_pid` to `1` and
-    /// inserts a default process entry for it.
+    /// If no current process is configured yet, its ID becomes `1`. A default
+    /// process entry is inserted if it has none.
     ///
     /// # Examples
     ///
@@ -2237,8 +2364,8 @@ impl ProcFs {
 
     /// Set or clear the current process's cgroup v2 path (`<mount>/self/cgroup`).
     ///
-    /// When `Some`, ensures a current process entry exists (defaulting to PID `1`
-    /// if `current_pid` was unset).
+    /// When `Some`, ensures a current process entry exists like
+    /// [`Self::set_parent_pid`].
     ///
     /// # Examples
     ///
@@ -2275,8 +2402,8 @@ impl ProcFs {
     /// Set or clear the current process's allowed CPUs (`Cpus_allowed_list` in
     /// `<mount>/self/status`).
     ///
-    /// When `Some`, ensures a current process entry exists (defaulting to PID `1`
-    /// if `current_pid` was unset).
+    /// When `Some`, ensures a current process entry exists like
+    /// [`Self::set_parent_pid`].
     ///
     /// # Examples
     ///
@@ -2312,6 +2439,8 @@ impl ProcFs {
 
     /// Insert or replace the process entry at `<mount>/<pid>`.
     ///
+    /// Any `pid` is accepted, including `0` and those above the limit on Linux.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2330,6 +2459,9 @@ impl ProcFs {
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
     /// if the process existed.
+    ///
+    /// The mount is locked while `f` runs, so using it in there, through a handle
+    /// or the filesystem, is a deadlock.
     ///
     /// # Examples
     ///
@@ -2359,7 +2491,8 @@ impl ProcFs {
         }
     }
 
-    /// Remove the process entry at `<mount>/<pid>`.
+    /// Remove the process entry at `<mount>/<pid>`. If it is the current one,
+    /// `<mount>/self` stays and leads nowhere.
     ///
     /// # Examples
     ///
@@ -2581,13 +2714,15 @@ impl ProcFs {
     /// Set raw bytes for an arbitrary mount-relative file path (creating
     /// intermediate directories automatically).
     ///
-    /// Returns `false` if `path` is empty or contains `.`, `..`, or NUL bytes.
+    /// This replaces a structured entry at the same path, see
+    /// [precedence](Self#precedence). Returns `false` and does nothing if `path`
+    /// is empty, has a `.` or `..` component, or contains a NUL byte.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix;
+    /// use terrarium::unix::{self, ProcStat};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
@@ -2596,6 +2731,13 @@ impl ProcFs {
     /// let mut text = String::new();
     /// fs.open(b"/proc/sys/kernel/pid_max")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "4194304\n");
+    ///
+    /// procfs.set_stat(Some(ProcStat::new()));
+    /// procfs.set_raw(b"stat", b"btime 1\n".to_vec());
+    ///
+    /// let mut text = String::new();
+    /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
+    /// assert_eq!(text, "btime 1\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> bool {
@@ -2609,7 +2751,8 @@ impl ProcFs {
         true
     }
 
-    /// Remove a raw file previously added with [`Self::set_raw`].
+    /// Remove a raw file previously added with [`Self::set_raw`], which brings back
+    /// a structured entry that it replaced.
     ///
     /// # Examples
     ///

@@ -1,5 +1,5 @@
 use core::net::{Ipv4Addr, Ipv6Addr};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use alloc::string::String;
@@ -896,5 +896,43 @@ fn staged_copy_only_conflicts_if_the_virtual_file_has_changed() {
             let fs = unix::Filesystem::from(base);
             assert_eq!(read_text(&fs, b"/copy"), read_text(&fs, b"/proc/meminfo"));
         }
+    }
+}
+
+#[test]
+fn an_open_file_keeps_its_content_and_seeks_by_its_length() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_raw(b"version", b"one\n".to_vec());
+
+    let mut file = mem.open(b"/proc/version").unwrap();
+    procfs.set_raw(b"version", b"other\n".to_vec());
+
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    assert_eq!(file.seek(SeekFrom::End(-2)).unwrap(), 2);
+
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "e\n");
+}
+
+#[cfg(feature = "staged")]
+#[test]
+fn staged_accepts_changes_in_a_mount_that_only_fail_when_applied() {
+    let base = unix::Memory::new();
+    let procfs = base.add_procfs(b"/proc").unwrap();
+    procfs.set_raw(b"version", b"one\n".to_vec());
+
+    for path in [&b"/proc/version"[..], b"/proc/new"] {
+        let staged = unix::Staged::new(base.clone());
+        let fs = unix::Filesystem::from(staged.clone());
+        let mut options = unix::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        fs.open_with(b"/before", &options).unwrap();
+        fs.open_with(path, &options).unwrap();
+        let error = staged.apply().unwrap_err();
+        assert!(matches!(error.reason, crate::Reason::Failed(..)), "{error}");
+        assert!(base.exists(b"/before"));
+        assert_eq!(read_text(&base.clone().into(), b"/proc/version"), "one\n");
     }
 }

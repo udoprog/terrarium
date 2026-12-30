@@ -38,6 +38,9 @@ them.
   [`Memory::fail`] and [`Memory::fail_reads`], to refuse a change or do
   something right before it with [`Memory::before_change`], and to have a
   directory be another filesystem with [`Memory::add_filesystem`].
+* **`/proc` and `/sys` on any machine.** [`unix::Memory::add_procfs`] and
+  [`unix::Memory::add_sysfs`] mount processes, memory, sockets and cgroups
+  that a test describes and changes as it goes.
 * **Safe changes.** [`Staged`] holds on to every change instead of making
   it, shows what it would do with [`Staged::changes`], and does nothing on
   [`Staged::apply`] if the filesystem below was changed in the meantime.
@@ -159,6 +162,8 @@ All of these are enabled by default.
 [`Staged::apply`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html#method.apply
 [`Staged::changes`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html#method.changes
 [`Staged`]: https://docs.rs/terrarium/latest/terrarium/struct.Staged.html
+[`unix::Memory::add_procfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.add_procfs
+[`unix::Memory::add_sysfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.add_sysfs
 [`unix::Memory::new_apfs`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html#method.new_apfs
 [`unix::Memory`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Memory.html
 [`unix::Path`]: https://docs.rs/terrarium/latest/terrarium/unix/struct.Path.html

@@ -482,7 +482,8 @@ impl Memory {
     /// Mount a structured virtual procfs at `path`, creating it and any missing
     /// parent directories.
     ///
-    /// See [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs).
+    /// This is [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs),
+    /// which can be used on every platform.
     ///
     /// # Errors
     ///
@@ -516,7 +517,8 @@ impl Memory {
     /// Mount a structured virtual sysfs at `path`, creating it and any missing
     /// parent directories.
     ///
-    /// See [`unix::Memory::add_sysfs`](crate::unix::Memory::add_sysfs).
+    /// This is [`unix::Memory::add_sysfs`](crate::unix::Memory::add_sysfs), which
+    /// can be used on every platform.
     ///
     /// # Errors
     ///
