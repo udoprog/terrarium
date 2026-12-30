@@ -8,6 +8,7 @@
 
 use core::fmt::{self, Write as _};
 use core::net::{Ipv4Addr, Ipv6Addr};
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use alloc::collections::BTreeMap;
@@ -16,9 +17,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::shared::guard;
-use crate::unix::memory::mount::{
-    Entry, MountPoint, Name, Raw, Tree, format_cpu_list, split_relative,
-};
+use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, Tree, format_cpu_list, raw_path};
 use crate::unix::{Path, PathBuf};
 
 /// A handle to a structured virtual procfs mount.
@@ -88,12 +87,12 @@ use crate::unix::{Path, PathBuf};
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_memory_info(Some(MemoryInfo::new(16 << 30, 8 << 30)));
+/// procfs.set_memory_info(Some(MemoryInfo::new(16 << 30, 8 << 30)))?;
 /// procfs.insert_process(
 ///     42,
 ///     Process::new().with_parent_pid(1).with_args(["/bin/sh", "-c", "true"]),
-/// );
-/// procfs.set_current_pid(Some(42));
+/// )?;
+/// procfs.set_current_pid(Some(42))?;
 ///
 /// let mut meminfo = String::new();
 /// fs.open(b"/proc/meminfo")?.read_to_string(&mut meminfo)?;
@@ -157,7 +156,7 @@ enum Exe {
 ///         .with_args(["/bin/sh", "-c", "sleep 1"])
 ///         .with_current_dir(b"/work")
 ///         .with_fd(1, b"/tmp/out"),
-/// );
+/// )?;
 ///
 /// let mut stat = String::new();
 /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
@@ -201,7 +200,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(5, Process::new().with_parent_pid(1).with_name("init"));
+    /// procfs.insert_process(5, Process::new().with_parent_pid(1).with_name("init"))?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/5/stat")?.read_to_string(&mut stat)?;
@@ -237,7 +236,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(10, Process::new().with_parent_pid(4));
+    /// procfs.insert_process(10, Process::new().with_parent_pid(4))?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/10/status")?.read_to_string(&mut status)?;
@@ -261,7 +260,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_parent_pid(10).with_process_group(10));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(10).with_process_group(10))?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
@@ -285,7 +284,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_session(7));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_session(7))?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
@@ -312,7 +311,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_name("worker"));
+    /// procfs.insert_process(8, Process::new().with_name("worker"))?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -335,7 +334,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_state('Z'));
+    /// procfs.insert_process(8, Process::new().with_state('Z'))?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -359,7 +358,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_start_time(12_345));
+    /// procfs.insert_process(8, Process::new().with_start_time(12_345))?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
@@ -387,7 +386,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_args(["/bin/echo", "hi"]));
+    /// procfs.insert_process(8, Process::new().with_args(["/bin/echo", "hi"]))?;
     ///
     /// let mut cmdline = Vec::new();
     /// fs.open(b"/proc/8/cmdline")?.read_to_end(&mut cmdline)?;
@@ -414,7 +413,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_exe(b"/usr/bin/app"));
+    /// procfs.insert_process(8, Process::new().with_exe(b"/usr/bin/app"))?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/exe")?, unix::Path::new("/usr/bin/app"));
     /// # Ok::<(), std::io::Error>(())
@@ -435,7 +434,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_args(["/bin/sh"]).without_exe());
+    /// procfs.insert_process(8, Process::new().with_args(["/bin/sh"]).without_exe())?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/exe").unwrap_err().kind(), ErrorKind::NotFound);
     /// # Ok::<(), std::io::Error>(())
@@ -455,7 +454,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_current_dir(b"/work"));
+    /// procfs.insert_process(8, Process::new().with_current_dir(b"/work"))?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/work"));
     /// # Ok::<(), std::io::Error>(())
@@ -478,7 +477,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_env("LANG", "C"));
+    /// procfs.insert_process(8, Process::new().with_env("LANG", "C"))?;
     ///
     /// let mut environ = Vec::new();
     /// fs.open(b"/proc/8/environ")?.read_to_end(&mut environ)?;
@@ -505,7 +504,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_cgroup("/user.slice/app.slice"));
+    /// procfs.insert_process(8, Process::new().with_cgroup("/user.slice/app.slice"))?;
     ///
     /// let mut cgroup = String::new();
     /// fs.open(b"/proc/8/cgroup")?.read_to_string(&mut cgroup)?;
@@ -529,7 +528,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_allowed_cpus(&[0, 1, 2, 4]));
+    /// procfs.insert_process(8, Process::new().with_allowed_cpus(&[0, 1, 2, 4]))?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -551,7 +550,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_fd(3, b"socket:[12345]"));
+    /// procfs.insert_process(8, Process::new().with_fd(3, b"socket:[12345]"))?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/fd/3")?, unix::Path::new("socket:[12345]"));
     /// # Ok::<(), std::io::Error>(())
@@ -572,8 +571,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_parent_pid(2); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_parent_pid(2); })?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -596,8 +595,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_process_group(Some(4)); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_process_group(Some(4)); })?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
@@ -620,8 +619,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_session(Some(3)); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_session(Some(3)); })?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
@@ -644,8 +643,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_name(Some("renamed")); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_name(Some("renamed")); })?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -667,8 +666,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_state('Z'); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_state('Z'); })?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -690,8 +689,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_start_time(500); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_start_time(500); })?;
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
@@ -714,8 +713,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_args(["/bin/true"]); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_args(["/bin/true"]); })?;
     ///
     /// let mut cmdline = Vec::new();
     /// fs.open(b"/proc/8/cmdline")?.read_to_end(&mut cmdline)?;
@@ -741,8 +740,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_exe(Some(b"/usr/bin/app")); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_exe(Some(b"/usr/bin/app")); })?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/exe")?, unix::Path::new("/usr/bin/app"));
     /// # Ok::<(), std::io::Error>(())
@@ -764,8 +763,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_current_dir(Some(b"/tmp")); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_current_dir(Some(b"/tmp")); })?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/tmp"));
     /// # Ok::<(), std::io::Error>(())
@@ -786,8 +785,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_env("KEY", "VAL"); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_env("KEY", "VAL"); })?;
     ///
     /// let mut env = Vec::new();
     /// fs.open(b"/proc/8/environ")?.read_to_end(&mut env)?;
@@ -810,8 +809,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_env("KEY", "VAL"));
-    /// procfs.edit_process(8, |p| { p.clear_env(); });
+    /// procfs.insert_process(8, Process::new().with_env("KEY", "VAL"))?;
+    /// procfs.edit_process(8, |p| { p.clear_env(); })?;
     ///
     /// let mut env = Vec::new();
     /// fs.open(b"/proc/8/environ")?.read_to_end(&mut env)?;
@@ -833,8 +832,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_cgroup(Some("/app.slice")); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_cgroup(Some("/app.slice")); })?;
     ///
     /// let mut cgroup = String::new();
     /// fs.open(b"/proc/8/cgroup")?.read_to_string(&mut cgroup)?;
@@ -856,8 +855,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_allowed_cpus(Some(&[1, 2])); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_allowed_cpus(Some(&[1, 2])); })?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -878,8 +877,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_fd(1, b"/tmp/out"); });
+    /// procfs.insert_process(8, Process::new())?;
+    /// procfs.edit_process(8, |p| { p.set_fd(1, b"/tmp/out"); })?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/fd/1")?, unix::Path::new("/tmp/out"));
     /// # Ok::<(), std::io::Error>(())
@@ -899,8 +898,8 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_fd(1, b"/tmp/out"));
-    /// procfs.edit_process(8, |p| { p.remove_fd(1); });
+    /// procfs.insert_process(8, Process::new().with_fd(1, b"/tmp/out"))?;
+    /// procfs.edit_process(8, |p| { p.remove_fd(1); })?;
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/fd/1").unwrap_err().kind(), ErrorKind::NotFound);
     /// # Ok::<(), std::io::Error>(())
@@ -1024,7 +1023,7 @@ impl Process {
 /// let procfs = fs.add_procfs(b"/proc")?;
 /// procfs.set_memory_info(Some(
 ///     MemoryInfo::new(32 << 30, 24 << 30).with_swap(8 << 30, 6 << 30),
-/// ));
+/// ))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1051,7 +1050,7 @@ impl MemoryInfo {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1078,7 +1077,7 @@ impl MemoryInfo {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_total(2 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_total(2 << 30)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1101,7 +1100,7 @@ impl MemoryInfo {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_free(1 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_free(1 << 30)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1124,7 +1123,7 @@ impl MemoryInfo {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap(4 << 30, 3 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap(4 << 30, 3 << 30)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1170,7 +1169,7 @@ impl MemoryInfo {
 /// let procfs = fs.add_procfs(b"/proc")?;
 /// procfs.set_load_average(Some(
 ///     LoadAverage::new(0.5, 1.25, 2.0).with_entities(2, 300).with_last_pid(4321),
-/// ));
+/// ))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1198,7 +1197,7 @@ impl LoadAverage {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_load_average(Some(LoadAverage::new(1.0, 0.5, 0.25)));
+    /// procfs.set_load_average(Some(LoadAverage::new(1.0, 0.5, 0.25)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1227,7 +1226,7 @@ impl LoadAverage {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_entities(3, 150)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_entities(3, 150)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1251,7 +1250,7 @@ impl LoadAverage {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_last_pid(999)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_last_pid(999)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1285,7 +1284,7 @@ impl LoadAverage {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)));
+/// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
@@ -1308,7 +1307,7 @@ impl ProcStat {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_stat(Some(ProcStat::new()));
+    /// procfs.set_stat(Some(ProcStat::new()))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
@@ -1330,7 +1329,7 @@ impl ProcStat {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1234)));
+    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1234)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
@@ -1361,7 +1360,7 @@ impl ProcStat {
 /// let procfs = fs.add_procfs(b"/proc")?;
 /// procfs.set_memory_pressure(Some(MemoryPressure::new(
 ///     Stall::new(1.5, 0.75, 0.25).with_total(42_000),
-/// )));
+/// )))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1387,7 +1386,7 @@ impl Stall {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(2.0, 1.0, 0.5))));
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(2.0, 1.0, 0.5))))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1416,7 +1415,7 @@ impl Stall {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_memory_pressure(Some(MemoryPressure::new(
     ///     Stall::new(0.0, 0.0, 0.0).with_total(500),
-    /// )));
+    /// )))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1443,7 +1442,7 @@ impl Stall {
 /// procfs.set_memory_pressure(Some(
 ///     MemoryPressure::new(Stall::new(1.5, 0.5, 0.1))
 ///         .with_full(Stall::new(0.2, 0.1, 0.0)),
-/// ));
+/// ))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1468,7 +1467,7 @@ impl MemoryPressure {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.25, 0.1))));
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.25, 0.1))))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1493,7 +1492,7 @@ impl MemoryPressure {
     /// procfs.set_memory_pressure(Some(
     ///     MemoryPressure::new(Stall::new(1.0, 0.5, 0.2))
     ///         .with_full(Stall::new(0.3, 0.1, 0.0)),
-    /// ));
+    /// ))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
@@ -1539,7 +1538,7 @@ impl MemoryPressure {
 /// let procfs = fs.add_procfs(b"/proc")?;
 /// procfs.set_tcp(Some(vec![
 ///     TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 12345).with_uid(1000),
-/// ]));
+/// ]))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1577,7 +1576,7 @@ impl TcpEntry {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp(Some(vec![TcpEntry::new(Ipv4Addr::UNSPECIFIED, 80)]));
+    /// procfs.set_tcp(Some(vec![TcpEntry::new(Ipv4Addr::UNSPECIFIED, 80)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1608,7 +1607,7 @@ impl TcpEntry {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8160, 77)]));
+    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8160, 77)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1636,7 +1635,7 @@ impl TcpEntry {
     ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 8080)
     ///         .with_remote(Ipv4Addr::LOCALHOST, 54321)
     ///         .with_state(TcpEntry::ESTABLISHED),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1664,7 +1663,7 @@ impl TcpEntry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp(Some(vec![
     ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 80).with_state(TcpEntry::ESTABLISHED),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1690,7 +1689,7 @@ impl TcpEntry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp(Some(vec![
     ///     TcpEntry::listen(Ipv4Addr::LOCALHOST, 80, 1).with_uid(1000),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1716,7 +1715,7 @@ impl TcpEntry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp(Some(vec![
     ///     TcpEntry::new(Ipv4Addr::LOCALHOST, 80).with_inode(4242),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
@@ -1743,7 +1742,7 @@ impl TcpEntry {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 555)]));
+/// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 555)]))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1780,7 +1779,7 @@ impl Tcp6Entry {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp6(Some(vec![Tcp6Entry::new(Ipv6Addr::LOCALHOST, 443)]));
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::new(Ipv6Addr::LOCALHOST, 443)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1812,7 +1811,7 @@ impl Tcp6Entry {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8160, 555)]));
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8160, 555)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1840,7 +1839,7 @@ impl Tcp6Entry {
     ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 8080)
     ///         .with_remote(Ipv6Addr::LOCALHOST, 54321)
     ///         .with_state(Tcp6Entry::ESTABLISHED),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1868,7 +1867,7 @@ impl Tcp6Entry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp6(Some(vec![
     ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 80).with_state(Tcp6Entry::ESTABLISHED),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1894,7 +1893,7 @@ impl Tcp6Entry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp6(Some(vec![
     ///     Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 80, 1).with_uid(1000),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1920,7 +1919,7 @@ impl Tcp6Entry {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_tcp6(Some(vec![
     ///     Tcp6Entry::new(Ipv6Addr::LOCALHOST, 80).with_inode(9001),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
@@ -1997,7 +1996,7 @@ fn format_tcp6(entries: &[Tcp6Entry]) -> Vec<u8> {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_locks(Some(vec![ProcLock::new(LockKind::POSIX, LockAccess::READ, 12, 99)]));
+/// procfs.set_locks(Some(vec![ProcLock::new(LockKind::POSIX, LockAccess::READ, 12, 99)]))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2093,7 +2092,7 @@ impl LockMode {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::READ, 42, 0, 0, 123)]));
+/// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::READ, 42, 0, 0, 123)]))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2148,7 +2147,7 @@ impl LockAccess {
 ///     ProcLock::new(LockKind::POSIX, LockAccess::READ, 99, 7)
 ///         .with_device(0xfe, 0x01)
 ///         .with_waiting(true),
-/// ]));
+/// ]))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2182,7 +2181,7 @@ impl ProcLock {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::OPEN_FILE_DESCRIPTION, LockAccess::WRITE, 5, 100)]));
+    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::OPEN_FILE_DESCRIPTION, LockAccess::WRITE, 5, 100)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2214,7 +2213,7 @@ impl ProcLock {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 42, 0x00, 0x39, 99)]));
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 42, 0x00, 0x39, 99)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2239,7 +2238,7 @@ impl ProcLock {
     /// procfs.set_locks(Some(vec![
     ///     ProcLock::new(LockKind::POSIX, LockAccess::WRITE, 5, 10)
     ///         .with_mode(LockMode::MANDATORY),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2265,7 +2264,7 @@ impl ProcLock {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_locks(Some(vec![
     ///     ProcLock::new(LockKind::FLOCK, LockAccess::WRITE, 5, 10).with_waiting(true),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2290,7 +2289,7 @@ impl ProcLock {
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_locks(Some(vec![
     ///     ProcLock::new(LockKind::FLOCK, LockAccess::READ, 5, 10).with_device(0x08, 0x01),
-    /// ]));
+    /// ]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2463,31 +2462,35 @@ impl ProcFs {
     }
 
     /// Has to come after a raw file has been set or removed.
-    fn raw_changed(&self, state: &ProcState, path: &[Name]) {
-        if let Some(mount) = &self.mount {
-            mount.changed(state, path, &[]);
-        }
+    fn raw_changed(&self, state: &ProcState, path: &[Name]) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+
+        mount.changed(state, path, &[])
     }
 
     /// Has to come after what is called `name` in the mount has changed.
-    fn changed(&self, state: &ProcState, name: &[u8]) {
-        if let Some(mount) = &self.mount {
-            mount.changed(state, &[], &[name]);
-        }
+    fn changed(&self, state: &ProcState, name: &[u8]) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+
+        mount.changed(state, &[], &[name])
     }
 
     /// Has to come after a process has changed.
-    fn process_changed(&self, state: &ProcState, pid: u32) {
-        self.changed(state, pid.to_string().as_bytes());
+    fn process_changed(&self, state: &ProcState, pid: u32) -> io::Result<()> {
+        self.changed(state, pid.to_string().as_bytes())
     }
 
     /// Change the current process, which is made if it is not there.
-    fn edit_current(&self, f: impl FnOnce(&mut Process)) {
+    fn edit_current(&self, f: impl FnOnce(&mut Process)) -> io::Result<()> {
         let mut state = guard(&self.inner);
         let (pid, process) = state.current_process();
         f(process);
-        self.process_changed(&state, pid);
-        self.changed(&state, b"self");
+        self.process_changed(&state, pid)?;
+        self.changed(&state, b"self")
     }
 
     /// Configure the current process ID, exposing `<mount>/self` as a symbolic
@@ -2496,6 +2499,10 @@ impl ProcFs {
     /// This does not insert a process, so the link leads nowhere until there is
     /// one with that ID.
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2503,15 +2510,15 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(42, Process::new());
-    /// procfs.set_current_pid(Some(42));
+    /// procfs.insert_process(42, Process::new())?;
+    /// procfs.set_current_pid(Some(42))?;
     /// assert_eq!(fs.read_link(b"/proc/self")?, unix::Path::new("42"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_current_pid(&self, pid: Option<u32>) {
+    pub fn set_current_pid(&self, pid: Option<u32>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.current_pid = pid;
-        self.changed(&state, b"self");
+        self.changed(&state, b"self")
     }
 
     /// Return the configured current process ID, if any.
@@ -2524,7 +2531,7 @@ impl ProcFs {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// assert_eq!(procfs.current_pid(), None);
-    /// procfs.set_current_pid(Some(7));
+    /// procfs.set_current_pid(Some(7))?;
     /// assert_eq!(procfs.current_pid(), Some(7));
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2538,6 +2545,10 @@ impl ProcFs {
     /// If no current process is configured yet, its ID becomes `1`. A default
     /// process entry is inserted if it has none.
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2546,15 +2557,15 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_parent_pid(77);
+    /// procfs.set_parent_pid(77)?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
     /// assert!(status.contains("PPid:\t77\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_parent_pid(&self, ppid: u32) {
-        self.edit_current(|process| process.ppid = ppid);
+    pub fn set_parent_pid(&self, ppid: u32) -> io::Result<()> {
+        self.edit_current(|process| process.ppid = ppid)
     }
 
     /// Set or clear the current process's cgroup v2 path (`<mount>/self/cgroup`).
@@ -2562,6 +2573,10 @@ impl ProcFs {
     /// When `Some`, ensures a current process entry exists like
     /// [`Self::set_parent_pid`].
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2570,18 +2585,21 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_own_cgroup(Some("/user.slice/app.slice"));
+    /// procfs.set_own_cgroup(Some("/user.slice/app.slice"))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/self/cgroup")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0::/user.slice/app.slice\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_own_cgroup(&self, cgroup: Option<&str>) {
+    pub fn set_own_cgroup(&self, cgroup: Option<&str>) -> io::Result<()> {
         if let Some(cgroup) = cgroup {
-            self.edit_current(|process| process.cgroup = Some(cgroup.to_string()));
+            self.edit_current(|process| process.cgroup = Some(cgroup.to_string()))
         } else if let Some(pid) = self.current_pid() {
-            self.edit_process(pid, |process| process.cgroup = None);
+            self.edit_process(pid, |process| process.cgroup = None)?;
+            Ok(())
+        } else {
+            Ok(())
         }
     }
 
@@ -2591,6 +2609,10 @@ impl ProcFs {
     /// When `Some`, ensures a current process entry exists like
     /// [`Self::set_parent_pid`].
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2599,24 +2621,31 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_allowed_cpus(Some(&[0, 2, 3]));
+    /// procfs.set_allowed_cpus(Some(&[0, 2, 3]))?;
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
     /// assert!(status.contains("Cpus_allowed_list:\t0,2-3\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_allowed_cpus(&self, cpus: Option<&[usize]>) {
+    pub fn set_allowed_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         if let Some(cpus) = cpus {
-            self.edit_current(|process| process.cpus_allowed = Some(cpus.to_vec()));
+            self.edit_current(|process| process.cpus_allowed = Some(cpus.to_vec()))
         } else if let Some(pid) = self.current_pid() {
-            self.edit_process(pid, |process| process.cpus_allowed = None);
+            self.edit_process(pid, |process| process.cpus_allowed = None)?;
+            Ok(())
+        } else {
+            Ok(())
         }
     }
 
     /// Insert or replace the process entry at `<mount>/<pid>`.
     ///
     /// Any `pid` is accepted, including `0` and those above the limit on Linux.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2625,14 +2654,14 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_args(["/bin/sh"]));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_args(["/bin/sh"]))?;
     /// assert!(fs.is_dir(b"/proc/12"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn insert_process(&self, pid: u32, process: Process) {
+    pub fn insert_process(&self, pid: u32, process: Process) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.processes.insert(pid, Arc::new(process));
-        self.process_changed(&state, pid);
+        self.process_changed(&state, pid)
     }
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
@@ -2640,6 +2669,10 @@ impl ProcFs {
     ///
     /// The handle is locked while `f` runs, so using it or a clone of it in there
     /// is a deadlock. The filesystem can be used, and has the process as it was.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2649,29 +2682,33 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_args(["/bin/sh"]));
-    /// assert!(procfs.edit_process(12, |p| { p.set_state('Z'); }));
+    /// procfs.insert_process(12, Process::new().with_args(["/bin/sh"]))?;
+    /// assert!(procfs.edit_process(12, |p| { p.set_state('Z'); })?);
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
     /// assert!(stat.starts_with("12 (sh) Z "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn edit_process(&self, pid: u32, f: impl FnOnce(&mut Process)) -> bool {
+    pub fn edit_process(&self, pid: u32, f: impl FnOnce(&mut Process)) -> io::Result<bool> {
         let mut state = guard(&self.inner);
 
         let Some(process) = state.processes.get_mut(&pid) else {
-            return false;
+            return Ok(false);
         };
 
         f(Arc::make_mut(process));
-        self.process_changed(&state, pid);
-        true
+        self.process_changed(&state, pid)?;
+        Ok(true)
     }
 
     /// Remove the process entry at `<mount>/<pid>`. If it is the current one,
     /// `<mount>/self` stays and leads nowhere.
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2679,20 +2716,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new());
-    /// procfs.remove_process(12);
+    /// procfs.insert_process(12, Process::new())?;
+    /// procfs.remove_process(12)?;
     /// assert!(!fs.exists(b"/proc/12"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_process(&self, pid: u32) {
+    pub fn remove_process(&self, pid: u32) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.processes.remove(&pid);
-        self.process_changed(&state, pid);
+        self.process_changed(&state, pid)
     }
 
     /// Add or replace an open file descriptor symlink at `<mount>/<pid>/fd/<fd>`.
     /// Returns `true` if process `pid` existed.
     ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -2700,12 +2741,12 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new());
-    /// assert!(procfs.set_fd(12, 3, b"socket:[999]"));
+    /// procfs.insert_process(12, Process::new())?;
+    /// assert!(procfs.set_fd(12, 3, b"socket:[999]")?);
     /// assert_eq!(fs.read_link(b"/proc/12/fd/3")?, unix::Path::new("socket:[999]"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_fd(&self, pid: u32, fd: u32, target: impl AsRef<Path>) -> bool {
+    pub fn set_fd(&self, pid: u32, fd: u32, target: impl AsRef<Path>) -> io::Result<bool> {
         let target = target.as_ref().to_path_buf();
         self.edit_process(pid, |process| {
             process.set_fd(fd, target);
@@ -2713,6 +2754,11 @@ impl ProcFs {
     }
 
     /// Remove file descriptor `<fd>` from process `<pid>`.
+    /// Returns `true` if process `pid` existed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2722,18 +2768,22 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_fd(3, b"pipe:[1]"));
-    /// procfs.remove_fd(12, 3);
+    /// procfs.insert_process(12, Process::new().with_fd(3, b"pipe:[1]"))?;
+    /// procfs.remove_fd(12, 3)?;
     /// assert_eq!(fs.read_link(b"/proc/12/fd/3").unwrap_err().kind(), ErrorKind::NotFound);
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_fd(&self, pid: u32, fd: u32) {
+    pub fn remove_fd(&self, pid: u32, fd: u32) -> io::Result<bool> {
         self.edit_process(pid, |process| {
             process.remove_fd(fd);
-        });
+        })
     }
 
     /// Set or remove `<mount>/meminfo`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2743,20 +2793,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 6 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 6 << 30)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
     /// assert!(text.contains("MemTotal:"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_info(&self, meminfo: Option<MemoryInfo>) {
+    pub fn set_memory_info(&self, meminfo: Option<MemoryInfo>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.meminfo = meminfo;
-        self.changed(&state, b"meminfo");
+        self.changed(&state, b"meminfo")
     }
 
     /// Set or remove `<mount>/loadavg`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2766,20 +2820,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_load_average(Some(LoadAverage::new(0.25, 0.5, 0.75)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.25, 0.5, 0.75)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
     /// assert!(text.starts_with("0.25 0.50 0.75 "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_load_average(&self, loadavg: Option<LoadAverage>) {
+    pub fn set_load_average(&self, loadavg: Option<LoadAverage>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.loadavg = loadavg;
-        self.changed(&state, b"loadavg");
+        self.changed(&state, b"loadavg")
     }
 
     /// Set or remove `<mount>/stat`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2789,20 +2847,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)));
+    /// procfs.set_stat(Some(ProcStat::new().with_boot_time(1_700_000_000)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
     /// assert!(text.contains("btime 1700000000\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_stat(&self, stat: Option<ProcStat>) {
+    pub fn set_stat(&self, stat: Option<ProcStat>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.stat = stat;
-        self.changed(&state, b"stat");
+        self.changed(&state, b"stat")
     }
 
     /// Set or remove `<mount>/pressure/memory`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2812,20 +2874,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.2, 0.1))));
+    /// procfs.set_memory_pressure(Some(MemoryPressure::new(Stall::new(0.5, 0.2, 0.1))))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/pressure/memory")?.read_to_string(&mut text)?;
     /// assert!(text.starts_with("some avg10=0.50"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_pressure(&self, pressure: Option<MemoryPressure>) {
+    pub fn set_memory_pressure(&self, pressure: Option<MemoryPressure>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.memory_pressure = pressure;
-        self.changed(&state, b"pressure");
+        self.changed(&state, b"pressure")
     }
 
     /// Set or remove `<mount>/net/tcp`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2836,20 +2902,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 42)]));
+    /// procfs.set_tcp(Some(vec![TcpEntry::listen(Ipv4Addr::LOCALHOST, 8080, 42)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp")?.read_to_string(&mut text)?;
     /// assert!(text.contains(":1F90 "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_tcp(&self, entries: Option<Vec<TcpEntry>>) {
+    pub fn set_tcp(&self, entries: Option<Vec<TcpEntry>>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.tcp = entries.map(Arc::new);
-        self.changed(&state, b"net");
+        self.changed(&state, b"net")
     }
 
     /// Set or remove `<mount>/net/tcp6`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2860,20 +2930,24 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 42)]));
+    /// procfs.set_tcp6(Some(vec![Tcp6Entry::listen(Ipv6Addr::LOCALHOST, 8080, 42)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/net/tcp6")?.read_to_string(&mut text)?;
     /// assert!(text.contains(":1F90 "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_tcp6(&self, entries: Option<Vec<Tcp6Entry>>) {
+    pub fn set_tcp6(&self, entries: Option<Vec<Tcp6Entry>>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.tcp6 = entries.map(Arc::new);
-        self.changed(&state, b"net");
+        self.changed(&state, b"net")
     }
 
     /// Set or remove `<mount>/locks`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2883,26 +2957,31 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 10, 0, 1, 55)]));
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 10, 0, 1, 55)]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
     /// assert!(text.contains("FLOCK  ADVISORY  WRITE 10"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_locks(&self, locks: Option<Vec<ProcLock>>) {
+    pub fn set_locks(&self, locks: Option<Vec<ProcLock>>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.locks = locks.map(Arc::new);
-        self.changed(&state, b"locks");
+        self.changed(&state, b"locks")
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
     /// intermediate directories automatically).
     ///
     /// This replaces a structured entry at the same path, see
-    /// [precedence](Self#precedence). Returns `false` and does nothing if `path`
-    /// is empty, has a `.` or `..` component, contains a NUL byte, or is longer
-    /// than 4095 bytes or has a component longer than 255.
+    /// [precedence](Self#precedence).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2912,34 +2991,36 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// assert!(procfs.set_raw(b"sys/kernel/pid_max", b"4194304\n".to_vec()));
+    /// procfs.set_raw(b"sys/kernel/pid_max", b"4194304\n".to_vec())?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/sys/kernel/pid_max")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "4194304\n");
     ///
-    /// procfs.set_stat(Some(ProcStat::new()));
-    /// procfs.set_raw(b"stat", b"btime 1\n".to_vec());
+    /// procfs.set_stat(Some(ProcStat::new()))?;
+    /// procfs.set_raw(b"stat", b"btime 1\n".to_vec())?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/stat")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "btime 1\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> bool {
-        let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty())
-        else {
-            return false;
-        };
-
+    pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> io::Result<()> {
+        let components = raw_path(path.as_ref())?;
         let mut state = guard(&self.inner);
         state.raw.insert(components.clone(), Arc::new(data.into()));
-        self.raw_changed(&state, &components);
-        true
+        self.raw_changed(&state, &components)
     }
 
     /// Remove a raw file previously added with [`Self::set_raw`], which brings back
     /// a structured entry that it replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -2948,17 +3029,16 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_raw(b"version", b"Linux\n".to_vec());
-    /// procfs.remove_raw(b"version");
+    /// procfs.set_raw(b"version", b"Linux\n".to_vec())?;
+    /// procfs.remove_raw(b"version")?;
     /// assert!(!fs.exists(b"/proc/version"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_raw(&self, path: impl AsRef<Path>) {
-        if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            let mut state = guard(&self.inner);
-            state.raw.remove(&components);
-            self.raw_changed(&state, &components);
-        }
+    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let components = raw_path(path.as_ref())?;
+        let mut state = guard(&self.inner);
+        state.raw.remove(&components);
+        self.raw_changed(&state, &components)
     }
 }
 

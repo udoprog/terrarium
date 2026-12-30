@@ -4,6 +4,7 @@
 
 use core::fmt::Write as _;
 use core::ops::Bound;
+use std::io::{self, ErrorKind};
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use alloc::vec::Vec;
 
 use crate::memory::common::NodeId;
 use crate::memory::file::Elsewhere;
+use crate::shared::error;
 use crate::unix::Path;
 
 use super::upper::{NAME_MAX, Upper};
@@ -99,14 +101,13 @@ impl MountPoint {
 
     /// Has to come after what `tree` has at `path` has changed. What is in a
     /// directory that is still there is only looked at for the names `inside`.
-    pub(crate) fn changed(&self, tree: &dyn Tree, path: &[Name], inside: &[&[u8]]) {
-        let result = self.upper.set_entries(self.dir, tree, path, inside);
-
-        // Nothing takes the mountpoint away, and nothing in it is refused.
-        debug_assert!(
-            result.is_ok(),
-            "a mount could not be made what it is configured to be: {result:?}"
-        );
+    pub(crate) fn changed(
+        &self,
+        tree: &dyn Tree,
+        path: &[Name],
+        inside: &[&[u8]],
+    ) -> io::Result<()> {
+        self.upper.set_entries(self.dir, tree, path, inside)
     }
 }
 
@@ -215,28 +216,34 @@ pub(crate) fn format_cpu_list(cpus: &[usize]) -> String {
     out
 }
 
-/// Split a mount-relative path into clean name components, rejecting `.`, `..`,
-/// embedded NUL bytes, and names and paths that are longer than Linux has them.
-pub(crate) fn split_relative(path: &Path) -> Option<Vec<Name>> {
+/// The names in a path from where something is mounted. Fails if there is a `.`,
+/// `..` or NUL byte, or if a name or the path is longer than Linux has them.
+pub(crate) fn relative(path: &Path) -> io::Result<Vec<Name>> {
     let bytes = path.as_bytes();
 
     if bytes.contains(&0) || bytes.len() > PATH_MAX {
-        return None;
+        return error(ErrorKind::InvalidInput);
     }
 
-    let mut components = Vec::new();
+    let names = bytes.split(|byte| *byte == b'/');
 
-    for part in bytes.split(|&byte| byte == b'/') {
-        if part.is_empty() {
-            continue;
-        }
+    names
+        .filter(|name| !name.is_empty())
+        .map(|name| match name {
+            b"." | b".." => error(ErrorKind::InvalidInput),
+            name if name.len() > NAME_MAX => error(ErrorKind::InvalidInput),
+            name => Ok(Name::from(name)),
+        })
+        .collect()
+}
 
-        if part == b"." || part == b".." || part.len() > NAME_MAX {
-            return None;
-        }
+/// Like [`relative`], for a file, which can't be where something is mounted.
+pub(crate) fn raw_path(path: &Path) -> io::Result<Vec<Name>> {
+    let names = relative(path)?;
 
-        components.push(Name::from(part));
+    if names.is_empty() {
+        return error(ErrorKind::InvalidInput);
     }
 
-    Some(components)
+    Ok(names)
 }

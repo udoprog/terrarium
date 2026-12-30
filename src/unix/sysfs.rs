@@ -8,6 +8,7 @@
 //! are opened.
 
 use core::fmt::{self, Write as _};
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use alloc::collections::BTreeMap;
@@ -18,7 +19,7 @@ use alloc::vec::Vec;
 use crate::shared::guard;
 use crate::unix::Path;
 use crate::unix::memory::mount::{
-    Entry, MountPoint, Name, Raw, Tree, below, format_cpu_list, split_relative,
+    Entry, MountPoint, Name, Raw, Tree, below, format_cpu_list, raw_path, relative,
 };
 
 /// A handle to a structured virtual sysfs mount.
@@ -49,13 +50,13 @@ use crate::unix::memory::mount::{
 ///
 /// let fs = unix::Memory::new();
 /// let sysfs = fs.add_sysfs(b"/sys")?;
-/// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+/// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
 /// sysfs.set_cgroup(
 ///     b"user.slice/app.slice",
 ///     Cgroup::new()
 ///         .with_memory_current(4096)
 ///         .with_memory_max(MemoryLimit::MAX),
-/// );
+/// )?;
 ///
 /// let mut cpus = String::new();
 /// fs.open(b"/sys/devices/system/cpu/online")?.read_to_string(&mut cpus)?;
@@ -89,7 +90,7 @@ impl fmt::Debug for SysFs {
 ///
 /// let fs = unix::Memory::new();
 /// let sysfs = fs.add_sysfs(b"/sys")?;
-/// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::bytes(4096)));
+/// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::bytes(4096)))?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
@@ -151,7 +152,7 @@ impl MemoryLimit {
 ///             .with_shared(150)
 ///             .with_entry("slab", 128),
 ///     ),
-/// );
+/// )?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/sys/fs/cgroup/app.slice/memory.stat")?.read_to_string(&mut text)?;
@@ -177,7 +178,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new()));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new()))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -199,7 +200,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_anonymous(512)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_anonymous(512)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -222,7 +223,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_file(1024)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_file(1024)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -245,7 +246,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_shared(256)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_shared(256)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -272,7 +273,7 @@ impl MemoryStat {
     /// sysfs.set_cgroup(
     ///     b"",
     ///     Cgroup::new().with_memory_stat(MemoryStat::new().with_entry("slab", 64)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -332,7 +333,7 @@ impl MemoryStat {
 ///     Cgroup::new().with_memory_events(
 ///         MemoryEvents::new().with_max(9).with_oom(2).with_oom_kill(5),
 ///     ),
-/// );
+/// )?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/sys/fs/cgroup/app.slice/memory.events")?.read_to_string(&mut text)?;
@@ -381,7 +382,7 @@ impl MemoryEvents {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_low(3)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_low(3)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -404,7 +405,7 @@ impl MemoryEvents {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_high(4)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_high(4)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -427,7 +428,7 @@ impl MemoryEvents {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_max(9)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_max(9)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -450,7 +451,7 @@ impl MemoryEvents {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_oom(2)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_events(MemoryEvents::new().with_oom(2)))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -476,7 +477,7 @@ impl MemoryEvents {
     /// sysfs.set_cgroup(
     ///     b"",
     ///     Cgroup::new().with_memory_events(MemoryEvents::new().with_oom_kill(5)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -502,7 +503,7 @@ impl MemoryEvents {
     /// sysfs.set_cgroup(
     ///     b"",
     ///     Cgroup::new().with_memory_events(MemoryEvents::new().with_oom_group_kill(2)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.events")?.read_to_string(&mut text)?;
@@ -548,7 +549,7 @@ impl MemoryEvents {
 ///         .with_processes(&[10, 11])
 ///         .with_memory_current(4096)
 ///         .with_memory_max(MemoryLimit::bytes(8192)),
-/// );
+/// )?;
 ///
 /// let mut text = String::new();
 /// fs.open(b"/sys/fs/cgroup/user.slice/app.slice/cgroup.procs")?
@@ -577,7 +578,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"empty.slice", Cgroup::new());
+    /// sysfs.set_cgroup(b"empty.slice", Cgroup::new())?;
     /// assert!(fs.is_dir(b"/sys/fs/cgroup/empty.slice"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -596,7 +597,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_controllers(["cpu", "memory", "pids"]));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_controllers(["cpu", "memory", "pids"]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/cgroup.controllers")?.read_to_string(&mut text)?;
@@ -623,7 +624,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_processes(&[100, 101]));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_processes(&[100, 101]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/cgroup.procs")?.read_to_string(&mut text)?;
@@ -646,7 +647,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(4096));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(4096))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.current")?.read_to_string(&mut text)?;
@@ -669,7 +670,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::MAX));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::MAX))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
@@ -695,7 +696,7 @@ impl Cgroup {
     /// sysfs.set_cgroup(
     ///     b"app.slice",
     ///     Cgroup::new().with_memory_stat(MemoryStat::new().with_anonymous(100)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.stat")?.read_to_string(&mut text)?;
@@ -721,7 +722,7 @@ impl Cgroup {
     /// sysfs.set_cgroup(
     ///     b"app.slice",
     ///     Cgroup::new().with_memory_events(MemoryEvents::new().with_oom_kill(1)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.events")?.read_to_string(&mut text)?;
@@ -747,7 +748,7 @@ impl Cgroup {
     /// sysfs.set_cgroup(
     ///     b"app.slice",
     ///     Cgroup::new().with_memory_events_local(MemoryEvents::new().with_oom(1)),
-    /// );
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.events.local")?
@@ -771,8 +772,8 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new());
-    /// sysfs.edit_cgroup(b"", |cg| { cg.set_controllers(Some(["memory"])); });
+    /// sysfs.set_cgroup(b"", Cgroup::new())?;
+    /// sysfs.edit_cgroup(b"", |cg| { cg.set_controllers(Some(["memory"])); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/cgroup.controllers")?.read_to_string(&mut text)?;
@@ -798,8 +799,8 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_processes(Some(&[42])); });
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_processes(Some(&[42])); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/cgroup.procs")?.read_to_string(&mut text)?;
@@ -821,8 +822,8 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(2048)); });
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(2048)); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.current")?.read_to_string(&mut text)?;
@@ -844,8 +845,8 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(Some(MemoryLimit::MAX)); });
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(Some(MemoryLimit::MAX)); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
@@ -867,10 +868,10 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
     ///     cg.set_memory_stat(Some(MemoryStat::new().with_shared(64)));
-    /// });
+    /// })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.stat")?.read_to_string(&mut text)?;
@@ -892,10 +893,10 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
     ///     cg.set_memory_events(Some(MemoryEvents::new().with_oom_kill(3)));
-    /// });
+    /// })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.events")?.read_to_string(&mut text)?;
@@ -917,10 +918,10 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
     ///     cg.set_memory_events_local(Some(MemoryEvents::new().with_oom(1)));
-    /// });
+    /// })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.events.local")?
@@ -1020,29 +1021,39 @@ impl SysFs {
 
     /// Has to come after a cgroup has changed, which only its own directory is
     /// looked at for.
-    fn cgroup_changed(&self, state: &SysState, cgroup: Vec<Name>) {
-        if let Some(mount) = &self.mount {
-            let mut path = Vec::from(CGROUPS.map(Name::from));
-            path.extend(cgroup);
-            mount.changed(state, &path, &CGROUP_FILES);
-        }
+    fn cgroup_changed(&self, state: &SysState, cgroup: Vec<Name>) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+
+        let mut path = Vec::from(CGROUPS.map(Name::from));
+        path.extend(cgroup);
+        mount.changed(state, &path, &CGROUP_FILES)
     }
 
     /// Has to come after a raw file has been set or removed.
-    fn raw_changed(&self, state: &SysState, path: &[Name]) {
-        if let Some(mount) = &self.mount {
-            mount.changed(state, path, &[]);
-        }
+    fn raw_changed(&self, state: &SysState, path: &[Name]) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+
+        mount.changed(state, path, &[])
     }
 
     /// Has to come after what is called `name` in the mount has changed.
-    fn changed(&self, state: &SysState, name: &[u8]) {
-        if let Some(mount) = &self.mount {
-            mount.changed(state, &[], &[name]);
-        }
+    fn changed(&self, state: &SysState, name: &[u8]) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+
+        mount.changed(state, &[], &[name])
     }
 
     /// Set or remove `<mount>/devices/system/cpu/online`, given in any order.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1052,20 +1063,24 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]));
+    /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/online")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0-3\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_online_cpus(&self, cpus: Option<&[usize]>) {
+    pub fn set_online_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.online_cpus = cpus.map(Arc::from);
-        self.changed(&state, b"devices");
+        self.changed(&state, b"devices")
     }
 
     /// Set or remove `<mount>/devices/system/cpu/possible`, given in any order.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1075,20 +1090,24 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_possible_cpus(Some(&[0, 2, 3, 5]));
+    /// sysfs.set_possible_cpus(Some(&[0, 2, 3, 5]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/possible")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0,2-3,5\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_possible_cpus(&self, cpus: Option<&[usize]>) {
+    pub fn set_possible_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.possible_cpus = cpus.map(Arc::from);
-        self.changed(&state, b"devices");
+        self.changed(&state, b"devices")
     }
 
     /// Set or remove `<mount>/devices/system/cpu/present`, given in any order.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1098,26 +1117,31 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_present_cpus(Some(&[0, 1]));
+    /// sysfs.set_present_cpus(Some(&[0, 1]))?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/present")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0-1\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_present_cpus(&self, cpus: Option<&[usize]>) {
+    pub fn set_present_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
         let mut state = guard(&self.inner);
         state.present_cpus = cpus.map(Arc::from);
-        self.changed(&state, b"devices");
+        self.changed(&state, b"devices")
     }
 
     /// Insert or replace the cgroup at `<mount>/fs/cgroup/<path>`.
     ///
     /// Pass `b""` or `b"/"` for the root cgroup; a leading `/` makes no
     /// difference. Ancestors that have not been set are empty directories apart
-    /// from what is below them. Returns `false` and does nothing if `path` has a
-    /// `.` or `..` component, contains a NUL byte, or is longer than 4095 bytes or
-    /// has a component longer than 255.
+    /// from what is below them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1127,10 +1151,10 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// assert!(sysfs.set_cgroup(
+    /// sysfs.set_cgroup(
     ///     b"user.slice/app.slice",
     ///     Cgroup::new().with_memory_current(1024),
-    /// ));
+    /// )?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/user.slice/app.slice/memory.current")?
@@ -1138,15 +1162,11 @@ impl SysFs {
     /// assert_eq!(text, "1024\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_cgroup(&self, path: impl AsRef<Path>, cgroup: Cgroup) -> bool {
-        let Some(components) = split_relative(path.as_ref()) else {
-            return false;
-        };
-
+    pub fn set_cgroup(&self, path: impl AsRef<Path>, cgroup: Cgroup) -> io::Result<()> {
+        let components = relative(path.as_ref())?;
         let mut state = guard(&self.inner);
         state.cgroups.insert(components.clone(), Arc::new(cgroup));
-        self.cgroup_changed(&state, components);
-        true
+        self.cgroup_changed(&state, components)
     }
 
     /// Mutate the cgroup at `<mount>/fs/cgroup/<path>` in place, returning
@@ -1156,6 +1176,13 @@ impl SysFs {
     /// The handle is locked while `f` runs, so using it or a clone of it in there
     /// is a deadlock. The filesystem can be used, and has the cgroup as it was.
     ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -1164,32 +1191,40 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(100));
-    /// assert!(sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(200)); }));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(100))?;
+    /// assert!(sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(200)); })?);
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.current")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "200\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn edit_cgroup(&self, path: impl AsRef<Path>, f: impl FnOnce(&mut Cgroup)) -> bool {
-        let Some(components) = split_relative(path.as_ref()) else {
-            return false;
-        };
-
+    pub fn edit_cgroup(
+        &self,
+        path: impl AsRef<Path>,
+        f: impl FnOnce(&mut Cgroup),
+    ) -> io::Result<bool> {
+        let components = relative(path.as_ref())?;
         let mut state = guard(&self.inner);
 
         let Some(cgroup) = state.cgroups.get_mut(&components) else {
-            return false;
+            return Ok(false);
         };
 
         f(Arc::make_mut(cgroup));
-        self.cgroup_changed(&state, components);
-        true
+        self.cgroup_changed(&state, components)?;
+        Ok(true)
     }
 
     /// Remove the cgroup at `<mount>/fs/cgroup/<path>`. Those below it stay, and
     /// so does its directory if there are any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1198,26 +1233,30 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.remove_cgroup(b"app.slice");
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
+    /// sysfs.remove_cgroup(b"app.slice")?;
     /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_cgroup(&self, path: impl AsRef<Path>) {
-        if let Some(components) = split_relative(path.as_ref()) {
-            let mut state = guard(&self.inner);
-            state.cgroups.remove(&components);
-            self.cgroup_changed(&state, components);
-        }
+    pub fn remove_cgroup(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let components = relative(path.as_ref())?;
+        let mut state = guard(&self.inner);
+        state.cgroups.remove(&components);
+        self.cgroup_changed(&state, components)
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
     /// intermediate directories automatically).
     ///
     /// This replaces a structured entry at the same path, see
-    /// [precedence](crate::unix::ProcFs#precedence). Returns `false` and does
-    /// nothing if `path` is empty, has a `.` or `..` component, contains a NUL
-    /// byte, or is longer than 4095 bytes or has a component longer than 255.
+    /// [precedence](crate::unix::ProcFs#precedence).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1227,7 +1266,7 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// assert!(sysfs.set_raw(b"kernel/mm/transparent_hugepage/enabled", b"[madvise]\n".to_vec()));
+    /// sysfs.set_raw(b"kernel/mm/transparent_hugepage/enabled", b"[madvise]\n".to_vec())?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/kernel/mm/transparent_hugepage/enabled")?
@@ -1235,20 +1274,22 @@ impl SysFs {
     /// assert_eq!(text, "[madvise]\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> bool {
-        let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty())
-        else {
-            return false;
-        };
-
+    pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> io::Result<()> {
+        let components = raw_path(path.as_ref())?;
         let mut state = guard(&self.inner);
         state.raw.insert(components.clone(), Arc::new(data.into()));
-        self.raw_changed(&state, &components);
-        true
+        self.raw_changed(&state, &components)
     }
 
     /// Remove a raw file previously added with [`Self::set_raw`], which brings back
     /// a structured entry that it replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
+    /// component, contains a NUL byte, or is longer than 4095 bytes or has a
+    /// component longer than 255, and does nothing then. Otherwise it fails if the
+    /// filesystem can't be made to match, which is not expected.
     ///
     /// # Examples
     ///
@@ -1257,17 +1298,16 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_raw(b"class/net/lo/mtu", b"65536\n".to_vec());
-    /// sysfs.remove_raw(b"class/net/lo/mtu");
+    /// sysfs.set_raw(b"class/net/lo/mtu", b"65536\n".to_vec())?;
+    /// sysfs.remove_raw(b"class/net/lo/mtu")?;
     /// assert!(!fs.exists(b"/sys/class/net/lo/mtu"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_raw(&self, path: impl AsRef<Path>) {
-        if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            let mut state = guard(&self.inner);
-            state.raw.remove(&components);
-            self.raw_changed(&state, &components);
-        }
+    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let components = raw_path(path.as_ref())?;
+        let mut state = guard(&self.inner);
+        state.raw.remove(&components);
+        self.raw_changed(&state, &components)
     }
 }
 
