@@ -37,20 +37,11 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
-    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
-        _ = path;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs>;
 
-    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
-        _ = path;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs>;
 
-    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
-        _ = (path, uid);
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk>;
 
     /// Create a directory by itself, with `mode` less the umask.
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()>;
@@ -1428,6 +1419,18 @@ impl Dispatch for unix::Memory {
         unix::Memory::capabilities(self, path)
     }
 
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        unix::Memory::statvfs(self, path)
+    }
+
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        unix::Memory::statfs(self, path)
+    }
+
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        unix::Memory::user_quota(self, path, uid)
+    }
+
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {
         unix::Memory::create_dir(self, path, mode)
     }
@@ -1537,6 +1540,18 @@ impl Dispatch for unix::Staged {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         unix::Staged::capabilities(self, path)
+    }
+
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        unix::Staged::statvfs(self, path)
+    }
+
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        unix::Staged::statfs(self, path)
+    }
+
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        unix::Staged::user_quota(self, path, uid)
     }
 
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {

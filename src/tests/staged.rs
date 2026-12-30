@@ -4453,3 +4453,93 @@ fn windows_always_created() {
         }
     }
 }
+
+/// What is staged is on the filesystem below that it is going to be on, where
+/// it is not counted until it is applied.
+#[test]
+fn room_below() {
+    let base = unix::Memory::new();
+    base.add_filesystem(b"/mnt").unwrap();
+    base.put(b"/mnt/dir/file", b"hello").unwrap();
+    base.put(b"/mnt/linked", b"hello").unwrap();
+    base.hard_link(b"/mnt/linked", b"/mnt/dir/linked").unwrap();
+    base.put(b"/mnt/gone", b"hello").unwrap();
+    base.put(b"/mnt/replaced/file", b"hello").unwrap();
+    base.set_capacity(b"/mnt", 40960).unwrap();
+    base.set_fs_type(b"/mnt", 1).unwrap();
+    let quota = unix::UserQuota::new().with_used_elsewhere(1);
+    base.set_user_quota(b"/mnt", 1, quota).unwrap();
+
+    let staged = unix::Staged::new(base.clone());
+    let write = |path: &[u8]| {
+        let options = unix::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .clone();
+        let mut file = staged.open_with(path, &options).unwrap();
+        file.write_all(&[0; 10000]).unwrap();
+    };
+
+    staged.rename(b"/mnt/dir", b"/mnt/moved").unwrap();
+    write(b"/mnt/moved/file");
+    write(b"/mnt/linked");
+    staged.create_dir_all(b"/mnt/new/dir").unwrap();
+    write(b"/mnt/new/dir/file");
+    staged.remove_dir_all(b"/mnt/replaced").unwrap();
+    staged.create_dir_all(b"/mnt/replaced").unwrap();
+    staged.symlink(b"/mnt/new/dir/file", b"/link").unwrap();
+    write(b"/outside");
+    staged.remove_file(b"/mnt/gone").unwrap();
+
+    for path in [
+        &b"/mnt"[..],
+        b"/mnt/moved",
+        b"/mnt/moved/file",
+        b"/mnt/moved/linked",
+        b"/mnt/linked",
+        b"/mnt/new/dir",
+        b"/mnt/new/dir/file",
+        b"/mnt/replaced",
+        b"/link",
+    ] {
+        assert_eq!(
+            staged.statvfs(path).unwrap(),
+            base.statvfs(b"/mnt").unwrap()
+        );
+        assert_eq!(staged.statfs(path).unwrap().f_type(), 1);
+        assert_eq!(staged.user_quota(path, 1).unwrap().dqb_curspace(), 1);
+    }
+
+    for path in [&b"/"[..], b"/outside"] {
+        assert_eq!(staged.statvfs(path).unwrap(), base.statvfs(b"/").unwrap());
+        assert_eq!(staged.statfs(path).unwrap(), base.statfs(b"/").unwrap());
+        assert!(staged.user_quota(path, 1).is_err());
+    }
+
+    for path in [&b"/mnt/gone"[..], b"/mnt/dir", b"/mnt/dir/file"] {
+        assert_eq!(staged.statvfs(path).unwrap_err().kind(), NotFound);
+        assert_eq!(staged.statfs(path).unwrap_err().kind(), NotFound);
+        assert_eq!(staged.user_quota(path, 1).unwrap_err().kind(), NotFound);
+    }
+
+    let before = staged.statvfs(b"/mnt").unwrap();
+    staged.apply().unwrap();
+    assert!(staged.statvfs(b"/mnt").unwrap().bfree() < before.bfree());
+}
+
+#[cfg(unix)]
+#[test]
+fn room_below_with_paths() {
+    let base = Memory::new();
+    let staged = Staged::new(base.clone());
+    staged.write("/file", b"hello").unwrap();
+    assert_eq!(staged.statvfs("/file").unwrap(), base.statvfs("/").unwrap());
+
+    #[cfg(target_os = "linux")]
+    {
+        use crate::linux::FilesystemExt;
+        assert_eq!(staged.statfs("/file").unwrap(), base.statfs("/").unwrap());
+        assert!(staged.user_quota("/file", 1).is_err());
+    }
+}

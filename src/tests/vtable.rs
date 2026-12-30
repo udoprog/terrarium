@@ -176,6 +176,9 @@ fn every_unix_entry(fs: &unix::Filesystem) {
     fs.set_permissions(b"/moved", unix::Permissions::from_mode(0o600))
         .unwrap();
     assert!(fs.capabilities(b"/moved").unwrap().is_empty());
+    assert!(fs.statvfs(b"/moved").unwrap().frsize() > 0);
+    assert!(fs.statfs(b"/moved").unwrap().f_type() > 0);
+    assert!(fs.user_quota(b"/moved", 1).is_err());
 
     assert!(fs.try_lock(b"/lock").unwrap().is_some());
     drop(fs.lock(b"/lock").unwrap());

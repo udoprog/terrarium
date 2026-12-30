@@ -182,6 +182,21 @@ where
         self.inner.capabilities(&std(path))
     }
 
+    #[cfg(unix)]
+    fn statvfs(&self, _: &native::Path) -> io::Result<native::Statvfs> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
+    fn statfs(&self, _: &native::Path) -> io::Result<native::Statfs> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
+    fn user_quota(&self, _: &native::Path, _: u32) -> io::Result<native::Dqblk> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn set_permissions(
         &self,
         path: &native::Path,

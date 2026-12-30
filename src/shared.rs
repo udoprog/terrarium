@@ -37,6 +37,28 @@ pub(super) fn filesystem_loop() -> io::Error {
     return io::Error::other("too many levels of symbolic links");
 }
 
+/// That a user has no quota, which std has no kind for. It is only what the
+/// operating system calls it on Unix, since what Windows has is something else.
+#[cfg(feature = "memory")]
+pub(super) fn no_quota() -> io::Error {
+    #[cfg(unix)]
+    return io::Error::from_raw_os_error(libc::ESRCH);
+
+    #[cfg(not(unix))]
+    return io::Error::other("the user has no quota");
+}
+
+/// That a filesystem can't have quotas, which is
+/// [`ErrorKind::Unsupported`] on every platform.
+#[cfg(feature = "memory")]
+pub(super) fn no_quotas() -> io::Error {
+    #[cfg(unix)]
+    return io::Error::from_raw_os_error(libc::ENOSYS);
+
+    #[cfg(not(unix))]
+    return ErrorKind::Unsupported.into();
+}
+
 /// The permission bits that things get in memory, which are those that a
 /// process whose umask is `0o022` gets.
 pub(super) mod mode {

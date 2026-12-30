@@ -3016,6 +3016,92 @@ impl Staged {
         self.memory.capabilities(&self.whole(path)?)
     }
 
+    /// How much room there is on the filesystem that a path is on, following
+    /// symbolic links, which is `statvfs` in C.
+    ///
+    /// This is what the filesystem below says. What is staged is not counted, since
+    /// it is not written there yet, and something new is on the filesystem of the
+    /// closest directory that it is in which is below.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let base = unix::Memory::new();
+    /// let staged = unix::Staged::new(base.clone());
+    /// staged.create_new(b"/file")?;
+    /// assert_eq!(staged.statvfs(b"/file")?, base.statvfs(b"/")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+        self.below(path.as_ref(), |base, path| base.statvfs(path))
+    }
+
+    /// What is known about the filesystem that a path is on, following symbolic
+    /// links, which is `statfs` in C on Linux. It is that of the filesystem below,
+    /// which is found like [`Staged::statvfs`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let base = unix::Memory::new();
+    /// let staged = unix::Staged::new(base.clone());
+    /// staged.create_new(b"/file")?;
+    /// assert_eq!(staged.statfs(b"/file")?, base.statfs(b"/")?);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+        self.below(path.as_ref(), |base, path| base.statfs(path))
+    }
+
+    /// The quota that a user has on the filesystem that a path is on, following
+    /// symbolic links, which is `quotactl_fd` in C on Linux with `Q_GETQUOTA` and
+    /// `USRQUOTA`. It is that of the filesystem below, which is found like
+    /// [`Staged::statvfs`] does, and what is staged is not counted.
+    ///
+    /// # Errors
+    ///
+    /// Having no quota is an error, see [`unix::Filesystem::user_quota`]. It can
+    /// fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, UserQuota};
+    ///
+    /// let base = unix::Memory::new();
+    /// base.set_user_quota(b"/", 1000, UserQuota::new().with_hard_limit(1 << 20))?;
+    /// let staged = unix::Staged::new(base);
+    /// assert_eq!(staged.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+        self.below(path.as_ref(), |base, path| base.user_quota(path, uid))
+    }
+
+    /// Ask the filesystem below about where a path is there, or the closest
+    /// directory that it is in if it is staged.
+    fn below<T>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&Paths, &Path) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.memory.closest(&self.whole(path)?, |lower, found| {
+            f(&lower.base, &lower.written(found, None))
+        })
+    }
+
     /// What is known about what a path leads to, following symbolic links.
     ///
     /// # Errors

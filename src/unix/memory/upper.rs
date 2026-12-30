@@ -25,6 +25,8 @@ use crate::metadata::{Owner, Stat};
 use crate::operation::OperationKind;
 use crate::shared::mode;
 use crate::shared::{MAX_FOLLOW, Platform, error, filesystem_loop, guard};
+#[cfg(feature = "memory")]
+use crate::shared::{no_quota, no_quotas};
 use crate::time::{Time, Times};
 use crate::unix::path::{self, Last, Step};
 use crate::unix::{Path, PathBuf};
@@ -37,6 +39,8 @@ use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 #[cfg(feature = "memory")]
 use super::mount::{Content, Mount, Mounted, VirtualEntry, VirtualPath};
 use super::rules::{Rules, TrailingSeparators};
+#[cfg(feature = "memory")]
+use super::settings::{self, Settings, UserQuota};
 #[cfg(feature = "memory")]
 use crate::unix::procfs::ProcFs;
 #[cfg(feature = "memory")]
@@ -138,6 +142,9 @@ where
     /// Virtual mounts attached to mountpoint directories.
     #[cfg(feature = "memory")]
     mounts: HashMap<NodeId, Mounted>,
+    /// What filesystems have been set up to be, by the device that they are on.
+    #[cfg(feature = "memory")]
+    settings: HashMap<u64, Settings>,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
@@ -512,6 +519,8 @@ where
             current_virtual: None,
             #[cfg(feature = "memory")]
             mounts: HashMap::new(),
+            #[cfg(feature = "memory")]
+            settings: HashMap::new(),
             locks: HashMap::new(),
             names: HashMap::new(),
             named: HashMap::new(),
@@ -745,6 +754,46 @@ where
             #[cfg(feature = "memory")]
             Location::Virtual(vp) => Ok(self.virtual_metadata(vp)?.1),
         }
+    }
+
+    /// What is mounted where `location` is, if it is in a virtual mount.
+    #[cfg(feature = "memory")]
+    fn mounted(&self, location: &Location) -> Option<&Mounted> {
+        self.mounts.get(match location {
+            Location::Node(id) => id,
+            Location::Virtual(vp) => &vp.mount,
+        })
+    }
+
+    /// The device of the filesystem that `location`, which is not a symbolic
+    /// link, is on.
+    #[cfg(feature = "memory")]
+    fn location_device(&self, location: &Location) -> io::Result<u64> {
+        if let Location::Node(id) = location
+            && let Node::File(file, _) = self.find(*id)?
+        {
+            return Ok(unix::Metadata::from(file::file_metadata(file)).dev());
+        }
+
+        self.location_dir_device(location)
+    }
+
+    /// How many bytes the files on a device take, or only those of a user. One
+    /// with several names is one node, and one that is only still open is there
+    /// until it is closed.
+    #[cfg(feature = "memory")]
+    fn used(&self, device: u64, uid: Option<u32>) -> u64 {
+        self.nodes
+            .values()
+            .filter_map(|node| match node {
+                Node::File(file, _) => Some(file::file_metadata(file)),
+                _ => None,
+            })
+            .filter(|stat| uid.is_none_or(|uid| stat.owner.is_some_and(|owner| owner.uid == uid)))
+            .filter(|stat| unix::Metadata::from(*stat).dev() == device)
+            .fold(0, |used, stat| {
+                used.saturating_add(settings::allocated(stat.len()))
+            })
     }
 
     /// Whether something is the root of a filesystem that has been added, which
@@ -2384,6 +2433,101 @@ impl Upper {
         Ok(())
     }
 
+    /// Change what the filesystem that a path is on is set up to be, which can't
+    /// be done to a virtual mount.
+    #[cfg(feature = "memory")]
+    fn set_up(&self, path: &Path, f: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        let mut state = guard(&self.state);
+        let loc = state.resolve_location(path, true)?;
+        state.mutable_node(&loc)?;
+        let device = state.location_device(&loc)?;
+        f(state.settings.entry(device).or_default());
+        Ok(())
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn set_capacity(&self, path: &Path, bytes: u64) -> io::Result<()> {
+        self.set_up(path, |settings| settings.capacity = bytes)
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn set_reserved(&self, path: &Path, bytes: u64) -> io::Result<()> {
+        self.set_up(path, |settings| settings.reserved = bytes)
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn set_fs_type(&self, path: &Path, f_type: u64) -> io::Result<()> {
+        self.set_up(path, |settings| settings.f_type = f_type)
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn set_user_quota(
+        &self,
+        path: &Path,
+        uid: u32,
+        quota: Option<UserQuota>,
+    ) -> io::Result<()> {
+        self.set_up(path, |settings| {
+            match quota {
+                Some(quota) => settings.quotas.insert(uid, quota),
+                None => settings.quotas.remove(&uid),
+            };
+        })
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        let mut state = guard(&self.state);
+        let loc = state.resolve_location(path, true)?;
+
+        if state.mounted(&loc).is_some() {
+            return Ok(settings::NO_ROOM);
+        }
+
+        let device = state.location_device(&loc)?;
+        let used = state.used(device, None);
+
+        Ok(match state.settings.get(&device) {
+            Some(settings) => settings.statvfs(used),
+            None => Settings::default().statvfs(used),
+        })
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        let mut state = guard(&self.state);
+        let loc = state.resolve_location(path, true)?;
+
+        if let Some(mounted) = state.mounted(&loc) {
+            return Ok(unix::Statfs::new(mounted.f_type()));
+        }
+
+        let device = state.location_device(&loc)?;
+
+        Ok(unix::Statfs::new(match state.settings.get(&device) {
+            Some(settings) => settings.f_type,
+            None => Settings::default().f_type,
+        }))
+    }
+
+    #[cfg(feature = "memory")]
+    pub(crate) fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        let mut state = guard(&self.state);
+        let loc = state.resolve_location(path, true)?;
+
+        if state.mounted(&loc).is_some() {
+            return Err(no_quotas());
+        }
+
+        let device = state.location_device(&loc)?;
+        let settings = state.settings.get(&device);
+
+        match settings.and_then(|settings| settings.quotas.get(&uid)) {
+            Some(quota) => Ok(quota.dqblk(state.used(device, Some(uid)))),
+            None => Err(no_quota()),
+        }
+    }
+
     fn locked(&self, path: &Path) -> io::Result<Arc<Locked>> {
         path::check(path)?;
         let mut state = guard(&self.state);
@@ -2690,6 +2834,46 @@ where
             (Node::File(file, _), _) => Ok(guard(file).capabilities),
             (_, Some(origin)) => state.lower.capabilities(origin),
             _ => Ok(Capabilities::NONE),
+        }
+    }
+
+    /// Ask the lower layer about what a path leads to there, or about the closest
+    /// directory that it is in if it is only here.
+    #[cfg(feature = "staged")]
+    pub(crate) fn closest<R>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&L, L::Origin) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let mut state = guard(&self.state);
+        let (at, loc) = state.resolve_traced_location(path, true)?;
+
+        let Some(mut id) = loc.node() else {
+            return error(ErrorKind::Unsupported);
+        };
+
+        if let Node::File(_, origin) = state.find(id)? {
+            if let Some(origin) = *origin {
+                return f(&state.lower, origin);
+            }
+
+            // Files do not know what they are in, since they can have several
+            // names.
+            let (dir, ..) = state.ending_location(&path::rooted(at))?;
+            id = dir.node().ok_or(ErrorKind::Unsupported)?;
+        }
+
+        loop {
+            if let Some(origin) = state.origin(id) {
+                return f(&state.lower, origin);
+            }
+
+            // Which is always in the lower layer if anything is.
+            if id == state.root {
+                return error(ErrorKind::Unsupported);
+            }
+
+            id = state.up(id)?;
         }
     }
 

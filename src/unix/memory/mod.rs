@@ -4,12 +4,16 @@
 #[cfg(feature = "memory")]
 pub(crate) mod mount;
 mod rules;
+#[cfg(feature = "memory")]
+mod settings;
 mod upper;
 
 pub use self::rules::CaseFolding;
 pub(crate) use self::rules::Rules;
 #[cfg(feature = "memory")]
 pub use self::rules::TrailingSeparators;
+#[cfg(feature = "memory")]
+pub use self::settings::UserQuota;
 pub(crate) use self::upper::Upper;
 #[cfg(feature = "staged")]
 pub(crate) use self::upper::{Dir, Node, Overlay, Slot};
@@ -27,7 +31,7 @@ mod public {
     use crate::metadata::Owner;
     use crate::unix;
     use crate::unix::filesystem::Dispatch;
-    use crate::unix::{CaseFolding, TrailingSeparators};
+    use crate::unix::{CaseFolding, TrailingSeparators, UserQuota};
     use crate::unix::{Path, PathBuf};
     use crate::{Clock, File, Lock, Operation};
 
@@ -440,6 +444,148 @@ mod public {
         pub fn set_owner(&self, path: impl AsRef<Path>, uid: u32, gid: u32) -> io::Result<()> {
             let path = path.as_ref();
             self.inner.set_owner(path, Owner { uid, gid })
+        }
+
+        /// Set how many bytes there are on the filesystem that a path is on, which is
+        /// what [`Memory::statvfs`] says, rounded down to whole blocks. Each one that
+        /// is added with [`Memory::add_filesystem`] has its own.
+        ///
+        /// To begin with it is 1 TiB. Nothing fails if there is more on it than that,
+        /// for which there is [`Memory::fail`].
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+        /// [`io::ErrorKind::PermissionDenied`] in a virtual mount. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.set_capacity(b"/", 8192)?;
+        /// fs.put(b"/file", b"hello")?;
+        ///
+        /// let stat = fs.statvfs(b"/")?;
+        /// assert_eq!((stat.blocks(), stat.bfree()), (2, 1));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_capacity(&self, path: impl AsRef<Path>, bytes: u64) -> io::Result<()> {
+            self.inner.set_capacity(path.as_ref(), bytes)
+        }
+
+        /// Set how many of the bytes that are free on the filesystem that a path is on
+        /// only the superuser can use, which is how much less [`bavail`] is than
+        /// [`bfree`], rounded up to whole blocks. To begin with there are none.
+        ///
+        /// [`bavail`]: unix::Statvfs::bavail
+        /// [`bfree`]: unix::Statvfs::bfree
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+        /// [`io::ErrorKind::PermissionDenied`] in a virtual mount. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.set_capacity(b"/", 40960)?;
+        /// fs.set_reserved(b"/", 8192)?;
+        ///
+        /// let stat = fs.statvfs(b"/")?;
+        /// assert_eq!((stat.bfree(), stat.bavail()), (10, 8));
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_reserved(&self, path: impl AsRef<Path>, bytes: u64) -> io::Result<()> {
+            self.inner.set_reserved(path.as_ref(), bytes)
+        }
+
+        /// Set what type of filesystem a path is on, which is the [`f_type`] that
+        /// [`Memory::statfs`] gives. To begin with it is that of tmpfs, `0x01021994`.
+        ///
+        /// [`f_type`]: unix::Statfs::f_type
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+        /// [`io::ErrorKind::PermissionDenied`] in a virtual mount. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// const TMPFS_MAGIC: u64 = 0x0102_1994;
+        /// const EXT4_SUPER_MAGIC: u64 = 0xef53;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.add_filesystem(b"/tmp")?;
+        /// fs.set_fs_type(b"/", EXT4_SUPER_MAGIC)?;
+        /// assert_eq!(fs.statfs(b"/")?.f_type(), EXT4_SUPER_MAGIC);
+        /// assert_eq!(fs.statfs(b"/tmp")?.f_type(), TMPFS_MAGIC);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_fs_type(&self, path: impl AsRef<Path>, f_type: u64) -> io::Result<()> {
+            self.inner.set_fs_type(path.as_ref(), f_type)
+        }
+
+        /// Give a user a quota on the filesystem that a path is on, in place of the one
+        /// that it has. To begin with nobody has any.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+        /// [`io::ErrorKind::PermissionDenied`] in a virtual mount. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix::{self, UserQuota};
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.set_user_quota(b"/", 1000, UserQuota::new().with_hard_limit(1 << 20))?;
+        /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn set_user_quota(
+            &self,
+            path: impl AsRef<Path>,
+            uid: u32,
+            quota: UserQuota,
+        ) -> io::Result<()> {
+            self.inner.set_user_quota(path.as_ref(), uid, Some(quota))
+        }
+
+        /// Take away the quota that a user has on the filesystem that a path is on, if
+        /// it has any.
+        ///
+        /// # Errors
+        ///
+        /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+        /// [`io::ErrorKind::PermissionDenied`] in a virtual mount. It can fail for
+        /// other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix::{self, UserQuota};
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.set_user_quota(b"/", 1000, UserQuota::new())?;
+        /// fs.clear_user_quota(b"/", 1000)?;
+        /// assert!(fs.user_quota(b"/", 1000).is_err());
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn clear_user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<()> {
+            self.inner.set_user_quota(path.as_ref(), uid, None)
         }
 
         /// Whether making hard links and exchanging things fails, like on a filesystem
@@ -1092,6 +1238,86 @@ mod public {
         pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
             let path = path.as_ref();
             self.inner.capabilities(path)
+        }
+
+        /// How much room there is on the filesystem that a path is on, following
+        /// symbolic links, which is `statvfs` in C.
+        ///
+        /// What is used is what files take, each of which takes whole blocks of 4096
+        /// bytes. One with several names is only counted once, and one that has been
+        /// removed is counted for as long as it is open. Directories and symbolic links
+        /// take nothing. A virtual mount has no blocks.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// let fs = unix::Memory::new();
+        /// let before = fs.statvfs(b"/")?;
+        /// fs.put(b"/file", b"hello")?;
+        /// assert_eq!(fs.statvfs(b"/")?.bfree(), before.bfree() - 1);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+            self.inner.statvfs(path.as_ref())
+        }
+
+        /// What is known about the filesystem that a path is on, following symbolic
+        /// links, which is `statfs` in C on Linux.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error if the filesystem operation cannot be completed.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix;
+        ///
+        /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+        ///
+        /// let fs = unix::Memory::new();
+        /// fs.add_procfs(b"/proc")?;
+        /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+            self.inner.statfs(path.as_ref())
+        }
+
+        /// The quota that a user has been given with [`Memory::set_user_quota`] on the
+        /// filesystem that a path is on, following symbolic links, which is
+        /// `quotactl_fd` in C on Linux with `Q_GETQUOTA` and `USRQUOTA`.
+        ///
+        /// What is used is what the files that belong to the user take, counted like
+        /// [`Memory::statvfs`] does, and what the quota says is used elsewhere.
+        ///
+        /// # Errors
+        ///
+        /// Having no quota is an error, which on Unix is `ESRCH`, or `ENOSYS` in a
+        /// virtual mount. It can fail for other reasons as well.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use terrarium::unix::{self, UserQuota};
+        ///
+        /// let fs = unix::Memory::new();
+        /// assert!(fs.user_quota(b"/", 1000).is_err());
+        ///
+        /// fs.set_user_quota(b"/", 1000, UserQuota::new())?;
+        /// fs.put(b"/file", b"hello")?;
+        /// fs.set_owner(b"/file", 1000, 1000)?;
+        /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_curspace(), 4096);
+        /// # Ok::<(), std::io::Error>(())
+        /// ```
+        pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+            self.inner.user_quota(path.as_ref(), uid)
         }
 
         /// Create a directory along with those that lead to it, unless it is already

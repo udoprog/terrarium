@@ -71,7 +71,7 @@ pub(crate) mod sysfs;
 
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
-pub use self::memory::{CaseFolding, Memory, TrailingSeparators};
+pub use self::memory::{CaseFolding, Memory, TrailingSeparators, UserQuota};
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::procfs::{

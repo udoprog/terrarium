@@ -14,8 +14,10 @@ use terrarium_core::backend::unix::Sealed;
 use crate::Capabilities;
 use crate::metadata::found;
 use crate::native::{self, NativeMemory};
+#[cfg(target_os = "linux")]
+use crate::unix::{Dqblk, Statfs};
 #[cfg(unix)]
-use crate::unix::FilesystemExt;
+use crate::unix::{FilesystemExt, Statvfs};
 use crate::{
     Clock, DirBuilder, File, FileTimes, Lock, Metadata, OpenOptions, Operation, Permissions,
     ReadDir,
@@ -1617,8 +1619,23 @@ impl FilesystemExt for Memory {
     fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         self.inner.capabilities(&*native::path(path.as_ref()))
     }
+
+    #[inline]
+    fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<Statvfs> {
+        self.inner.statvfs(&*native::path(path.as_ref()))
+    }
 }
 
 #[cfg(target_os = "linux")]
 #[cfg_attr(docsrs, doc(cfg(all(target_os = "linux", feature = "memory"))))]
-impl crate::linux::FilesystemExt for Memory {}
+impl crate::linux::FilesystemExt for Memory {
+    #[inline]
+    fn statfs(&self, path: impl AsRef<Path>) -> io::Result<Statfs> {
+        self.inner.statfs(&*native::path(path.as_ref()))
+    }
+
+    #[inline]
+    fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<Dqblk> {
+        self.inner.user_quota(&*native::path(path.as_ref()), uid)
+    }
+}

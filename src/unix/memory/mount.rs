@@ -145,6 +145,14 @@ impl Mount {
         }
     }
 
+    /// What type of filesystem Linux says that it is.
+    fn f_type(&self) -> u64 {
+        match self {
+            Self::Proc(..) => 0x9fa0,
+            Self::Sys(..) => 0x6265_6572,
+        }
+    }
+
     fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
         match self {
             Self::Proc(procfs) => procfs.with_tree(f),
@@ -176,6 +184,10 @@ impl Mounted {
             mount,
             seen: HashMap::new(),
         }
+    }
+
+    pub(crate) fn f_type(&self) -> u64 {
+        self.mount.f_type()
     }
 
     pub(crate) fn lookup(&self, path: &[Name]) -> Option<VirtualEntry> {

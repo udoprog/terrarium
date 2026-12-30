@@ -2137,3 +2137,256 @@ fn set_owner() {
     let error = fs.set_owner(b"/missing", 1, 1).unwrap_err();
     assert_eq!(error.kind(), NotFound);
 }
+
+mod room {
+    use std::io::Write;
+
+    use super::*;
+    use crate::unix::{self, UserQuota};
+
+    const BLOCK: u64 = 4096;
+
+    /// How many blocks are in use on the filesystem that a path is on.
+    fn used(fs: &unix::Memory, path: &[u8]) -> u64 {
+        let stat = fs.statvfs(path).unwrap();
+        assert_eq!(stat.frsize(), BLOCK);
+        stat.blocks() - stat.bfree()
+    }
+
+    #[test]
+    fn follows_what_is_in_files() {
+        let fs = unix::Memory::new();
+        let stat = fs.statvfs(b"/").unwrap();
+        assert_eq!(stat.blocks() * stat.frsize(), 1 << 40);
+        assert_eq!(
+            (stat.bfree(), stat.bavail()),
+            (stat.blocks(), stat.blocks())
+        );
+
+        fs.create_dir_all(b"/dir").unwrap();
+        fs.symlink(b"dir", b"/link").unwrap();
+        fs.put(b"/empty", b"").unwrap();
+        assert_eq!(used(&fs, b"/"), 0);
+
+        fs.put(b"/dir/file", b"hello").unwrap();
+        assert_eq!(used(&fs, b"/"), 1);
+        assert_eq!(used(&fs, b"/dir/file"), 1);
+        assert_eq!(used(&fs, b"/link"), 1);
+
+        fs.put(b"/dir/file", &[0; 4096]).unwrap();
+        assert_eq!(used(&fs, b"/"), 1);
+        fs.put(b"/dir/file", &[0; 4097]).unwrap();
+        assert_eq!(used(&fs, b"/"), 2);
+
+        fs.copy(b"/dir/file", b"/copy").unwrap();
+        assert_eq!(used(&fs, b"/"), 4);
+
+        let options = unix::OpenOptions::new().write(true).clone();
+        fs.open_with(b"/copy", &options)
+            .unwrap()
+            .set_len(1)
+            .unwrap();
+        assert_eq!(used(&fs, b"/"), 3);
+
+        fs.remove_dir_all(b"/dir").unwrap();
+        fs.rename(b"/empty", b"/copy").unwrap();
+        assert_eq!(used(&fs, b"/"), 0);
+    }
+
+    #[test]
+    fn hard_links_are_counted_once() {
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+        fs.hard_link(b"/file", b"/other").unwrap();
+        assert_eq!(used(&fs, b"/"), 1);
+        fs.remove_file(b"/file").unwrap();
+        assert_eq!(used(&fs, b"/"), 1);
+        fs.remove_file(b"/other").unwrap();
+        assert_eq!(used(&fs, b"/"), 0);
+    }
+
+    #[test]
+    fn removed_files_are_counted_while_open() {
+        let fs = unix::Memory::new();
+        let mut file = fs.create_new(b"/file").unwrap();
+        file.write_all(b"hello").unwrap();
+        fs.remove_file(b"/file").unwrap();
+        assert_eq!(used(&fs, b"/"), 1);
+        file.write_all(&[0; 4096]).unwrap();
+        assert_eq!(used(&fs, b"/"), 2);
+        drop(file);
+        assert_eq!(used(&fs, b"/"), 0);
+    }
+
+    #[test]
+    fn capacity_and_reserved() {
+        let fs = unix::Memory::new();
+        let room = || {
+            let stat = fs.statvfs(b"/").unwrap();
+            (stat.blocks(), stat.bfree(), stat.bavail())
+        };
+
+        // Only whole blocks can be used.
+        fs.set_capacity(b"/", 10 * BLOCK + 1).unwrap();
+        assert_eq!(room(), (10, 10, 10));
+        fs.set_reserved(b"/", 2 * BLOCK + 1).unwrap();
+        assert_eq!(room(), (10, 10, 7));
+        fs.put(b"/file", &[0; 8 * 4096]).unwrap();
+        assert_eq!(room(), (10, 2, 0));
+
+        // There can be more in it than there is room for.
+        fs.set_capacity(b"/file", BLOCK).unwrap();
+        assert_eq!(room(), (1, 0, 0));
+    }
+
+    #[test]
+    fn filesystems_have_their_own() {
+        const EXT4_SUPER_MAGIC: u64 = 0xef53;
+        const TMPFS_MAGIC: u64 = 0x0102_1994;
+
+        let fs = unix::Memory::new();
+        fs.add_filesystem(b"/mnt").unwrap();
+        fs.symlink(b"/mnt", b"/link").unwrap();
+        fs.put(b"/mnt/dir/file", b"hello").unwrap();
+
+        fs.set_capacity(b"/link/dir/file", 10 * BLOCK).unwrap();
+        fs.set_fs_type(b"/", EXT4_SUPER_MAGIC).unwrap();
+        fs.set_user_quota(b"/mnt", 1, UserQuota::new()).unwrap();
+
+        assert_eq!(used(&fs, b"/"), 0);
+
+        for path in [&b"/mnt"[..], b"/link", b"/mnt/dir", b"/mnt/dir/file"] {
+            assert_eq!(used(&fs, path), 1);
+            assert_eq!(fs.statvfs(path).unwrap().blocks(), 10);
+            assert_eq!(fs.statfs(path).unwrap().f_type(), TMPFS_MAGIC);
+            assert_eq!(fs.user_quota(path, 1).unwrap().dqb_curspace(), 0);
+        }
+
+        assert_eq!(fs.statvfs(b"/").unwrap().blocks() * BLOCK, 1 << 40);
+        assert_eq!(fs.statfs(b"/").unwrap().f_type(), EXT4_SUPER_MAGIC);
+        no_quota(fs.user_quota(b"/", 1));
+    }
+
+    fn no_quota(result: std::io::Result<unix::Dqblk>) {
+        let error = result.unwrap_err();
+        #[cfg(unix)]
+        assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+        assert_ne!(error.kind(), NotFound);
+    }
+
+    #[test]
+    fn quotas() {
+        const GIB: u64 = 1 << 30;
+
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+        fs.hard_link(b"/file", b"/other").unwrap();
+        fs.set_owner(b"/file", 1000, 1000).unwrap();
+        fs.put(b"/theirs", b"hello").unwrap();
+        fs.set_owner(b"/theirs", 1001, 1000).unwrap();
+        no_quota(fs.user_quota(b"/", 1000));
+
+        let quota = UserQuota::new()
+            .with_hard_limit(24 * GIB)
+            .with_soft_limit(1025)
+            .with_used_elsewhere(20 * GIB);
+        fs.set_user_quota(b"/", 1000, quota).unwrap();
+
+        let quota = fs.user_quota(b"/file", 1000).unwrap();
+        assert_eq!(quota.dqb_bhardlimit() * 1024, 24 * GIB);
+        assert_eq!(quota.dqb_bsoftlimit(), 2);
+        assert_eq!(quota.dqb_curspace(), 20 * GIB + BLOCK);
+        no_quota(fs.user_quota(b"/", 1001));
+
+        fs.put(b"/file", &[0; 4097]).unwrap();
+        let quota = fs.user_quota(b"/", 1000).unwrap();
+        assert_eq!(quota.dqb_curspace(), 20 * GIB + 2 * BLOCK);
+
+        fs.set_user_quota(b"/", 1000, UserQuota::new()).unwrap();
+        let quota = fs.user_quota(b"/", 1000).unwrap();
+        assert_eq!((quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()), (0, 0));
+        assert_eq!(quota.dqb_curspace(), 2 * BLOCK);
+
+        fs.clear_user_quota(b"/", 1000).unwrap();
+        fs.clear_user_quota(b"/", 1000).unwrap();
+        no_quota(fs.user_quota(b"/", 1000));
+    }
+
+    #[test]
+    fn virtual_mounts() {
+        let fs = unix::Memory::new();
+        let procfs = fs.add_procfs(b"/proc").unwrap();
+        procfs.set_meminfo(Some(unix::MemInfo::new(2048, 1024)));
+        let sysfs = fs.add_sysfs(b"/sys").unwrap();
+        sysfs.set_online_cpus(Some(&[0]));
+
+        for (path, magic) in [
+            (&b"/proc"[..], 0x9fa0),
+            (b"/proc/meminfo", 0x9fa0),
+            (b"/sys", 0x6265_6572),
+            (b"/sys/devices/system/cpu/online", 0x6265_6572),
+        ] {
+            let stat = fs.statvfs(path).unwrap();
+            assert_eq!((stat.blocks(), stat.bfree(), stat.bavail()), (0, 0, 0));
+            assert_eq!(fs.statfs(path).unwrap().f_type(), magic);
+            assert_eq!(fs.user_quota(path, 0).unwrap_err().kind(), Unsupported);
+
+            let denied = |result: std::io::Result<()>| {
+                assert_eq!(result.unwrap_err().kind(), PermissionDenied);
+            };
+
+            denied(fs.set_capacity(path, 1));
+            denied(fs.set_reserved(path, 1));
+            denied(fs.set_fs_type(path, 1));
+            denied(fs.set_user_quota(path, 0, UserQuota::new()));
+            denied(fs.clear_user_quota(path, 0));
+        }
+
+        assert_eq!(fs.statvfs(b"/proc/none").unwrap_err().kind(), NotFound);
+        assert_eq!(fs.statfs(b"/sys/none").unwrap_err().kind(), NotFound);
+    }
+
+    #[test]
+    fn fails_like_metadata() {
+        let fs = unix::Memory::new();
+        fs.put(b"/file", b"hello").unwrap();
+        fs.symlink(b"missing", b"/dangling").unwrap();
+        fs.symlink(b"loop", b"/loop").unwrap();
+
+        for path in [
+            &b""[..],
+            b"/missing",
+            b"/dangling",
+            b"/file/",
+            b"/file/inside",
+            b"/loop",
+        ] {
+            let expected = fs.metadata(path).unwrap_err().to_string();
+            let same = |error: std::io::Error| assert_eq!(error.to_string(), expected);
+            same(fs.statvfs(path).unwrap_err());
+            same(fs.statfs(path).unwrap_err());
+            same(fs.user_quota(path, 0).unwrap_err());
+            same(fs.set_capacity(path, 0).unwrap_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_paths() {
+        use crate::unix::FilesystemExt;
+
+        let fs = Memory::new();
+        fs.put("/file", b"hello").unwrap();
+        let inner = unix::Memory::from(fs.clone());
+        inner.set_capacity(b"/", 10 * BLOCK).unwrap();
+        inner.set_user_quota(b"/", 1, UserQuota::new()).unwrap();
+        assert_eq!(fs.statvfs("/file").unwrap().bfree(), 9);
+
+        #[cfg(target_os = "linux")]
+        {
+            use crate::linux::FilesystemExt;
+            assert_eq!(fs.statfs("/file").unwrap().f_type(), 0x0102_1994);
+            assert_eq!(fs.user_quota("/file", 1).unwrap().dqb_curspace(), 0);
+        }
+    }
+}
