@@ -17,7 +17,9 @@ use alloc::vec::Vec;
 
 use crate::shared::guard;
 use crate::unix::Path;
-use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, format_cpu_list, split_relative};
+use crate::unix::memory::mount::{
+    Entry, MountPoint, Name, Raw, Tree, below, format_cpu_list, split_relative,
+};
 
 /// A handle to a structured virtual sysfs mount.
 ///
@@ -29,11 +31,12 @@ use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, format_cpu_list, 
 /// is set, along with the directories that it is in. Anything that is not
 /// emulated can be added with [`Self::set_raw`].
 ///
-/// It is read-only, and its [files], [precedence], [times] and [staging] work
-/// like those of a [`ProcFs`].
+/// It is read-only, and its [files], [precedence], [times], [staging] and
+/// [lifetime] work like those of a [`ProcFs`].
 ///
 /// [`ProcFs`]: crate::unix::ProcFs
 /// [files]: crate::unix::ProcFs#files
+/// [lifetime]: crate::unix::ProcFs#lifetime
 /// [precedence]: crate::unix::ProcFs#precedence
 /// [staging]: crate::unix::ProcFs#staging
 /// [times]: crate::unix::ProcFs#times
@@ -956,31 +959,47 @@ impl Cgroup {
         }
     }
 
-    /// The files in its directory, which are written out from what it is now.
-    fn files(self: &Arc<Self>) -> impl Iterator<Item = (Name, Entry)> {
-        let files = [
-            (self.controllers.is_some(), &b"cgroup.controllers"[..]),
-            (self.procs.is_some(), &b"cgroup.procs"[..]),
-            (self.memory_current.is_some(), &b"memory.current"[..]),
-            (self.memory_max.is_some(), &b"memory.max"[..]),
-            (self.memory_stat.is_some(), &b"memory.stat"[..]),
-            (self.memory_events.is_some(), &b"memory.events"[..]),
-            (
-                self.memory_events_local.is_some(),
-                &b"memory.events.local"[..],
-            ),
-        ];
+    /// One of the files in its directory, which is written out from what it is
+    /// now.
+    fn file(self: &Arc<Self>, name: &[u8]) -> Option<Entry> {
+        let name = CGROUP_FILES.into_iter().find(|file| *file == name)?;
 
-        files
+        let present = match name {
+            b"cgroup.controllers" => self.controllers.is_some(),
+            b"cgroup.procs" => self.procs.is_some(),
+            b"memory.current" => self.memory_current.is_some(),
+            b"memory.max" => self.memory_max.is_some(),
+            b"memory.stat" => self.memory_stat.is_some(),
+            b"memory.events" => self.memory_events.is_some(),
+            b"memory.events.local" => self.memory_events_local.is_some(),
+            _ => false,
+        };
+
+        let cgroup = self.clone();
+        present.then(|| Entry::file(move || cgroup.read_file(name).unwrap_or_default()))
+    }
+
+    /// The files in its directory.
+    fn files(self: &Arc<Self>) -> impl Iterator<Item = (Name, Entry)> {
+        CGROUP_FILES
             .into_iter()
-            .filter(|(present, _)| *present)
-            .map(|(_, name)| {
-                let cgroup = self.clone();
-                let file = Entry::file(move || cgroup.read_file(name).unwrap_or_default());
-                (Name::from(name), file)
-            })
+            .filter_map(|name| Some((Name::from(name), self.file(name)?)))
     }
 }
+
+/// Where the cgroups are in the mount.
+const CGROUPS: [&[u8]; 2] = [b"fs", b"cgroup"];
+
+/// What the files in the directory of a cgroup can be called.
+const CGROUP_FILES: [&[u8]; 7] = [
+    b"cgroup.controllers",
+    b"cgroup.procs",
+    b"memory.current",
+    b"memory.max",
+    b"memory.stat",
+    b"memory.events",
+    b"memory.events.local",
+];
 
 #[derive(Debug, Default)]
 struct SysState {
@@ -999,10 +1018,27 @@ impl SysFs {
         }
     }
 
+    /// Has to come after a cgroup has changed, which only its own directory is
+    /// looked at for.
+    fn cgroup_changed(&self, state: &SysState, cgroup: Vec<Name>) {
+        if let Some(mount) = &self.mount {
+            let mut path = Vec::from(CGROUPS.map(Name::from));
+            path.extend(cgroup);
+            mount.changed(state, &path, &CGROUP_FILES);
+        }
+    }
+
+    /// Has to come after a raw file has been set or removed.
+    fn raw_changed(&self, state: &SysState, path: &[Name]) {
+        if let Some(mount) = &self.mount {
+            mount.changed(state, path, &[]);
+        }
+    }
+
     /// Has to come after what is called `name` in the mount has changed.
     fn changed(&self, state: &SysState, name: &[u8]) {
         if let Some(mount) = &self.mount {
-            mount.set(name, state.entry(name), &state.raw);
+            mount.changed(state, &[], &[name]);
         }
     }
 
@@ -1108,8 +1144,8 @@ impl SysFs {
         };
 
         let mut state = guard(&self.inner);
-        state.cgroups.insert(components, Arc::new(cgroup));
-        self.changed(&state, b"fs");
+        state.cgroups.insert(components.clone(), Arc::new(cgroup));
+        self.cgroup_changed(&state, components);
         true
     }
 
@@ -1148,7 +1184,7 @@ impl SysFs {
         };
 
         f(Arc::make_mut(cgroup));
-        self.changed(&state, b"fs");
+        self.cgroup_changed(&state, components);
         true
     }
 
@@ -1171,7 +1207,7 @@ impl SysFs {
         if let Some(components) = split_relative(path.as_ref()) {
             let mut state = guard(&self.inner);
             state.cgroups.remove(&components);
-            self.changed(&state, b"fs");
+            self.cgroup_changed(&state, components);
         }
     }
 
@@ -1206,9 +1242,8 @@ impl SysFs {
         };
 
         let mut state = guard(&self.inner);
-        let first = components.first().cloned().unwrap_or_default();
-        state.raw.insert(components, Arc::new(data.into()));
-        self.changed(&state, &first);
+        state.raw.insert(components.clone(), Arc::new(data.into()));
+        self.raw_changed(&state, &components);
         true
     }
 
@@ -1231,60 +1266,87 @@ impl SysFs {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
             let mut state = guard(&self.inner);
             state.raw.remove(&components);
-
-            if let Some(first) = components.first() {
-                self.changed(&state, first);
-            }
+            self.raw_changed(&state, &components);
         }
     }
 }
 
 impl SysState {
-    /// What is configured to be called `name` in the mount.
-    fn entry(&self, name: &[u8]) -> Option<Entry> {
-        match name {
-            b"devices" => {
-                let files = [
-                    (&b"online"[..], &self.online_cpus),
-                    (&b"possible"[..], &self.possible_cpus),
-                    (&b"present"[..], &self.present_cpus),
-                ];
+    /// The directory `devices`, which only has the lists of CPUs in it.
+    fn devices(&self) -> Option<Entry> {
+        let files = [
+            (&b"online"[..], &self.online_cpus),
+            (&b"possible"[..], &self.possible_cpus),
+            (&b"present"[..], &self.present_cpus),
+        ];
 
-                let files = files.into_iter().filter_map(|(name, cpus)| {
-                    let cpus = cpus.clone()?;
-                    let write = move || format!("{}\n", format_cpu_list(&cpus)).into_bytes();
-                    Some((Name::from(name), Entry::file(write)))
-                });
+        let files = files.into_iter().filter_map(|(name, cpus)| {
+            let cpus = cpus.clone()?;
+            let write = move || format!("{}\n", format_cpu_list(&cpus)).into_bytes();
+            Some((Name::from(name), Entry::file(write)))
+        });
 
-                let files = files.collect::<BTreeMap<_, _>>();
+        let files = files.collect::<BTreeMap<_, _>>();
 
-                if files.is_empty() {
-                    return None;
-                }
+        if files.is_empty() {
+            return None;
+        }
 
-                Some(inside(b"system", inside(b"cpu", Entry::Dir(files))))
-            }
-            b"fs" => {
-                if self.cgroups.is_empty() {
-                    return None;
-                }
+        Some(directory(b"system", directory(b"cpu", Entry::Dir(files))))
+    }
 
-                let mut entries = BTreeMap::new();
+    /// What is at `path` from where the cgroups are.
+    fn cgroup(&self, path: &[Name]) -> Option<Entry> {
+        let mut entries = None;
 
-                // What a cgroup is in comes before it.
-                for (path, cgroup) in &self.cgroups {
-                    add_cgroup(&mut entries, path, cgroup);
-                }
+        for (path, cgroup) in below(&self.cgroups, path) {
+            add_cgroup(entries.get_or_insert_default(), path, cgroup);
+        }
 
-                Some(inside(b"cgroup", Entry::Dir(entries)))
-            }
+        if let Some(entries) = entries {
+            return Some(Entry::Dir(entries));
+        }
+
+        let (name, cgroup) = path.split_last()?;
+        self.cgroups.get(cgroup)?.file(name)
+    }
+}
+
+impl Tree for SysState {
+    fn raw(&self) -> &Raw {
+        &self.raw
+    }
+
+    fn structured(&self, path: &[Name]) -> Option<Entry> {
+        let (first, rest) = path.split_first()?;
+
+        match (&**first, rest) {
+            (b"devices", rest) => self.devices()?.inside(rest),
+            (b"fs", []) => Some(directory(b"cgroup", self.cgroup(&[])?)),
+            (b"fs", [name, rest @ ..]) if **name == *b"cgroup" => self.cgroup(rest),
             _ => None,
         }
+    }
+
+    fn structured_dir(&self, path: &[Name]) -> Option<bool> {
+        // Without making everything that is in it.
+        let cgroup = match path {
+            [fs] if **fs == *b"fs" => Some(&[][..]),
+            [fs, name, rest @ ..] if **fs == *b"fs" && **name == *b"cgroup" => Some(rest),
+            _ => None,
+        };
+
+        if cgroup.is_some_and(|path| below(&self.cgroups, path).next().is_some()) {
+            return Some(true);
+        }
+
+        let entry = self.structured(path)?;
+        Some(matches!(entry, Entry::Dir(..)))
     }
 }
 
 /// A directory that only has `entry` in it.
-fn inside(name: &[u8], entry: Entry) -> Entry {
+fn directory(name: &[u8], entry: Entry) -> Entry {
     Entry::Dir(BTreeMap::from([(Name::from(name), entry)]))
 }
 

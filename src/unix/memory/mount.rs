@@ -3,6 +3,7 @@
 //! [`unix::Memory`](crate::unix::Memory) that they are mounted in.
 
 use core::fmt::Write as _;
+use core::ops::Bound;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -64,6 +65,20 @@ impl Entry {
         Self::Symlink(Arc::from(target))
     }
 
+    /// What is at a path from here.
+    pub(crate) fn inside(self, path: &[Name]) -> Option<Self> {
+        let mut at = self;
+
+        for name in path {
+            at = match at {
+                Self::Dir(mut entries) => entries.remove(name)?,
+                Self::Symlink(..) | Self::File(..) => return None,
+            };
+        }
+
+        Some(at)
+    }
+
     /// A directory with nothing in it.
     pub(crate) fn empty() -> Self {
         Self::Dir(BTreeMap::new())
@@ -82,27 +97,66 @@ impl MountPoint {
         Self { upper, dir }
     }
 
-    /// Have what is called `name` be `entry` along with the raw files that are
-    /// there or in it, or nothing if there is neither.
-    ///
-    /// A raw file replaces an entry, along with everything in it. An entry goes
-    /// before a directory that is only there since raw files are in it, so
-    /// those are nowhere if the entry is not a directory.
-    pub(crate) fn set(&self, name: &[u8], mut entry: Option<Entry>, raw: &Raw) {
-        let name = Name::from(name);
+    /// Has to come after what `tree` has at `path` has changed. What is in a
+    /// directory that is still there is only looked at for the names `inside`.
+    pub(crate) fn changed(&self, tree: &dyn Tree, path: &[Name], inside: &[&[u8]]) {
+        let result = self.upper.set_entries(self.dir, tree, path, inside);
 
-        // What something is in comes before what is in it.
-        for (path, data) in raw.range(Vec::from([name.clone()])..) {
-            match path.split_first() {
-                Some((first, rest)) if *first == name => place(&mut entry, rest, data),
-                _ => break,
-            }
-        }
-
-        // It is only not there if the whole filesystem has been replaced, when
-        // there is nobody to see what is in it.
-        let _ = self.upper.set_entry(self.dir, name, entry);
+        // Nothing takes the mountpoint away, and nothing in it is refused.
+        debug_assert!(
+            result.is_ok(),
+            "a mount could not be made what it is configured to be: {result:?}"
+        );
     }
+}
+
+/// What a mount is configured to have in it.
+///
+/// A raw file replaces a structured entry, along with everything in it. A
+/// structured entry goes before a directory that is only there since raw files
+/// are in it, so those are nowhere if the entry is not a directory.
+pub(crate) trait Tree {
+    fn raw(&self) -> &Raw;
+
+    /// The structured entry at a path, along with everything in it.
+    fn structured(&self, path: &[Name]) -> Option<Entry>;
+
+    /// Whether the structured entry at a path is a directory, if there is one.
+    fn structured_dir(&self, path: &[Name]) -> Option<bool> {
+        let entry = self.structured(path)?;
+        Some(matches!(entry, Entry::Dir(..)))
+    }
+}
+
+/// Everything in a map that is at `path` or below it, by where it is from there.
+/// What something is in comes before it.
+pub(crate) fn below<'a, T>(
+    map: &'a BTreeMap<Vec<Name>, T>,
+    path: &'a [Name],
+) -> impl Iterator<Item = (&'a [Name], &'a T)> {
+    map.range::<[Name], _>((Bound::Included(path), Bound::Unbounded))
+        .map_while(move |(at, value)| Some((at.strip_prefix(path)?, value)))
+}
+
+/// Whether there is to be a directory at a path, given that what it is in is one.
+pub(super) fn is_dir(tree: &dyn Tree, path: &[Name]) -> bool {
+    if tree.raw().contains_key(path) {
+        return false;
+    }
+
+    let structured = tree.structured_dir(path);
+    structured.unwrap_or_else(|| below(tree.raw(), path).next().is_some())
+}
+
+/// What is to be at a path, given that what it is in is a directory.
+pub(super) fn entry(tree: &dyn Tree, path: &[Name]) -> Option<Entry> {
+    let mut entry = tree.structured(path);
+
+    for (path, data) in below(tree.raw(), path) {
+        place(&mut entry, path, data);
+    }
+
+    entry
 }
 
 /// Put a raw file at `path` in `entry`, unless something on the way there is not

@@ -1,6 +1,8 @@
 use std::io::{ErrorKind, Read};
 
-use alloc::string::String;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -473,4 +475,129 @@ fn cgroups_can_be_as_deep_as_paths_can_be() {
     assert!(!mem.exists(&current[..]));
     sysfs.remove_cgroup(&path[..]);
     assert!(!mem.exists(b"/sys/fs"));
+}
+
+/// Whatever has been changed on the way there, and in whichever order, what is
+/// in a mount is what it would be if it had been configured like that at once.
+#[test]
+fn changes_lead_to_the_same_as_starting_over() {
+    // Which are also what a file of a cgroup and what is above them are called.
+    const NAMES: [&str; 4] = ["a", "b", "memory.current", "memory.max"];
+
+    let everything = |mem: unix::Memory| {
+        let fs = unix::Filesystem::from(mem);
+        let found = super::procfs::walk(&fs, b"/sys").into_iter();
+
+        found
+            .map(|(path, kind)| {
+                let text = (kind == 'f').then(|| read_text(&fs, &path));
+                (path, kind, text)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for seed in 0..8_u64 {
+        let mut state = seed;
+        let mut random = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+
+        let mem = unix::Memory::new();
+        let sysfs = mem.add_sysfs(b"/sys").unwrap();
+        let mut cgroups = BTreeMap::new();
+        let mut raw = BTreeMap::new();
+
+        for step in 0..60 {
+            let path = (0..random(4))
+                .map(|_| NAMES[usize::try_from(random(4)).unwrap()])
+                .collect::<Vec<_>>()
+                .join("/");
+
+            match random(5) {
+                0 | 1 => {
+                    let mut cgroup = Cgroup::new().with_memory_current(step);
+
+                    if random(2) == 0 {
+                        cgroup.set_memory_max(Some(MemoryLimit::MAX));
+                    }
+
+                    sysfs.set_cgroup(path.as_bytes(), cgroup.clone());
+                    cgroups.insert(path, cgroup);
+                }
+                2 => {
+                    sysfs.remove_cgroup(path.as_bytes());
+                    cgroups.remove(&path);
+                }
+                3 => {
+                    let path = format!("fs/cgroup/{path}");
+                    let path = path.trim_end_matches('/').to_string();
+                    let data = format!("raw {step}\n").into_bytes();
+                    sysfs.set_raw(path.as_bytes(), data.clone());
+                    raw.insert(path, data);
+                }
+                _ => {
+                    let path = format!("fs/cgroup/{path}");
+                    let path = path.trim_end_matches('/').to_string();
+                    sysfs.remove_raw(path.as_bytes());
+                    raw.remove(&path);
+                }
+            }
+
+            let fresh = unix::Memory::new();
+            let other = fresh.add_sysfs(b"/sys").unwrap();
+
+            for (path, cgroup) in cgroups.iter().rev() {
+                other.set_cgroup(path.as_bytes(), cgroup.clone());
+            }
+
+            for (path, data) in raw.iter().rev() {
+                other.set_raw(path.as_bytes(), data.clone());
+            }
+
+            assert_eq!(
+                everything(mem.clone()),
+                everything(fresh),
+                "{seed} {step}: {cgroups:?} {raw:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_a_cgroup_leaves_those_around_it_alone() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+
+    for path in [&b"a"[..], b"a/b", b"a/b/c", b"d"] {
+        sysfs.set_cgroup(path, Cgroup::new().with_memory_current(1));
+    }
+
+    let paths = [
+        &b"/sys/fs/cgroup"[..],
+        b"/sys/fs/cgroup/a",
+        b"/sys/fs/cgroup/a/memory.current",
+        b"/sys/fs/cgroup/a/b/c",
+        b"/sys/fs/cgroup/a/b/c/memory.current",
+        b"/sys/fs/cgroup/d/memory.current",
+    ];
+    let known = || {
+        paths.map(|path| {
+            let metadata = mem.metadata(path).unwrap();
+            (metadata.ino(), metadata.modified())
+        })
+    };
+
+    let before = known();
+    sysfs.set_cgroup(b"a/b", Cgroup::new().with_memory_max(MemoryLimit::MAX));
+    assert!(!mem.exists(b"/sys/fs/cgroup/a/b/memory.current"));
+    assert!(mem.exists(b"/sys/fs/cgroup/a/b/memory.max"));
+    assert_eq!(known(), before);
+
+    // It is still there for what is below it.
+    sysfs.remove_cgroup(b"a/b");
+    assert!(!mem.exists(b"/sys/fs/cgroup/a/b/memory.max"));
+    assert_eq!(known(), before);
 }

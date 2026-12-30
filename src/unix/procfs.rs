@@ -16,7 +16,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::shared::guard;
-use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, format_cpu_list, split_relative};
+use crate::unix::memory::mount::{
+    Entry, MountPoint, Name, Raw, Tree, format_cpu_list, split_relative,
+};
 use crate::unix::{Path, PathBuf};
 
 /// A handle to a structured virtual procfs mount.
@@ -66,7 +68,16 @@ use crate::unix::{Path, PathBuf};
 /// that ignores case, it can find an entry by another case once it has looked
 /// it up, and may mix up raw files whose names differ only by case.
 ///
+/// # Lifetime
+///
+/// A handle keeps the filesystem that it is mounted in alive. A hook given to
+/// [`Memory::before_change`] or [`Memory::later`] is in turn kept by the
+/// filesystem, so one that has a handle in it keeps both of them from ever being
+/// freed, unless the hook is replaced or has run and been dropped.
+///
 /// [`Clock`]: crate::Clock
+/// [`Memory::before_change`]: crate::unix::Memory::before_change
+/// [`Memory::later`]: crate::unix::Memory::later
 /// [`PermissionDenied`]: std::io::ErrorKind::PermissionDenied
 ///
 /// # Examples
@@ -2389,6 +2400,17 @@ impl ProcState {
     }
 }
 
+impl Tree for ProcState {
+    fn raw(&self) -> &Raw {
+        &self.raw
+    }
+
+    fn structured(&self, path: &[Name]) -> Option<Entry> {
+        let (first, rest) = path.split_first()?;
+        self.entry(first)?.inside(rest)
+    }
+}
+
 /// The directory of a process, whose files are written out from what the process
 /// is now.
 fn process_entry(pid: u32, process: &Arc<Process>) -> Entry {
@@ -2440,10 +2462,17 @@ impl ProcFs {
         }
     }
 
+    /// Has to come after a raw file has been set or removed.
+    fn raw_changed(&self, state: &ProcState, path: &[Name]) {
+        if let Some(mount) = &self.mount {
+            mount.changed(state, path, &[]);
+        }
+    }
+
     /// Has to come after what is called `name` in the mount has changed.
     fn changed(&self, state: &ProcState, name: &[u8]) {
         if let Some(mount) = &self.mount {
-            mount.set(name, state.entry(name), &state.raw);
+            mount.changed(state, &[], &[name]);
         }
     }
 
@@ -2904,9 +2933,8 @@ impl ProcFs {
         };
 
         let mut state = guard(&self.inner);
-        let first = components.first().cloned().unwrap_or_default();
-        state.raw.insert(components, Arc::new(data.into()));
-        self.changed(&state, &first);
+        state.raw.insert(components.clone(), Arc::new(data.into()));
+        self.raw_changed(&state, &components);
         true
     }
 
@@ -2929,10 +2957,7 @@ impl ProcFs {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
             let mut state = guard(&self.inner);
             state.raw.remove(&components);
-
-            if let Some(first) = components.first() {
-                self.changed(&state, first);
-            }
+            self.raw_changed(&state, &components);
         }
     }
 }

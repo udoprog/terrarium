@@ -37,7 +37,7 @@ use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 #[cfg(feature = "memory")]
-use super::mount::{Entry, Mount, MountPoint};
+use super::mount::{self, Entry, Mount, MountPoint, Tree};
 use super::rules::{Rules, TrailingSeparators};
 #[cfg(feature = "memory")]
 use super::settings::{self, QuotaConfig, Settings};
@@ -134,7 +134,7 @@ where
     /// The same, which it still is once it is called something else.
     current_id: NodeId,
     /// What is mounted, by the device that it is on. What is in it is made of
-    /// nodes like everything else, which only [`MountPoint::set`] changes.
+    /// nodes like everything else, which only [`MountPoint::changed`] changes.
     #[cfg(feature = "memory")]
     mounts: HashMap<u64, Mount>,
     /// What filesystems have been set up to be, by the device that they are on.
@@ -625,6 +625,17 @@ where
         device != 0 && self.mounts.contains_key(&device)
     }
 
+    #[cfg(feature = "memory")]
+    fn has_mounts(&self) -> bool {
+        !self.mounts.is_empty()
+    }
+
+    #[cfg(not(feature = "memory"))]
+    #[allow(clippy::unused_self, reason = "it is used with the feature \"memory\"")]
+    fn has_mounts(&self) -> bool {
+        false
+    }
+
     #[cfg(not(feature = "memory"))]
     #[allow(clippy::unused_self, reason = "it is used with the feature \"memory\"")]
     fn is_mounted(&self, _: u64) -> bool {
@@ -633,6 +644,11 @@ where
 
     /// Fails for a mount and what is in one, which can only be read.
     fn mutable(&self, id: NodeId) -> io::Result<()> {
+        // Most often nothing is mounted, and then it does not matter what it is.
+        if !self.has_mounts() {
+            return Ok(());
+        }
+
         if self.is_mounted(self.device(id)?) {
             return error(ErrorKind::PermissionDenied);
         }
@@ -1950,6 +1966,35 @@ where
 /// What is in a mount, which nothing but its handle changes.
 #[cfg(feature = "memory")]
 impl State<NoLower<u8>> {
+    /// See [`Upper::set_entries`].
+    fn sync(
+        &mut self,
+        mut dir: NodeId,
+        tree: &dyn Tree,
+        path: &[Name],
+        inside: &[&[u8]],
+    ) -> io::Result<()> {
+        let mut at = Vec::new();
+
+        for name in path {
+            at.push(name.clone());
+
+            match self.dir(dir)?.entries.get(name) {
+                Some(Slot::At(id)) if self.is_dir(*id) && mount::is_dir(tree, &at) => dir = *id,
+                _ => return self.replace(dir, name.clone(), mount::entry(tree, &at)),
+            }
+        }
+
+        for name in inside {
+            let name = Name::from(*name);
+            at.push(name.clone());
+            self.replace(dir, name, mount::entry(tree, &at))?;
+            at.pop();
+        }
+
+        Ok(())
+    }
+
     /// Have what is called `name` in a directory be `entry`, or nothing. What is
     /// there stays what it is if it is of the same kind, and only has another
     /// time if it holds something else, which for a directory is the names and
@@ -2058,7 +2103,7 @@ impl State<NoLower<u8>> {
         while let Some((parent, name, entry)) = queue.pop() {
             let (node, entries) = match entry {
                 Entry::Dir(entries) => {
-                    let node = made_dir(parent, device, Some(super::mount::DIR), now);
+                    let node = made_dir(parent, device, Some(mount::DIR), now);
                     (node, entries)
                 }
                 Entry::Symlink(target) => {
@@ -2078,7 +2123,7 @@ impl State<NoLower<u8>> {
                     // Which like on Linux does not say how much is in it.
                     let data = MemoryData::Elsewhere(read, 0);
                     let file = file::new_file(known, data, now, Platform::Unix);
-                    guard(&file).mode = Some(super::mount::FILE);
+                    guard(&file).mode = Some(mount::FILE);
                     (Node::File(file, None), BTreeMap::new())
                 }
             };
@@ -2289,7 +2334,7 @@ impl Upper {
         let device = state.devices.saturating_add(1);
         let dir = state.dir_mut(id)?;
         dir.device = device;
-        dir.mode = Some(super::mount::DIR);
+        dir.mode = Some(mount::DIR);
         state.devices = device;
         state.mounts.insert(device, mount);
         Ok(MountPoint::new(self.clone(), id))
@@ -2307,16 +2352,19 @@ impl Upper {
         Ok(SysFs::new(self.add_mount(path, Mount::Sys)?))
     }
 
-    /// Have what is called `name` in `dir`, which is in a mount, be `entry`.
+    /// Have what is at `path` in the mount at `dir` be what `tree` has there. If
+    /// it is a directory and stays one, only what has the names `inside` in it is
+    /// looked at.
     #[cfg(feature = "memory")]
-    pub(super) fn set_entry(
+    pub(super) fn set_entries(
         &self,
         dir: NodeId,
-        name: Name,
-        entry: Option<Entry>,
+        tree: &dyn Tree,
+        path: &[Name],
+        inside: &[&[u8]],
     ) -> io::Result<()> {
         let mut state = guard(&self.state);
-        let result = state.replace(dir, name, entry);
+        let result = state.sync(dir, tree, path, inside);
         state.prune();
         result
     }
