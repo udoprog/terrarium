@@ -2,6 +2,7 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::time::Duration;
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -1532,4 +1533,151 @@ fn a_change_that_fails_changes_nothing() {
     }
 
     assert!(!mem.exists(b"/proc/1"));
+}
+
+#[test]
+fn changes_lead_to_the_same_as_starting_over() {
+    // What a raw file can be called, which has it be instead of, in or above
+    // about everything else that there can be.
+    const NAMES: [&str; 10] = [
+        "1", "2", "self", "net", "tcp", "pressure", "memory", "stat", "fd", "0",
+    ];
+
+    let seen = |mem: &unix::Memory| {
+        let fs = unix::Filesystem::from(mem.clone());
+        let found = walk(&fs, b"/proc").into_iter();
+
+        found
+            .map(|(path, kind)| {
+                let content = match kind {
+                    'f' => read_bytes(&fs, &path),
+                    'l' => fs.read_link(&path[..]).unwrap().as_bytes().to_vec(),
+                    _ => Vec::new(),
+                };
+                (path, kind, content)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for seed in 0..8_u64 {
+        let mut state = seed;
+        let mut random = |below: u32| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from((state >> 33) % u64::from(below)).unwrap()
+        };
+
+        let mem = unix::Memory::new();
+        let procfs = mem.add_procfs(b"/proc").unwrap();
+        let mut current = None;
+        let mut processes = BTreeMap::<u32, Process>::new();
+        let mut raw = BTreeMap::new();
+        let mut tcp = false;
+        let mut pressure = false;
+
+        for step in 0..60_u32 {
+            let pid = 1 + random(3);
+            let fd = random(2);
+            let kind = random(11);
+            let detail = random(4);
+            let path = (0..=random(3))
+                .map(|_| NAMES[usize::try_from(random(10)).unwrap()])
+                .collect::<Vec<_>>()
+                .join("/");
+
+            let edit = |process: &mut Process| {
+                match detail {
+                    0 => process.set_args([format!("/bin/{step}")]),
+                    1 => process.set_cgroup(format!("/{step}")),
+                    2 => process.clear_cgroup().remove_exe(),
+                    _ => process.set_state('Z').set_exe(b"/exe"),
+                };
+            };
+
+            let change = || -> std::io::Result<()> {
+                match kind {
+                    0 => procfs.insert_process(pid, Process::new().with_fd(fd, b"/new")),
+                    1 | 2 => procfs.edit_process(pid, edit).map(drop),
+                    3 => procfs.remove_process(pid).map(drop),
+                    4 => procfs
+                        .set_fd(pid, fd, format!("/{step}").as_bytes())
+                        .map(drop),
+                    5 => procfs.remove_fd(pid, fd).map(drop),
+                    6 if detail == 0 => procfs.clear_current_pid(),
+                    6 => procfs.set_current_pid(pid),
+                    7 => procfs.edit_current_process(edit),
+                    8 if detail < 2 && tcp => procfs.clear_tcp(),
+                    8 if detail < 2 => procfs.set_tcp(Vec::new()),
+                    8 if pressure => procfs.clear_memory_pressure(),
+                    8 => procfs.set_memory_pressure(MemoryPressure::default()),
+                    9 => procfs.set_raw(path.as_bytes(), format!("raw {step}\n")),
+                    _ => procfs.remove_raw(path.as_bytes()).map(drop),
+                }
+            };
+
+            // Which might be more steps than there are.
+            let before = seen(&mem);
+            procfs
+                .mount()
+                .set_failing(Some(usize::try_from(random(6)).unwrap()));
+            let failed = change().is_err();
+            procfs.mount().set_failing(None);
+
+            if failed {
+                assert_eq!(seen(&mem), before, "{seed} {step}");
+                change().unwrap();
+            }
+
+            match kind {
+                0 => drop(processes.insert(pid, Process::new().with_fd(fd, b"/new"))),
+                1 | 2 => drop(processes.get_mut(&pid).map(edit)),
+                3 => drop(processes.remove(&pid)),
+                4 => {
+                    if let Some(process) = processes.get_mut(&pid) {
+                        process.set_fd(fd, format!("/{step}").as_bytes());
+                    }
+                }
+                5 => {
+                    if let Some(process) = processes.get_mut(&pid) {
+                        process.remove_fd(fd);
+                    }
+                }
+                6 => current = (detail != 0).then_some(pid),
+                7 => edit(processes.entry(*current.get_or_insert(1)).or_default()),
+                8 if detail < 2 => tcp = !tcp,
+                8 => pressure = !pressure,
+                9 => drop(raw.insert(path, format!("raw {step}\n"))),
+                _ => drop(raw.remove(&path)),
+            }
+
+            let fresh = unix::Memory::new();
+            let other = fresh.add_procfs(b"/proc").unwrap();
+
+            for (path, data) in raw.iter().rev() {
+                other.set_raw(path.as_bytes(), data.clone()).unwrap();
+            }
+
+            if tcp {
+                other.set_tcp(Vec::new()).unwrap();
+            }
+
+            if pressure {
+                other
+                    .set_memory_pressure(MemoryPressure::default())
+                    .unwrap();
+            }
+
+            if let Some(pid) = current {
+                other.set_current_pid(pid).unwrap();
+            }
+
+            for (pid, process) in processes.iter().rev() {
+                other.insert_process(*pid, process.clone()).unwrap();
+            }
+
+            assert_eq!(procfs.current_pid(), current, "{seed} {step}");
+            assert_eq!(seen(&mem), seen(&fresh), "{seed} {step}: {raw:?}");
+        }
+    }
 }
