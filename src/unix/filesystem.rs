@@ -37,6 +37,21 @@ pub(crate) trait Dispatch: sealed::Sealed + Send + Sync + 'static {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        _ = (path, uid);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Create a directory by itself, with `mode` less the umask.
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()>;
 
@@ -211,6 +226,9 @@ where
             .canonicalize(|pointer, path| T::canonicalize(erased::get(pointer), path))
             .read_dir(|pointer, path| T::read_dir(erased::get(pointer), path))
             .capabilities(|pointer, path| T::capabilities(erased::get(pointer), path))
+            .statvfs(|pointer, path| T::statvfs(erased::get(pointer), path))
+            .statfs(|pointer, path| T::statfs(erased::get(pointer), path))
+            .user_quota(|pointer, path, uid| T::user_quota(erased::get(pointer), path, uid))
             .create_dir_with(|pointer, path, builder| {
                 T::create_dir_with(erased::get(pointer), path, builder)
             })
@@ -308,6 +326,21 @@ impl Dispatch for Filesystem {
     #[inline]
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         Filesystem::capabilities(self, path)
+    }
+
+    #[inline]
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        Filesystem::statvfs(self, path)
+    }
+
+    #[inline]
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        Filesystem::statfs(self, path)
+    }
+
+    #[inline]
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        Filesystem::user_quota(self, path, uid)
     }
 
     #[inline]
@@ -753,6 +786,70 @@ impl unix::Real {
     /// ```
     pub fn capabilities(&self, path: impl AsRef<Path>) -> io::Result<Capabilities> {
         Dispatch::capabilities(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::statvfs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Real::new();
+    /// let stat = fs.statvfs(b"/")?;
+    /// assert!(stat.frsize() > 0);
+    /// assert!(stat.bfree() <= stat.blocks());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+        Dispatch::statvfs(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::statfs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(target_os = "linux", doc = "```")]
+    #[cfg_attr(not(target_os = "linux"), doc = "```ignore (needs linux)")]
+    /// use terrarium::unix;
+    ///
+    /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+    ///
+    /// let fs = unix::Real::new();
+    /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+        Dispatch::statfs(self, path.as_ref())
+    }
+
+    /// See [`Filesystem::user_quota`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem operation cannot be completed.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(target_os = "linux", doc = "```no_run")]
+    #[cfg_attr(not(target_os = "linux"), doc = "```ignore (needs linux)")]
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Real::new();
+    /// let quota = fs.user_quota(b"/home", 1000)?;
+    /// println!("{} bytes used", quota.dqb_curspace());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+        Dispatch::user_quota(self, path.as_ref(), uid)
     }
 
     /// See [`Filesystem::create_dir_all`].

@@ -29,12 +29,16 @@ use crate::{File, FileId, Kind, Lock};
 
 // Where the C library has both, these are the ones which are not limited to
 // 32 bits, which is what std uses too.
+#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+use libc::statfs;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+use libc::statfs64 as statfs;
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-use libc::{fstat, fstatat, lstat, open, openat, readdir, stat};
+use libc::{fstat, fstatat, lstat, open, openat, readdir, stat, statvfs};
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 use libc::{
     fstat64 as fstat, fstatat64 as fstatat, lstat64 as lstat, open64 as open, openat64 as openat,
-    readdir64 as readdir, stat64 as stat,
+    readdir64 as readdir, stat64 as stat, statvfs64 as statvfs,
 };
 
 /// The filesystem of the operating system on Unix, which is given paths as
@@ -962,6 +966,121 @@ fn capabilities(_: &Path) -> io::Result<Capabilities> {
     Ok(Capabilities::NONE)
 }
 
+/// How much room there is on the filesystem that a path is on.
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::cast_lossless,
+    reason = "what these are differs between platforms"
+)]
+fn path_statvfs(path: &Path) -> io::Result<unix::Statvfs> {
+    let mut out = MaybeUninit::<statvfs>::uninit();
+
+    with_path(path, |path| {
+        // SAFETY: The path is ended, and `out` has room for a `statvfs`.
+        cvt_r(|| unsafe { statvfs(path, out.as_mut_ptr()) })
+    })?;
+
+    // SAFETY: It succeeded, so it was written to.
+    let out = unsafe { out.assume_init() };
+
+    let frsize = match out.f_frsize as u64 {
+        0 => out.f_bsize as u64,
+        frsize => frsize,
+    };
+
+    Ok(unix::Statvfs::new(frsize)
+        .with_blocks(out.f_blocks as u64)
+        .with_bfree(out.f_bfree as u64)
+        .with_bavail(out.f_bavail as u64))
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "what this is differs between platforms"
+)]
+fn path_statfs(path: &Path) -> io::Result<unix::Statfs> {
+    let mut out = MaybeUninit::<statfs>::uninit();
+
+    with_path(path, |path| {
+        // SAFETY: The path is ended, and `out` has room for a `statfs`.
+        cvt_r(|| unsafe { statfs(path, out.as_mut_ptr()) })
+    })?;
+
+    // SAFETY: It succeeded, so it was written to.
+    let out = unsafe { out.assume_init() };
+
+    // It is signed and as wide as a pointer on most platforms, so going by way
+    // of one that is not keeps the highest of 32 bits from being a sign.
+    Ok(unix::Statfs::new(out.f_type as usize as u64))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn path_statfs(_: &Path) -> io::Result<unix::Statfs> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
+fn user_quota(path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+    #[cfg(not(all(
+        target_env = "musl",
+        any(
+            target_arch = "hexagon",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x"
+        )
+    )))]
+    use libc::SYS_quotactl_fd;
+
+    // Which libc does not have for these.
+    #[cfg(all(
+        target_env = "musl",
+        any(
+            target_arch = "hexagon",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x"
+        )
+    ))]
+    #[allow(non_upper_case_globals, reason = "it is called this in libc")]
+    const SYS_quotactl_fd: core::ffi::c_long = 443;
+
+    /// Which libc does not have.
+    const USRQUOTA: c_int = 0;
+
+    // This neither needs permission to read it, nor waits for the other end of a
+    // FIFO.
+    let fd = open_path(path, libc::O_PATH, 0)?;
+    let mut out = MaybeUninit::<libc::dqblk>::zeroed();
+
+    // SAFETY: The descriptor is open, and `out` has room for a `dqblk`, which is
+    // what this command writes.
+    cvt(unsafe {
+        libc::syscall(
+            SYS_quotactl_fd,
+            fd.as_raw_fd(),
+            libc::QCMD(libc::Q_GETQUOTA, USRQUOTA),
+            uid,
+            out.as_mut_ptr(),
+        )
+    })?;
+
+    // SAFETY: Every field is an integer, which zero is, and it was written to.
+    let out = unsafe { out.assume_init() };
+
+    Ok(unix::Dqblk::new(out.dqb_curspace)
+        .with_dqb_bhardlimit(out.dqb_bhardlimit)
+        .with_dqb_bsoftlimit(out.dqb_bsoftlimit))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn user_quota(_: &Path, _: u32) -> io::Result<unix::Dqblk> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// How macOS treats what platforms differ on, where the filesystem at the
 /// root ignores case as APFS and HFS+ do unless they are made not to.
 #[cfg(target_vendor = "apple")]
@@ -1151,6 +1270,18 @@ impl crate::unix::filesystem::Dispatch for Real {
 
     fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
         capabilities(path)
+    }
+
+    fn statvfs(&self, path: &Path) -> io::Result<unix::Statvfs> {
+        path_statvfs(path)
+    }
+
+    fn statfs(&self, path: &Path) -> io::Result<unix::Statfs> {
+        path_statfs(path)
+    }
+
+    fn user_quota(&self, path: &Path, uid: u32) -> io::Result<unix::Dqblk> {
+        user_quota(path, uid)
     }
 
     fn create_dir(&self, path: &Path, mode: u32) -> io::Result<()> {

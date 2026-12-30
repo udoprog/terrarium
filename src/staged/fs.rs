@@ -1229,3 +1229,7 @@ impl FilesystemExt for Staged {
         self.inner.capabilities(&*native::path(path.as_ref()))
     }
 }
+
+#[cfg(target_os = "linux")]
+#[cfg_attr(docsrs, doc(cfg(all(target_os = "linux", feature = "staged"))))]
+impl crate::linux::FilesystemExt for Staged {}

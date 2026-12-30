@@ -1618,3 +1618,7 @@ impl FilesystemExt for Memory {
         self.inner.capabilities(&*native::path(path.as_ref()))
     }
 }
+
+#[cfg(target_os = "linux")]
+#[cfg_attr(docsrs, doc(cfg(all(target_os = "linux", feature = "memory"))))]
+impl crate::linux::FilesystemExt for Memory {}

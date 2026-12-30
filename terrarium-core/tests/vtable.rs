@@ -91,6 +91,18 @@ static UNIX: backend::unix::VTable = UNIX_BUILDER
     .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
+    .statvfs(|_, _| {
+        Ok(unix::Statvfs::new(1)
+            .with_blocks(2)
+            .with_bfree(3)
+            .with_bavail(4))
+    })
+    .statfs(|_, _| Ok(unix::Statfs::new(5)))
+    .user_quota(|_, _, uid| {
+        Ok(unix::Dqblk::new(uid.into())
+            .with_dqb_bhardlimit(6)
+            .with_dqb_bsoftlimit(7))
+    })
     .build();
 
 /// Every entry, most of which fail with what they are called.
@@ -212,6 +224,11 @@ fn unix_entries() {
     calls(fs.lock("/a"), "lock");
     calls(fs.try_lock_shared("/a"), "try_lock_shared");
     calls(fs.lock_shared("/a"), "lock_shared");
+    // Which are missing from what was built before there were any.
+    let unsupported = ErrorKind::Unsupported;
+    assert_eq!(fs.statvfs("/a").unwrap_err().kind(), unsupported);
+    assert_eq!(fs.statfs("/a").unwrap_err().kind(), unsupported);
+    assert_eq!(fs.user_quota("/a", 1).unwrap_err().kind(), unsupported);
     assert!(!fs.exists("/a") && !fs.is_file("/a"));
     assert_eq!(fs.rules(), backend::unix::Rules::new());
     assert_eq!(fs.now(), unix::SystemTime::from_secs(1));
@@ -284,6 +301,13 @@ fn what_entries_give() {
     assert_eq!(fs.now(), unix::SystemTime::from_secs(42));
     let rules = fs.rules();
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
+    let room = fs.statvfs("/a").unwrap();
+    assert_eq!((room.frsize(), room.blocks()), (1, 2));
+    assert_eq!((room.bfree(), room.bavail()), (3, 4));
+    assert_eq!(fs.statfs("/a").unwrap().f_type(), 5);
+    let quota = fs.user_quota("/a", 8).unwrap();
+    assert_eq!((quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()), (6, 7));
+    assert_eq!(quota.dqb_curspace(), 8);
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
     assert!(fs.metadata(w(r"C:\a")).unwrap().is_dir());
@@ -353,6 +377,17 @@ fn given_paths() {
     let fs = terrarium_core::Filesystem::from(native);
     assert!(fs.is_file("a"));
     calls(fs.read("a"), "open");
+    #[cfg(unix)]
+    {
+        use terrarium_core::unix::FilesystemExt;
+        assert_eq!(fs.statvfs("a").unwrap().blocks(), 2);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use terrarium_core::linux::FilesystemExt;
+        assert_eq!(fs.statfs("a").unwrap().f_type(), 5);
+        assert_eq!(fs.user_quota("a", 8).unwrap().dqb_curspace(), 8);
+    }
     let other = fs.clone();
     assert!(terrarium_core::Filesystem::ptr_eq(&fs, &other));
     drop(fs);
@@ -625,6 +660,9 @@ fn auto_traits() {
     all::<unix::DirBuilder>();
     all::<unix::FileTimes>();
     all::<unix::PathBuf>();
+    all::<unix::Statvfs>();
+    all::<unix::Statfs>();
+    all::<unix::Dqblk>();
     moved::<unix::ReadDir>();
     all::<windows::Filesystem>();
     all::<windows::Metadata>();

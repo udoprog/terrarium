@@ -444,6 +444,104 @@ impl Filesystem {
         call!(self.capabilities(path))
     }
 
+    /// How much room there is on the filesystem that a path is on, following
+    /// symbolic links, which is `statvfs` in C.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::Unsupported`] if the filesystem can't do this. It can
+    /// fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(unix, doc = "```")]
+    #[cfg_attr(not(unix), doc = "```ignore (needs unix)")]
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Real::new());
+    /// let stat = fs.statvfs(b"/")?;
+    /// assert!(stat.frsize() > 0);
+    /// assert!(stat.bfree() <= stat.blocks());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statvfs> {
+        let Some(statvfs) = self.vtable.statvfs else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+
+        // SAFETY: The vtable is for what the pointer is to, which is kept alive
+        // for as long as this is.
+        unsafe { statvfs(self.pointer, path.as_ref()) }
+    }
+
+    /// What is known about the filesystem that a path is on, following symbolic
+    /// links, which is `statfs` in C on Linux.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::Unsupported`] if the filesystem can't do this, which
+    /// what is real only can on Linux. It can fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(target_os = "linux", doc = "```")]
+    #[cfg_attr(not(target_os = "linux"), doc = "```ignore (needs linux)")]
+    /// use terrarium::unix;
+    ///
+    /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Real::new());
+    /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<unix::Statfs> {
+        let Some(statfs) = self.vtable.statfs else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+
+        // SAFETY: The vtable is for what the pointer is to, which is kept alive
+        // for as long as this is.
+        unsafe { statfs(self.pointer, path.as_ref()) }
+    }
+
+    /// The quota that a user has on the filesystem that a path is on, following
+    /// symbolic links, which is `quotactl_fd` in C on Linux with `Q_GETQUOTA` and
+    /// `USRQUOTA`.
+    ///
+    /// # Errors
+    ///
+    /// Having no quota is an error, which is the one of the operating system:
+    /// `ESRCH` if the filesystem has none for users, and `ENOSYS` if it can't
+    /// have any or the kernel is older than 5.14.
+    ///
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::Unsupported`] if the filesystem can't do this, which
+    /// what is real only can on Linux. It can fail for other reasons as well,
+    /// such as when asking for the quota of another user.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(target_os = "linux", doc = "```no_run")]
+    #[cfg_attr(not(target_os = "linux"), doc = "```ignore (needs linux)")]
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Filesystem::from(unix::Real::new());
+    /// let quota = fs.user_quota(b"/home", 1000)?;
+    /// println!("{} bytes used", quota.dqb_curspace());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<unix::Dqblk> {
+        let Some(user_quota) = self.vtable.user_quota else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+
+        // SAFETY: The vtable is for what the pointer is to, which is kept alive
+        // for as long as this is.
+        unsafe { user_quota(self.pointer, path.as_ref(), uid) }
+    }
+
     /// Create a directory along with those that lead to it, unless it is there
     /// already.
     ///

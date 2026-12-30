@@ -3,6 +3,7 @@
 //! gives more to the types for the platform that this is built for.
 
 mod dir_builder;
+mod dqblk;
 mod file_times;
 pub(crate) mod file_type;
 mod filesystem;
@@ -12,10 +13,12 @@ pub(crate) mod path;
 mod permissions;
 mod read_dir;
 pub(crate) mod rules;
+mod statvfs;
 mod time;
 pub(crate) mod vtable;
 
 pub use self::dir_builder::DirBuilder;
+pub use self::dqblk::Dqblk;
 pub use self::file_times::FileTimes;
 pub use self::file_type::FileType;
 pub use self::filesystem::Filesystem;
@@ -24,6 +27,7 @@ pub use self::open_options::OpenOptions;
 pub use self::path::{Path, PathBuf};
 pub use self::permissions::Permissions;
 pub use self::read_dir::{DirEntry, ReadDir};
+pub use self::statvfs::{Statfs, Statvfs};
 pub use self::time::SystemTime;
 
 #[cfg(unix)]
@@ -35,7 +39,7 @@ use crate::backend::unix::Sealed;
 use crate::{Capabilities, native};
 
 /// What only Unix has of what a [`Filesystem`](crate::Filesystem) does, which
-/// is the capabilities of a file. Those in
+/// is the capabilities of a file and how much room there is. Those in
 /// [terrarium](https://docs.rs/terrarium) have it as well. It can't be
 /// implemented outside of these crates.
 ///
@@ -75,6 +79,32 @@ pub trait FilesystemExt: Sealed {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities>;
+
+    /// How much room there is on the filesystem that a path is on, following
+    /// symbolic links, which is `statvfs` in C.
+    ///
+    /// # Errors
+    ///
+    /// With [`io::ErrorKind::NotFound`] if nothing is there, and
+    /// [`io::ErrorKind::Unsupported`] if the filesystem can't do this. It can
+    /// fail for other reasons as well.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::FilesystemExt;
+    /// use terrarium::{Filesystem, Real};
+    ///
+    /// let fs = Filesystem::from(Real::new());
+    /// let stat = fs.statvfs("/")?;
+    /// assert!(stat.frsize() > 0);
+    /// assert!(stat.bfree() <= stat.blocks());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<Statvfs> {
+        _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[cfg(unix)]
@@ -82,6 +112,11 @@ impl FilesystemExt for crate::Filesystem {
     #[inline]
     fn capabilities(&self, path: impl AsRef<std::path::Path>) -> io::Result<Capabilities> {
         self.inner.capabilities(&*native::path(path.as_ref()))
+    }
+
+    #[inline]
+    fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<Statvfs> {
+        self.inner.statvfs(&*native::path(path.as_ref()))
     }
 }
 

@@ -624,3 +624,82 @@ fn special_file_types() {
         .unwrap();
     assert!(null.file_type().unwrap().is_char_device());
 }
+
+#[test]
+fn room() {
+    let (_dir, root) = root();
+    let fs = unix::Real::new();
+    let (file, link) = (join(&root, b"file"), join(&root, b"link"));
+    fs.create_new(&file).unwrap();
+    fs.symlink(b"missing", &link).unwrap();
+
+    let of_dir = fs.statvfs(&root).unwrap();
+    assert!(of_dir.frsize() > 0);
+    assert!(of_dir.bfree() <= of_dir.blocks());
+
+    let of_file = fs.statvfs(&file).unwrap();
+    assert_eq!(of_file.frsize(), of_dir.frsize());
+
+    assert_eq!(
+        fs.statvfs(join(&root, b"missing")).unwrap_err().kind(),
+        NotFound
+    );
+    // Which is followed.
+    assert_eq!(fs.statvfs(&link).unwrap_err().kind(), NotFound);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn types_of_filesystems() {
+    let (_dir, root) = root();
+    let fs = unix::Real::new();
+    let (file, link) = (join(&root, b"file"), join(&root, b"link"));
+    fs.create_new(&file).unwrap();
+    fs.symlink(b"/proc", &link).unwrap();
+
+    let of_dir = fs.statfs(&root).unwrap();
+    assert_eq!(fs.statfs(&file).unwrap(), of_dir);
+    // Every one of them fits, unless it was taken to be negative.
+    assert!(u32::try_from(of_dir.f_type()).is_ok());
+    assert_eq!(fs.statfs(&link).unwrap().f_type(), 0x9fa0);
+
+    let missing = fs.statfs(join(&root, b"missing")).unwrap_err();
+    assert_eq!(missing.kind(), NotFound);
+}
+
+/// Whether there is a quota is up to where this runs, but looking for one says
+/// the same about anything on the same filesystem, without waiting for what
+/// writes to a FIFO.
+#[test]
+#[cfg(target_os = "linux")]
+fn quotas() {
+    let (_dir, root) = root();
+    let fs = unix::Real::new();
+    let (file, fifo) = (join(&root, b"file"), join(&root, b"fifo"));
+    fs.create_new(&file).unwrap();
+    let path = std::ffi::CString::new(fifo.clone()).unwrap();
+    // SAFETY: The path is a C string.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    // SAFETY: There is nothing that it needs.
+    let uid = unsafe { libc::getuid() };
+    let limits = |path: &[u8]| {
+        fs.user_quota(path, uid)
+            .map(|quota| (quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()))
+            .map_err(|error| error.raw_os_error().unwrap())
+    };
+
+    assert_eq!(limits(&file), limits(&root));
+    assert_eq!(limits(&fifo), limits(&root));
+
+    let missing = fs.user_quota(join(&root, b"missing"), uid).unwrap_err();
+    assert_eq!(missing.kind(), NotFound);
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn only_on_linux() {
+    let fs = unix::Real::new();
+    assert_eq!(fs.statfs(b"/").unwrap_err().kind(), Unsupported);
+    assert_eq!(fs.user_quota(b"/", 0).unwrap_err().kind(), Unsupported);
+}

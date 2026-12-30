@@ -209,6 +209,8 @@ mod erased;
 ))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 mod file;
+#[cfg(all(feature = "std", feature = "alloc", target_os = "linux"))]
+pub mod linux;
 #[cfg(all(
     feature = "std",
     feature = "alloc",

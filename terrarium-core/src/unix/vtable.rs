@@ -12,7 +12,8 @@ use alloc::vec::Vec;
 use crate::unix::SystemTime;
 use crate::unix::rules::Rules;
 use crate::unix::{
-    DirBuilder, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions, ReadDir,
+    DirBuilder, Dqblk, FileTimes, FileType, Metadata, OpenOptions, Path, PathBuf, Permissions,
+    ReadDir, Statfs, Statvfs,
 };
 use crate::{Capabilities, File, Lock};
 
@@ -60,6 +61,9 @@ pub struct VTable {
     pub(crate) lock: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
     pub(crate) try_lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>,
     pub(crate) lock_shared: unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>,
+    pub(crate) statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>>,
+    pub(crate) statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>>,
+    pub(crate) user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>>,
 }
 
 impl VTable {
@@ -112,6 +116,9 @@ impl VTable {
             lock: None,
             try_lock_shared: None,
             lock_shared: None,
+            statvfs: None,
+            statfs: None,
+            user_quota: None,
         }
     }
 }
@@ -155,6 +162,9 @@ pub struct VTableBuilder {
     lock: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
     try_lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Option<Lock>>>,
     lock_shared: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Lock>>,
+    statvfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>>,
+    statfs: Option<unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>>,
+    user_quota: Option<unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>>,
 }
 
 #[allow(
@@ -409,6 +419,33 @@ impl VTableBuilder {
         self
     }
 
+    /// Without it, asking how much room there is fails with [`io::ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn statvfs(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path) -> io::Result<Statvfs>,
+    ) -> Self {
+        self.statvfs = Some(f);
+        self
+    }
+
+    /// Without it, asking about the filesystem fails with [`io::ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn statfs(mut self, f: unsafe fn(NonNull<()>, &Path) -> io::Result<Statfs>) -> Self {
+        self.statfs = Some(f);
+        self
+    }
+
+    /// Without it, asking for a quota fails with [`io::ErrorKind::Unsupported`].
+    #[must_use]
+    pub const fn user_quota(
+        mut self,
+        f: unsafe fn(NonNull<()>, &Path, u32) -> io::Result<Dqblk>,
+    ) -> Self {
+        self.user_quota = Some(f);
+        self
+    }
+
     /// The vtable, which is to be built in a `const` or a `static`, where one
     /// that something is missing from does not compile.
     ///
@@ -464,6 +501,9 @@ impl VTableBuilder {
             lock: self.lock.expect("`lock` is not set"),
             try_lock_shared: self.try_lock_shared.expect("`try_lock_shared` is not set"),
             lock_shared: self.lock_shared.expect("`lock_shared` is not set"),
+            statvfs: self.statvfs,
+            statfs: self.statfs,
+            user_quota: self.user_quota,
         }
     }
 }

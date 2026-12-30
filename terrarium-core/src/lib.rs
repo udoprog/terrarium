@@ -129,6 +129,8 @@ mod file_type;
 mod filesystem;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod kind;
+#[cfg(all(feature = "std", feature = "alloc", target_os = "linux"))]
+pub mod linux;
 #[cfg(all(feature = "std", feature = "alloc"))]
 mod metadata;
 #[cfg(all(feature = "std", feature = "alloc", any(unix, windows)))]

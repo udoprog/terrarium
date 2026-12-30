@@ -92,8 +92,8 @@ pub use self::sysfs::{Cgroup, MemoryEvents, MemoryLimit, MemoryStat, SysFs};
 pub use terrarium_core::unix::FileTimesExt;
 #[doc(inline)]
 pub use terrarium_core::unix::{
-    DirBuilder, DirEntry, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path, PathBuf,
-    Permissions, ReadDir, SystemTime,
+    DirBuilder, DirEntry, Dqblk, FileTimes, FileType, Filesystem, Metadata, OpenOptions, Path,
+    PathBuf, Permissions, ReadDir, Statfs, Statvfs, SystemTime,
 };
 #[cfg(unix)]
 #[doc(inline)]
