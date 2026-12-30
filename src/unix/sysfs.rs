@@ -51,7 +51,7 @@ use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list,
 ///     b"user.slice/app.slice",
 ///     Cgroup::new()
 ///         .with_memory_current(4096)
-///         .with_memory_max(MemoryLimit::Max),
+///         .with_memory_max(MemoryLimit::MAX),
 /// );
 ///
 /// let mut cpus = String::new();
@@ -84,7 +84,7 @@ impl fmt::Debug for SysFs {
 ///
 /// let fs = unix::Memory::new();
 /// let sysfs = fs.add_sysfs(b"/sys")?;
-/// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::Bytes(4096)));
+/// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::bytes(4096)));
 ///
 /// let mut text = String::new();
 /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
@@ -92,18 +92,34 @@ impl fmt::Debug for SysFs {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryLimit {
-    /// Unlimited (`max`).
+pub struct MemoryLimit {
+    repr: MemoryLimitRepr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryLimitRepr {
     Max,
-    /// Hard limit in bytes.
     Bytes(u64),
 }
 
 impl MemoryLimit {
+    /// Unlimited (`max`).
+    pub const MAX: Self = Self {
+        repr: MemoryLimitRepr::Max,
+    };
+
+    /// A hard limit of `bytes` bytes.
+    #[must_use]
+    pub const fn bytes(bytes: u64) -> Self {
+        Self {
+            repr: MemoryLimitRepr::Bytes(bytes),
+        }
+    }
+
     fn format(self) -> Vec<u8> {
-        match self {
-            Self::Max => b"max\n".to_vec(),
-            Self::Bytes(bytes) => format!("{bytes}\n").into_bytes(),
+        match self.repr {
+            MemoryLimitRepr::Max => b"max\n".to_vec(),
+            MemoryLimitRepr::Bytes(bytes) => format!("{bytes}\n").into_bytes(),
         }
     }
 }
@@ -526,7 +542,7 @@ impl MemoryEvents {
 ///         .with_controllers(["cpu", "memory"])
 ///         .with_procs(&[10, 11])
 ///         .with_memory_current(4096)
-///         .with_memory_max(MemoryLimit::Bytes(8192)),
+///         .with_memory_max(MemoryLimit::bytes(8192)),
 /// );
 ///
 /// let mut text = String::new();
@@ -648,7 +664,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::Max));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::MAX));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
@@ -824,7 +840,7 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(Some(MemoryLimit::Max)); });
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(Some(MemoryLimit::MAX)); });
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;

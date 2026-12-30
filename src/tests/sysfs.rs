@@ -91,7 +91,7 @@ fn cgroup_hierarchy_and_dynamic_edits() {
                 .with_controllers(["cpu", "memory", "pids"])
                 .with_procs(&[100, 101])
                 .with_memory_current(1000)
-                .with_memory_max(MemoryLimit::Bytes(900))
+                .with_memory_max(MemoryLimit::bytes(900))
                 .with_memory_stat(
                     MemoryStat::new()
                         .with_anon(500)
@@ -184,7 +184,7 @@ fn cgroup_hierarchy_and_dynamic_edits() {
     // Dynamic edit is reflected immediately.
     assert!(
         sysfs.edit_cgroup(b"user.slice/user@1000.service/app.slice", |cg| {
-            cg.set_memory_max(Some(MemoryLimit::Max));
+            cg.set_memory_max(Some(MemoryLimit::MAX));
             cg.set_memory_current(Some(2048));
         })
     );

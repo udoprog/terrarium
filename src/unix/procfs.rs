@@ -1984,7 +1984,7 @@ fn format_tcp6(entries: &[Tcp6Entry]) -> Vec<u8> {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_locks(Some(vec![ProcLock::new(LockKind::Posix, LockAccess::Read, 12, 99)]));
+/// procfs.set_locks(Some(vec![ProcLock::new(LockKind::POSIX, LockAccess::READ, 12, 99)]));
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -1992,21 +1992,38 @@ fn format_tcp6(entries: &[Tcp6Entry]) -> Vec<u8> {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockKind {
-    /// BSD `flock(2)` lock (`FLOCK`).
+pub struct LockKind {
+    repr: LockKindRepr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockKindRepr {
     Flock,
-    /// POSIX `fcntl(2)` lock (`POSIX`).
     Posix,
-    /// Open file description lock (`OFDLCK`).
     Ofd,
 }
 
 impl LockKind {
+    /// BSD `flock(2)` lock (`FLOCK`).
+    pub const FLOCK: Self = Self {
+        repr: LockKindRepr::Flock,
+    };
+
+    /// POSIX `fcntl(2)` lock (`POSIX`).
+    pub const POSIX: Self = Self {
+        repr: LockKindRepr::Posix,
+    };
+
+    /// Open file description lock (`OFDLCK`).
+    pub const OFD: Self = Self {
+        repr: LockKindRepr::Ofd,
+    };
+
     const fn as_str(self) -> &'static str {
-        match self {
-            Self::Flock => "FLOCK",
-            Self::Posix => "POSIX",
-            Self::Ofd => "OFDLCK",
+        match self.repr {
+            LockKindRepr::Flock => "FLOCK",
+            LockKindRepr::Posix => "POSIX",
+            LockKindRepr::Ofd => "OFDLCK",
         }
     }
 }
@@ -2019,23 +2036,36 @@ impl LockKind {
 /// use terrarium::unix::{LockAccess, LockKind, LockMode, ProcLock};
 ///
 /// // Locks are advisory unless something else is asked for.
-/// let lock = ProcLock::new(LockKind::Posix, LockAccess::Write, 12, 99);
-/// assert_eq!(lock, lock.with_mode(LockMode::Advisory));
-/// assert_ne!(lock, lock.with_mode(LockMode::Mandatory));
+/// let lock = ProcLock::new(LockKind::POSIX, LockAccess::WRITE, 12, 99);
+/// assert_eq!(lock, lock.with_mode(LockMode::ADVISORY));
+/// assert_ne!(lock, lock.with_mode(LockMode::MANDATORY));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockMode {
-    /// Advisory lock (`ADVISORY`).
+pub struct LockMode {
+    repr: LockModeRepr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockModeRepr {
     Advisory,
-    /// Mandatory lock (`MANDATORY`).
     Mandatory,
 }
 
 impl LockMode {
+    /// Advisory lock (`ADVISORY`).
+    pub const ADVISORY: Self = Self {
+        repr: LockModeRepr::Advisory,
+    };
+
+    /// Mandatory lock (`MANDATORY`).
+    pub const MANDATORY: Self = Self {
+        repr: LockModeRepr::Mandatory,
+    };
+
     const fn as_str(self) -> &'static str {
-        match self {
-            Self::Advisory => "ADVISORY",
-            Self::Mandatory => "MANDATORY",
+        match self.repr {
+            LockModeRepr::Advisory => "ADVISORY",
+            LockModeRepr::Mandatory => "MANDATORY",
         }
     }
 }
@@ -2050,7 +2080,7 @@ impl LockMode {
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Read, 42, 0, 0, 123)]));
+/// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::READ, 42, 0, 0, 123)]));
 ///
 /// let mut text = String::new();
 /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2058,18 +2088,31 @@ impl LockMode {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockAccess {
-    /// Shared read lock (`READ`).
+pub struct LockAccess {
+    repr: LockAccessRepr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockAccessRepr {
     Read,
-    /// Exclusive write lock (`WRITE`).
     Write,
 }
 
 impl LockAccess {
+    /// Shared read lock (`READ`).
+    pub const READ: Self = Self {
+        repr: LockAccessRepr::Read,
+    };
+
+    /// Exclusive write lock (`WRITE`).
+    pub const WRITE: Self = Self {
+        repr: LockAccessRepr::Write,
+    };
+
     const fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "READ",
-            Self::Write => "WRITE",
+        match self.repr {
+            LockAccessRepr::Read => "READ",
+            LockAccessRepr::Write => "WRITE",
         }
     }
 }
@@ -2088,8 +2131,8 @@ impl LockAccess {
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
 /// procfs.set_locks(Some(vec![
-///     ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 2_124_483),
-///     ProcLock::new(LockKind::Posix, LockAccess::Read, 99, 7)
+///     ProcLock::flock(LockAccess::WRITE, 42, 0x00, 0x39, 2_124_483),
+///     ProcLock::new(LockKind::POSIX, LockAccess::READ, 99, 7)
 ///         .with_device(0xfe, 0x01)
 ///         .with_waiting(true),
 /// ]));
@@ -2126,7 +2169,7 @@ impl ProcLock {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::Ofd, LockAccess::Write, 5, 100)]));
+    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::OFD, LockAccess::WRITE, 5, 100)]));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2137,7 +2180,7 @@ impl ProcLock {
     pub const fn new(kind: LockKind, access: LockAccess, pid: u32, inode: u64) -> Self {
         Self {
             kind,
-            mode: LockMode::Advisory,
+            mode: LockMode::ADVISORY,
             access,
             waiting: false,
             pid,
@@ -2158,7 +2201,7 @@ impl ProcLock {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 99)]));
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 42, 0x00, 0x39, 99)]));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2167,7 +2210,7 @@ impl ProcLock {
     /// ```
     #[must_use]
     pub const fn flock(access: LockAccess, pid: u32, major: u32, minor: u32, inode: u64) -> Self {
-        Self::new(LockKind::Flock, access, pid, inode).with_device(major, minor)
+        Self::new(LockKind::FLOCK, access, pid, inode).with_device(major, minor)
     }
 
     /// Set the lock enforcement mode (`ADVISORY` or `MANDATORY`).
@@ -2181,8 +2224,8 @@ impl ProcLock {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_locks(Some(vec![
-    ///     ProcLock::new(LockKind::Posix, LockAccess::Write, 5, 10)
-    ///         .with_mode(LockMode::Mandatory),
+    ///     ProcLock::new(LockKind::POSIX, LockAccess::WRITE, 5, 10)
+    ///         .with_mode(LockMode::MANDATORY),
     /// ]));
     ///
     /// let mut text = String::new();
@@ -2208,7 +2251,7 @@ impl ProcLock {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_locks(Some(vec![
-    ///     ProcLock::new(LockKind::Flock, LockAccess::Write, 5, 10).with_waiting(true),
+    ///     ProcLock::new(LockKind::FLOCK, LockAccess::WRITE, 5, 10).with_waiting(true),
     /// ]));
     ///
     /// let mut text = String::new();
@@ -2233,7 +2276,7 @@ impl ProcLock {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.set_locks(Some(vec![
-    ///     ProcLock::new(LockKind::Flock, LockAccess::Read, 5, 10).with_device(0x08, 0x01),
+    ///     ProcLock::new(LockKind::FLOCK, LockAccess::READ, 5, 10).with_device(0x08, 0x01),
     /// ]));
     ///
     /// let mut text = String::new();
@@ -2703,7 +2746,7 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::Write, 10, 0, 1, 55)]));
+    /// procfs.set_locks(Some(vec![ProcLock::flock(LockAccess::WRITE, 10, 0, 1, 55)]));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;

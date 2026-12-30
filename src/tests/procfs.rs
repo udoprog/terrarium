@@ -335,9 +335,9 @@ fn system_wide_files_formatting() {
     assert_eq!(Ipv6Addr::from(bytes), Ipv6Addr::LOCALHOST);
 
     procfs.set_locks(Some(vec![
-        ProcLock::flock(LockAccess::Write, 42, 0x00, 0x39, 2_124_483),
-        ProcLock::new(LockKind::Posix, LockAccess::Read, 99, 7)
-            .with_mode(LockMode::Advisory)
+        ProcLock::flock(LockAccess::WRITE, 42, 0x00, 0x39, 2_124_483),
+        ProcLock::new(LockKind::POSIX, LockAccess::READ, 99, 7)
+            .with_mode(LockMode::ADVISORY)
             .with_waiting(true)
             .with_device(0xfe, 0x01),
     ]));
