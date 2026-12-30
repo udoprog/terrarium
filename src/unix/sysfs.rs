@@ -3,8 +3,9 @@
 //! Mounted at a configurable directory with
 //! [`unix::Memory::add_sysfs`](crate::unix::Memory::add_sysfs) on every
 //! platform (or [`Memory::add_sysfs`](crate::Memory::add_sysfs) on Unix). CPU
-//! topology attributes and cgroup v2 hierarchy files are synthesized
-//! dynamically on read from the structured state held by [`SysFs`].
+//! topology attributes and cgroup v2 hierarchy files are nodes in the filesystem,
+//! which are written out from what is configured through a [`SysFs`] when they
+//! are opened.
 
 use core::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
@@ -14,10 +15,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::Kind;
 use crate::shared::guard;
 use crate::unix::Path;
-use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list, split_relative};
+use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, format_cpu_list, split_relative};
 
 /// A handle to a structured virtual sysfs mount.
 ///
@@ -66,6 +66,8 @@ use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list,
 #[derive(Clone, Default)]
 pub struct SysFs {
     inner: Arc<Mutex<SysState>>,
+    /// Where it is mounted, which one that was made by itself is not.
+    mount: Option<MountPoint>,
 }
 
 impl fmt::Debug for SysFs {
@@ -928,19 +930,6 @@ impl Cgroup {
         self
     }
 
-    fn has_file(&self, name: &[u8]) -> bool {
-        match name {
-            b"cgroup.controllers" => self.controllers.is_some(),
-            b"cgroup.procs" => self.procs.is_some(),
-            b"memory.current" => self.memory_current.is_some(),
-            b"memory.max" => self.memory_max.is_some(),
-            b"memory.stat" => self.memory_stat.is_some(),
-            b"memory.events" => self.memory_events.is_some(),
-            b"memory.events.local" => self.memory_events_local.is_some(),
-            _ => false,
-        }
-    }
-
     fn read_file(&self, name: &[u8]) -> Option<Vec<u8>> {
         match name {
             b"cgroup.controllers" => self
@@ -967,7 +956,8 @@ impl Cgroup {
         }
     }
 
-    fn insert_files(&self, entries: &mut BTreeMap<Name, Kind>) {
+    /// The files in its directory, which are written out from what it is now.
+    fn files(self: &Arc<Self>) -> impl Iterator<Item = (Name, Entry)> {
         let files = [
             (self.controllers.is_some(), &b"cgroup.controllers"[..]),
             (self.procs.is_some(), &b"cgroup.procs"[..]),
@@ -981,28 +971,39 @@ impl Cgroup {
             ),
         ];
 
-        for (present, name) in files {
-            if present {
-                entries.insert(Name::from(name), Kind::File);
-            }
-        }
+        files
+            .into_iter()
+            .filter(|(present, _)| *present)
+            .map(|(_, name)| {
+                let cgroup = self.clone();
+                let file = Entry::file(move || cgroup.read_file(name).unwrap_or_default());
+                (Name::from(name), file)
+            })
     }
 }
 
 #[derive(Debug, Default)]
 struct SysState {
-    online_cpus: Option<Vec<usize>>,
-    possible_cpus: Option<Vec<usize>>,
-    present_cpus: Option<Vec<usize>>,
-    cgroups: BTreeMap<Vec<Name>, Cgroup>,
+    online_cpus: Option<Arc<[usize]>>,
+    possible_cpus: Option<Arc<[usize]>>,
+    present_cpus: Option<Arc<[usize]>>,
+    cgroups: BTreeMap<Vec<Name>, Arc<Cgroup>>,
     raw: Raw,
 }
 
 impl SysFs {
-    /// Construct an empty, unmounted `SysFs` handle.
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn new(mount: MountPoint) -> Self {
+        Self {
+            inner: Arc::default(),
+            mount: Some(mount),
+        }
+    }
+
+    /// Has to come after what is called `name` in the mount has changed.
+    fn changed(&self, state: &SysState, name: &[u8]) {
+        if let Some(mount) = &self.mount {
+            mount.set(name, state.entry(name), &state.raw);
+        }
     }
 
     /// Set or remove `<mount>/devices/system/cpu/online`, given in any order.
@@ -1024,7 +1025,8 @@ impl SysFs {
     /// ```
     pub fn set_online_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
-        state.online_cpus = cpus.map(<[usize]>::to_vec);
+        state.online_cpus = cpus.map(Arc::from);
+        self.changed(&state, b"devices");
     }
 
     /// Set or remove `<mount>/devices/system/cpu/possible`, given in any order.
@@ -1046,7 +1048,8 @@ impl SysFs {
     /// ```
     pub fn set_possible_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
-        state.possible_cpus = cpus.map(<[usize]>::to_vec);
+        state.possible_cpus = cpus.map(Arc::from);
+        self.changed(&state, b"devices");
     }
 
     /// Set or remove `<mount>/devices/system/cpu/present`, given in any order.
@@ -1068,7 +1071,8 @@ impl SysFs {
     /// ```
     pub fn set_present_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
-        state.present_cpus = cpus.map(<[usize]>::to_vec);
+        state.present_cpus = cpus.map(Arc::from);
+        self.changed(&state, b"devices");
     }
 
     /// Insert or replace the cgroup at `<mount>/fs/cgroup/<path>`.
@@ -1076,7 +1080,8 @@ impl SysFs {
     /// Pass `b""` or `b"/"` for the root cgroup; a leading `/` makes no
     /// difference. Ancestors that have not been set are empty directories apart
     /// from what is below them. Returns `false` and does nothing if `path` has a
-    /// `.` or `..` component or contains a NUL byte.
+    /// `.` or `..` component, contains a NUL byte, or is longer than 4095 bytes or
+    /// has a component longer than 255.
     ///
     /// # Examples
     ///
@@ -1103,7 +1108,8 @@ impl SysFs {
         };
 
         let mut state = guard(&self.inner);
-        state.cgroups.insert(components, cgroup);
+        state.cgroups.insert(components, Arc::new(cgroup));
+        self.changed(&state, b"fs");
         true
     }
 
@@ -1111,8 +1117,8 @@ impl SysFs {
     /// `true` if one existed, which does not include ancestors that have not been
     /// set.
     ///
-    /// The mount is locked while `f` runs, so using it in there, through a handle
-    /// or the filesystem, is a deadlock.
+    /// The handle is locked while `f` runs, so using it or a clone of it in there
+    /// is a deadlock. The filesystem can be used, and has the cgroup as it was.
     ///
     /// # Examples
     ///
@@ -1137,13 +1143,13 @@ impl SysFs {
 
         let mut state = guard(&self.inner);
 
-        match state.cgroups.get_mut(&components) {
-            Some(cgroup) => {
-                f(cgroup);
-                true
-            }
-            None => false,
-        }
+        let Some(cgroup) = state.cgroups.get_mut(&components) else {
+            return false;
+        };
+
+        f(Arc::make_mut(cgroup));
+        self.changed(&state, b"fs");
+        true
     }
 
     /// Remove the cgroup at `<mount>/fs/cgroup/<path>`. Those below it stay, and
@@ -1163,7 +1169,9 @@ impl SysFs {
     /// ```
     pub fn remove_cgroup(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()) {
-            guard(&self.inner).cgroups.remove(&components);
+            let mut state = guard(&self.inner);
+            state.cgroups.remove(&components);
+            self.changed(&state, b"fs");
         }
     }
 
@@ -1172,8 +1180,8 @@ impl SysFs {
     ///
     /// This replaces a structured entry at the same path, see
     /// [precedence](crate::unix::ProcFs#precedence). Returns `false` and does
-    /// nothing if `path` is empty, has a `.` or `..` component, or contains a NUL
-    /// byte.
+    /// nothing if `path` is empty, has a `.` or `..` component, contains a NUL
+    /// byte, or is longer than 4095 bytes or has a component longer than 255.
     ///
     /// # Examples
     ///
@@ -1198,7 +1206,9 @@ impl SysFs {
         };
 
         let mut state = guard(&self.inner);
+        let first = components.first().cloned().unwrap_or_default();
         state.raw.insert(components, Arc::new(data.into()));
+        self.changed(&state, &first);
         true
     }
 
@@ -1219,148 +1229,81 @@ impl SysFs {
     /// ```
     pub fn remove_raw(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            guard(&self.inner).raw.remove(&components);
-        }
-    }
+            let mut state = guard(&self.inner);
+            state.raw.remove(&components);
 
-    pub(crate) fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
-        f(&*guard(&self.inner))
+            if let Some(first) = components.first() {
+                self.changed(&state, first);
+            }
+        }
     }
 }
 
 impl SysState {
-    fn has_cpu(&self) -> bool {
-        self.online_cpus.is_some() || self.possible_cpus.is_some() || self.present_cpus.is_some()
-    }
+    /// What is configured to be called `name` in the mount.
+    fn entry(&self, name: &[u8]) -> Option<Entry> {
+        match name {
+            b"devices" => {
+                let files = [
+                    (&b"online"[..], &self.online_cpus),
+                    (&b"possible"[..], &self.possible_cpus),
+                    (&b"present"[..], &self.present_cpus),
+                ];
 
-    fn has_cgroup_dir(&self, rel: &[Name]) -> bool {
-        if self.cgroups.contains_key(rel) {
-            return true;
-        }
+                let files = files.into_iter().filter_map(|(name, cpus)| {
+                    let cpus = cpus.clone()?;
+                    let write = move || format!("{}\n", format_cpu_list(&cpus)).into_bytes();
+                    Some((Name::from(name), Entry::file(write)))
+                });
 
-        self.cgroups
-            .keys()
-            .any(|key| key.len() > rel.len() && key.get(..rel.len()) == Some(rel))
-    }
-}
+                let files = files.collect::<BTreeMap<_, _>>();
 
-impl Tree for SysState {
-    fn raw(&self) -> &Raw {
-        &self.raw
-    }
+                if files.is_empty() {
+                    return None;
+                }
 
-    fn lookup_structured(&self, components: &[Name]) -> Option<VirtualEntry> {
-        match components {
-            [] => Some(VirtualEntry::Dir),
-            [a] if &**a == b"devices" => self.has_cpu().then_some(VirtualEntry::Dir),
-            [a, b] if &**a == b"devices" && &**b == b"system" => {
-                self.has_cpu().then_some(VirtualEntry::Dir)
+                Some(inside(b"system", inside(b"cpu", Entry::Dir(files))))
             }
-            [a, b, c] if &**a == b"devices" && &**b == b"system" && &**c == b"cpu" => {
-                self.has_cpu().then_some(VirtualEntry::Dir)
-            }
-            [a, b, c, d] if &**a == b"devices" && &**b == b"system" && &**c == b"cpu" => {
-                let present = match &**d {
-                    b"online" => self.online_cpus.is_some(),
-                    b"possible" => self.possible_cpus.is_some(),
-                    b"present" => self.present_cpus.is_some(),
-                    _ => false,
-                };
-                present.then_some(VirtualEntry::File)
-            }
-            [a] if &**a == b"fs" => (!self.cgroups.is_empty()).then_some(VirtualEntry::Dir),
-            [a, b, rest @ ..] if &**a == b"fs" && &**b == b"cgroup" => {
+            b"fs" => {
                 if self.cgroups.is_empty() {
                     return None;
                 }
 
-                if self.has_cgroup_dir(rest) {
-                    return Some(VirtualEntry::Dir);
+                let mut entries = BTreeMap::new();
+
+                // What a cgroup is in comes before it.
+                for (path, cgroup) in &self.cgroups {
+                    add_cgroup(&mut entries, path, cgroup);
                 }
 
-                let (file_name, parent) = rest.split_last()?;
-                let cgroup = self.cgroups.get(parent)?;
-                cgroup.has_file(file_name).then_some(VirtualEntry::File)
+                Some(inside(b"cgroup", Entry::Dir(entries)))
             }
             _ => None,
         }
     }
+}
 
-    fn read_structured(&self, components: &[Name]) -> Option<Vec<u8>> {
-        match components {
-            [a, b, c, d] if &**a == b"devices" && &**b == b"system" && &**c == b"cpu" => {
-                let cpus = match &**d {
-                    b"online" => self.online_cpus.as_deref()?,
-                    b"possible" => self.possible_cpus.as_deref()?,
-                    b"present" => self.present_cpus.as_deref()?,
-                    _ => return None,
-                };
-                Some(format!("{}\n", format_cpu_list(cpus)).into_bytes())
-            }
-            [a, b, rest @ ..] if &**a == b"fs" && &**b == b"cgroup" => {
-                let (file_name, parent) = rest.split_last()?;
-                self.cgroups.get(parent)?.read_file(file_name)
-            }
-            _ => None,
+/// A directory that only has `entry` in it.
+fn inside(name: &[u8], entry: Entry) -> Entry {
+    Entry::Dir(BTreeMap::from([(Name::from(name), entry)]))
+}
+
+/// Add the directory of a cgroup at `path`, which goes before a file of the
+/// cgroup that it is in with the same name.
+fn add_cgroup(mut entries: &mut BTreeMap<Name, Entry>, path: &[Name], cgroup: &Arc<Cgroup>) {
+    for name in path {
+        let entry = entries.entry(name.clone()).or_insert_with(Entry::empty);
+
+        if !matches!(entry, Entry::Dir(..)) {
+            *entry = Entry::empty();
         }
+
+        let Entry::Dir(inside) = entry else {
+            return;
+        };
+
+        entries = inside;
     }
 
-    fn structured_children(&self, dir: &[Name], entries: &mut BTreeMap<Name, Kind>) {
-        match dir {
-            [] => {
-                if self.has_cpu() {
-                    entries.insert(Name::from(&b"devices"[..]), Kind::Dir);
-                }
-
-                if !self.cgroups.is_empty() {
-                    entries.insert(Name::from(&b"fs"[..]), Kind::Dir);
-                }
-            }
-            [a] if &**a == b"devices" => {
-                if self.has_cpu() {
-                    entries.insert(Name::from(&b"system"[..]), Kind::Dir);
-                }
-            }
-            [a, b] if &**a == b"devices" && &**b == b"system" => {
-                if self.has_cpu() {
-                    entries.insert(Name::from(&b"cpu"[..]), Kind::Dir);
-                }
-            }
-            [a, b, c] if &**a == b"devices" && &**b == b"system" && &**c == b"cpu" => {
-                if self.online_cpus.is_some() {
-                    entries.insert(Name::from(&b"online"[..]), Kind::File);
-                }
-
-                if self.possible_cpus.is_some() {
-                    entries.insert(Name::from(&b"possible"[..]), Kind::File);
-                }
-
-                if self.present_cpus.is_some() {
-                    entries.insert(Name::from(&b"present"[..]), Kind::File);
-                }
-            }
-            [a] if &**a == b"fs" => {
-                if !self.cgroups.is_empty() {
-                    entries.insert(Name::from(&b"cgroup"[..]), Kind::Dir);
-                }
-            }
-            [a, b, rest @ ..] if &**a == b"fs" && &**b == b"cgroup" => {
-                if let Some(cgroup) = self.cgroups.get(rest) {
-                    cgroup.insert_files(entries);
-                }
-
-                let depth = rest.len();
-
-                for key in self.cgroups.keys() {
-                    if key.len() > depth
-                        && key.get(..depth) == Some(rest)
-                        && let Some(child) = key.get(depth)
-                    {
-                        entries.insert(child.clone(), Kind::Dir);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    entries.extend(cgroup.files());
 }

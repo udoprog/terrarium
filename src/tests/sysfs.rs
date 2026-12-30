@@ -457,3 +457,20 @@ fn names_differ_by_case_and_what_is_there_is_found_first() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
 }
+
+#[test]
+fn cgroups_can_be_as_deep_as_paths_can_be() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let path = b"a/".repeat(2047);
+    assert!(sysfs.set_cgroup(&path[..], Cgroup::new().with_memory_current(1)));
+
+    let current = [&b"/sys/fs/cgroup/"[..], &path, b"memory.current"].concat();
+    assert!(mem.metadata(&current[..]).unwrap().is_file());
+    assert!(sysfs.edit_cgroup(&path[..], |cgroup| {
+        cgroup.set_memory_current(None);
+    }));
+    assert!(!mem.exists(&current[..]));
+    sysfs.remove_cgroup(&path[..]);
+    assert!(!mem.exists(b"/sys/fs"));
+}

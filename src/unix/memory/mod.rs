@@ -785,9 +785,9 @@ mod public {
         /// missing parent directories.
         ///
         /// Returns a cloneable [`ProcFs`](crate::unix::ProcFs) handle whose
-        /// structured state is synthesized into virtual files, directories, and
-        /// symbolic links on every read. It is empty until something is added
-        /// through the handle, and read-only through the filesystem.
+        /// structured state is what the files, directories and symbolic links in
+        /// it are made from. It is empty until something is added through the
+        /// handle, and read-only through the filesystem.
         ///
         /// # Errors
         ///
@@ -821,9 +821,9 @@ mod public {
         /// missing parent directories.
         ///
         /// Returns a cloneable [`SysFs`](crate::unix::SysFs) handle whose CPU
-        /// topology and cgroup v2 state are synthesized into virtual files and
-        /// directories on every read. It is empty until something is added
-        /// through the handle, and read-only through the filesystem.
+        /// topology and cgroup v2 state are what the files and directories in it
+        /// are made from. It is empty until something is added through the
+        /// handle, and read-only through the filesystem.
         ///
         /// # Errors
         ///

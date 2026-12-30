@@ -3,8 +3,8 @@
 //! Mounted at a configurable directory with
 //! [`unix::Memory::add_procfs`](crate::unix::Memory::add_procfs) on every
 //! platform (or [`Memory::add_procfs`](crate::Memory::add_procfs) on Unix).
-//! File contents, directories, and symbolic links are synthesized dynamically
-//! on each filesystem read from the structured state held by [`ProcFs`].
+//! What is configured through a [`ProcFs`] is made nodes in the filesystem, where
+//! files are written out from it when they are opened.
 
 use core::fmt::{self, Write as _};
 use core::net::{Ipv4Addr, Ipv6Addr};
@@ -15,9 +15,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::Kind;
 use crate::shared::guard;
-use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list, split_relative};
+use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, format_cpu_list, split_relative};
 use crate::unix::{Path, PathBuf};
 
 /// A handle to a structured virtual procfs mount.
@@ -39,7 +38,7 @@ use crate::unix::{Path, PathBuf};
 /// Files report `len() == 0` in metadata, like on Linux, while reading them
 /// returns all of their content and seeking from the end goes by its actual
 /// length. An open file keeps the content from when it was opened, but its
-/// metadata follows what is at its path.
+/// metadata changes along with the file for as long as that is there.
 ///
 /// # Precedence
 ///
@@ -51,10 +50,11 @@ use crate::unix::{Path, PathBuf};
 /// # Times
 ///
 /// An entry keeps its times until its own content changes, which for a
-/// directory is the names and kinds of what is in it. It gets its new time
-/// from the [`Clock`] when it is next looked at, not when the change was made,
-/// and always at least a nanosecond later than its last one, even if the clock
-/// is [frozen](crate::Clock::frozen) or has been set back.
+/// directory is the names and kinds of what is in it. Its new time is what the
+/// [`Clock`] says when the change is made, but always at least a nanosecond
+/// later than its last one, even if the clock is
+/// [frozen](crate::Clock::frozen) or has been set back. Something that is
+/// removed and added again is another entry, with another inode.
 ///
 /// # Staging
 ///
@@ -93,6 +93,8 @@ use crate::unix::{Path, PathBuf};
 #[derive(Clone, Default)]
 pub struct ProcFs {
     inner: Arc<Mutex<ProcState>>,
+    /// Where it is mounted, which one that was made by itself is not.
+    mount: Option<MountPoint>,
 }
 
 impl fmt::Debug for ProcFs {
@@ -2317,29 +2319,146 @@ fn format_locks(locks: &[ProcLock]) -> Vec<u8> {
 #[derive(Debug, Default)]
 struct ProcState {
     current_pid: Option<u32>,
-    processes: BTreeMap<u32, Process>,
+    processes: BTreeMap<u32, Arc<Process>>,
     meminfo: Option<MemoryInfo>,
     loadavg: Option<LoadAverage>,
     stat: Option<ProcStat>,
     memory_pressure: Option<MemoryPressure>,
-    tcp: Option<Vec<TcpEntry>>,
-    tcp6: Option<Vec<Tcp6Entry>>,
-    locks: Option<Vec<ProcLock>>,
+    tcp: Option<Arc<Vec<TcpEntry>>>,
+    tcp6: Option<Arc<Vec<Tcp6Entry>>>,
+    locks: Option<Arc<Vec<ProcLock>>>,
     raw: Raw,
 }
 
 impl ProcState {
-    fn ensure_current_process(&mut self) -> &mut Process {
+    /// The current process, which is made if it is not there.
+    fn current_process(&mut self) -> (u32, &mut Process) {
         let pid = *self.current_pid.get_or_insert(1);
-        self.processes.entry(pid).or_default()
+        (pid, Arc::make_mut(self.processes.entry(pid).or_default()))
+    }
+
+    /// What is configured to be called `name` in the mount.
+    fn entry(&self, name: &[u8]) -> Option<Entry> {
+        Some(match name {
+            b"self" => Entry::symlink(Path::new(&self.current_pid?.to_string())),
+            b"meminfo" => {
+                let meminfo = self.meminfo?;
+                Entry::file(move || meminfo.format())
+            }
+            b"loadavg" => {
+                let loadavg = self.loadavg?;
+                Entry::file(move || loadavg.format())
+            }
+            b"stat" => {
+                let stat = self.stat?;
+                Entry::file(move || stat.format())
+            }
+            b"locks" => {
+                let locks = self.locks.clone()?;
+                Entry::file(move || format_locks(&locks))
+            }
+            b"pressure" => {
+                let pressure = self.memory_pressure?;
+                let memory = Entry::file(move || pressure.format());
+                Entry::Dir(BTreeMap::from([(Name::from(&b"memory"[..]), memory)]))
+            }
+            b"net" => {
+                let mut entries = BTreeMap::new();
+
+                if let Some(tcp) = self.tcp.clone() {
+                    let file = Entry::file(move || format_tcp(&tcp));
+                    entries.insert(Name::from(&b"tcp"[..]), file);
+                }
+
+                if let Some(tcp6) = self.tcp6.clone() {
+                    let file = Entry::file(move || format_tcp6(&tcp6));
+                    entries.insert(Name::from(&b"tcp6"[..]), file);
+                }
+
+                if entries.is_empty() {
+                    return None;
+                }
+
+                Entry::Dir(entries)
+            }
+            name => {
+                let pid = parse_u32_name(name)?;
+                process_entry(pid, self.processes.get(&pid)?)
+            }
+        })
     }
 }
 
+/// The directory of a process, whose files are written out from what the process
+/// is now.
+fn process_entry(pid: u32, process: &Arc<Process>) -> Entry {
+    let file = |write: fn(&Process, u32) -> Vec<u8>| {
+        let process = process.clone();
+        Entry::file(move || write(&process, pid))
+    };
+
+    let fds = process.fds.iter().map(|(fd, target)| {
+        let name = Name::from(fd.to_string().into_bytes());
+        (name, Entry::symlink(target))
+    });
+
+    let mut entries = BTreeMap::from([
+        (Name::from(&b"stat"[..]), file(Process::format_stat)),
+        (Name::from(&b"status"[..]), file(Process::format_status)),
+        (
+            Name::from(&b"cmdline"[..]),
+            file(|process, _| process.format_cmdline()),
+        ),
+        (
+            Name::from(&b"environ"[..]),
+            file(|process, _| process.format_environ()),
+        ),
+        (Name::from(&b"fd"[..]), Entry::Dir(fds.collect())),
+    ]);
+
+    if process.cgroup.is_some() {
+        let cgroup = file(|process, _| process.format_cgroup().unwrap_or_default());
+        entries.insert(Name::from(&b"cgroup"[..]), cgroup);
+    }
+
+    if let Some(exe) = process.effective_exe() {
+        entries.insert(Name::from(&b"exe"[..]), Entry::symlink(exe));
+    }
+
+    if let Some(cwd) = &process.cwd {
+        entries.insert(Name::from(&b"cwd"[..]), Entry::symlink(cwd));
+    }
+
+    Entry::Dir(entries)
+}
+
 impl ProcFs {
-    /// Construct an empty, unmounted `ProcFs` handle.
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn new(mount: MountPoint) -> Self {
+        Self {
+            inner: Arc::default(),
+            mount: Some(mount),
+        }
+    }
+
+    /// Has to come after what is called `name` in the mount has changed.
+    fn changed(&self, state: &ProcState, name: &[u8]) {
+        if let Some(mount) = &self.mount {
+            mount.set(name, state.entry(name), &state.raw);
+        }
+    }
+
+    /// Has to come after a process has changed.
+    fn process_changed(&self, state: &ProcState, pid: u32) {
+        self.changed(state, pid.to_string().as_bytes());
+    }
+
+    /// Change the current process, which is made if it is not there.
+    fn edit_current(&self, f: impl FnOnce(&mut Process)) {
+        let mut state = guard(&self.inner);
+        let (pid, process) = state.current_process();
+        f(process);
+        self.process_changed(&state, pid);
+        self.changed(&state, b"self");
     }
 
     /// Configure the current process ID, exposing `<mount>/self` as a symbolic
@@ -2363,6 +2482,7 @@ impl ProcFs {
     pub fn set_current_pid(&self, pid: Option<u32>) {
         let mut state = guard(&self.inner);
         state.current_pid = pid;
+        self.changed(&state, b"self");
     }
 
     /// Return the configured current process ID, if any.
@@ -2405,8 +2525,7 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_parent_pid(&self, ppid: u32) {
-        let mut state = guard(&self.inner);
-        state.ensure_current_process().ppid = ppid;
+        self.edit_current(|process| process.ppid = ppid);
     }
 
     /// Set or clear the current process's cgroup v2 path (`<mount>/self/cgroup`).
@@ -2430,19 +2549,10 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_own_cgroup(&self, cgroup: Option<&str>) {
-        let mut state = guard(&self.inner);
-
-        match cgroup {
-            Some(cgroup) => {
-                state.ensure_current_process().cgroup = Some(cgroup.to_string());
-            }
-            None => {
-                if let Some(pid) = state.current_pid
-                    && let Some(process) = state.processes.get_mut(&pid)
-                {
-                    process.cgroup = None;
-                }
-            }
+        if let Some(cgroup) = cgroup {
+            self.edit_current(|process| process.cgroup = Some(cgroup.to_string()));
+        } else if let Some(pid) = self.current_pid() {
+            self.edit_process(pid, |process| process.cgroup = None);
         }
     }
 
@@ -2468,19 +2578,10 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_allowed_cpus(&self, cpus: Option<&[usize]>) {
-        let mut state = guard(&self.inner);
-
-        match cpus {
-            Some(cpus) => {
-                state.ensure_current_process().cpus_allowed = Some(cpus.to_vec());
-            }
-            None => {
-                if let Some(pid) = state.current_pid
-                    && let Some(process) = state.processes.get_mut(&pid)
-                {
-                    process.cpus_allowed = None;
-                }
-            }
+        if let Some(cpus) = cpus {
+            self.edit_current(|process| process.cpus_allowed = Some(cpus.to_vec()));
+        } else if let Some(pid) = self.current_pid() {
+            self.edit_process(pid, |process| process.cpus_allowed = None);
         }
     }
 
@@ -2501,14 +2602,15 @@ impl ProcFs {
     /// ```
     pub fn insert_process(&self, pid: u32, process: Process) {
         let mut state = guard(&self.inner);
-        state.processes.insert(pid, process);
+        state.processes.insert(pid, Arc::new(process));
+        self.process_changed(&state, pid);
     }
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
     /// if the process existed.
     ///
-    /// The mount is locked while `f` runs, so using it in there, through a handle
-    /// or the filesystem, is a deadlock.
+    /// The handle is locked while `f` runs, so using it or a clone of it in there
+    /// is a deadlock. The filesystem can be used, and has the process as it was.
     ///
     /// # Examples
     ///
@@ -2529,13 +2631,13 @@ impl ProcFs {
     pub fn edit_process(&self, pid: u32, f: impl FnOnce(&mut Process)) -> bool {
         let mut state = guard(&self.inner);
 
-        match state.processes.get_mut(&pid) {
-            Some(process) => {
-                f(process);
-                true
-            }
-            None => false,
-        }
+        let Some(process) = state.processes.get_mut(&pid) else {
+            return false;
+        };
+
+        f(Arc::make_mut(process));
+        self.process_changed(&state, pid);
+        true
     }
 
     /// Remove the process entry at `<mount>/<pid>`. If it is the current one,
@@ -2554,7 +2656,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_process(&self, pid: u32) {
-        guard(&self.inner).processes.remove(&pid);
+        let mut state = guard(&self.inner);
+        state.processes.remove(&pid);
+        self.process_changed(&state, pid);
     }
 
     /// Add or replace an open file descriptor symlink at `<mount>/<pid>/fd/<fd>`.
@@ -2595,11 +2699,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_fd(&self, pid: u32, fd: u32) {
-        let mut state = guard(&self.inner);
-
-        if let Some(process) = state.processes.get_mut(&pid) {
-            process.fds.remove(&fd);
-        }
+        self.edit_process(pid, |process| {
+            process.remove_fd(fd);
+        });
     }
 
     /// Set or remove `<mount>/meminfo`.
@@ -2622,6 +2724,7 @@ impl ProcFs {
     pub fn set_memory_info(&self, meminfo: Option<MemoryInfo>) {
         let mut state = guard(&self.inner);
         state.meminfo = meminfo;
+        self.changed(&state, b"meminfo");
     }
 
     /// Set or remove `<mount>/loadavg`.
@@ -2644,6 +2747,7 @@ impl ProcFs {
     pub fn set_load_average(&self, loadavg: Option<LoadAverage>) {
         let mut state = guard(&self.inner);
         state.loadavg = loadavg;
+        self.changed(&state, b"loadavg");
     }
 
     /// Set or remove `<mount>/stat`.
@@ -2666,6 +2770,7 @@ impl ProcFs {
     pub fn set_stat(&self, stat: Option<ProcStat>) {
         let mut state = guard(&self.inner);
         state.stat = stat;
+        self.changed(&state, b"stat");
     }
 
     /// Set or remove `<mount>/pressure/memory`.
@@ -2688,6 +2793,7 @@ impl ProcFs {
     pub fn set_memory_pressure(&self, pressure: Option<MemoryPressure>) {
         let mut state = guard(&self.inner);
         state.memory_pressure = pressure;
+        self.changed(&state, b"pressure");
     }
 
     /// Set or remove `<mount>/net/tcp`.
@@ -2710,7 +2816,8 @@ impl ProcFs {
     /// ```
     pub fn set_tcp(&self, entries: Option<Vec<TcpEntry>>) {
         let mut state = guard(&self.inner);
-        state.tcp = entries;
+        state.tcp = entries.map(Arc::new);
+        self.changed(&state, b"net");
     }
 
     /// Set or remove `<mount>/net/tcp6`.
@@ -2733,7 +2840,8 @@ impl ProcFs {
     /// ```
     pub fn set_tcp6(&self, entries: Option<Vec<Tcp6Entry>>) {
         let mut state = guard(&self.inner);
-        state.tcp6 = entries;
+        state.tcp6 = entries.map(Arc::new);
+        self.changed(&state, b"net");
     }
 
     /// Set or remove `<mount>/locks`.
@@ -2755,7 +2863,8 @@ impl ProcFs {
     /// ```
     pub fn set_locks(&self, locks: Option<Vec<ProcLock>>) {
         let mut state = guard(&self.inner);
-        state.locks = locks;
+        state.locks = locks.map(Arc::new);
+        self.changed(&state, b"locks");
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
@@ -2763,7 +2872,8 @@ impl ProcFs {
     ///
     /// This replaces a structured entry at the same path, see
     /// [precedence](Self#precedence). Returns `false` and does nothing if `path`
-    /// is empty, has a `.` or `..` component, or contains a NUL byte.
+    /// is empty, has a `.` or `..` component, contains a NUL byte, or is longer
+    /// than 4095 bytes or has a component longer than 255.
     ///
     /// # Examples
     ///
@@ -2794,7 +2904,9 @@ impl ProcFs {
         };
 
         let mut state = guard(&self.inner);
+        let first = components.first().cloned().unwrap_or_default();
         state.raw.insert(components, Arc::new(data.into()));
+        self.changed(&state, &first);
         true
     }
 
@@ -2815,12 +2927,13 @@ impl ProcFs {
     /// ```
     pub fn remove_raw(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            guard(&self.inner).raw.remove(&components);
-        }
-    }
+            let mut state = guard(&self.inner);
+            state.raw.remove(&components);
 
-    pub(crate) fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
-        f(&*guard(&self.inner))
+            if let Some(first) = components.first() {
+                self.changed(&state, first);
+            }
+        }
     }
 }
 
@@ -2835,183 +2948,4 @@ fn parse_u32_name(name: &[u8]) -> Option<u32> {
     }
 
     core::str::from_utf8(name).ok()?.parse::<u32>().ok()
-}
-
-impl Tree for ProcState {
-    fn raw(&self) -> &Raw {
-        &self.raw
-    }
-
-    fn lookup_structured(&self, components: &[Name]) -> Option<VirtualEntry> {
-        match components {
-            [] => Some(VirtualEntry::Dir),
-            [first] => match &**first {
-                b"self" => self
-                    .current_pid
-                    .map(|pid| VirtualEntry::Symlink(Arc::from(Path::new(&pid.to_string())))),
-                b"meminfo" => self.meminfo.as_ref().map(|_| VirtualEntry::File),
-                b"loadavg" => self.loadavg.as_ref().map(|_| VirtualEntry::File),
-                b"stat" => self.stat.as_ref().map(|_| VirtualEntry::File),
-                b"locks" => self.locks.as_ref().map(|_| VirtualEntry::File),
-                b"pressure" => self.memory_pressure.as_ref().map(|_| VirtualEntry::Dir),
-                b"net" => (self.tcp.is_some() || self.tcp6.is_some()).then_some(VirtualEntry::Dir),
-                name => {
-                    let pid = parse_u32_name(name)?;
-                    self.processes
-                        .contains_key(&pid)
-                        .then_some(VirtualEntry::Dir)
-                }
-            },
-            [first, second] => match (&**first, &**second) {
-                (b"pressure", b"memory") => {
-                    self.memory_pressure.as_ref().map(|_| VirtualEntry::File)
-                }
-                (b"net", b"tcp") => self.tcp.as_ref().map(|_| VirtualEntry::File),
-                (b"net", b"tcp6") => self.tcp6.as_ref().map(|_| VirtualEntry::File),
-                (pid_name, entry) => {
-                    let pid = parse_u32_name(pid_name)?;
-                    let process = self.processes.get(&pid)?;
-
-                    match entry {
-                        b"stat" | b"status" | b"cmdline" | b"environ" => Some(VirtualEntry::File),
-                        b"cgroup" => process.cgroup.as_ref().map(|_| VirtualEntry::File),
-                        b"exe" => process
-                            .effective_exe()
-                            .map(|path| VirtualEntry::Symlink(Arc::from(path))),
-                        b"cwd" => process
-                            .cwd
-                            .as_ref()
-                            .map(|path| VirtualEntry::Symlink(Arc::from(path.as_path()))),
-                        b"fd" => Some(VirtualEntry::Dir),
-                        _ => None,
-                    }
-                }
-            },
-            [first, second, third] if &**second == b"fd" => {
-                let pid = parse_u32_name(first)?;
-                let fd = parse_u32_name(third)?;
-                let target = self.processes.get(&pid)?.fds.get(&fd)?;
-                Some(VirtualEntry::Symlink(Arc::from(target.as_path())))
-            }
-            _ => None,
-        }
-    }
-
-    fn read_structured(&self, components: &[Name]) -> Option<Vec<u8>> {
-        match components {
-            [first] => match &**first {
-                b"meminfo" => self.meminfo.map(MemoryInfo::format),
-                b"loadavg" => self.loadavg.map(LoadAverage::format),
-                b"stat" => self.stat.map(ProcStat::format),
-                b"locks" => self.locks.as_deref().map(format_locks),
-                _ => None,
-            },
-            [first, second] => match (&**first, &**second) {
-                (b"pressure", b"memory") => self.memory_pressure.map(MemoryPressure::format),
-                (b"net", b"tcp") => self.tcp.as_deref().map(format_tcp),
-                (b"net", b"tcp6") => self.tcp6.as_deref().map(format_tcp6),
-                (pid_name, entry) => {
-                    let pid = parse_u32_name(pid_name)?;
-                    let process = self.processes.get(&pid)?;
-
-                    match entry {
-                        b"stat" => Some(process.format_stat(pid)),
-                        b"status" => Some(process.format_status(pid)),
-                        b"cmdline" => Some(process.format_cmdline()),
-                        b"environ" => Some(process.format_environ()),
-                        b"cgroup" => process.format_cgroup(),
-                        _ => None,
-                    }
-                }
-            },
-            _ => None,
-        }
-    }
-
-    fn structured_children(&self, dir: &[Name], entries: &mut BTreeMap<Name, Kind>) {
-        match dir {
-            [] => {
-                if self.current_pid.is_some() {
-                    entries.insert(Name::from(&b"self"[..]), Kind::Symlink);
-                }
-
-                if self.meminfo.is_some() {
-                    entries.insert(Name::from(&b"meminfo"[..]), Kind::File);
-                }
-
-                if self.loadavg.is_some() {
-                    entries.insert(Name::from(&b"loadavg"[..]), Kind::File);
-                }
-
-                if self.stat.is_some() {
-                    entries.insert(Name::from(&b"stat"[..]), Kind::File);
-                }
-
-                if self.locks.is_some() {
-                    entries.insert(Name::from(&b"locks"[..]), Kind::File);
-                }
-
-                if self.memory_pressure.is_some() {
-                    entries.insert(Name::from(&b"pressure"[..]), Kind::Dir);
-                }
-
-                if self.tcp.is_some() || self.tcp6.is_some() {
-                    entries.insert(Name::from(&b"net"[..]), Kind::Dir);
-                }
-
-                for pid in self.processes.keys() {
-                    entries.insert(Name::from(pid.to_string().into_bytes()), Kind::Dir);
-                }
-            }
-            [first] => match &**first {
-                b"pressure" => {
-                    if self.memory_pressure.is_some() {
-                        entries.insert(Name::from(&b"memory"[..]), Kind::File);
-                    }
-                }
-                b"net" => {
-                    if self.tcp.is_some() {
-                        entries.insert(Name::from(&b"tcp"[..]), Kind::File);
-                    }
-
-                    if self.tcp6.is_some() {
-                        entries.insert(Name::from(&b"tcp6"[..]), Kind::File);
-                    }
-                }
-                pid_name => {
-                    if let Some(pid) = parse_u32_name(pid_name)
-                        && let Some(process) = self.processes.get(&pid)
-                    {
-                        entries.insert(Name::from(&b"stat"[..]), Kind::File);
-                        entries.insert(Name::from(&b"status"[..]), Kind::File);
-                        entries.insert(Name::from(&b"cmdline"[..]), Kind::File);
-                        entries.insert(Name::from(&b"environ"[..]), Kind::File);
-                        entries.insert(Name::from(&b"fd"[..]), Kind::Dir);
-
-                        if process.cgroup.is_some() {
-                            entries.insert(Name::from(&b"cgroup"[..]), Kind::File);
-                        }
-
-                        if process.effective_exe().is_some() {
-                            entries.insert(Name::from(&b"exe"[..]), Kind::Symlink);
-                        }
-
-                        if process.cwd.is_some() {
-                            entries.insert(Name::from(&b"cwd"[..]), Kind::Symlink);
-                        }
-                    }
-                }
-            },
-            [first, second] if &**second == b"fd" => {
-                if let Some(pid) = parse_u32_name(first)
-                    && let Some(process) = self.processes.get(&pid)
-                {
-                    for fd in process.fds.keys() {
-                        entries.insert(Name::from(fd.to_string().into_bytes()), Kind::Symlink);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }

@@ -134,7 +134,7 @@ impl Clock {
     ///
     /// The exception is what is in a virtual mount, like that of
     /// `unix::Memory::add_procfs`, which gets a time at least a nanosecond later
-    /// whenever it is seen to have changed.
+    /// whenever it changes.
     ///
     /// [`Staged`]: crate::Staged
     ///

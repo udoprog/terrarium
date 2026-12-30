@@ -1150,3 +1150,70 @@ fn what_is_there_is_found_before_a_mount_is_read_only() {
         assert_eq!(mem.create_new(path).unwrap_err().kind(), expected);
     }
 }
+
+#[test]
+fn entries_stay_what_they_are_until_they_are_removed() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(1, Process::new().with_current_dir(b"/a"));
+    let paths = [&b"/proc/1"[..], b"/proc/1/stat", b"/proc/1/cwd"];
+    let inodes = || paths.map(|path| mem.symlink_metadata(path).unwrap().ino());
+
+    let first = inodes();
+    procfs.edit_process(1, |process| {
+        process.set_state('Z').set_current_dir(Some(b"/b"));
+    });
+    procfs.insert_process(1, Process::new().with_current_dir(b"/c"));
+    assert_eq!(inodes(), first);
+    assert_eq!(mem.read_link(b"/proc/1/cwd").unwrap(), Path::new("/c"));
+
+    procfs.remove_process(1);
+    procfs.insert_process(1, Process::new().with_current_dir(b"/c"));
+
+    for (new, old) in inodes().into_iter().zip(first) {
+        assert_ne!(new, old);
+    }
+}
+
+#[test]
+fn the_filesystem_can_be_used_while_a_process_is_edited() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(1, Process::new().with_name("old"));
+    let fs = unix::Filesystem::from(mem);
+
+    assert!(procfs.edit_process(1, |process| {
+        process.set_name(Some("new"));
+        assert!(read_text(&fs, b"/proc/1/stat").starts_with("1 (old) "));
+    }));
+
+    assert!(read_text(&fs, b"/proc/1/stat").starts_with("1 (new) "));
+}
+
+#[test]
+fn a_copy_of_a_file_in_a_mount_is_an_ordinary_file() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_raw(b"version", b"one\n".to_vec());
+    mem.copy(b"/proc/version", b"/copy").unwrap();
+    procfs.set_raw(b"version", b"other\n".to_vec());
+
+    assert_eq!(mem.metadata(b"/copy").unwrap().len(), 4);
+    assert_eq!(read_text(&mem.into(), b"/copy"), "one\n");
+}
+
+#[test]
+fn raw_files_can_only_have_paths_that_linux_has() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+
+    assert!(procfs.set_raw([b'a'; 255], b"".to_vec()));
+    assert!(!procfs.set_raw([b'a'; 256], b"".to_vec()));
+    assert!(procfs.set_raw(b"a/".repeat(2047), b"".to_vec()));
+    assert!(!procfs.set_raw(b"a/".repeat(2048), b"".to_vec()));
+
+    let deepest = [&b"/proc/"[..], &b"a/".repeat(2046), b"a"].concat();
+    assert!(mem.metadata(&deepest[..]).unwrap().is_file());
+    procfs.remove_raw(b"a/".repeat(2047));
+    assert!(!mem.exists(b"/proc/a"));
+}
