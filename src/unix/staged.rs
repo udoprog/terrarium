@@ -3934,6 +3934,10 @@ impl Staged {
     ///
     /// This needs permission to both read and write the file below.
     ///
+    /// The system on macOS lets those that wait at the same time have it one after
+    /// the other, each once the one before it has let go, although they could share
+    /// it.
+    ///
     /// # Errors
     ///
     /// Returns an error if the filesystem operation cannot be completed.

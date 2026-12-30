@@ -1072,6 +1072,10 @@ impl Filesystem {
     ///
     /// This needs permission to both read and write the file.
     ///
+    /// The system on macOS lets those that wait at the same time have it one after
+    /// the other, each once the one before it has let go, although they could share
+    /// it.
+    ///
     /// # Errors
     ///
     /// With [`io::ErrorKind::NotFound`] if the directory that it is in is not

@@ -3,6 +3,7 @@
 use std::io::ErrorKind::{self, *};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 
 use alloc::borrow::ToOwned;
@@ -1673,6 +1674,62 @@ fn sharing_locks(env: &Env) {
     drop(eventually(|| other.try_lock_shared(&path)));
 }
 
+/// A thread that waits for a lock, and then has it until it is told to let go.
+/// It is left behind if it never gets it, so that the test fails instead of
+/// waiting for ever.
+struct Waiter {
+    taken: mpsc::Receiver<()>,
+    /// Gone once it is to let go.
+    keep: Option<mpsc::Sender<()>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Waiter {
+    fn new(take: impl FnOnce() -> std::io::Result<Lock> + Send + 'static) -> Self {
+        let (took, taken) = mpsc::channel();
+        let (keep, kept) = mpsc::channel::<()>();
+
+        let thread = std::thread::spawn(move || {
+            let lock = take().unwrap();
+            // Neither end is there any more if the test has failed.
+            _ = took.send(());
+            _ = kept.recv();
+            drop(lock);
+        });
+
+        Self {
+            taken,
+            keep: Some(keep),
+            thread,
+        }
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.taken.try_recv() == Err(mpsc::TryRecvError::Empty)
+    }
+
+    /// Wait until it has the lock, for much longer than that ever takes.
+    #[track_caller]
+    fn has_it(&self) {
+        let limit = std::time::Duration::from_secs(60);
+
+        if let Err(error) = self.taken.recv_timeout(limit) {
+            panic!("a thread did not get the lock it waits for: {error}");
+        }
+    }
+
+    /// Have it let go, right away if it doesn't have it yet.
+    fn let_go(&mut self) {
+        self.keep = None;
+    }
+
+    /// Have it let go of what it has, and wait until it did.
+    fn finish(mut self) {
+        self.let_go();
+        self.thread.join().unwrap();
+    }
+}
+
 /// What waits for a lock goes on once the last of what is in the way is gone,
 /// and everything that waits to share it does.
 fn waiting_for_locks(env: &Env) {
@@ -1682,32 +1739,38 @@ fn waiting_for_locks(env: &Env) {
     let one = env.fs.lock_shared(&path).unwrap();
     let two = env.fs.lock_shared(&path).unwrap();
 
-    std::thread::scope(|scope| {
-        let alone = scope.spawn(|| drop(env.fs.lock(&path).unwrap()));
-        wait();
-        assert!(!alone.is_finished());
-        drop(one);
-        wait();
-        assert!(!alone.is_finished());
-        drop(two);
+    let alone = Waiter::new({
+        let (fs, path) = (env.fs.clone(), path.clone());
+        move || fs.lock(path)
     });
+    wait();
+    assert!(alone.is_waiting());
+    drop(one);
+    wait();
+    assert!(alone.is_waiting());
+    drop(two);
+    alone.has_it();
 
-    let alone = env.fs.lock(&path).unwrap();
-    // None of them lets go until all of them have it.
-    let all = std::sync::Barrier::new(3);
-
-    std::thread::scope(|scope| {
-        let share = || {
-            let lock = env.fs.lock_shared(&path).unwrap();
-            all.wait();
-            drop(lock);
-        };
-
-        let shared = [(); 3].map(|()| scope.spawn(share));
-        wait();
-        assert!(shared.iter().all(|shared| !shared.is_finished()));
-        drop(alone);
+    let mut shared = [(); 3].map(|()| {
+        let (fs, path) = (env.fs.clone(), path.clone());
+        Waiter::new(move || fs.lock_shared(path))
     });
+    wait();
+    assert!(shared.iter().all(Waiter::is_waiting));
+
+    // Letting go of a lock from `flock` only wakes the first that waits for it
+    // in the kernel of macOS, and has the others wait for that one, even if all
+    // of them could share it (`lf_wakelock` in `bsd/kern/kern_lockf.c` of XNU).
+    // So each only gets it once those before it have let go. What is in memory
+    // is not there for the system, and does the same everywhere.
+    if cfg!(target_vendor = "apple") && path.exists() {
+        shared.iter_mut().for_each(Waiter::let_go);
+    }
+
+    alone.finish();
+    // Anywhere else none of them lets go until all of them have it.
+    shared.iter().for_each(Waiter::has_it);
+    shared.into_iter().for_each(Waiter::finish);
 }
 
 /// A link to where nothing is leads to where the file that is locked is made.
