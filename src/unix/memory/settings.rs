@@ -78,7 +78,7 @@ pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 /// fs.set_owner(b"/file", 1000, 1000)?;
 ///
 /// let quota = QuotaConfig::new()
-///     .with_hard_limit(24 << 30)
+///     .with_hard_limit(NonZero::new(24 << 30))
 ///     .with_used_elsewhere(20 << 30);
 /// fs.set_user_quota(b"/", 1000, quota)?;
 ///
@@ -89,8 +89,8 @@ pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct QuotaConfig {
-    hard_limit: u64,
-    soft_limit: u64,
+    hard_limit: Option<NonZero<u64>>,
+    soft_limit: Option<NonZero<u64>>,
     used_elsewhere: u64,
 }
 
@@ -110,13 +110,13 @@ impl QuotaConfig {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            hard_limit: 0,
-            soft_limit: 0,
+            hard_limit: None,
+            soft_limit: None,
             used_elsewhere: 0,
         }
     }
 
-    /// Set how much can be used at most, in bytes, where zero is no limit. It
+    /// Set how much can be used at most, in bytes, or [`None`] for no limit. It
     /// is rounded up to whole blocks of 1024 bytes.
     ///
     /// # Examples
@@ -127,18 +127,18 @@ impl QuotaConfig {
     /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(NonZero::new(1 << 20)))?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), NonZero::new(1 << 20));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_hard_limit(mut self, bytes: u64) -> Self {
+    pub const fn with_hard_limit(mut self, bytes: Option<NonZero<u64>>) -> Self {
         self.hard_limit = bytes;
         self
     }
 
     /// Set how much can be used before it is only allowed for a while, in
-    /// bytes, where zero is no limit. It is rounded up to whole blocks of 1024
+    /// bytes, or [`None`] for no limit. It is rounded up to whole blocks of 1024
     /// bytes.
     ///
     /// # Examples
@@ -149,12 +149,12 @@ impl QuotaConfig {
     /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let fs = unix::Memory::new();
-    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_soft_limit(1 << 20))?;
+    /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_soft_limit(NonZero::new(1 << 20)))?;
     /// assert_eq!(fs.user_quota(b"/", 1000)?.soft_limit(), NonZero::new(1 << 20));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_soft_limit(mut self, bytes: u64) -> Self {
+    pub const fn with_soft_limit(mut self, bytes: Option<NonZero<u64>>) -> Self {
         self.soft_limit = bytes;
         self
     }
@@ -191,7 +191,10 @@ const fn whole_blocks(bytes: u64) -> u64 {
     bytes.div_ceil(QUOTA_BLOCK).saturating_mul(QUOTA_BLOCK)
 }
 
-/// The limit that a quota has, which zero is none of.
-const fn limit(bytes: u64) -> Option<NonZero<u64>> {
-    NonZero::new(whole_blocks(bytes))
+/// The limit that a quota has, which is in whole blocks.
+const fn limit(bytes: Option<NonZero<u64>>) -> Option<NonZero<u64>> {
+    match bytes {
+        Some(bytes) => NonZero::new(whole_blocks(bytes.get())),
+        None => None,
+    }
 }

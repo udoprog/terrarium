@@ -2288,8 +2288,8 @@ mod room {
         no_quota(fs.user_quota(b"/", 1000));
 
         let quota = QuotaConfig::new()
-            .with_hard_limit(24 * GIB)
-            .with_soft_limit(1025)
+            .with_hard_limit(NonZero::new(24 * GIB))
+            .with_soft_limit(NonZero::new(1025))
             .with_used_elsewhere(20 * GIB);
         fs.set_user_quota(b"/", 1000, quota).unwrap();
 

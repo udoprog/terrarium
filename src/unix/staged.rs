@@ -3083,7 +3083,7 @@ impl Staged {
     /// use terrarium::unix::{self, QuotaConfig};
     ///
     /// let base = unix::Memory::new();
-    /// base.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
+    /// base.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(NonZero::new(1 << 20)))?;
     /// let staged = unix::Staged::new(base);
     /// assert_eq!(staged.user_quota(b"/", 1000)?.hard_limit(), NonZero::new(1 << 20));
     /// # Ok::<(), std::io::Error>(())

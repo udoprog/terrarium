@@ -553,7 +553,7 @@ mod public {
         /// use terrarium::unix::{self, QuotaConfig};
         ///
         /// let fs = unix::Memory::new();
-        /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
+        /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(NonZero::new(1 << 20)))?;
         /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), NonZero::new(1 << 20));
         /// # Ok::<(), std::io::Error>(())
         /// ```
