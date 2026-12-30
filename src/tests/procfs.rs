@@ -2,13 +2,15 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::time::Duration;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::unix::memory::mount::MountPoint;
 use crate::unix::{
-    self, LoadAverage, LockAccess, LockKind, LockMode, MemoryInfo, MemoryPressure, Path, ProcLock,
-    ProcStat, Process, Stall, Tcp6Entry, TcpEntry,
+    self, LoadAverage, LockAccess, LockKind, LockMode, MemoryInfo, MemoryPressure, Path, ProcFs,
+    ProcLock, ProcStat, Process, Stall, Tcp6Entry, TcpEntry,
 };
 use crate::{Capabilities, Clock};
 
@@ -243,16 +245,19 @@ fn process_builder_defaults_follow_each_pid_and_setters_clear_overrides() {
 }
 
 #[test]
-fn current_process_convenience_setters() {
+fn the_current_process_is_made_when_it_is_edited() {
     let mem = unix::Memory::new();
     let procfs = mem.add_procfs(b"/proc").unwrap();
     let fs = unix::Filesystem::from(mem);
 
-    procfs.set_parent_pid(77).unwrap();
     procfs
-        .set_own_cgroup("/user.slice/user-1000.slice")
+        .edit_current_process(|process| {
+            process
+                .set_parent_pid(77)
+                .set_cgroup("/user.slice/user-1000.slice")
+                .set_allowed_cpus(&[0, 2, 3, 5]);
+        })
         .unwrap();
-    procfs.set_allowed_cpus(&[0, 2, 3, 5]).unwrap();
 
     assert_eq!(procfs.current_pid(), Some(1));
     assert_eq!(
@@ -263,7 +268,12 @@ fn current_process_convenience_setters() {
     assert!(status.contains("PPid:\t77\n"), "{status}");
     assert!(status.contains("Cpus_allowed_list:\t0,2-3,5\n"), "{status}");
 
-    procfs.clear_own_cgroup().unwrap();
+    procfs
+        .edit_current_process(|process| {
+            process.clear_cgroup();
+        })
+        .unwrap();
+    assert!(read_text(&fs, b"/proc/self/status").contains("PPid:\t77\n"));
     assert_eq!(
         fs.open(b"/proc/self/cgroup").unwrap_err().kind(),
         ErrorKind::NotFound
@@ -1351,12 +1361,7 @@ fn there_is_only_a_link_to_the_current_process_if_there_is_one() {
     );
     assert!(mem.exists(b"/proc/7/stat"));
 
-    // These need no current process, and make none.
-    procfs.clear_own_cgroup().unwrap();
-    procfs.clear_allowed_cpus().unwrap();
-    assert_eq!(procfs.current_pid(), None);
-
-    procfs.set_parent_pid(3).unwrap();
+    procfs.edit_current_process(|_| {}).unwrap();
     assert_eq!(procfs.current_pid(), Some(1));
 }
 
@@ -1385,4 +1390,146 @@ fn an_exe_is_set_or_the_first_argument_or_not_there() {
         edit(Process::clear_exe),
         Some(Path::new("/bin/sh").to_path_buf())
     );
+}
+
+#[test]
+fn removing_something_says_whether_it_was_there() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(1, Process::new()).unwrap();
+    procfs.set_raw(b"a/b", b"".to_vec()).unwrap();
+
+    assert!(procfs.remove_process(1).unwrap());
+    assert!(!procfs.remove_process(1).unwrap());
+    // Which is only there because of what is in it.
+    assert!(!procfs.remove_raw(b"a").unwrap());
+    assert!(procfs.remove_raw(b"a/b").unwrap());
+    assert!(!procfs.remove_raw(b"a/b").unwrap());
+}
+
+/// Everything that can be told about what is in a directory, and what is in the
+/// files and links there if it can be read.
+pub(super) fn everything(fs: &unix::Filesystem, dir: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut paths = walk(fs, dir);
+    paths.push((dir.to_vec(), 'd'));
+
+    for (path, kind) in paths {
+        let metadata = fs.symlink_metadata(&path[..]).unwrap();
+        let content = match kind {
+            'f' => format!("{:?}", read_text(fs, &path)),
+            'l' => format!("{:?}", fs.read_link(&path[..]).unwrap()),
+            _ => String::new(),
+        };
+        out.push(format!("{:?} {metadata:?} {content}", Path::new(&path)));
+    }
+
+    out
+}
+
+/// Have a change fail at each of its steps in turn, after which everything has to
+/// be what it was, until it works.
+pub(super) fn fail_everywhere(
+    mount: &MountPoint,
+    look: impl Fn() -> Vec<String>,
+    change: impl Fn() -> std::io::Result<()>,
+) {
+    let mut failed = 0;
+
+    loop {
+        let before = (look(), mount.count());
+        mount.set_failing(Some(failed));
+        let result = change();
+        mount.set_failing(None);
+
+        if result.is_ok() {
+            break;
+        }
+
+        assert_eq!((look(), mount.count()), before, "after {failed} steps");
+        failed += 1;
+    }
+
+    assert!(failed > 1, "it was not made to fail");
+}
+
+#[test]
+fn a_change_that_fails_changes_nothing() {
+    type Change = fn(&unix::ProcFs) -> std::io::Result<()>;
+
+    let changes: [(&str, Change); 20] = [
+        ("insert", |p| {
+            p.insert_process(2, Process::new().with_fd(1, b"/a").with_args(["/b"]))
+        }),
+        ("replace", |p| {
+            p.insert_process(
+                1,
+                Process::new().with_current_dir(b"/other").with_fd(3, b"/c"),
+            )
+        }),
+        ("edit", |p| {
+            p.edit_process(1, |process| {
+                process.set_state('Z').set_exe(b"/new").remove_fd(0);
+            })
+            .map(drop)
+        }),
+        ("no current", ProcFs::clear_current_pid),
+        ("current", |p| {
+            p.edit_current_process(|process| {
+                process.set_name("made");
+            })
+        }),
+        ("current pid", |p| p.set_current_pid(5)),
+        ("edit current", |p| {
+            p.edit_current_process(|process| {
+                process.set_name("made");
+            })
+        }),
+        ("set fd", |p| p.set_fd(1, 7, b"/seven").map(drop)),
+        ("remove fd", |p| p.remove_fd(1, 7).map(drop)),
+        ("memory", |p| p.set_memory_info(MemoryInfo::new(1, 1))),
+        ("memory again", |p| {
+            p.set_memory_info(MemoryInfo::new(4096, 1))
+        }),
+        ("pressure", |p| {
+            p.set_memory_pressure(MemoryPressure::default())
+        }),
+        ("tcp", |p| p.set_tcp(Vec::new())),
+        ("no tcp", ProcFs::clear_tcp),
+        ("raw", |p| p.set_raw(b"a/b/c", b"raw".to_vec())),
+        ("raw again", |p| p.set_raw(b"a/b/c", b"other".to_vec())),
+        ("raw over a directory", |p| p.set_raw(b"1", b"raw".to_vec())),
+        ("raw no more", |p| p.remove_raw(b"1").map(drop)),
+        ("raw gone", |p| p.remove_raw(b"a/b/c").map(drop)),
+        ("remove", |p| p.remove_process(1).map(drop)),
+    ];
+
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    let process = Process::new().with_args(["/bin/sh"]).with_fd(0, b"/in");
+    procfs.insert_process(1, process).unwrap();
+    procfs.set_current_pid(1).unwrap();
+    let fs = unix::Filesystem::from(mem.clone());
+
+    // What is open and the current directory go along with it.
+    let open = mem.open(b"/proc/1/stat").unwrap();
+    let dir = mem.open(b"/proc/1").unwrap();
+    mem.set_current_dir(b"/proc/1").unwrap();
+
+    for (name, change) in changes {
+        std::println!("{name}");
+
+        let look = || {
+            let mut out = everything(&fs, b"/proc");
+            out.push(format!("{procfs:?}"));
+            out.push(format!("{:?}", crate::file::stat(&open).unwrap()));
+            out.push(format!("{:?}", crate::file::stat(&dir).unwrap()));
+            out.push(format!("{:?}", mem.metadata(b"stat").ok()));
+            out
+        };
+
+        fail_everywhere(procfs.mount(), look, || change(&procfs));
+    }
+
+    assert!(!mem.exists(b"/proc/1"));
 }

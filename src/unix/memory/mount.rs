@@ -101,6 +101,7 @@ impl MountPoint {
 
     /// Has to come after what `tree` has at `path` has changed. What is in a
     /// directory that is still there is only looked at for the names `inside`.
+    /// Nothing in the mount has changed if it fails.
     pub(crate) fn changed(
         &self,
         tree: &dyn Tree,
@@ -108,6 +109,53 @@ impl MountPoint {
         inside: &[&[u8]],
     ) -> io::Result<()> {
         self.upper.set_entries(self.dir, tree, path, inside)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_failing(&self, after: Option<usize>) {
+        self.upper.set_failing(after);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.upper.count()
+    }
+}
+
+/// Change what is configured, and what is in the mount along with it, see
+/// [`MountPoint::changed`]. `swap` has something be a value and gives what it was,
+/// which is also how it is changed back if the mount can't be.
+pub(crate) fn update<S, T>(
+    mount: Option<&MountPoint>,
+    state: &mut S,
+    path: &[Name],
+    inside: &[&[u8]],
+    value: T,
+    swap: impl Fn(&mut S, T) -> T,
+) -> io::Result<T>
+where
+    S: Tree,
+{
+    let had = swap(state, value);
+
+    if let Some(mount) = mount
+        && let Err(error) = mount.changed(state, path, inside)
+    {
+        swap(state, had);
+        return Err(error);
+    }
+
+    Ok(had)
+}
+
+/// Have a map have a value for a key, or none, and give the one that it had.
+pub(crate) fn swap<K, V>(map: &mut BTreeMap<K, V>, key: &K, value: Option<V>) -> Option<V>
+where
+    K: Clone + Ord,
+{
+    match value {
+        Some(value) => map.insert(key.clone(), value),
+        None => map.remove(key),
     }
 }
 

@@ -8,6 +8,7 @@
 //! are opened.
 
 use core::fmt::{self, Write as _};
+use core::mem;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,7 @@ use alloc::vec::Vec;
 use crate::shared::guard;
 use crate::unix::Path;
 use crate::unix::memory::mount::{
-    Entry, MountPoint, Name, Raw, Tree, below, format_cpu_list, raw_path, relative,
+    Entry, MountPoint, Name, Raw, Tree, below, format_cpu_list, raw_path, relative, swap, update,
 };
 
 /// A handle to a structured virtual sysfs mount.
@@ -1160,41 +1161,62 @@ impl SysFs {
         }
     }
 
-    /// Has to come after a cgroup has changed, which only its own directory is
-    /// looked at for.
-    fn cgroup_changed(&self, state: &SysState, cgroup: Vec<Name>) -> io::Result<()> {
-        let Some(mount) = &self.mount else {
-            return Ok(());
-        };
+    #[cfg(test)]
+    pub(crate) fn mount(&self) -> &MountPoint {
+        self.mount.as_ref().unwrap()
+    }
 
+    /// Have one of the lists of CPUs be `cpus`, or not be there.
+    fn set_cpus(
+        &self,
+        cpus: Option<&[usize]>,
+        list: impl Fn(&mut SysState) -> &mut Option<Arc<[usize]>>,
+    ) -> io::Result<()> {
+        let mut state = guard(&self.inner);
+        let mount = self.mount.as_ref();
+        let cpus = cpus.map(Arc::from);
+        update(
+            mount,
+            &mut *state,
+            &[],
+            &[b"devices"],
+            cpus,
+            |state, cpus| mem::replace(list(state), cpus),
+        )?;
+
+        Ok(())
+    }
+
+    /// Have there be a cgroup or not, and give whether there was one. Only its own
+    /// directory is looked at for it.
+    fn replace_cgroup(
+        &self,
+        state: &mut SysState,
+        names: &Vec<Name>,
+        cgroup: Option<Cgroup>,
+    ) -> io::Result<bool> {
         let mut path = Vec::from(CGROUPS.map(Name::from));
-        path.extend(cgroup);
-        mount.changed(state, &path, &CGROUP_FILES)
-    }
+        path.extend(names.iter().cloned());
+        let mount = self.mount.as_ref();
+        let cgroup = cgroup.map(Arc::new);
+        let had = update(
+            mount,
+            state,
+            &path,
+            &CGROUP_FILES,
+            cgroup,
+            |state, cgroup| swap(&mut state.cgroups, names, cgroup),
+        )?;
 
-    /// Has to come after a raw file has been set or removed.
-    fn raw_changed(&self, state: &SysState, path: &[Name]) -> io::Result<()> {
-        let Some(mount) = &self.mount else {
-            return Ok(());
-        };
-
-        mount.changed(state, path, &[])
-    }
-
-    /// Has to come after what is called `name` in the mount has changed.
-    fn changed(&self, state: &SysState, name: &[u8]) -> io::Result<()> {
-        let Some(mount) = &self.mount else {
-            return Ok(());
-        };
-
-        mount.changed(state, &[], &[name])
+        Ok(had.is_some())
     }
 
     /// Set `<mount>/devices/system/cpu/online`, given in any order.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1212,9 +1234,7 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_online_cpus(&self, cpus: &[usize]) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.online_cpus = Some(Arc::from(cpus));
-        self.changed(&state, b"devices")
+        self.set_cpus(Some(cpus), |state| &mut state.online_cpus)
     }
 
     /// Remove `<mount>/devices/system/cpu/online`, which is not there to begin
@@ -1223,7 +1243,8 @@ impl SysFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1238,16 +1259,15 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_online_cpus(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.online_cpus = None;
-        self.changed(&state, b"devices")
+        self.set_cpus(None, |state| &mut state.online_cpus)
     }
 
     /// Set `<mount>/devices/system/cpu/possible`, given in any order.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1265,9 +1285,7 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_possible_cpus(&self, cpus: &[usize]) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.possible_cpus = Some(Arc::from(cpus));
-        self.changed(&state, b"devices")
+        self.set_cpus(Some(cpus), |state| &mut state.possible_cpus)
     }
 
     /// Remove `<mount>/devices/system/cpu/possible`, which is not there to begin
@@ -1276,7 +1294,8 @@ impl SysFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1291,16 +1310,15 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_possible_cpus(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.possible_cpus = None;
-        self.changed(&state, b"devices")
+        self.set_cpus(None, |state| &mut state.possible_cpus)
     }
 
     /// Set `<mount>/devices/system/cpu/present`, given in any order.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1318,9 +1336,7 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_present_cpus(&self, cpus: &[usize]) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.present_cpus = Some(Arc::from(cpus));
-        self.changed(&state, b"devices")
+        self.set_cpus(Some(cpus), |state| &mut state.present_cpus)
     }
 
     /// Remove `<mount>/devices/system/cpu/present`, which is not there to begin
@@ -1329,7 +1345,8 @@ impl SysFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -1344,9 +1361,7 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_present_cpus(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.present_cpus = None;
-        self.changed(&state, b"devices")
+        self.set_cpus(None, |state| &mut state.present_cpus)
     }
 
     /// Insert or replace the cgroup at `<mount>/fs/cgroup/<path>`.
@@ -1359,8 +1374,8 @@ impl SysFs {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -1382,10 +1397,9 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_cgroup(&self, path: impl AsRef<Path>, cgroup: Cgroup) -> io::Result<()> {
-        let components = relative(path.as_ref())?;
-        let mut state = guard(&self.inner);
-        state.cgroups.insert(components.clone(), Arc::new(cgroup));
-        self.cgroup_changed(&state, components)
+        let names = relative(path.as_ref())?;
+        self.replace_cgroup(&mut guard(&self.inner), &names, Some(cgroup))?;
+        Ok(())
     }
 
     /// Mutate the cgroup at `<mount>/fs/cgroup/<path>` in place, returning
@@ -1399,8 +1413,8 @@ impl SysFs {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -1423,27 +1437,28 @@ impl SysFs {
         path: impl AsRef<Path>,
         f: impl FnOnce(&mut Cgroup),
     ) -> io::Result<bool> {
-        let components = relative(path.as_ref())?;
+        let names = relative(path.as_ref())?;
         let mut state = guard(&self.inner);
 
-        let Some(cgroup) = state.cgroups.get_mut(&components) else {
+        let Some(cgroup) = state.cgroups.get(&names) else {
             return Ok(false);
         };
 
-        f(Arc::make_mut(cgroup));
-        self.cgroup_changed(&state, components)?;
-        Ok(true)
+        let mut cgroup = Cgroup::clone(cgroup);
+        f(&mut cgroup);
+        self.replace_cgroup(&mut state, &names, Some(cgroup))
     }
 
-    /// Remove the cgroup at `<mount>/fs/cgroup/<path>`. Those below it stay, and
-    /// so does its directory if there are any.
+    /// Remove the cgroup at `<mount>/fs/cgroup/<path>`, returning `true` if one
+    /// existed, which does not include ancestors that have not been set. Those
+    /// below it stay, and so does its directory if there are any.
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -1457,11 +1472,21 @@ impl SysFs {
     /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_cgroup(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let components = relative(path.as_ref())?;
+    pub fn remove_cgroup(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        let names = relative(path.as_ref())?;
+        self.replace_cgroup(&mut guard(&self.inner), &names, None)
+    }
+
+    /// Have there be a raw file or not, and give whether there was one.
+    fn replace_raw(&self, path: &Path, data: Option<Arc<Vec<u8>>>) -> io::Result<bool> {
+        let path = raw_path(path)?;
         let mut state = guard(&self.inner);
-        state.cgroups.remove(&components);
-        self.cgroup_changed(&state, components)
+        let mount = self.mount.as_ref();
+        let had = update(mount, &mut *state, &path, &[], data, |state, data| {
+            swap(&mut state.raw, &path, data)
+        })?;
+
+        Ok(had.is_some())
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
@@ -1474,8 +1499,8 @@ impl SysFs {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -1494,21 +1519,21 @@ impl SysFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> io::Result<()> {
-        let components = raw_path(path.as_ref())?;
-        let mut state = guard(&self.inner);
-        state.raw.insert(components.clone(), Arc::new(data.into()));
-        self.raw_changed(&state, &components)
+        self.replace_raw(path.as_ref(), Some(Arc::new(data.into())))?;
+        Ok(())
     }
 
     /// Remove a raw file previously added with [`Self::set_raw`], which brings back
     /// a structured entry that it replaced.
     ///
+    /// Returns `true` if there was one at that path.
+    ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -1522,11 +1547,8 @@ impl SysFs {
     /// assert!(!fs.exists(b"/sys/class/net/lo/mtu"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let components = raw_path(path.as_ref())?;
-        let mut state = guard(&self.inner);
-        state.raw.remove(&components);
-        self.raw_changed(&state, &components)
+    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        self.replace_raw(path.as_ref(), None)
     }
 }
 

@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::unix::{self, Cgroup, MemoryEvents, MemoryLimit, MemoryStat, Path};
+use crate::unix::{self, Cgroup, MemoryEvents, MemoryLimit, MemoryStat, Path, SysFs};
 
 fn names(fs: &unix::Filesystem, path: &[u8]) -> Vec<Vec<u8>> {
     fs.read_dir(path)
@@ -649,4 +649,56 @@ fn changing_a_cgroup_leaves_those_around_it_alone() {
     sysfs.remove_cgroup(b"a/b").unwrap();
     assert!(!mem.exists(b"/sys/fs/cgroup/a/b/memory.max"));
     assert_eq!(known(), before);
+}
+
+#[test]
+fn a_change_that_fails_changes_nothing() {
+    type Change = fn(&SysFs) -> std::io::Result<()>;
+
+    let changes: [(&str, Change); 11] = [
+        ("cgroup", |s| {
+            s.set_cgroup(b"a/b/c", Cgroup::new().with_memory_current(1))
+        }),
+        ("between", |s| {
+            s.set_cgroup(b"a/b", Cgroup::new().with_memory_max(MemoryLimit::MAX))
+        }),
+        ("edit", |s| {
+            s.edit_cgroup(b"a/b/c", |cgroup| {
+                cgroup
+                    .set_memory_current(2)
+                    .set_memory_max(MemoryLimit::MAX);
+            })
+            .map(drop)
+        }),
+        ("over a file", |s| {
+            s.set_cgroup(b"a/b/memory.max", Cgroup::new())
+        }),
+        ("no longer", |s| {
+            s.remove_cgroup(b"a/b/memory.max").map(drop)
+        }),
+        ("raw", |s| s.set_raw(b"fs/cgroup/a/b", b"raw".to_vec())),
+        ("raw no more", |s| s.remove_raw(b"fs/cgroup/a/b").map(drop)),
+        ("remove between", |s| s.remove_cgroup(b"a/b").map(drop)),
+        ("remove", |s| s.remove_cgroup(b"a/b/c").map(drop)),
+        ("cpus", |s| s.set_online_cpus(&[0, 1])),
+        ("no cpus", SysFs::clear_online_cpus),
+    ];
+
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    for (name, change) in changes {
+        std::println!("{name}");
+
+        let look = || {
+            let mut out = super::procfs::everything(&fs, b"/sys");
+            out.push(format!("{sysfs:?}"));
+            out
+        };
+
+        super::procfs::fail_everywhere(sysfs.mount(), look, || change(&sysfs));
+    }
+
+    assert!(names(&fs, b"/sys").is_empty());
 }

@@ -171,6 +171,9 @@ where
     /// Where the time comes from, unless the lower layer has a clock.
     clock: Clock,
     lower: L,
+    /// How many more steps of changing a mount are to work before one fails.
+    #[cfg(test)]
+    failing: Option<usize>,
 }
 
 /// Something that has a name, where `O` is what something in the lower layer
@@ -498,6 +501,8 @@ where
             rules,
             clock,
             lower,
+            #[cfg(test)]
+            failing: None,
         }
     }
 
@@ -1963,16 +1968,56 @@ where
     }
 }
 
+/// What something in a mount was before it was changed.
+#[cfg(feature = "memory")]
+enum Undo {
+    /// What a directory had by a name.
+    Entry(NodeId, Name, Option<Slot>),
+    /// When something in a directory and the directory itself were changed, and
+    /// when it was set to have been.
+    Times(NodeId, Option<Time>, Option<Time>, Option<Time>),
+    /// What a symbolic link led to, when it was changed, and the times it was set
+    /// to have.
+    Link(NodeId, Arc<Path>, Time, Times),
+    /// What was in a file, and when it was modified and changed.
+    File(
+        SharedFile<<NoLower<u8> as Lower>::Origin>,
+        MemoryData<<NoLower<u8> as Lower>::Origin>,
+        Time,
+        Time,
+    ),
+}
+
 /// What is in a mount, which nothing but its handle changes.
 #[cfg(feature = "memory")]
 impl State<NoLower<u8>> {
-    /// See [`Upper::set_entries`].
+    /// See [`Upper::set_entries`]. If it fails, everything is what it was.
     fn sync(
+        &mut self,
+        dir: NodeId,
+        tree: &dyn Tree,
+        path: &[Name],
+        inside: &[&[u8]],
+    ) -> io::Result<()> {
+        let mut undo = Vec::new();
+        let result = self.try_sync(dir, tree, path, inside, &mut undo);
+
+        if result.is_err() {
+            while let Some(undo) = undo.pop() {
+                self.undo(undo);
+            }
+        }
+
+        result
+    }
+
+    fn try_sync(
         &mut self,
         mut dir: NodeId,
         tree: &dyn Tree,
         path: &[Name],
         inside: &[&[u8]],
+        undo: &mut Vec<Undo>,
     ) -> io::Result<()> {
         let mut at = Vec::new();
 
@@ -1981,33 +2026,108 @@ impl State<NoLower<u8>> {
 
             match self.dir(dir)?.entries.get(name) {
                 Some(Slot::At(id)) if self.is_dir(*id) && mount::is_dir(tree, &at) => dir = *id,
-                _ => return self.replace(dir, name.clone(), mount::entry(tree, &at)),
+                _ => return self.replace(dir, name.clone(), mount::entry(tree, &at), undo),
             }
         }
 
         for name in inside {
             let name = Name::from(*name);
             at.push(name.clone());
-            self.replace(dir, name, mount::entry(tree, &at))?;
+            self.replace(dir, name, mount::entry(tree, &at), undo)?;
             at.pop();
         }
 
         Ok(())
     }
 
+    /// Have something be what it was before it was changed. What has lost its
+    /// name since is still there, since that is only forgotten after.
+    fn undo(&mut self, undo: Undo) {
+        match undo {
+            Undo::Entry(dir, name, had) => {
+                let new = self.dir(dir).ok().and_then(|dir| dir.entries.get(&name));
+
+                if let Some(Slot::At(id)) = new.copied() {
+                    self.linked(id, -1);
+                }
+
+                // These only fail if the directory is not there, and then
+                // neither is what would have to be put back.
+                let _ = match had {
+                    Some(slot) => {
+                        if let Slot::At(id) = slot {
+                            self.linked(id, 1);
+                        }
+
+                        self.put(dir, name, slot)
+                    }
+                    None => self.take(dir, &name),
+                };
+            }
+            Undo::Times(id, time, changed, stamp) => {
+                if let Some(Node::Dir(dir)) = self.nodes.get_mut(&id) {
+                    dir.time = time;
+                    dir.changed = changed;
+                    dir.stamp = stamp;
+                }
+            }
+            Undo::Link(id, target, changed, stamps) => {
+                if let Some(Node::Symlink(_, link)) = self.nodes.get_mut(&id) {
+                    link.target = target;
+                    link.times.changed = changed;
+                    link.times.stamps = stamps;
+                }
+            }
+            Undo::File(file, data, modified, changed) => {
+                let mut file = guard(&file);
+                file.data = data;
+                file.modified = modified;
+                file.changed = changed;
+            }
+        }
+    }
+
+    /// Fail if this is what has been made to, which a test does at every one of
+    /// these.
+    #[cfg(test)]
+    fn step(&mut self) -> io::Result<()> {
+        match self.failing {
+            Some(0) => {
+                self.failing = None;
+                error(ErrorKind::Other)
+            }
+            Some(left) => {
+                self.failing = left.checked_sub(1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Have what is called `name` in a directory be `entry`, or nothing. What is
     /// there stays what it is if it is of the same kind, and only has another
     /// time if it holds something else, which for a directory is the names and
     /// kinds of what is in it.
-    fn replace(&mut self, dir: NodeId, name: Name, entry: Option<Entry>) -> io::Result<()> {
+    fn replace(
+        &mut self,
+        dir: NodeId,
+        name: Name,
+        entry: Option<Entry>,
+        undo: &mut Vec<Undo>,
+    ) -> io::Result<()> {
         // Which can be deeper than there is stack for.
         let mut queue = Vec::from([(dir, Vec::from([(name, entry)]))]);
 
         while let Some((dir, entries)) = queue.pop() {
-            let was = self.dir(dir)?.time;
-            let mut changed = false;
+            let found = self.dir(dir)?;
+            let was = found.time;
+            let times = Undo::Times(dir, was, found.changed, found.stamp);
+            let mut times = Some(times);
 
             for (name, entry) in entries {
+                #[cfg(test)]
+                self.step()?;
+
                 let had = match self.dir(dir)?.entries.get(&name) {
                     Some(Slot::At(id)) => Some((*id, self.find(*id)?.kind())),
                     _ => None,
@@ -2024,12 +2144,16 @@ impl State<NoLower<u8>> {
                         queue.push((id, inside));
                     }
                     (Some((id, Kind::Symlink)), Some(Entry::Symlink(target))) => {
-                        self.set_target(id, target)?;
+                        self.set_target(id, target, undo)?;
                     }
                     (Some((id, Kind::File)), Some(Entry::File(read))) => {
-                        self.set_read(id, read)?;
+                        self.set_read(id, read, undo)?;
                     }
                     (had, entry) => {
+                        undo.extend(times.take());
+                        let slot = had.map(|(id, _)| Slot::At(id));
+                        undo.push(Undo::Entry(dir, name.clone(), slot));
+
                         if had.is_some() {
                             self.unname(dir, &name)?;
                         }
@@ -2037,23 +2161,30 @@ impl State<NoLower<u8>> {
                         if let Some(entry) = entry {
                             self.add(dir, name, entry)?;
                         }
-
-                        changed = true;
                     }
                 }
             }
 
-            if changed {
+            // Which it no longer is once something in it has changed.
+            if times.is_none() {
                 let now = self.now();
                 self.dir_mut(dir)?.time = Some(was.map_or(now, |was| later(was, now)));
             }
+
+            #[cfg(test)]
+            self.step()?;
         }
 
         Ok(())
     }
 
     /// Have a symbolic link in a mount lead to `target`.
-    fn set_target(&mut self, id: NodeId, target: Arc<Path>) -> io::Result<()> {
+    fn set_target(
+        &mut self,
+        id: NodeId,
+        target: Arc<Path>,
+        undo: &mut Vec<Undo>,
+    ) -> io::Result<()> {
         if self.target(id)?.is_some_and(|had| had == target) {
             return Ok(());
         }
@@ -2061,6 +2192,8 @@ impl State<NoLower<u8>> {
         let now = self.now();
 
         if let Some(Node::Symlink(_, link)) = self.nodes.get_mut(&id) {
+            let had = link.target.clone();
+            undo.push(Undo::Link(id, had, link.times.changed, link.times.stamps));
             let was = link.times.stamps.modified.unwrap_or(link.times.made);
             let now = later(was, now);
             link.target = target;
@@ -2072,17 +2205,18 @@ impl State<NoLower<u8>> {
     }
 
     /// Have a file in a mount be what `read` makes.
-    fn set_read(&mut self, id: NodeId, read: Elsewhere) -> io::Result<()> {
-        let file = self.file(id)?.clone();
-        let had = guard(&file).data.clone();
+    fn set_read(&mut self, id: NodeId, read: Elsewhere, undo: &mut Vec<Undo>) -> io::Result<()> {
+        let shared = self.file(id)?.clone();
+        let had = guard(&shared).data.clone();
 
-        let same = match had {
+        let same = match &had {
             MemoryData::Elsewhere(had, _) => had()? == read()?,
             _ => false,
         };
 
         let now = (!same).then(|| self.now());
-        let mut file = guard(&file);
+        let mut file = guard(&shared);
+        undo.push(Undo::File(shared.clone(), had, file.modified, file.changed));
         file.data = MemoryData::Elsewhere(read, 0);
 
         if let Some(now) = now {
@@ -2101,6 +2235,9 @@ impl State<NoLower<u8>> {
         let mut queue = Vec::from([(dir, name, entry)]);
 
         while let Some((parent, name, entry)) = queue.pop() {
+            #[cfg(test)]
+            self.step()?;
+
             let (node, entries) = match entry {
                 Entry::Dir(entries) => {
                     let node = made_dir(parent, device, Some(mount::DIR), now);
@@ -2354,7 +2491,7 @@ impl Upper {
 
     /// Have what is at `path` in the mount at `dir` be what `tree` has there. If
     /// it is a directory and stays one, only what has the names `inside` in it is
-    /// looked at.
+    /// looked at. Nothing has changed if it fails.
     #[cfg(feature = "memory")]
     pub(super) fn set_entries(
         &self,
@@ -2367,6 +2504,18 @@ impl Upper {
         let result = state.sync(dir, tree, path, inside);
         state.prune();
         result
+    }
+
+    /// Have changing a mount fail after this many steps, or not.
+    #[cfg(test)]
+    pub(super) fn set_failing(&self, after: Option<usize>) {
+        guard(&self.state).failing = after;
+    }
+
+    /// How many nodes there are, including those that are only still open.
+    #[cfg(test)]
+    pub(super) fn count(&self) -> usize {
+        guard(&self.state).nodes.len()
     }
 
     pub(crate) fn set_capabilities(

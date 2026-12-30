@@ -7,6 +7,7 @@
 //! files are written out from it when they are opened.
 
 use core::fmt::{self, Write as _};
+use core::mem;
 use core::net::{Ipv4Addr, Ipv6Addr};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::shared::guard;
-use crate::unix::memory::mount::{Entry, MountPoint, Name, Raw, Tree, format_cpu_list, raw_path};
+use crate::unix::memory::mount::{
+    Entry, MountPoint, Name, Raw, Tree, format_cpu_list, raw_path, swap, update,
+};
 use crate::unix::{Path, PathBuf};
 
 /// A handle to a structured virtual procfs mount.
@@ -2506,12 +2509,6 @@ struct ProcState {
 }
 
 impl ProcState {
-    /// The current process, which is made if it is not there.
-    fn current_process(&mut self) -> (u32, &mut Process) {
-        let pid = *self.current_pid.get_or_insert(1);
-        (pid, Arc::make_mut(self.processes.entry(pid).or_default()))
-    }
-
     /// What is configured to be called `name` in the mount.
     fn entry(&self, name: &[u8]) -> Option<Entry> {
         Some(match name {
@@ -2626,36 +2623,43 @@ impl ProcFs {
         }
     }
 
-    /// Has to come after a raw file has been set or removed.
-    fn raw_changed(&self, state: &ProcState, path: &[Name]) -> io::Result<()> {
-        let Some(mount) = &self.mount else {
-            return Ok(());
-        };
-
-        mount.changed(state, path, &[])
+    #[cfg(test)]
+    pub(crate) fn mount(&self) -> &MountPoint {
+        self.mount.as_ref().unwrap()
     }
 
-    /// Has to come after what is called `name` in the mount has changed.
-    fn changed(&self, state: &ProcState, name: &[u8]) -> io::Result<()> {
-        let Some(mount) = &self.mount else {
-            return Ok(());
-        };
-
-        mount.changed(state, &[], &[name])
-    }
-
-    /// Has to come after a process has changed.
-    fn process_changed(&self, state: &ProcState, pid: u32) -> io::Result<()> {
-        self.changed(state, pid.to_string().as_bytes())
-    }
-
-    /// Change the current process, which is made if it is not there.
-    fn edit_current(&self, f: impl FnOnce(&mut Process)) -> io::Result<()> {
+    /// Have something that is configured be `value`, along with what is called
+    /// `name` in the mount.
+    fn set<T>(
+        &self,
+        name: &[u8],
+        value: T,
+        swap: impl Fn(&mut ProcState, T) -> T,
+    ) -> io::Result<()> {
         let mut state = guard(&self.inner);
-        let (pid, process) = state.current_process();
-        f(process);
-        self.process_changed(&state, pid)?;
-        self.changed(&state, b"self")
+        update(self.mount.as_ref(), &mut *state, &[], &[name], value, swap)?;
+        Ok(())
+    }
+
+    /// Have there be a process or not, and give whether there was one.
+    fn set_process(
+        &self,
+        state: &mut ProcState,
+        pid: u32,
+        process: Option<Process>,
+    ) -> io::Result<bool> {
+        let name = pid.to_string();
+        let process = process.map(Arc::new);
+        let had = update(
+            self.mount.as_ref(),
+            state,
+            &[],
+            &[name.as_bytes()],
+            process,
+            |state, process| swap(&mut state.processes, &pid, process),
+        )?;
+
+        Ok(had.is_some())
     }
 
     /// Set which process is the current one, which is the one that is looking at
@@ -2667,7 +2671,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2682,22 +2687,22 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_current_pid(&self, pid: u32) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.current_pid = Some(pid);
-        self.changed(&state, b"self")
+        self.set(b"self", Some(pid), |state, value| {
+            mem::replace(&mut state.current_pid, value)
+        })
     }
 
     /// Have no process be the current one, which is how a mount starts out.
     ///
     /// There is no `<mount>/self` then, which is never the case on a real system.
     /// The process that was the current one stays, and can still be found by its
-    /// ID. [`Self::set_parent_pid`], [`Self::set_own_cgroup`] and
-    /// [`Self::set_allowed_cpus`] have process `1` be the current one if there is
-    /// none.
+    /// ID. [`Self::edit_current_process`] has process `1` be the current one if
+    /// there is none.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2716,9 +2721,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_current_pid(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.current_pid = None;
-        self.changed(&state, b"self")
+        self.set(b"self", None, |state, value| {
+            mem::replace(&mut state.current_pid, value)
+        })
     }
 
     /// The ID of the current process, or `None` if there is no current process.
@@ -2740,68 +2745,18 @@ impl ProcFs {
         guard(&self.inner).current_pid
     }
 
-    /// Set the parent process ID (`ppid`) of the current process.
+    /// Mutate the current process in place, whose files are in `<mount>/self`.
     ///
-    /// If no current process is configured yet, its ID becomes `1`. A default
-    /// process entry is inserted if it has none.
+    /// If there is no current process, process `1` becomes that. If there is no
+    /// process with its ID, `f` is given a default one, which is inserted.
     ///
-    /// # Errors
-    ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Read;
-    /// use terrarium::unix;
-    ///
-    /// let fs = unix::Memory::new();
-    /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_parent_pid(77)?;
-    ///
-    /// let mut status = String::new();
-    /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
-    /// assert!(status.contains("PPid:\t77\n"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_parent_pid(&self, ppid: u32) -> io::Result<()> {
-        self.edit_current(|process| process.ppid = ppid)
-    }
-
-    /// Set the cgroup v2 path of the current process (`<mount>/self/cgroup`).
-    ///
-    /// If there is no current process it is made, like by
-    /// [`Self::set_parent_pid`].
+    /// Like with [`Self::edit_process`], using the handle or a clone of it in `f`
+    /// is a deadlock.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Read;
-    /// use terrarium::unix;
-    ///
-    /// let fs = unix::Memory::new();
-    /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_own_cgroup("/user.slice/app.slice")?;
-    ///
-    /// let mut text = String::new();
-    /// fs.open(b"/proc/self/cgroup")?.read_to_string(&mut text)?;
-    /// assert_eq!(text, "0::/user.slice/app.slice\n");
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_own_cgroup(&self, cgroup: &str) -> io::Result<()> {
-        self.edit_current(|process| process.cgroup = Some(cgroup.to_string()))
-    }
-
-    /// Remove `<mount>/self/cgroup`, which no process has to begin with, see
-    /// [`Process::clear_cgroup`]. Does nothing if there is no current process.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2810,74 +2765,34 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_own_cgroup("/app.slice")?;
-    /// procfs.clear_own_cgroup()?;
-    /// assert!(!fs.exists(b"/proc/self/cgroup"));
+    /// procfs.edit_current_process(|process| {
+    ///     process.set_parent_pid(77).set_cgroup("/app.slice");
+    /// })?;
+    ///
+    /// let text = fs.open(b"/proc/self/cgroup").map(std::io::read_to_string)??;
+    /// assert_eq!(text, "0::/app.slice\n");
+    /// assert_eq!(procfs.current_pid(), Some(1));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn clear_own_cgroup(&self) -> io::Result<()> {
-        if let Some(pid) = self.current_pid() {
-            self.edit_process(pid, |process| process.cgroup = None)?;
-        }
+    pub fn edit_current_process(&self, f: impl FnOnce(&mut Process)) -> io::Result<()> {
+        let mut state = guard(&self.inner);
+        let pid = state.current_pid.unwrap_or(1);
+        let process = state.processes.get(&pid);
+        let mut process = process.map_or_default(|process| Process::clone(process));
+        f(&mut process);
 
-        Ok(())
-    }
-
-    /// Set the allowed CPUs of the current process (`Cpus_allowed_list` in
-    /// `<mount>/self/status`), in any order.
-    ///
-    /// If there is no current process it is made, like by
-    /// [`Self::set_parent_pid`].
-    ///
-    /// # Errors
-    ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::io::Read;
-    /// use terrarium::unix;
-    ///
-    /// let fs = unix::Memory::new();
-    /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_allowed_cpus(&[0, 2, 3])?;
-    ///
-    /// let mut status = String::new();
-    /// fs.open(b"/proc/self/status")?.read_to_string(&mut status)?;
-    /// assert!(status.contains("Cpus_allowed_list:\t0,2-3\n"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn set_allowed_cpus(&self, cpus: &[usize]) -> io::Result<()> {
-        self.edit_current(|process| process.cpus_allowed = Some(cpus.to_vec()))
-    }
-
-    /// Remove `Cpus_allowed_list` from `<mount>/self/status`, which no process
-    /// has to begin with, see [`Process::clear_allowed_cpus`]. Does nothing if
-    /// there is no current process.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use terrarium::unix;
-    ///
-    /// let fs = unix::Memory::new();
-    /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_allowed_cpus(&[0, 2])?;
-    /// procfs.clear_allowed_cpus()?;
-    ///
-    /// let text = fs.open(b"/proc/self/status").map(std::io::read_to_string)??;
-    /// assert!(!text.contains("Cpus_allowed_list"));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn clear_allowed_cpus(&self) -> io::Result<()> {
-        if let Some(pid) = self.current_pid() {
-            self.edit_process(pid, |process| process.cpus_allowed = None)?;
-        }
+        let name = pid.to_string();
+        update(
+            self.mount.as_ref(),
+            &mut *state,
+            &[],
+            &[name.as_bytes(), b"self"],
+            (Some(pid), Some(Arc::new(process))),
+            |state, (current, process)| {
+                let current = mem::replace(&mut state.current_pid, current);
+                (current, swap(&mut state.processes, &pid, process))
+            },
+        )?;
 
         Ok(())
     }
@@ -2888,7 +2803,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2902,9 +2818,8 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn insert_process(&self, pid: u32, process: Process) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.processes.insert(pid, Arc::new(process));
-        self.process_changed(&state, pid)
+        self.set_process(&mut guard(&self.inner), pid, Some(process))?;
+        Ok(())
     }
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
@@ -2915,7 +2830,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2936,21 +2852,22 @@ impl ProcFs {
     pub fn edit_process(&self, pid: u32, f: impl FnOnce(&mut Process)) -> io::Result<bool> {
         let mut state = guard(&self.inner);
 
-        let Some(process) = state.processes.get_mut(&pid) else {
+        let Some(process) = state.processes.get(&pid) else {
             return Ok(false);
         };
 
-        f(Arc::make_mut(process));
-        self.process_changed(&state, pid)?;
-        Ok(true)
+        let mut process = Process::clone(process);
+        f(&mut process);
+        self.set_process(&mut state, pid, Some(process))
     }
 
-    /// Remove the process entry at `<mount>/<pid>`. If it is the current one,
-    /// `<mount>/self` stays and leads nowhere.
+    /// Remove the process entry at `<mount>/<pid>`, returning `true` if the process
+    /// existed. If it is the current one, `<mount>/self` stays and leads nowhere.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -2964,10 +2881,8 @@ impl ProcFs {
     /// assert!(!fs.exists(b"/proc/12"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_process(&self, pid: u32) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.processes.remove(&pid);
-        self.process_changed(&state, pid)
+    pub fn remove_process(&self, pid: u32) -> io::Result<bool> {
+        self.set_process(&mut guard(&self.inner), pid, None)
     }
 
     /// Add or replace an open file descriptor symlink at `<mount>/<pid>/fd/<fd>`.
@@ -2975,7 +2890,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3001,7 +2917,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3026,7 +2943,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3044,9 +2962,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_memory_info(&self, meminfo: MemoryInfo) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.meminfo = Some(meminfo);
-        self.changed(&state, b"meminfo")
+        self.set(b"meminfo", Some(meminfo), |state, value| {
+            mem::replace(&mut state.meminfo, value)
+        })
     }
 
     /// Remove `<mount>/meminfo`, which is not there to begin with. A real system
@@ -3054,7 +2972,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3069,16 +2988,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_memory_info(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.meminfo = None;
-        self.changed(&state, b"meminfo")
+        self.set(b"meminfo", None, |state, value| {
+            mem::replace(&mut state.meminfo, value)
+        })
     }
 
     /// Set `<mount>/loadavg`.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3096,9 +3016,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_load_average(&self, loadavg: LoadAverage) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.loadavg = Some(loadavg);
-        self.changed(&state, b"loadavg")
+        self.set(b"loadavg", Some(loadavg), |state, value| {
+            mem::replace(&mut state.loadavg, value)
+        })
     }
 
     /// Remove `<mount>/loadavg`, which is not there to begin with. A real system
@@ -3106,7 +3026,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3121,16 +3042,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_load_average(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.loadavg = None;
-        self.changed(&state, b"loadavg")
+        self.set(b"loadavg", None, |state, value| {
+            mem::replace(&mut state.loadavg, value)
+        })
     }
 
     /// Set `<mount>/stat`.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3148,9 +3070,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_stat(&self, stat: ProcStat) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.stat = Some(stat);
-        self.changed(&state, b"stat")
+        self.set(b"stat", Some(stat), |state, value| {
+            mem::replace(&mut state.stat, value)
+        })
     }
 
     /// Remove `<mount>/stat`, which is not there to begin with. A real system
@@ -3158,7 +3080,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3173,16 +3096,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_stat(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.stat = None;
-        self.changed(&state, b"stat")
+        self.set(b"stat", None, |state, value| {
+            mem::replace(&mut state.stat, value)
+        })
     }
 
     /// Set `<mount>/pressure/memory`.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3200,9 +3124,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_memory_pressure(&self, pressure: MemoryPressure) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.memory_pressure = Some(pressure);
-        self.changed(&state, b"pressure")
+        self.set(b"pressure", Some(pressure), |state, value| {
+            mem::replace(&mut state.memory_pressure, value)
+        })
     }
 
     /// Remove `<mount>/pressure/memory`, which is not there to begin with, like
@@ -3211,7 +3135,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3226,16 +3151,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_memory_pressure(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.memory_pressure = None;
-        self.changed(&state, b"pressure")
+        self.set(b"pressure", None, |state, value| {
+            mem::replace(&mut state.memory_pressure, value)
+        })
     }
 
     /// Set `<mount>/net/tcp`. Without any entries, it only has the header.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3254,9 +3180,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_tcp(&self, entries: Vec<TcpEntry>) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.tcp = Some(Arc::new(entries));
-        self.changed(&state, b"net")
+        self.set(b"net", Some(Arc::new(entries)), |state, value| {
+            mem::replace(&mut state.tcp, value)
+        })
     }
 
     /// Remove `<mount>/net/tcp`, which is not there to begin with. A system that
@@ -3264,7 +3190,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3279,16 +3206,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_tcp(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.tcp = None;
-        self.changed(&state, b"net")
+        self.set(b"net", None, |state, value| {
+            mem::replace(&mut state.tcp, value)
+        })
     }
 
     /// Set `<mount>/net/tcp6`. Without any entries, it only has the header.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3307,9 +3235,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_tcp6(&self, entries: Vec<Tcp6Entry>) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.tcp6 = Some(Arc::new(entries));
-        self.changed(&state, b"net")
+        self.set(b"net", Some(Arc::new(entries)), |state, value| {
+            mem::replace(&mut state.tcp6, value)
+        })
     }
 
     /// Remove `<mount>/net/tcp6`, which is not there to begin with, like on a
@@ -3318,7 +3246,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3333,16 +3262,17 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_tcp6(&self) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.tcp6 = None;
-        self.changed(&state, b"net")
+        self.set(b"net", None, |state, value| {
+            mem::replace(&mut state.tcp6, value)
+        })
     }
 
     /// Set `<mount>/locks`. Without any locks, it is empty.
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3360,9 +3290,9 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_locks(&self, locks: Vec<ProcLock>) -> io::Result<()> {
-        let mut state = guard(&self.inner);
-        state.locks = Some(Arc::new(locks));
-        self.changed(&state, b"locks")
+        self.set(b"locks", Some(Arc::new(locks)), |state, value| {
+            mem::replace(&mut state.locks, value)
+        })
     }
 
     /// Remove `<mount>/locks`, which is not there to begin with. A system where
@@ -3370,7 +3300,8 @@ impl ProcFs {
     ///
     /// # Errors
     ///
-    /// Fails if the filesystem can't be made to match, which is not expected.
+    /// Fails if the filesystem can't be made to match, which is not expected, and
+    /// changes nothing then.
     ///
     /// # Examples
     ///
@@ -3385,9 +3316,21 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn clear_locks(&self) -> io::Result<()> {
+        self.set(b"locks", None, |state, value| {
+            mem::replace(&mut state.locks, value)
+        })
+    }
+
+    /// Have there be a raw file or not, and give whether there was one.
+    fn replace_raw(&self, path: &Path, data: Option<Arc<Vec<u8>>>) -> io::Result<bool> {
+        let path = raw_path(path)?;
         let mut state = guard(&self.inner);
-        state.locks = None;
-        self.changed(&state, b"locks")
+        let mount = self.mount.as_ref();
+        let had = update(mount, &mut *state, &path, &[], data, |state, data| {
+            swap(&mut state.raw, &path, data)
+        })?;
+
+        Ok(had.is_some())
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
@@ -3400,8 +3343,8 @@ impl ProcFs {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -3426,21 +3369,21 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn set_raw(&self, path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> io::Result<()> {
-        let components = raw_path(path.as_ref())?;
-        let mut state = guard(&self.inner);
-        state.raw.insert(components.clone(), Arc::new(data.into()));
-        self.raw_changed(&state, &components)
+        self.replace_raw(path.as_ref(), Some(Arc::new(data.into())))?;
+        Ok(())
     }
 
     /// Remove a raw file previously added with [`Self::set_raw`], which brings back
     /// a structured entry that it replaced.
     ///
+    /// Returns `true` if there was one at that path.
+    ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if `path` is empty, has a `.` or `..`
     /// component, contains a NUL byte, or is longer than 4095 bytes or has a
-    /// component longer than 255, and does nothing then. Otherwise it fails if the
-    /// filesystem can't be made to match, which is not expected.
+    /// component longer than 255. Otherwise it fails if the filesystem can't be made
+    /// to match, which is not expected. Either way it changes nothing then.
     ///
     /// # Examples
     ///
@@ -3454,11 +3397,8 @@ impl ProcFs {
     /// assert!(!fs.exists(b"/proc/version"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        let components = raw_path(path.as_ref())?;
-        let mut state = guard(&self.inner);
-        state.raw.remove(&components);
-        self.raw_changed(&state, &components)
+    pub fn remove_raw(&self, path: impl AsRef<Path>) -> io::Result<bool> {
+        self.replace_raw(path.as_ref(), None)
     }
 }
 
