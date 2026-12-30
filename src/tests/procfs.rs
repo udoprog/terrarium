@@ -936,3 +936,207 @@ fn staged_accepts_changes_in_a_mount_that_only_fail_when_applied() {
         assert_eq!(read_text(&base.clone().into(), b"/proc/version"), "one\n");
     }
 }
+
+fn mounted() -> (unix::Memory, unix::ProcFs) {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/dir/proc").unwrap();
+    procfs.set_meminfo(Some(MemInfo::new(1 << 30, 1 << 30)));
+    procfs.insert_process(12, Process::new().with_args(["sh"]).with_cwd(b"/work"));
+    procfs.set_current_pid(Some(12));
+    mem.create_dir_all(b"/work").unwrap();
+    (mem, procfs)
+}
+
+#[test]
+fn current_dir_in_a_mount_follows_what_the_mount_is_in() {
+    let (mem, procfs) = mounted();
+    mem.create_dir_all(b"/other").unwrap();
+    mem.set_current_dir(b"/dir/proc/12").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    fs.rename(b"/dir", b"/moved").unwrap();
+    assert_eq!(fs.current_dir().unwrap(), Path::new("/moved/proc/12"));
+    assert!(read_text(&fs, b"stat").starts_with("12 (sh)"));
+    assert!(read_text(&fs, b"../meminfo").contains("MemTotal:"));
+    assert_eq!(
+        fs.canonicalize(b"../../..").unwrap(),
+        fs.canonicalize(b"/").unwrap()
+    );
+
+    fs.exchange(b"/moved", b"/other").unwrap();
+    assert_eq!(fs.current_dir().unwrap(), Path::new("/other/proc/12"));
+    assert!(read_text(&fs, b"stat").starts_with("12 (sh)"));
+
+    procfs.remove_process(12);
+    assert_eq!(fs.open(b"stat").unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn open_handles_in_a_mount_are_read_only() {
+    let (mem, _procfs) = mounted();
+    let times = || unix::FileTimes::new().set_modified(unix::SystemTime::from_secs(1));
+
+    for path in [
+        &b"/dir/proc/meminfo"[..],
+        b"/dir/proc/12/stat",
+        b"/dir/proc/12",
+        b"/dir/proc",
+    ] {
+        let file = mem.open(path).unwrap();
+        let before = crate::file::stat(&file).unwrap();
+
+        let error = file
+            .raw_set_permissions(unix::Permissions::from_mode(0o777).into())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        let error = file.raw_set_times(times().times()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        let error = mem.set_times(path, times()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+
+        let after = crate::file::stat(&file).unwrap();
+        assert_eq!(after.mode, before.mode);
+        assert_eq!(after.modified, before.modified);
+        let after = mem.metadata(path).unwrap();
+        assert_eq!(Some(after.mode() & 0o7777), before.mode);
+    }
+}
+
+#[test]
+fn file_name_is_what_the_last_name_of_a_path_is() {
+    let (mem, _procfs) = mounted();
+    let name = |path: &[u8]| mem.file_name(path).map_err(|error| error.kind());
+
+    for (path, expected) in [
+        (&b"/dir/proc"[..], &b"proc"[..]),
+        (b"/dir/proc/meminfo", b"meminfo"),
+        (b"/dir/proc/12/", b"12"),
+        (b"/dir/proc/12/../meminfo", b"meminfo"),
+        (b"/dir/proc/self", b"self"),
+        (b"/dir/proc/self/", b"self"),
+        (b"/dir/proc/self/stat", b"stat"),
+        (b"/dir/proc/12/cwd", b"cwd"),
+        (b"/dir/proc/12/cwd/", b"cwd"),
+        (b"/dir/proc/self/cwd/../work", b"work"),
+    ] {
+        assert_eq!(name(path).as_deref(), Ok(expected), "{path:?}");
+    }
+
+    for path in [
+        &b"/dir/proc/12/."[..],
+        b"/dir/proc/12/fd/..",
+        b"/dir/proc/.",
+    ] {
+        assert_eq!(name(path), Err(ErrorKind::InvalidInput), "{path:?}");
+    }
+
+    for path in [&b"/dir/proc/13"[..], b"/dir/proc/012", b"/dir/proc/+12"] {
+        assert_eq!(name(path), Err(ErrorKind::NotFound), "{path:?}");
+    }
+}
+
+#[test]
+fn names_in_a_mount_always_differ_by_case() {
+    let (mem, procfs) = mounted();
+    procfs.set_raw(b"Raw/a", b"lower".to_vec());
+    procfs.set_raw(b"Raw/A", b"upper".to_vec());
+    mem.case_sensitive(false);
+    let fs = unix::Filesystem::from(mem.clone());
+
+    assert!(read_text(&fs, b"/DIR/Proc/self/stat").starts_with("12 (sh)"));
+    assert_eq!(
+        fs.canonicalize(b"/DIR/PROC/self").unwrap(),
+        Path::new("/dir/proc/12")
+    );
+    assert_eq!(fs.file_name(b"/DIR/PROC").unwrap(), b"proc");
+    assert_eq!(
+        fs.canonicalize(b"/dir/proc/12/CWD/../WORK")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs.canonicalize(b"/dir/proc/12/cwd/../WORK").unwrap(),
+        Path::new("/work")
+    );
+    assert_eq!(read_text(&fs, b"/dir/proc/Raw/a"), "lower");
+    assert_eq!(read_text(&fs, b"/dir/proc/Raw/A"), "upper");
+    assert_eq!(names(&fs, b"/dir/proc/Raw"), [b"A", b"a"]);
+
+    for path in [
+        &b"/dir/proc/MemInfo"[..],
+        b"/dir/proc/Self",
+        b"/dir/proc/raw",
+    ] {
+        assert_eq!(fs.metadata(path).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(
+            mem.create_new(path).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+
+    mem.set_current_dir(b"/DIR/PROC/12").unwrap();
+    assert_eq!(mem.current_dir(), Path::new("/dir/proc/12"));
+}
+
+#[test]
+fn what_is_there_is_found_before_a_mount_is_read_only() {
+    let (mem, procfs) = mounted();
+    procfs.edit_process(12, |process| {
+        process.set_cwd(Some(b"/gone"));
+    });
+    mem.put(b"/file", b"hello").unwrap();
+
+    // Links count as being there, even if they lead to nothing.
+    for (path, there) in [
+        (&b"/dir/proc"[..], true),
+        (b"/dir/proc/12", true),
+        (b"/dir/proc/meminfo", true),
+        (b"/dir/proc/self", true),
+        (b"/dir/proc/12/cwd", true),
+        (b"/dir/proc/12/fd", true),
+        (b"/dir/proc/13", false),
+        (b"/dir/proc/12/missing", false),
+    ] {
+        let expected = if there {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::PermissionDenied
+        };
+
+        let mut options = unix::OpenOptions::new();
+        options.write(true).create_new(true);
+
+        for error in [
+            mem.create_dir_with(path, &unix::DirBuilder::new())
+                .unwrap_err(),
+            mem.create_new(path).unwrap_err(),
+            mem.open_with(path, &options).unwrap_err(),
+            mem.symlink(b"/file", path).unwrap_err(),
+            mem.copy(b"/file", path).unwrap_err(),
+            mem.hard_link(b"/dir/proc/meminfo", path).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), expected, "{path:?}");
+        }
+
+        let error = mem.hard_link(b"/file", path).unwrap_err();
+        let expected = if there {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::CrossesDevices
+        };
+        assert_eq!(error.kind(), expected, "{path:?}");
+    }
+
+    for path in [&b"/dir/proc/meminfo/new"[..], b"/dir/proc/13/new"] {
+        let expected = mem.metadata(path).unwrap_err().kind();
+        assert_ne!(expected, ErrorKind::PermissionDenied);
+        assert_eq!(
+            mem.create_dir_with(path, &unix::DirBuilder::new())
+                .unwrap_err()
+                .kind(),
+            expected
+        );
+        assert_eq!(mem.create_new(path).unwrap_err().kind(), expected);
+    }
+}

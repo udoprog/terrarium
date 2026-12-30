@@ -401,3 +401,59 @@ fn staged_copy_only_conflicts_if_the_virtual_file_has_changed() {
         assert_eq!(base.exists(b"/copy"), !change);
     }
 }
+
+#[test]
+fn memory_stat_has_one_counter_for_each_name() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    let fs = unix::Filesystem::from(mem);
+
+    let stat = MemoryStat::new()
+        .with_entry("active_anon", 5)
+        .with_entry("shmem", 1)
+        .with_shmem(2)
+        .with_anon(3)
+        .with_entry("anon", 4);
+    sysfs.set_cgroup(b"app", Cgroup::new().with_memory_stat(stat));
+
+    assert_eq!(
+        read_text(&fs, b"/sys/fs/cgroup/app/memory.stat"),
+        "anon 4\nshmem 2\nactive_anon 5\n"
+    );
+}
+
+#[test]
+fn names_differ_by_case_and_what_is_there_is_found_first() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    sysfs.set_online_cpus(Some(&[0]));
+    sysfs.set_cgroup(b"App", Cgroup::new());
+    mem.case_sensitive(false);
+    mem.set_current_dir(b"/SYS/fs/cgroup/App").unwrap();
+    assert_eq!(mem.current_dir(), Path::new("/sys/fs/cgroup/App"));
+    assert_eq!(mem.file_name(b"../App").unwrap(), b"App");
+
+    for (path, expected) in [
+        (&b"/sys/fs/cgroup/App"[..], ErrorKind::AlreadyExists),
+        (b"/sys/fs/cgroup/app", ErrorKind::PermissionDenied),
+        (b"/sys/devices/system/cpu/online", ErrorKind::AlreadyExists),
+        (
+            b"/sys/devices/system/cpu/Online",
+            ErrorKind::PermissionDenied,
+        ),
+    ] {
+        assert_eq!(
+            mem.create_dir_with(path, &unix::DirBuilder::new())
+                .unwrap_err()
+                .kind(),
+            expected
+        );
+        assert_eq!(mem.create_new(path).unwrap_err().kind(), expected);
+    }
+
+    let file = mem.open(b"/sys/devices/system/cpu/online").unwrap();
+    let error = file
+        .raw_set_permissions(unix::Permissions::from_mode(0o666).into())
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+}

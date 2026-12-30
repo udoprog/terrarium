@@ -260,28 +260,30 @@ impl MemoryStat {
     /// ```
     #[must_use]
     pub fn with_entry(mut self, key: impl Into<String>, value: u64) -> Self {
-        self.extra.insert(key.into(), value);
+        let key = key.into();
+
+        match key.as_str() {
+            "anon" => self.anon = Some(value),
+            "file" => self.file = Some(value),
+            "shmem" => self.shmem = Some(value),
+            _ => _ = self.extra.insert(key, value),
+        }
+
         self
     }
 
     fn format(&self) -> Vec<u8> {
         let mut out = String::new();
 
-        if let Some(anon) = self.anon
-            && !self.extra.contains_key("anon")
-        {
+        if let Some(anon) = self.anon {
             let _ = writeln!(out, "anon {anon}");
         }
 
-        if let Some(file) = self.file
-            && !self.extra.contains_key("file")
-        {
+        if let Some(file) = self.file {
             let _ = writeln!(out, "file {file}");
         }
 
-        if let Some(shmem) = self.shmem
-            && !self.extra.contains_key("shmem")
-        {
+        if let Some(shmem) = self.shmem {
             let _ = writeln!(out, "shmem {shmem}");
         }
 

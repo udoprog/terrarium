@@ -1284,7 +1284,7 @@ where
     /// which is where the last link leads if there are any. Fails for a path
     /// that says that it is a directory.
     fn walk_creating<'p>(&mut self, path: &'p Path) -> io::Result<Walked<'p>> {
-        self.creatable_check(path, false)?;
+        self.creatable(path, false)?;
         let root = self.root()?;
         let mut steps = Walking::new(path, &self.current);
         steps.creating = true;
@@ -1519,32 +1519,25 @@ where
         }
     }
 
-    /// The mutable directory node that the last name of a path is in, and that
-    /// name, rejecting virtual mount directories with `PermissionDenied`.
-    fn parent<'p>(
-        &mut self,
-        path: &'p Path,
-        other: ErrorKind,
-    ) -> io::Result<(NodeId, &'p [u8], bool)> {
-        let (dir, name, slash) = self.parent_location(path, other)?;
-
-        if self.is_virtual_dir(&dir) {
-            return error(ErrorKind::PermissionDenied);
+    /// Whether something is called `name` in a directory location.
+    fn is_taken(&mut self, dir: &Location, name: &[u8]) -> io::Result<bool> {
+        #[cfg(feature = "memory")]
+        if self.is_virtual_dir(dir) {
+            return Ok(self.mount_child(dir, name).is_some());
         }
 
-        match dir {
-            Location::Node(id) => Ok((id, name, slash)),
-            #[cfg(feature = "memory")]
-            Location::Virtual(..) => error(ErrorKind::PermissionDenied),
+        match dir.node() {
+            Some(id) => Ok(self.lookup(id, name, true)?.is_some()),
+            None => Ok(false),
         }
     }
 
     /// Where something new is to be made, which a path that says that it is
     /// a directory can't be.
     fn vacant<'p>(&mut self, path: &'p Path) -> io::Result<(NodeId, &'p [u8])> {
-        let (dir, name, slash) = self.parent(path, ErrorKind::AlreadyExists)?;
+        let (dir, name, slash) = self.parent_location(path, ErrorKind::AlreadyExists)?;
 
-        if self.lookup(dir, name, true)?.is_some() {
+        if self.is_taken(&dir, name)? {
             return error(ErrorKind::AlreadyExists);
         }
 
@@ -1552,7 +1545,7 @@ where
             return error(ErrorKind::NotFound);
         }
 
-        Ok((dir, name))
+        Ok((self.mutable_node(&dir)?, name))
     }
 
     /// Whether paths that end with separators are treated like on macOS.
@@ -1593,10 +1586,17 @@ where
         Ok(Some(path::rooted(trail)))
     }
 
-    /// Validate that `path` can name a file to create without forbidding
-    /// virtual mounts yet (the walk checks whether the target or parent is
-    /// virtual, so `walk_creating` can still follow symlinks out of a mount).
-    fn creatable_check(&mut self, path: &Path, exclusive: bool) -> io::Result<()> {
+    /// Where a file can be made by opening it, which is not where a path says
+    /// that a directory is, whether or not something is there. Where it is
+    /// to be made only if nothing is there, `.` and `..` are something.
+    ///
+    /// It can be in a virtual mount, where nothing can be made, since what is
+    /// there already is found first.
+    fn creatable<'p>(
+        &mut self,
+        path: &'p Path,
+        exclusive: bool,
+    ) -> io::Result<(Location, &'p [u8])> {
         let dots = if exclusive {
             ErrorKind::AlreadyExists
         } else {
@@ -1604,29 +1604,6 @@ where
         };
 
         match self.parent_location(path, dots)? {
-            (_, _, true) if self.macos_separators() => {
-                match self.walk_location(path, true, &mut ())? {
-                    None => error(ErrorKind::NotFound),
-                    Some(..) if exclusive => error(ErrorKind::AlreadyExists),
-                    Some(..) => error(ErrorKind::IsADirectory),
-                }
-            }
-            (_, _, true) => error(ErrorKind::IsADirectory),
-            _ => Ok(()),
-        }
-    }
-
-    /// Where a file can be made by opening it, which is not where a path says
-    /// that a directory is, whether or not something is there. Where it is
-    /// to be made only if nothing is there, `.` and `..` are something.
-    fn creatable<'p>(&mut self, path: &'p Path, exclusive: bool) -> io::Result<(NodeId, &'p [u8])> {
-        let dots = if exclusive {
-            ErrorKind::AlreadyExists
-        } else {
-            ErrorKind::IsADirectory
-        };
-
-        match self.parent(path, dots)? {
             // Like on macOS, what is written as a directory is looked
             // through to see that it is one, and nothing is made where
             // nothing is.
@@ -1925,10 +1902,11 @@ where
     ) -> io::Result<SharedFile<L::Origin>> {
         let (dir, name) = self.creatable(path, true)?;
 
-        if self.lookup(dir, name, true)?.is_some() {
+        if self.is_taken(&dir, name)? {
             return error(ErrorKind::AlreadyExists);
         }
 
+        let dir = self.mutable_node(&dir)?;
         self.made_at(dir, name, data)
     }
 
@@ -2018,7 +1996,13 @@ where
     /// Make one directory, with `mode` if it is given one, in a directory
     /// that is there, where nothing is.
     fn create_dir(&mut self, path: &Path, mode: Option<u32>) -> io::Result<()> {
-        let (parent, name, slash) = self.parent(path, ErrorKind::AlreadyExists)?;
+        let (dir, name, slash) = self.parent_location(path, ErrorKind::AlreadyExists)?;
+
+        if self.is_virtual_dir(&dir) && self.is_taken(&dir, name)? {
+            return error(ErrorKind::AlreadyExists);
+        }
+
+        let parent = self.mutable_node(&dir)?;
 
         if let Some(id) = self.lookup(parent, name, true)? {
             // Like on macOS, what is written as a directory has to be one, and
@@ -2603,19 +2587,13 @@ where
 
     pub(crate) fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut state = guard(&self.state);
-        let loc = state.resolve_location(path, false)?;
+        state.resolve_location(path, false)?;
+        let (dir, name, _) = state.parent_location(path, ErrorKind::InvalidInput)?;
 
-        match loc {
-            Location::Node(_) => {
-                let (dir, name, _) = state.parent(path, ErrorKind::InvalidInput)?;
-                Ok(state.stored(dir, name)?.into_vec())
-            }
-            #[cfg(feature = "memory")]
-            Location::Virtual(vp) => vp
-                .components
-                .last()
-                .map(|name| name.to_vec())
-                .ok_or_else(|| ErrorKind::InvalidInput.into()),
+        match dir.node() {
+            Some(id) if !state.is_mount(id) => Ok(state.stored(id, name)?.into_vec()),
+            // Names in a virtual mount are only found as they are written.
+            _ => Ok(name.to_vec()),
         }
     }
 
@@ -2993,6 +2971,11 @@ where
 
         let (to_dir, name, slash) = state.parent_location(path, ErrorKind::AlreadyExists)?;
 
+        // Which Linux looks at before which filesystems they are on.
+        if state.is_taken(&to_dir, name)? {
+            return error(ErrorKind::AlreadyExists);
+        }
+
         // Check cross-device before read-only virtual mount rejection.
         if state.devices > 0 {
             let (original_dir, ..) = state.ending_location(original)?;
@@ -3006,10 +2989,6 @@ where
         let (Some(id), Some(dir)) = (orig_loc.node(), to_dir.node()) else {
             return error(ErrorKind::PermissionDenied);
         };
-
-        if state.lookup(dir, name, true)?.is_some() {
-            return error(ErrorKind::AlreadyExists);
-        }
 
         if slash {
             return error(ErrorKind::NotFound);
@@ -3040,6 +3019,7 @@ where
         }
 
         let (dir, name) = state.creatable(to, true)?;
+        let dir = state.mutable_node(&dir)?;
 
         let (data, mode) = match from_loc {
             Location::Node(id) => match state.find(id)? {

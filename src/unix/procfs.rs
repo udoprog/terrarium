@@ -62,6 +62,10 @@ use crate::unix::{Path, PathBuf};
 /// changes in it, which only fail once they are applied, and by then what was
 /// staged before them may have been done.
 ///
+/// It also goes by one rule for case, the one of the filesystem it is on. If
+/// that ignores case, it can find an entry by another case once it has looked
+/// it up, and may mix up raw files whose names differ only by case.
+///
 /// [`Clock`]: crate::Clock
 /// [`PermissionDenied`]: std::io::ErrorKind::PermissionDenied
 ///

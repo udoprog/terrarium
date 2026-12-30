@@ -149,7 +149,8 @@ mod public {
         /// Configure whether names that differ only by case are different ones.
         ///
         /// To begin with they are different, like on the filesystems that are usually
-        /// used on Unix.
+        /// used on Unix. In what [`Memory::add_procfs`] and [`Memory::add_sysfs`]
+        /// mount they always are.
         ///
         /// # Examples
         ///
