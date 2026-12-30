@@ -49,9 +49,9 @@ fn cpu_topology_range_formatting_and_removal() {
     let sysfs = mem.add_sysfs(b"/sys").unwrap();
     let fs = unix::Filesystem::from(mem);
 
-    sysfs.set_online_cpus(Some(&[0, 1, 2, 3])).unwrap();
-    sysfs.set_possible_cpus(Some(&[5, 0, 2, 3, 2])).unwrap();
-    sysfs.set_present_cpus(Some(&[7])).unwrap();
+    sysfs.set_online_cpus(&[0, 1, 2, 3]).unwrap();
+    sysfs.set_possible_cpus(&[5, 0, 2, 3, 2]).unwrap();
+    sysfs.set_present_cpus(&[7]).unwrap();
 
     assert_eq!(names(&fs, b"/sys"), vec![b"devices".to_vec()]);
     assert_eq!(names(&fs, b"/sys/devices"), vec![b"system".to_vec()]);
@@ -71,9 +71,9 @@ fn cpu_topology_range_formatting_and_removal() {
     );
     assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/present"), "7\n");
 
-    sysfs.set_online_cpus(None).unwrap();
-    sysfs.set_possible_cpus(None).unwrap();
-    sysfs.set_present_cpus(None).unwrap();
+    sysfs.clear_online_cpus().unwrap();
+    sysfs.clear_possible_cpus().unwrap();
+    sysfs.clear_present_cpus().unwrap();
     assert_eq!(
         fs.metadata(b"/sys/devices").unwrap_err().kind(),
         ErrorKind::NotFound
@@ -195,8 +195,8 @@ fn cgroup_hierarchy_and_dynamic_edits() {
     assert!(
         sysfs
             .edit_cgroup(b"user.slice/user@1000.service/app.slice", |cg| {
-                cg.set_memory_max(Some(MemoryLimit::MAX));
-                cg.set_memory_current(Some(2048));
+                cg.set_memory_max(MemoryLimit::MAX);
+                cg.set_memory_current(2048);
             })
             .unwrap()
     );
@@ -288,13 +288,13 @@ fn custom_mountpoint_raw_escape_hatch_and_errors() {
 fn staged_reads_through_sysfs_and_rejects_apply() {
     let base = unix::Memory::new();
     let sysfs = base.add_sysfs(b"/sys").unwrap();
-    sysfs.set_online_cpus(Some(&[0, 1])).unwrap();
+    sysfs.set_online_cpus(&[0, 1]).unwrap();
 
     let staged = unix::Staged::new(base.clone());
     let fs = unix::Filesystem::from(staged.clone());
     assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0-1\n");
 
-    sysfs.set_online_cpus(Some(&[0, 1, 2, 3])).unwrap();
+    sysfs.set_online_cpus(&[0, 1, 2, 3]).unwrap();
     assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0-3\n");
 
     fs.create_dir_with(b"/sys/bogus", &unix::DirBuilder::new())
@@ -311,7 +311,7 @@ fn staged_reads_through_sysfs_and_rejects_apply() {
 fn platform_memory_forwards_add_sysfs() {
     let fs = crate::Memory::new();
     let sysfs = fs.add_sysfs("/sys").unwrap();
-    sysfs.set_online_cpus(Some(&[0, 2, 3])).unwrap();
+    sysfs.set_online_cpus(&[0, 2, 3]).unwrap();
     assert_eq!(
         fs.read_to_string("/sys/devices/system/cpu/online").unwrap(),
         "0,2-3\n"
@@ -322,8 +322,8 @@ fn platform_memory_forwards_add_sysfs() {
 fn raw_files_and_structured_entries_agree_however_they_are_looked_at() {
     let mem = unix::Memory::new();
     let sysfs = mem.add_sysfs(b"/sys").unwrap();
-    sysfs.set_online_cpus(Some(&[0])).unwrap();
-    sysfs.set_present_cpus(Some(&[0])).unwrap();
+    sysfs.set_online_cpus(&[0]).unwrap();
+    sysfs.set_present_cpus(&[0]).unwrap();
     sysfs
         .set_cgroup(b"a", Cgroup::new().with_memory_current(1))
         .unwrap();
@@ -387,7 +387,7 @@ fn raw_files_and_structured_entries_agree_however_they_are_looked_at() {
 fn times_only_move_when_what_is_there_changes() {
     let mem = unix::Memory::new();
     let sysfs = mem.add_sysfs(b"/sys").unwrap();
-    sysfs.set_online_cpus(Some(&[0])).unwrap();
+    sysfs.set_online_cpus(&[0]).unwrap();
     sysfs
         .set_cgroup(b"a", Cgroup::new().with_memory_current(1))
         .unwrap();
@@ -401,7 +401,7 @@ fn times_only_move_when_what_is_there_changes() {
     sysfs
         .clone()
         .edit_cgroup(b"a", |cgroup| {
-            cgroup.set_memory_current(Some(2));
+            cgroup.set_memory_current(2);
         })
         .unwrap();
     assert_eq!(modified(online), first_online);
@@ -424,16 +424,16 @@ fn staged_copy_only_conflicts_if_the_virtual_file_has_changed() {
     for change in [false, true] {
         let base = unix::Memory::new();
         let sysfs = base.add_sysfs(b"/sys").unwrap();
-        sysfs.set_online_cpus(Some(&[0])).unwrap();
+        sysfs.set_online_cpus(&[0]).unwrap();
 
         let staged = unix::Staged::new(base.clone());
         staged
             .copy(b"/sys/devices/system/cpu/online", b"/copy")
             .unwrap();
-        sysfs.set_possible_cpus(Some(&[0, 1])).unwrap();
+        sysfs.set_possible_cpus(&[0, 1]).unwrap();
 
         if change {
-            sysfs.set_online_cpus(Some(&[0, 1])).unwrap();
+            sysfs.set_online_cpus(&[0, 1]).unwrap();
         }
 
         assert_eq!(staged.apply().is_err(), change);
@@ -467,7 +467,7 @@ fn memory_stat_has_one_counter_for_each_name() {
 fn names_differ_by_case_and_what_is_there_is_found_first() {
     let mem = unix::Memory::new();
     let sysfs = mem.add_sysfs(b"/sys").unwrap();
-    sysfs.set_online_cpus(Some(&[0])).unwrap();
+    sysfs.set_online_cpus(&[0]).unwrap();
     sysfs.set_cgroup(b"App", Cgroup::new()).unwrap();
     mem.case_sensitive(false);
     mem.set_current_dir(b"/SYS/fs/cgroup/App").unwrap();
@@ -513,7 +513,7 @@ fn cgroups_can_be_as_deep_as_paths_can_be() {
     assert!(
         sysfs
             .edit_cgroup(&path[..], |cgroup| {
-                cgroup.set_memory_current(None);
+                cgroup.clear_memory_current();
             })
             .unwrap()
     );
@@ -566,7 +566,7 @@ fn changes_lead_to_the_same_as_starting_over() {
                     let mut cgroup = Cgroup::new().with_memory_current(step);
 
                     if random(2) == 0 {
-                        cgroup.set_memory_max(Some(MemoryLimit::MAX));
+                        cgroup.set_memory_max(MemoryLimit::MAX);
                     }
 
                     sysfs.set_cgroup(path.as_bytes(), cgroup.clone()).unwrap();

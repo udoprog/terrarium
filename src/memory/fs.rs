@@ -505,7 +505,7 @@ impl Memory {
     /// let fs = Memory::new();
     /// let procfs = fs.add_procfs("/proc")?;
     /// procfs.insert_process(10, Process::new().with_parent_pid(1).with_args(["/bin/sh"]))?;
-    /// procfs.set_current_pid(Some(10))?;
+    /// procfs.set_current_pid(10)?;
     ///
     /// assert!(fs.read_to_string("/proc/self/stat")?.starts_with("10 (sh) S 1 10 "));
     /// # Ok::<(), std::io::Error>(())
@@ -538,7 +538,7 @@ impl Memory {
     ///
     /// let fs = Memory::new();
     /// let sysfs = fs.add_sysfs("/sys")?;
-    /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
+    /// sysfs.set_online_cpus(&[0, 1, 2, 3])?;
     /// assert_eq!(fs.read_to_string("/sys/devices/system/cpu/online")?, "0-3\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```

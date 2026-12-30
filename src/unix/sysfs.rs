@@ -50,7 +50,7 @@ use crate::unix::memory::mount::{
 ///
 /// let fs = unix::Memory::new();
 /// let sysfs = fs.add_sysfs(b"/sys")?;
-/// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
+/// sysfs.set_online_cpus(&[0, 1, 2, 3])?;
 /// sysfs.set_cgroup(
 ///     b"user.slice/app.slice",
 ///     Cgroup::new()
@@ -610,7 +610,7 @@ impl Cgroup {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.set_controllers(Some(controllers));
+        self.set_controllers(controllers);
         self
     }
 
@@ -633,7 +633,7 @@ impl Cgroup {
     /// ```
     #[must_use]
     pub fn with_processes(mut self, procs: &[u32]) -> Self {
-        self.set_processes(Some(procs));
+        self.set_processes(procs);
         self
     }
 
@@ -762,7 +762,7 @@ impl Cgroup {
         self
     }
 
-    /// Set or clear `cgroup.controllers` in place.
+    /// Set `cgroup.controllers` in place.
     ///
     /// # Examples
     ///
@@ -773,23 +773,43 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"", Cgroup::new())?;
-    /// sysfs.edit_cgroup(b"", |cg| { cg.set_controllers(Some(["memory"])); })?;
+    /// sysfs.edit_cgroup(b"", |cg| { cg.set_controllers(["memory"]); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/cgroup.controllers")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "memory\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_controllers<I, S>(&mut self, controllers: Option<I>) -> &mut Self
+    pub fn set_controllers<I, S>(&mut self, controllers: I) -> &mut Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.controllers = controllers.map(|items| items.into_iter().map(Into::into).collect());
+        self.controllers = Some(controllers.into_iter().map(Into::into).collect());
         self
     }
 
-    /// Set or clear `cgroup.procs` in place.
+    /// Remove `cgroup.controllers` in place, which is not there by default. A
+    /// real cgroup always has it, and it is empty if there are no controllers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_controllers(["cpu"]))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_controllers(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/cgroup.controllers"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_controllers(&mut self) -> &mut Self {
+        self.controllers = None;
+        self
+    }
+
+    /// Set `cgroup.procs` in place.
     ///
     /// # Examples
     ///
@@ -800,19 +820,39 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_processes(Some(&[42])); })?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_processes(&[42]); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/cgroup.procs")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "42\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_processes(&mut self, procs: Option<&[u32]>) -> &mut Self {
-        self.procs = procs.map(<[u32]>::to_vec);
+    pub fn set_processes(&mut self, procs: &[u32]) -> &mut Self {
+        self.procs = Some(procs.to_vec());
         self
     }
 
-    /// Set or clear `memory.current` in place.
+    /// Remove `cgroup.procs` in place, which is not there by default. A real
+    /// cgroup without processes has the file, and it is empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_processes(&[1]))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_processes(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/cgroup.procs"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_processes(&mut self) -> &mut Self {
+        self.procs = None;
+        self
+    }
+
+    /// Set `memory.current` in place.
     ///
     /// # Examples
     ///
@@ -823,19 +863,39 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(2048)); })?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(2048); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.current")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "2048\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_current(&mut self, bytes: Option<u64>) -> &mut Self {
-        self.memory_current = bytes;
+    pub fn set_memory_current(&mut self, bytes: u64) -> &mut Self {
+        self.memory_current = Some(bytes);
         self
     }
 
-    /// Set or clear `memory.max` in place.
+    /// Remove `memory.current` in place, which is not there by default, like in
+    /// the root cgroup and where the memory controller is not enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(1))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_memory_current(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/memory.current"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_memory_current(&mut self) -> &mut Self {
+        self.memory_current = None;
+        self
+    }
+
+    /// Set `memory.max` in place.
     ///
     /// # Examples
     ///
@@ -846,19 +906,40 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(Some(MemoryLimit::MAX)); })?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_max(MemoryLimit::MAX); })?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.max")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "max\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_max(&mut self, limit: Option<MemoryLimit>) -> &mut Self {
-        self.memory_max = limit;
+    pub fn set_memory_max(&mut self, limit: MemoryLimit) -> &mut Self {
+        self.memory_max = Some(limit);
         self
     }
 
-    /// Set or clear `memory.stat` in place.
+    /// Remove `memory.max` in place, which is not there by default, like in the
+    /// root cgroup and where the memory controller is not enabled. A cgroup that
+    /// has the controller but no limit has [`MemoryLimit::MAX`] instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup, MemoryLimit};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_max(MemoryLimit::MAX))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_memory_max(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/memory.max"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_memory_max(&mut self) -> &mut Self {
+        self.memory_max = None;
+        self
+    }
+
+    /// Set `memory.stat` in place.
     ///
     /// # Examples
     ///
@@ -870,7 +951,7 @@ impl Cgroup {
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
-    ///     cg.set_memory_stat(Some(MemoryStat::new().with_shared(64)));
+    ///     cg.set_memory_stat(MemoryStat::new().with_shared(64));
     /// })?;
     ///
     /// let mut text = String::new();
@@ -878,12 +959,32 @@ impl Cgroup {
     /// assert_eq!(text, "shmem 64\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_stat(&mut self, stat: Option<MemoryStat>) -> &mut Self {
-        self.memory_stat = stat;
+    pub fn set_memory_stat(&mut self, stat: MemoryStat) -> &mut Self {
+        self.memory_stat = Some(stat);
         self
     }
 
-    /// Set or clear `memory.events` in place.
+    /// Remove `memory.stat` in place, which is not there by default, like where
+    /// the memory controller is not enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup, MemoryStat};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_stat(MemoryStat::new()))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_memory_stat(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/memory.stat"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_memory_stat(&mut self) -> &mut Self {
+        self.memory_stat = None;
+        self
+    }
+
+    /// Set `memory.events` in place.
     ///
     /// # Examples
     ///
@@ -895,7 +996,7 @@ impl Cgroup {
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
-    ///     cg.set_memory_events(Some(MemoryEvents::new().with_oom_kill(3)));
+    ///     cg.set_memory_events(MemoryEvents::new().with_oom_kill(3));
     /// })?;
     ///
     /// let mut text = String::new();
@@ -903,12 +1004,32 @@ impl Cgroup {
     /// assert!(text.contains("oom_kill 3\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_events(&mut self, events: Option<MemoryEvents>) -> &mut Self {
-        self.memory_events = events;
+    pub fn set_memory_events(&mut self, events: MemoryEvents) -> &mut Self {
+        self.memory_events = Some(events);
         self
     }
 
-    /// Set or clear `memory.events.local` in place.
+    /// Remove `memory.events` in place, which is not there by default, like in
+    /// the root cgroup and where the memory controller is not enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup, MemoryEvents};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_events(MemoryEvents::new()))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_memory_events(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/memory.events"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_memory_events(&mut self) -> &mut Self {
+        self.memory_events = None;
+        self
+    }
+
+    /// Set `memory.events.local` in place.
     ///
     /// # Examples
     ///
@@ -920,7 +1041,7 @@ impl Cgroup {
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new())?;
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
-    ///     cg.set_memory_events_local(Some(MemoryEvents::new().with_oom(1)));
+    ///     cg.set_memory_events_local(MemoryEvents::new().with_oom(1));
     /// })?;
     ///
     /// let mut text = String::new();
@@ -929,8 +1050,28 @@ impl Cgroup {
     /// assert!(text.contains("oom 1\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_memory_events_local(&mut self, events: Option<MemoryEvents>) -> &mut Self {
-        self.memory_events_local = events;
+    pub fn set_memory_events_local(&mut self, events: MemoryEvents) -> &mut Self {
+        self.memory_events_local = Some(events);
+        self
+    }
+
+    /// Remove `memory.events.local` in place, which is not there by default, like
+    /// in the root cgroup and where the memory controller is not enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix::{self, Cgroup, MemoryEvents};
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_events_local(MemoryEvents::new()))?;
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.clear_memory_events_local(); })?;
+    /// assert!(!fs.exists(b"/sys/fs/cgroup/app.slice/memory.events.local"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_memory_events_local(&mut self) -> &mut Self {
+        self.memory_events_local = None;
         self
     }
 
@@ -1049,7 +1190,7 @@ impl SysFs {
         mount.changed(state, &[], &[name])
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/online`, given in any order.
+    /// Set `<mount>/devices/system/cpu/online`, given in any order.
     ///
     /// # Errors
     ///
@@ -1063,20 +1204,46 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
+    /// sysfs.set_online_cpus(&[0, 1, 2, 3])?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/online")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0-3\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_online_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
+    pub fn set_online_cpus(&self, cpus: &[usize]) -> io::Result<()> {
         let mut state = guard(&self.inner);
-        state.online_cpus = cpus.map(Arc::from);
+        state.online_cpus = Some(Arc::from(cpus));
         self.changed(&state, b"devices")
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/possible`, given in any order.
+    /// Remove `<mount>/devices/system/cpu/online`, which is not there to begin
+    /// with. The directories that it is in go along with it if nothing else is in
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_online_cpus(&[0, 1])?;
+    /// sysfs.clear_online_cpus()?;
+    /// assert!(!fs.exists(b"/sys/devices"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_online_cpus(&self) -> io::Result<()> {
+        let mut state = guard(&self.inner);
+        state.online_cpus = None;
+        self.changed(&state, b"devices")
+    }
+
+    /// Set `<mount>/devices/system/cpu/possible`, given in any order.
     ///
     /// # Errors
     ///
@@ -1090,20 +1257,46 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_possible_cpus(Some(&[0, 2, 3, 5]))?;
+    /// sysfs.set_possible_cpus(&[0, 2, 3, 5])?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/possible")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0,2-3,5\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_possible_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
+    pub fn set_possible_cpus(&self, cpus: &[usize]) -> io::Result<()> {
         let mut state = guard(&self.inner);
-        state.possible_cpus = cpus.map(Arc::from);
+        state.possible_cpus = Some(Arc::from(cpus));
         self.changed(&state, b"devices")
     }
 
-    /// Set or remove `<mount>/devices/system/cpu/present`, given in any order.
+    /// Remove `<mount>/devices/system/cpu/possible`, which is not there to begin
+    /// with. The directories that it is in go along with it if nothing else is in
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_possible_cpus(&[0, 1])?;
+    /// sysfs.clear_possible_cpus()?;
+    /// assert!(!fs.exists(b"/sys/devices"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_possible_cpus(&self) -> io::Result<()> {
+        let mut state = guard(&self.inner);
+        state.possible_cpus = None;
+        self.changed(&state, b"devices")
+    }
+
+    /// Set `<mount>/devices/system/cpu/present`, given in any order.
     ///
     /// # Errors
     ///
@@ -1117,16 +1310,42 @@ impl SysFs {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_present_cpus(Some(&[0, 1]))?;
+    /// sysfs.set_present_cpus(&[0, 1])?;
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/devices/system/cpu/present")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "0-1\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_present_cpus(&self, cpus: Option<&[usize]>) -> io::Result<()> {
+    pub fn set_present_cpus(&self, cpus: &[usize]) -> io::Result<()> {
         let mut state = guard(&self.inner);
-        state.present_cpus = cpus.map(Arc::from);
+        state.present_cpus = Some(Arc::from(cpus));
+        self.changed(&state, b"devices")
+    }
+
+    /// Remove `<mount>/devices/system/cpu/present`, which is not there to begin
+    /// with. The directories that it is in go along with it if nothing else is in
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the filesystem can't be made to match, which is not expected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use terrarium::unix;
+    ///
+    /// let fs = unix::Memory::new();
+    /// let sysfs = fs.add_sysfs(b"/sys")?;
+    /// sysfs.set_present_cpus(&[0, 1])?;
+    /// sysfs.clear_present_cpus()?;
+    /// assert!(!fs.exists(b"/sys/devices"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clear_present_cpus(&self) -> io::Result<()> {
+        let mut state = guard(&self.inner);
+        state.present_cpus = None;
         self.changed(&state, b"devices")
     }
 
@@ -1192,7 +1411,7 @@ impl SysFs {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_memory_current(100))?;
-    /// assert!(sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(Some(200)); })?);
+    /// assert!(sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_memory_current(200); })?);
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/memory.current")?.read_to_string(&mut text)?;

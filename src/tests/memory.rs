@@ -2317,10 +2317,10 @@ mod room {
         let fs = unix::Memory::new();
         let procfs = fs.add_procfs(b"/proc").unwrap();
         procfs
-            .set_memory_info(Some(unix::MemoryInfo::new(2048, 1024)))
+            .set_memory_info(unix::MemoryInfo::new(2048, 1024))
             .unwrap();
         let sysfs = fs.add_sysfs(b"/sys").unwrap();
-        sysfs.set_online_cpus(Some(&[0])).unwrap();
+        sysfs.set_online_cpus(&[0]).unwrap();
 
         for (path, magic) in [
             (&b"/proc"[..], 0x9fa0),

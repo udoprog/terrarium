@@ -806,7 +806,7 @@ mod public {
         /// let fs = unix::Memory::new();
         /// let procfs = fs.add_procfs(b"/proc")?;
         /// procfs.insert_process(10, Process::new().with_parent_pid(1).with_args(["/bin/sh"]))?;
-        /// procfs.set_current_pid(Some(10))?;
+        /// procfs.set_current_pid(10)?;
         ///
         /// let mut stat = String::new();
         /// fs.open(b"/proc/self/stat")?.read_to_string(&mut stat)?;
@@ -841,7 +841,7 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// let sysfs = fs.add_sysfs(b"/sys")?;
-        /// sysfs.set_online_cpus(Some(&[0, 1, 2, 3]))?;
+        /// sysfs.set_online_cpus(&[0, 1, 2, 3])?;
         ///
         /// let mut cpus = String::new();
         /// fs.open(b"/sys/devices/system/cpu/online")?.read_to_string(&mut cpus)?;
