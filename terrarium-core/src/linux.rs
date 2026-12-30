@@ -21,7 +21,7 @@ use crate::unix::{DiskQuota, StatFs};
 /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
 ///
 /// let fs = Filesystem::from(Real::new());
-/// assert_eq!(fs.statfs("/proc")?.f_type(), PROC_SUPER_MAGIC);
+/// assert_eq!(fs.statfs("/proc")?.fs_type(), PROC_SUPER_MAGIC);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub trait FilesystemExt: Sealed {
@@ -42,7 +42,7 @@ pub trait FilesystemExt: Sealed {
     ///
     /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
     ///
-    /// assert_eq!(Real::new().statfs("/proc")?.f_type(), PROC_SUPER_MAGIC);
+    /// assert_eq!(Real::new().statfs("/proc")?.fs_type(), PROC_SUPER_MAGIC);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
@@ -72,7 +72,7 @@ pub trait FilesystemExt: Sealed {
     /// use terrarium::linux::FilesystemExt;
     ///
     /// let quota = Real::new().user_quota("/home", 1000)?;
-    /// println!("{} bytes used", quota.dqb_curspace());
+    /// println!("{} bytes used", quota.used());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {

@@ -2149,17 +2149,17 @@ mod room {
     /// How many blocks are in use on the filesystem that a path is on.
     fn used(fs: &unix::Memory, path: &[u8]) -> u64 {
         let stat = fs.statvfs(path).unwrap();
-        assert_eq!(stat.frsize(), BLOCK);
-        stat.blocks() - stat.bfree()
+        assert_eq!(stat.fragment_size(), BLOCK);
+        stat.blocks() - stat.blocks_free()
     }
 
     #[test]
     fn follows_what_is_in_files() {
         let fs = unix::Memory::new();
         let stat = fs.statvfs(b"/").unwrap();
-        assert_eq!(stat.blocks() * stat.frsize(), 1 << 40);
+        assert_eq!(stat.blocks() * stat.fragment_size(), 1 << 40);
         assert_eq!(
-            (stat.bfree(), stat.bavail()),
+            (stat.blocks_free(), stat.blocks_available()),
             (stat.blocks(), stat.blocks())
         );
 
@@ -2223,7 +2223,7 @@ mod room {
         let fs = unix::Memory::new();
         let room = || {
             let stat = fs.statvfs(b"/").unwrap();
-            (stat.blocks(), stat.bfree(), stat.bavail())
+            (stat.blocks(), stat.blocks_free(), stat.blocks_available())
         };
 
         // Only whole blocks can be used.
@@ -2258,12 +2258,12 @@ mod room {
         for path in [&b"/mnt"[..], b"/link", b"/mnt/dir", b"/mnt/dir/file"] {
             assert_eq!(used(&fs, path), 1);
             assert_eq!(fs.statvfs(path).unwrap().blocks(), 10);
-            assert_eq!(fs.statfs(path).unwrap().f_type(), TMPFS_MAGIC);
-            assert_eq!(fs.user_quota(path, 1).unwrap().dqb_curspace(), 0);
+            assert_eq!(fs.statfs(path).unwrap().fs_type(), TMPFS_MAGIC);
+            assert_eq!(fs.user_quota(path, 1).unwrap().used(), 0);
         }
 
         assert_eq!(fs.statvfs(b"/").unwrap().blocks() * BLOCK, 1 << 40);
-        assert_eq!(fs.statfs(b"/").unwrap().f_type(), EXT4_SUPER_MAGIC);
+        assert_eq!(fs.statfs(b"/").unwrap().fs_type(), EXT4_SUPER_MAGIC);
         no_quota(fs.user_quota(b"/", 1));
     }
 
@@ -2293,19 +2293,19 @@ mod room {
         fs.set_user_quota(b"/", 1000, quota).unwrap();
 
         let quota = fs.user_quota(b"/file", 1000).unwrap();
-        assert_eq!(quota.dqb_bhardlimit() * 1024, 24 * GIB);
-        assert_eq!(quota.dqb_bsoftlimit(), 2);
-        assert_eq!(quota.dqb_curspace(), 20 * GIB + BLOCK);
+        assert_eq!(quota.hard_limit(), 24 * GIB);
+        assert_eq!(quota.soft_limit(), 2048);
+        assert_eq!(quota.used(), 20 * GIB + BLOCK);
         no_quota(fs.user_quota(b"/", 1001));
 
         fs.put(b"/file", &[0; 4097]).unwrap();
         let quota = fs.user_quota(b"/", 1000).unwrap();
-        assert_eq!(quota.dqb_curspace(), 20 * GIB + 2 * BLOCK);
+        assert_eq!(quota.used(), 20 * GIB + 2 * BLOCK);
 
         fs.set_user_quota(b"/", 1000, QuotaConfig::new()).unwrap();
         let quota = fs.user_quota(b"/", 1000).unwrap();
-        assert_eq!((quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()), (0, 0));
-        assert_eq!(quota.dqb_curspace(), 2 * BLOCK);
+        assert_eq!((quota.hard_limit(), quota.soft_limit()), (0, 0));
+        assert_eq!(quota.used(), 2 * BLOCK);
 
         fs.clear_user_quota(b"/", 1000).unwrap();
         fs.clear_user_quota(b"/", 1000).unwrap();
@@ -2316,7 +2316,7 @@ mod room {
     fn virtual_mounts() {
         let fs = unix::Memory::new();
         let procfs = fs.add_procfs(b"/proc").unwrap();
-        procfs.set_meminfo(Some(unix::MemInfo::new(2048, 1024)));
+        procfs.set_memory_info(Some(unix::MemoryInfo::new(2048, 1024)));
         let sysfs = fs.add_sysfs(b"/sys").unwrap();
         sysfs.set_online_cpus(Some(&[0]));
 
@@ -2327,8 +2327,11 @@ mod room {
             (b"/sys/devices/system/cpu/online", 0x6265_6572),
         ] {
             let stat = fs.statvfs(path).unwrap();
-            assert_eq!((stat.blocks(), stat.bfree(), stat.bavail()), (0, 0, 0));
-            assert_eq!(fs.statfs(path).unwrap().f_type(), magic);
+            assert_eq!(
+                (stat.blocks(), stat.blocks_free(), stat.blocks_available()),
+                (0, 0, 0)
+            );
+            assert_eq!(fs.statfs(path).unwrap().fs_type(), magic);
             assert_eq!(fs.user_quota(path, 0).unwrap_err().kind(), Unsupported);
 
             let denied = |result: std::io::Result<()>| {
@@ -2380,13 +2383,13 @@ mod room {
         let inner = unix::Memory::from(fs.clone());
         inner.set_capacity(b"/", 10 * BLOCK).unwrap();
         inner.set_user_quota(b"/", 1, QuotaConfig::new()).unwrap();
-        assert_eq!(fs.statvfs("/file").unwrap().bfree(), 9);
+        assert_eq!(fs.statvfs("/file").unwrap().blocks_free(), 9);
 
         #[cfg(target_os = "linux")]
         {
             use crate::linux::FilesystemExt;
-            assert_eq!(fs.statfs("/file").unwrap().f_type(), 0x0102_1994);
-            assert_eq!(fs.user_quota("/file", 1).unwrap().dqb_curspace(), 0);
+            assert_eq!(fs.statfs("/file").unwrap().fs_type(), 0x0102_1994);
+            assert_eq!(fs.user_quota("/file", 1).unwrap().used(), 0);
         }
     }
 }

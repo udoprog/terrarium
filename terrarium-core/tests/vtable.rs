@@ -92,12 +92,17 @@ static UNIX: backend::unix::VTable = UNIX_BUILDER
     .now(|_| unix::SystemTime::from_secs(42))
     .metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
     .symlink_metadata(|pointer, _| Ok(unix::Metadata::from_stat(stat(unsafe { get(pointer) }))))
-    .statvfs(|_, _| Ok(StatVfs::new(1).with_blocks(2).with_bfree(3).with_bavail(4)))
+    .statvfs(|_, _| {
+        Ok(StatVfs::new(1)
+            .with_blocks(2)
+            .with_blocks_free(3)
+            .with_blocks_available(4))
+    })
     .statfs(|_, _| Ok(StatFs::new(5)))
     .user_quota(|_, _, uid| {
         Ok(DiskQuota::new(uid.into())
-            .with_dqb_bhardlimit(6)
-            .with_dqb_bsoftlimit(7))
+            .with_hard_limit(6)
+            .with_soft_limit(7))
     })
     .build();
 
@@ -298,12 +303,12 @@ fn what_entries_give() {
     let rules = fs.rules();
     assert!(rules.set_created() && !rules.case_sensitive() && !rules.full_case_folding());
     let room = fs.statvfs("/a").unwrap();
-    assert_eq!((room.frsize(), room.blocks()), (1, 2));
-    assert_eq!((room.bfree(), room.bavail()), (3, 4));
-    assert_eq!(fs.statfs("/a").unwrap().f_type(), 5);
+    assert_eq!((room.fragment_size(), room.blocks()), (1, 2));
+    assert_eq!((room.blocks_free(), room.blocks_available()), (3, 4));
+    assert_eq!(fs.statfs("/a").unwrap().fs_type(), 5);
     let quota = fs.user_quota("/a", 8).unwrap();
-    assert_eq!((quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()), (6, 7));
-    assert_eq!(quota.dqb_curspace(), 8);
+    assert_eq!((quota.hard_limit(), quota.soft_limit()), (6, 7));
+    assert_eq!(quota.used(), 8);
 
     let fs = unsafe { windows::Filesystem::from_raw(erase(&value), &WINDOWS) };
     assert!(fs.metadata(w(r"C:\a")).unwrap().is_dir());
@@ -381,8 +386,8 @@ fn given_paths() {
     #[cfg(target_os = "linux")]
     {
         use terrarium_core::linux::FilesystemExt;
-        assert_eq!(fs.statfs("a").unwrap().f_type(), 5);
-        assert_eq!(fs.user_quota("a", 8).unwrap().dqb_curspace(), 8);
+        assert_eq!(fs.statfs("a").unwrap().fs_type(), 5);
+        assert_eq!(fs.user_quota("a", 8).unwrap().used(), 8);
     }
     let other = fs.clone();
     assert!(terrarium_core::Filesystem::ptr_eq(&fs, &other));

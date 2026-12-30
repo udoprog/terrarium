@@ -634,11 +634,11 @@ fn room() {
     fs.symlink(b"missing", &link).unwrap();
 
     let of_dir = fs.statvfs(&root).unwrap();
-    assert!(of_dir.frsize() > 0);
-    assert!(of_dir.bfree() <= of_dir.blocks());
+    assert!(of_dir.fragment_size() > 0);
+    assert!(of_dir.blocks_free() <= of_dir.blocks());
 
     let of_file = fs.statvfs(&file).unwrap();
-    assert_eq!(of_file.frsize(), of_dir.frsize());
+    assert_eq!(of_file.fragment_size(), of_dir.fragment_size());
 
     assert_eq!(
         fs.statvfs(join(&root, b"missing")).unwrap_err().kind(),
@@ -660,8 +660,8 @@ fn types_of_filesystems() {
     let of_dir = fs.statfs(&root).unwrap();
     assert_eq!(fs.statfs(&file).unwrap(), of_dir);
     // Every one of them fits, unless it was taken to be negative.
-    assert!(u32::try_from(of_dir.f_type()).is_ok());
-    assert_eq!(fs.statfs(&link).unwrap().f_type(), 0x9fa0);
+    assert!(u32::try_from(of_dir.fs_type()).is_ok());
+    assert_eq!(fs.statfs(&link).unwrap().fs_type(), 0x9fa0);
 
     let missing = fs.statfs(join(&root, b"missing")).unwrap_err();
     assert_eq!(missing.kind(), NotFound);
@@ -685,7 +685,7 @@ fn quotas() {
     let uid = unsafe { libc::getuid() };
     let limits = |path: &[u8]| {
         fs.user_quota(path, uid)
-            .map(|quota| (quota.dqb_bhardlimit(), quota.dqb_bsoftlimit()))
+            .map(|quota| (quota.hard_limit(), quota.soft_limit()))
             .map_err(|error| error.raw_os_error().unwrap())
     };
 

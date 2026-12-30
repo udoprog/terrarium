@@ -792,8 +792,8 @@ impl unix::Real {
     ///
     /// let fs = unix::Real::new();
     /// let stat = fs.statvfs(b"/")?;
-    /// assert!(stat.frsize() > 0);
-    /// assert!(stat.bfree() <= stat.blocks());
+    /// assert!(stat.fragment_size() > 0);
+    /// assert!(stat.blocks_free() <= stat.blocks());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
@@ -815,7 +815,7 @@ impl unix::Real {
     /// const PROC_SUPER_MAGIC: u64 = 0x9fa0;
     ///
     /// let fs = unix::Real::new();
-    /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
+    /// assert_eq!(fs.statfs(b"/proc")?.fs_type(), PROC_SUPER_MAGIC);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
@@ -836,7 +836,7 @@ impl unix::Real {
     ///
     /// let fs = unix::Real::new();
     /// let quota = fs.user_quota(b"/home", 1000)?;
-    /// println!("{} bytes used", quota.dqb_curspace());
+    /// println!("{} bytes used", quota.used());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {

@@ -983,15 +983,15 @@ fn path_statvfs(path: &Path) -> io::Result<StatVfs> {
     // SAFETY: It succeeded, so it was written to.
     let out = unsafe { out.assume_init() };
 
-    let frsize = match out.f_frsize as u64 {
+    let fragment_size = match out.f_frsize as u64 {
         0 => out.f_bsize as u64,
-        frsize => frsize,
+        fragment_size => fragment_size,
     };
 
-    Ok(StatVfs::new(frsize)
+    Ok(StatVfs::new(fragment_size)
         .with_blocks(out.f_blocks as u64)
-        .with_bfree(out.f_bfree as u64)
-        .with_bavail(out.f_bavail as u64))
+        .with_blocks_free(out.f_bfree as u64)
+        .with_blocks_available(out.f_bavail as u64))
 }
 
 #[cfg(target_os = "linux")]
@@ -1051,6 +1051,9 @@ fn user_quota(path: &Path, uid: u32) -> io::Result<DiskQuota> {
     /// Which libc does not have.
     const USRQUOTA: c_int = 0;
 
+    /// What limits are counted in, in bytes, on any filesystem.
+    const QUOTA_BLOCK: u64 = 1024;
+
     // This neither needs permission to read it, nor waits for the other end of a
     // FIFO.
     let fd = open_path(path, libc::O_PATH, 0)?;
@@ -1072,8 +1075,8 @@ fn user_quota(path: &Path, uid: u32) -> io::Result<DiskQuota> {
     let out = unsafe { out.assume_init() };
 
     Ok(DiskQuota::new(out.dqb_curspace)
-        .with_dqb_bhardlimit(out.dqb_bhardlimit)
-        .with_dqb_bsoftlimit(out.dqb_bsoftlimit))
+        .with_hard_limit(out.dqb_bhardlimit.saturating_mul(QUOTA_BLOCK))
+        .with_soft_limit(out.dqb_bsoftlimit.saturating_mul(QUOTA_BLOCK)))
 }
 
 #[cfg(not(target_os = "linux"))]

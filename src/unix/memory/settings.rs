@@ -24,7 +24,7 @@ pub(super) const fn allocated(len: u64) -> u64 {
 pub(super) struct Settings {
     pub(super) capacity: u64,
     pub(super) reserved: u64,
-    pub(super) f_type: u64,
+    pub(super) fs_type: u64,
     /// By the user that has it.
     pub(super) quotas: HashMap<u32, QuotaConfig>,
 }
@@ -34,7 +34,7 @@ impl Default for Settings {
         Self {
             capacity: 1 << 40,
             reserved: 0,
-            f_type: TMPFS_MAGIC,
+            fs_type: TMPFS_MAGIC,
             quotas: HashMap::new(),
         }
     }
@@ -44,13 +44,13 @@ impl Settings {
     /// How much room there is with this many bytes of blocks in use.
     pub(super) const fn statvfs(&self, used: u64) -> StatVfs {
         let blocks = self.capacity / BLOCK;
-        let bfree = blocks.saturating_sub(used.div_ceil(BLOCK));
-        let bavail = bfree.saturating_sub(self.reserved.div_ceil(BLOCK));
+        let blocks_free = blocks.saturating_sub(used.div_ceil(BLOCK));
+        let blocks_available = blocks_free.saturating_sub(self.reserved.div_ceil(BLOCK));
 
         StatVfs::new(BLOCK)
             .with_blocks(blocks)
-            .with_bfree(bfree)
-            .with_bavail(bavail)
+            .with_blocks_free(blocks_free)
+            .with_blocks_available(blocks_available)
     }
 }
 
@@ -80,8 +80,8 @@ pub(super) const NO_ROOM: StatVfs = StatVfs::new(BLOCK);
 /// fs.set_user_quota(b"/", 1000, quota)?;
 ///
 /// let quota = fs.user_quota(b"/", 1000)?;
-/// assert_eq!(quota.dqb_bhardlimit() * 1024, 24 << 30);
-/// assert_eq!(quota.dqb_curspace(), (20 << 30) + 4096);
+/// assert_eq!(quota.hard_limit(), 24 << 30);
+/// assert_eq!(quota.used(), (20 << 30) + 4096);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl QuotaConfig {
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 0);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), 0);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -123,7 +123,7 @@ impl QuotaConfig {
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), 1 << 20);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -143,7 +143,7 @@ impl QuotaConfig {
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_soft_limit(1 << 20))?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bsoftlimit(), 1024);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.soft_limit(), 1 << 20);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -162,7 +162,7 @@ impl QuotaConfig {
     ///
     /// let fs = unix::Memory::new();
     /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_used_elsewhere(20 << 30))?;
-    /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_curspace(), 20 << 30);
+    /// assert_eq!(fs.user_quota(b"/", 1000)?.used(), 20 << 30);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
@@ -174,7 +174,12 @@ impl QuotaConfig {
     /// What it is with this many bytes of blocks in use by files.
     pub(super) const fn disk_quota(&self, used: u64) -> DiskQuota {
         DiskQuota::new(self.used_elsewhere.saturating_add(used))
-            .with_dqb_bhardlimit(self.hard_limit.div_ceil(QUOTA_BLOCK))
-            .with_dqb_bsoftlimit(self.soft_limit.div_ceil(QUOTA_BLOCK))
+            .with_hard_limit(whole_blocks(self.hard_limit))
+            .with_soft_limit(whole_blocks(self.soft_limit))
     }
+}
+
+/// A limit in bytes, rounded up to the blocks it is counted in.
+const fn whole_blocks(bytes: u64) -> u64 {
+    bytes.div_ceil(QUOTA_BLOCK).saturating_mul(QUOTA_BLOCK)
 }

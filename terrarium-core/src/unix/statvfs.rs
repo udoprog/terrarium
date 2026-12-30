@@ -3,27 +3,27 @@
 /// How much room there is on the filesystem that something is on, which is what
 /// [`unix::Filesystem::statvfs`] gives and `struct statvfs` in C.
 ///
-/// Room is counted in blocks of [`Self::frsize`] bytes.
+/// Room is counted in blocks of [`Self::fragment_size`] bytes.
 ///
 /// [`unix::Filesystem::statvfs`]: crate::unix::Filesystem::statvfs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatVfs {
-    frsize: u64,
+    fragment_size: u64,
     blocks: u64,
-    bfree: u64,
-    bavail: u64,
+    blocks_free: u64,
+    blocks_available: u64,
 }
 
 impl StatVfs {
     /// There are no blocks until they are set.
     #[doc(hidden)]
     #[must_use]
-    pub const fn new(frsize: u64) -> Self {
+    pub const fn new(fragment_size: u64) -> Self {
         Self {
-            frsize,
+            fragment_size,
             blocks: 0,
-            bfree: 0,
-            bavail: 0,
+            blocks_free: 0,
+            blocks_available: 0,
         }
     }
 
@@ -36,44 +36,44 @@ impl StatVfs {
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_bfree(mut self, bfree: u64) -> Self {
-        self.bfree = bfree;
+    pub const fn with_blocks_free(mut self, blocks_free: u64) -> Self {
+        self.blocks_free = blocks_free;
         self
     }
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_bavail(mut self, bavail: u64) -> Self {
-        self.bavail = bavail;
+    pub const fn with_blocks_available(mut self, blocks_available: u64) -> Self {
+        self.blocks_available = blocks_available;
         self
     }
 
     /// How large a block is in bytes, which is `f_frsize` in C, or `f_bsize`
     /// where that is zero.
     #[must_use]
-    pub const fn frsize(&self) -> u64 {
-        self.frsize
+    pub const fn fragment_size(&self) -> u64 {
+        self.fragment_size
     }
 
-    /// How many blocks there are, in units of [`Self::frsize`], which is
+    /// How many blocks there are, in units of [`Self::fragment_size`], which is
     /// `f_blocks` in C.
     #[must_use]
     pub const fn blocks(&self) -> u64 {
         self.blocks
     }
 
-    /// How many blocks are free, in units of [`Self::frsize`], which is
+    /// How many blocks are free, in units of [`Self::fragment_size`], which is
     /// `f_bfree` in C.
     #[must_use]
-    pub const fn bfree(&self) -> u64 {
-        self.bfree
+    pub const fn blocks_free(&self) -> u64 {
+        self.blocks_free
     }
 
     /// How many blocks are free to users without privileges, in units of
-    /// [`Self::frsize`], which is `f_bavail` in C.
+    /// [`Self::fragment_size`], which is `f_bavail` in C.
     #[must_use]
-    pub const fn bavail(&self) -> u64 {
-        self.bavail
+    pub const fn blocks_available(&self) -> u64 {
+        self.blocks_available
     }
 }
 
@@ -83,20 +83,20 @@ impl StatVfs {
 /// [`unix::Filesystem::statfs`]: crate::unix::Filesystem::statfs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatFs {
-    f_type: u64,
+    fs_type: u64,
 }
 
 impl StatFs {
     #[doc(hidden)]
     #[must_use]
-    pub const fn new(f_type: u64) -> Self {
-        Self { f_type }
+    pub const fn new(fs_type: u64) -> Self {
+        Self { fs_type }
     }
 
     /// What type of filesystem it is, which is `f_type` in C, such as
     /// `BTRFS_SUPER_MAGIC`.
     #[must_use]
-    pub const fn f_type(&self) -> u64 {
-        self.f_type
+    pub const fn fs_type(&self) -> u64 {
+        self.fs_type
     }
 }

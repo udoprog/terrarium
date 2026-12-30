@@ -97,8 +97,8 @@ pub trait FilesystemExt: Sealed {
     ///
     /// let fs = Filesystem::from(Real::new());
     /// let stat = fs.statvfs("/")?;
-    /// assert!(stat.frsize() > 0);
-    /// assert!(stat.bfree() <= stat.blocks());
+    /// assert!(stat.fragment_size() > 0);
+    /// assert!(stat.blocks_free() <= stat.blocks());
     /// # Ok::<(), std::io::Error>(())
     /// ```
     fn statvfs(&self, path: impl AsRef<std::path::Path>) -> io::Result<StatVfs> {

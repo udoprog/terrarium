@@ -3083,7 +3083,7 @@ impl Staged {
     /// let base = unix::Memory::new();
     /// base.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
     /// let staged = unix::Staged::new(base);
-    /// assert_eq!(staged.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
+    /// assert_eq!(staged.user_quota(b"/", 1000)?.hard_limit(), 1 << 20);
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {

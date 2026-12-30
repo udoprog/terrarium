@@ -4509,8 +4509,8 @@ fn room_below() {
             staged.statvfs(path).unwrap(),
             base.statvfs(b"/mnt").unwrap()
         );
-        assert_eq!(staged.statfs(path).unwrap().f_type(), 1);
-        assert_eq!(staged.user_quota(path, 1).unwrap().dqb_curspace(), 1);
+        assert_eq!(staged.statfs(path).unwrap().fs_type(), 1);
+        assert_eq!(staged.user_quota(path, 1).unwrap().used(), 1);
     }
 
     for path in [&b"/"[..], b"/outside"] {
@@ -4527,7 +4527,7 @@ fn room_below() {
 
     let before = staged.statvfs(b"/mnt").unwrap();
     staged.apply().unwrap();
-    assert!(staged.statvfs(b"/mnt").unwrap().bfree() < before.bfree());
+    assert!(staged.statvfs(b"/mnt").unwrap().blocks_free() < before.blocks_free());
 }
 
 #[cfg(unix)]

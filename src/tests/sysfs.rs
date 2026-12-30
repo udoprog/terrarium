@@ -89,14 +89,14 @@ fn cgroup_hierarchy_and_dynamic_edits() {
             b"/user.slice/user@1000.service/app.slice",
             Cgroup::default()
                 .with_controllers(["cpu", "memory", "pids"])
-                .with_procs(&[100, 101])
+                .with_processes(&[100, 101])
                 .with_memory_current(1000)
                 .with_memory_max(MemoryLimit::bytes(900))
                 .with_memory_stat(
                     MemoryStat::new()
-                        .with_anon(500)
+                        .with_anonymous(500)
                         .with_file(450)
-                        .with_shmem(150)
+                        .with_shared(150)
                         .with_entry("slab", 128)
                 )
                 .with_memory_events(
@@ -411,8 +411,8 @@ fn memory_stat_has_one_counter_for_each_name() {
     let stat = MemoryStat::new()
         .with_entry("active_anon", 5)
         .with_entry("shmem", 1)
-        .with_shmem(2)
-        .with_anon(3)
+        .with_shared(2)
+        .with_anonymous(3)
         .with_entry("anon", 4);
     sysfs.set_cgroup(b"app", Cgroup::new().with_memory_stat(stat));
 

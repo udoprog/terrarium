@@ -5,56 +5,56 @@
 ///
 /// [`unix::Filesystem::user_quota`]: crate::unix::Filesystem::user_quota
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_field_names, reason = "they are called this in C")]
 pub struct DiskQuota {
-    dqb_bhardlimit: u64,
-    dqb_bsoftlimit: u64,
-    dqb_curspace: u64,
+    hard_limit: u64,
+    soft_limit: u64,
+    used: u64,
 }
 
 impl DiskQuota {
     /// There are no limits until they are set.
     #[doc(hidden)]
     #[must_use]
-    pub const fn new(dqb_curspace: u64) -> Self {
+    pub const fn new(used: u64) -> Self {
         Self {
-            dqb_bhardlimit: 0,
-            dqb_bsoftlimit: 0,
-            dqb_curspace,
+            hard_limit: 0,
+            soft_limit: 0,
+            used,
         }
     }
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_dqb_bhardlimit(mut self, dqb_bhardlimit: u64) -> Self {
-        self.dqb_bhardlimit = dqb_bhardlimit;
+    pub const fn with_hard_limit(mut self, hard_limit: u64) -> Self {
+        self.hard_limit = hard_limit;
         self
     }
 
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_dqb_bsoftlimit(mut self, dqb_bsoftlimit: u64) -> Self {
-        self.dqb_bsoftlimit = dqb_bsoftlimit;
+    pub const fn with_soft_limit(mut self, soft_limit: u64) -> Self {
+        self.soft_limit = soft_limit;
         self
     }
 
-    /// How much can be used at most, in blocks of 1024 bytes, or zero if there
-    /// is no limit, which is `dqb_bhardlimit` in C.
+    /// How much can be used at most, in bytes, or zero if there is no limit,
+    /// which is `dqb_bhardlimit` in C, where it is in blocks of 1024 bytes.
     #[must_use]
-    pub const fn dqb_bhardlimit(&self) -> u64 {
-        self.dqb_bhardlimit
+    pub const fn hard_limit(&self) -> u64 {
+        self.hard_limit
     }
 
-    /// How much can be used before it is only allowed for a while, in blocks of
-    /// 1024 bytes, or zero if there is no limit, which is `dqb_bsoftlimit` in C.
+    /// How much can be used before it is only allowed for a while, in bytes, or
+    /// zero if there is no limit, which is `dqb_bsoftlimit` in C, where it is in
+    /// blocks of 1024 bytes.
     #[must_use]
-    pub const fn dqb_bsoftlimit(&self) -> u64 {
-        self.dqb_bsoftlimit
+    pub const fn soft_limit(&self) -> u64 {
+        self.soft_limit
     }
 
     /// How much is used, in bytes, which is `dqb_curspace` in C.
     #[must_use]
-    pub const fn dqb_curspace(&self) -> u64 {
-        self.dqb_curspace
+    pub const fn used(&self) -> u64 {
+        self.used
     }
 }

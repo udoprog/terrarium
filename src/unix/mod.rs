@@ -75,8 +75,8 @@ pub use self::memory::{CaseFolding, Memory, QuotaConfig, TrailingSeparators};
 #[cfg(feature = "memory")]
 #[cfg_attr(docsrs, doc(cfg(feature = "memory")))]
 pub use self::procfs::{
-    LoadAvg, LockAccess, LockKind, LockMode, MemInfo, MemoryPressure, ProcFs, ProcLock, ProcStat,
-    Process, Stall, Tcp6Entry, TcpEntry,
+    LoadAverage, LockAccess, LockKind, LockMode, MemoryInfo, MemoryPressure, ProcFs, ProcLock,
+    ProcStat, Process, Stall, Tcp6Entry, TcpEntry,
 };
 #[cfg(unix)]
 pub use self::real::Real;

@@ -73,14 +73,14 @@ use crate::unix::{Path, PathBuf};
 ///
 /// ```
 /// use std::io::Read;
-/// use terrarium::unix::{self, MemInfo, Process};
+/// use terrarium::unix::{self, MemoryInfo, Process};
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_meminfo(Some(MemInfo::new(16 << 30, 8 << 30)));
+/// procfs.set_memory_info(Some(MemoryInfo::new(16 << 30, 8 << 30)));
 /// procfs.insert_process(
 ///     42,
-///     Process::new().with_ppid(1).with_args(["/bin/sh", "-c", "true"]),
+///     Process::new().with_parent_pid(1).with_args(["/bin/sh", "-c", "true"]),
 /// );
 /// procfs.set_current_pid(Some(42));
 ///
@@ -140,9 +140,9 @@ enum Exe {
 /// procfs.insert_process(
 ///     12,
 ///     Process::new()
-///         .with_ppid(1)
+///         .with_parent_pid(1)
 ///         .with_args(["/bin/sh", "-c", "sleep 1"])
-///         .with_cwd(b"/work")
+///         .with_current_dir(b"/work")
 ///         .with_fd(1, b"/tmp/out"),
 /// );
 ///
@@ -188,7 +188,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(5, Process::new().with_ppid(1).with_comm("init"));
+    /// procfs.insert_process(5, Process::new().with_parent_pid(1).with_name("init"));
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/5/stat")?.read_to_string(&mut stat)?;
@@ -224,7 +224,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(10, Process::new().with_ppid(4));
+    /// procfs.insert_process(10, Process::new().with_parent_pid(4));
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/10/status")?.read_to_string(&mut status)?;
@@ -232,7 +232,7 @@ impl Process {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_ppid(mut self, ppid: u32) -> Self {
+    pub const fn with_parent_pid(mut self, ppid: u32) -> Self {
         self.ppid = ppid;
         self
     }
@@ -248,7 +248,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_ppid(10).with_pgrp(10));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(10).with_process_group(10));
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
@@ -256,7 +256,7 @@ impl Process {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_pgrp(mut self, pgrp: u32) -> Self {
+    pub const fn with_process_group(mut self, pgrp: u32) -> Self {
         self.pgrp = Some(pgrp);
         self
     }
@@ -272,7 +272,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_ppid(1).with_session(7));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_session(7));
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/12/stat")?.read_to_string(&mut stat)?;
@@ -299,7 +299,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_comm("worker"));
+    /// procfs.insert_process(8, Process::new().with_name("worker"));
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -307,7 +307,7 @@ impl Process {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn with_comm(mut self, comm: impl Into<String>) -> Self {
+    pub fn with_name(mut self, comm: impl Into<String>) -> Self {
         self.comm = Some(comm.into());
         self
     }
@@ -442,13 +442,13 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_cwd(b"/work"));
+    /// procfs.insert_process(8, Process::new().with_current_dir(b"/work"));
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/work"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Self {
+    pub fn with_current_dir(mut self, cwd: impl AsRef<Path>) -> Self {
         self.cwd = Some(cwd.as_ref().to_path_buf());
         self
     }
@@ -516,7 +516,7 @@ impl Process {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(8, Process::new().with_cpus_allowed(&[0, 1, 2, 4]));
+    /// procfs.insert_process(8, Process::new().with_allowed_cpus(&[0, 1, 2, 4]));
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
@@ -524,7 +524,7 @@ impl Process {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn with_cpus_allowed(mut self, cpus: &[usize]) -> Self {
+    pub fn with_allowed_cpus(mut self, cpus: &[usize]) -> Self {
         self.cpus_allowed = Some(cpus.to_vec());
         self
     }
@@ -560,14 +560,14 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_ppid(2); });
+    /// procfs.edit_process(8, |p| { p.set_parent_pid(2); });
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
     /// assert!(status.contains("PPid:\t2\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_ppid(&mut self, ppid: u32) -> &mut Self {
+    pub fn set_parent_pid(&mut self, ppid: u32) -> &mut Self {
         self.ppid = ppid;
         self
     }
@@ -584,14 +584,14 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_pgrp(Some(4)); });
+    /// procfs.edit_process(8, |p| { p.set_process_group(Some(4)); });
     ///
     /// let mut stat = String::new();
     /// fs.open(b"/proc/8/stat")?.read_to_string(&mut stat)?;
     /// assert!(stat.starts_with("8 () S 0 4 4 "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_pgrp(&mut self, pgrp: Option<u32>) -> &mut Self {
+    pub fn set_process_group(&mut self, pgrp: Option<u32>) -> &mut Self {
         self.pgrp = pgrp;
         self
     }
@@ -621,7 +621,7 @@ impl Process {
     }
 
     /// Update the command name (`comm`) in place, or derive it with `None`. See
-    /// [`Self::with_comm`].
+    /// [`Self::with_name`].
     ///
     /// # Examples
     ///
@@ -632,14 +632,14 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_comm(Some("renamed")); });
+    /// procfs.edit_process(8, |p| { p.set_name(Some("renamed")); });
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
     /// assert!(status.contains("Name:\trenamed\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_comm(&mut self, comm: Option<impl Into<String>>) -> &mut Self {
+    pub fn set_name(&mut self, comm: Option<impl Into<String>>) -> &mut Self {
         self.comm = comm.map(Into::into);
         self
     }
@@ -752,12 +752,12 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_cwd(Some(b"/tmp")); });
+    /// procfs.edit_process(8, |p| { p.set_current_dir(Some(b"/tmp")); });
     ///
     /// assert_eq!(fs.read_link(b"/proc/8/cwd")?, unix::Path::new("/tmp"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_cwd(&mut self, cwd: Option<impl AsRef<Path>>) -> &mut Self {
+    pub fn set_current_dir(&mut self, cwd: Option<impl AsRef<Path>>) -> &mut Self {
         self.cwd = cwd.map(|path| path.as_ref().to_path_buf());
         self
     }
@@ -798,14 +798,14 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new().with_env("KEY", "VAL"));
-    /// procfs.edit_process(8, |p| { p.clear_environ(); });
+    /// procfs.edit_process(8, |p| { p.clear_env(); });
     ///
     /// let mut env = Vec::new();
     /// fs.open(b"/proc/8/environ")?.read_to_end(&mut env)?;
     /// assert!(env.is_empty());
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn clear_environ(&mut self) -> &mut Self {
+    pub fn clear_env(&mut self) -> &mut Self {
         self.environ.clear();
         self
     }
@@ -844,14 +844,14 @@ impl Process {
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
     /// procfs.insert_process(8, Process::new());
-    /// procfs.edit_process(8, |p| { p.set_cpus_allowed(Some(&[1, 2])); });
+    /// procfs.edit_process(8, |p| { p.set_allowed_cpus(Some(&[1, 2])); });
     ///
     /// let mut status = String::new();
     /// fs.open(b"/proc/8/status")?.read_to_string(&mut status)?;
     /// assert!(status.contains("Cpus_allowed_list:\t1-2\n"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_cpus_allowed(&mut self, cpus: Option<&[usize]>) -> &mut Self {
+    pub fn set_allowed_cpus(&mut self, cpus: Option<&[usize]>) -> &mut Self {
         self.cpus_allowed = cpus.map(<[usize]>::to_vec);
         self
     }
@@ -1005,12 +1005,12 @@ impl Process {
 ///
 /// ```
 /// use std::io::Read;
-/// use terrarium::unix::{self, MemInfo};
+/// use terrarium::unix::{self, MemoryInfo};
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_meminfo(Some(
-///     MemInfo::new(32 << 30, 24 << 30).with_swap(8 << 30, 6 << 30),
+/// procfs.set_memory_info(Some(
+///     MemoryInfo::new(32 << 30, 24 << 30).with_swap(8 << 30, 6 << 30),
 /// ));
 ///
 /// let mut text = String::new();
@@ -1020,25 +1020,25 @@ impl Process {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemInfo {
+pub struct MemoryInfo {
     total: u64,
     available: u64,
     swap_total: Option<u64>,
     swap_free: Option<u64>,
 }
 
-impl MemInfo {
+impl MemoryInfo {
     /// Construct memory statistics with total and available RAM in bytes.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, MemInfo};
+    /// use terrarium::unix::{self, MemoryInfo};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1061,11 +1061,11 @@ impl MemInfo {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, MemInfo};
+    /// use terrarium::unix::{self, MemoryInfo};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap_total(2 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_total(2 << 30)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1084,11 +1084,11 @@ impl MemInfo {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, MemInfo};
+    /// use terrarium::unix::{self, MemoryInfo};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap_free(1 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap_free(1 << 30)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1107,11 +1107,11 @@ impl MemInfo {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, MemInfo};
+    /// use terrarium::unix::{self, MemoryInfo};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 4 << 30).with_swap(4 << 30, 3 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 4 << 30).with_swap(4 << 30, 3 << 30)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
@@ -1151,12 +1151,12 @@ impl MemInfo {
 ///
 /// ```
 /// use std::io::Read;
-/// use terrarium::unix::{self, LoadAvg};
+/// use terrarium::unix::{self, LoadAverage};
 ///
 /// let fs = unix::Memory::new();
 /// let procfs = fs.add_procfs(b"/proc")?;
-/// procfs.set_loadavg(Some(
-///     LoadAvg::new(0.5, 1.25, 2.0).with_entities(2, 300).with_last_pid(4321),
+/// procfs.set_load_average(Some(
+///     LoadAverage::new(0.5, 1.25, 2.0).with_entities(2, 300).with_last_pid(4321),
 /// ));
 ///
 /// let mut text = String::new();
@@ -1165,7 +1165,7 @@ impl MemInfo {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LoadAvg {
+pub struct LoadAverage {
     one: f64,
     five: f64,
     fifteen: f64,
@@ -1174,18 +1174,18 @@ pub struct LoadAvg {
     last_pid: u32,
 }
 
-impl LoadAvg {
+impl LoadAverage {
     /// Construct load averages for the 1-, 5-, and 15-minute windows.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, LoadAvg};
+    /// use terrarium::unix::{self, LoadAverage};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_loadavg(Some(LoadAvg::new(1.0, 0.5, 0.25)));
+    /// procfs.set_load_average(Some(LoadAverage::new(1.0, 0.5, 0.25)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1210,11 +1210,11 @@ impl LoadAvg {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, LoadAvg};
+    /// use terrarium::unix::{self, LoadAverage};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_loadavg(Some(LoadAvg::new(0.1, 0.2, 0.3).with_entities(3, 150)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_entities(3, 150)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -1234,11 +1234,11 @@ impl LoadAvg {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, LoadAvg};
+    /// use terrarium::unix::{self, LoadAverage};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_loadavg(Some(LoadAvg::new(0.1, 0.2, 0.3).with_last_pid(999)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.1, 0.2, 0.3).with_last_pid(999)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
@@ -2015,7 +2015,7 @@ impl LockKind {
     };
 
     /// Open file description lock (`OFDLCK`).
-    pub const OFD: Self = Self {
+    pub const OPEN_FILE_DESCRIPTION: Self = Self {
         repr: LockKindRepr::Ofd,
     };
 
@@ -2169,7 +2169,7 @@ impl ProcLock {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::OFD, LockAccess::WRITE, 5, 100)]));
+    /// procfs.set_locks(Some(vec![ProcLock::new(LockKind::OPEN_FILE_DESCRIPTION, LockAccess::WRITE, 5, 100)]));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/locks")?.read_to_string(&mut text)?;
@@ -2318,8 +2318,8 @@ fn format_locks(locks: &[ProcLock]) -> Vec<u8> {
 struct ProcState {
     current_pid: Option<u32>,
     processes: BTreeMap<u32, Process>,
-    meminfo: Option<MemInfo>,
-    loadavg: Option<LoadAvg>,
+    meminfo: Option<MemoryInfo>,
+    loadavg: Option<LoadAverage>,
     stat: Option<ProcStat>,
     memory_pressure: Option<MemoryPressure>,
     tcp: Option<Vec<TcpEntry>>,
@@ -2495,7 +2495,7 @@ impl ProcFs {
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.insert_process(12, Process::new().with_ppid(1).with_args(["/bin/sh"]));
+    /// procfs.insert_process(12, Process::new().with_parent_pid(1).with_args(["/bin/sh"]));
     /// assert!(fs.is_dir(b"/proc/12"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -2608,18 +2608,18 @@ impl ProcFs {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, MemInfo};
+    /// use terrarium::unix::{self, MemoryInfo};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_meminfo(Some(MemInfo::new(8 << 30, 6 << 30)));
+    /// procfs.set_memory_info(Some(MemoryInfo::new(8 << 30, 6 << 30)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/meminfo")?.read_to_string(&mut text)?;
     /// assert!(text.contains("MemTotal:"));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_meminfo(&self, meminfo: Option<MemInfo>) {
+    pub fn set_memory_info(&self, meminfo: Option<MemoryInfo>) {
         let mut state = guard(&self.inner);
         state.meminfo = meminfo;
     }
@@ -2630,18 +2630,18 @@ impl ProcFs {
     ///
     /// ```
     /// use std::io::Read;
-    /// use terrarium::unix::{self, LoadAvg};
+    /// use terrarium::unix::{self, LoadAverage};
     ///
     /// let fs = unix::Memory::new();
     /// let procfs = fs.add_procfs(b"/proc")?;
-    /// procfs.set_loadavg(Some(LoadAvg::new(0.25, 0.5, 0.75)));
+    /// procfs.set_load_average(Some(LoadAverage::new(0.25, 0.5, 0.75)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/proc/loadavg")?.read_to_string(&mut text)?;
     /// assert!(text.starts_with("0.25 0.50 0.75 "));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_loadavg(&self, loadavg: Option<LoadAvg>) {
+    pub fn set_load_average(&self, loadavg: Option<LoadAverage>) {
         let mut state = guard(&self.inner);
         state.loadavg = loadavg;
     }
@@ -2900,8 +2900,8 @@ impl Tree for ProcState {
     fn read_structured(&self, components: &[Name]) -> Option<Vec<u8>> {
         match components {
             [first] => match &**first {
-                b"meminfo" => self.meminfo.map(MemInfo::format),
-                b"loadavg" => self.loadavg.map(LoadAvg::format),
+                b"meminfo" => self.meminfo.map(MemoryInfo::format),
+                b"loadavg" => self.loadavg.map(LoadAverage::format),
                 b"stat" => self.stat.map(ProcStat::format),
                 b"locks" => self.locks.as_deref().map(format_locks),
                 _ => None,

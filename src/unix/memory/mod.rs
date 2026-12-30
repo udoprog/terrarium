@@ -469,7 +469,7 @@ mod public {
         /// fs.put(b"/file", b"hello")?;
         ///
         /// let stat = fs.statvfs(b"/")?;
-        /// assert_eq!((stat.blocks(), stat.bfree()), (2, 1));
+        /// assert_eq!((stat.blocks(), stat.blocks_free()), (2, 1));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_capacity(&self, path: impl AsRef<Path>, bytes: u64) -> io::Result<()> {
@@ -477,11 +477,11 @@ mod public {
         }
 
         /// Set how many of the bytes that are free on the filesystem that a path is on
-        /// only the superuser can use, which is how much less [`bavail`] is than
-        /// [`bfree`], rounded up to whole blocks. To begin with there are none.
+        /// only the superuser can use, which is how much less [`blocks_available`] is than
+        /// [`blocks_free`], rounded up to whole blocks. To begin with there are none.
         ///
-        /// [`bavail`]: StatVfs::bavail
-        /// [`bfree`]: StatVfs::bfree
+        /// [`blocks_available`]: StatVfs::blocks_available
+        /// [`blocks_free`]: StatVfs::blocks_free
         ///
         /// # Errors
         ///
@@ -499,17 +499,17 @@ mod public {
         /// fs.set_reserved(b"/", 8192)?;
         ///
         /// let stat = fs.statvfs(b"/")?;
-        /// assert_eq!((stat.bfree(), stat.bavail()), (10, 8));
+        /// assert_eq!((stat.blocks_free(), stat.blocks_available()), (10, 8));
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_reserved(&self, path: impl AsRef<Path>, bytes: u64) -> io::Result<()> {
             self.inner.set_reserved(path.as_ref(), bytes)
         }
 
-        /// Set what type of filesystem a path is on, which is the [`f_type`] that
+        /// Set what type of filesystem a path is on, which is the [`fs_type`] that
         /// [`Memory::statfs`] gives. To begin with it is that of tmpfs, `0x01021994`.
         ///
-        /// [`f_type`]: StatFs::f_type
+        /// [`fs_type`]: StatFs::fs_type
         ///
         /// # Errors
         ///
@@ -528,12 +528,12 @@ mod public {
         /// let fs = unix::Memory::new();
         /// fs.add_filesystem(b"/tmp")?;
         /// fs.set_fs_type(b"/", EXT4_SUPER_MAGIC)?;
-        /// assert_eq!(fs.statfs(b"/")?.f_type(), EXT4_SUPER_MAGIC);
-        /// assert_eq!(fs.statfs(b"/tmp")?.f_type(), TMPFS_MAGIC);
+        /// assert_eq!(fs.statfs(b"/")?.fs_type(), EXT4_SUPER_MAGIC);
+        /// assert_eq!(fs.statfs(b"/tmp")?.fs_type(), TMPFS_MAGIC);
         /// # Ok::<(), std::io::Error>(())
         /// ```
-        pub fn set_fs_type(&self, path: impl AsRef<Path>, f_type: u64) -> io::Result<()> {
-            self.inner.set_fs_type(path.as_ref(), f_type)
+        pub fn set_fs_type(&self, path: impl AsRef<Path>, fs_type: u64) -> io::Result<()> {
+            self.inner.set_fs_type(path.as_ref(), fs_type)
         }
 
         /// Give a user a quota on the filesystem that a path is on, in place of the one
@@ -552,7 +552,7 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.set_user_quota(b"/", 1000, QuotaConfig::new().with_hard_limit(1 << 20))?;
-        /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_bhardlimit(), 1024);
+        /// assert_eq!(fs.user_quota(b"/", 1000)?.hard_limit(), 1 << 20);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn set_user_quota(
@@ -805,7 +805,7 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// let procfs = fs.add_procfs(b"/proc")?;
-        /// procfs.insert_process(10, Process::new().with_ppid(1).with_args(["/bin/sh"]));
+        /// procfs.insert_process(10, Process::new().with_parent_pid(1).with_args(["/bin/sh"]));
         /// procfs.set_current_pid(Some(10));
         ///
         /// let mut stat = String::new();
@@ -1260,7 +1260,7 @@ mod public {
         /// let fs = unix::Memory::new();
         /// let before = fs.statvfs(b"/")?;
         /// fs.put(b"/file", b"hello")?;
-        /// assert_eq!(fs.statvfs(b"/")?.bfree(), before.bfree() - 1);
+        /// assert_eq!(fs.statvfs(b"/")?.blocks_free(), before.blocks_free() - 1);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn statvfs(&self, path: impl AsRef<Path>) -> io::Result<StatVfs> {
@@ -1283,7 +1283,7 @@ mod public {
         ///
         /// let fs = unix::Memory::new();
         /// fs.add_procfs(b"/proc")?;
-        /// assert_eq!(fs.statfs(b"/proc")?.f_type(), PROC_SUPER_MAGIC);
+        /// assert_eq!(fs.statfs(b"/proc")?.fs_type(), PROC_SUPER_MAGIC);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn statfs(&self, path: impl AsRef<Path>) -> io::Result<StatFs> {
@@ -1313,7 +1313,7 @@ mod public {
         /// fs.set_user_quota(b"/", 1000, QuotaConfig::new())?;
         /// fs.put(b"/file", b"hello")?;
         /// fs.set_owner(b"/file", 1000, 1000)?;
-        /// assert_eq!(fs.user_quota(b"/", 1000)?.dqb_curspace(), 4096);
+        /// assert_eq!(fs.user_quota(b"/", 1000)?.used(), 4096);
         /// # Ok::<(), std::io::Error>(())
         /// ```
         pub fn user_quota(&self, path: impl AsRef<Path>, uid: u32) -> io::Result<DiskQuota> {

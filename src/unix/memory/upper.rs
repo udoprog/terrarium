@@ -2458,8 +2458,8 @@ impl Upper {
     }
 
     #[cfg(feature = "memory")]
-    pub(crate) fn set_fs_type(&self, path: &Path, f_type: u64) -> io::Result<()> {
-        self.set_up(path, |settings| settings.f_type = f_type)
+    pub(crate) fn set_fs_type(&self, path: &Path, fs_type: u64) -> io::Result<()> {
+        self.set_up(path, |settings| settings.fs_type = fs_type)
     }
 
     #[cfg(feature = "memory")]
@@ -2501,14 +2501,14 @@ impl Upper {
         let loc = state.resolve_location(path, true)?;
 
         if let Some(mounted) = state.mounted(&loc) {
-            return Ok(StatFs::new(mounted.f_type()));
+            return Ok(StatFs::new(mounted.fs_type()));
         }
 
         let device = state.location_device(&loc)?;
 
         Ok(StatFs::new(match state.settings.get(&device) {
-            Some(settings) => settings.f_type,
-            None => Settings::default().f_type,
+            Some(settings) => settings.fs_type,
+            None => Settings::default().fs_type,
         }))
     }
 

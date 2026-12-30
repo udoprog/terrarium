@@ -504,7 +504,7 @@ impl Memory {
     ///
     /// let fs = Memory::new();
     /// let procfs = fs.add_procfs("/proc")?;
-    /// procfs.insert_process(10, Process::new().with_ppid(1).with_args(["/bin/sh"]));
+    /// procfs.insert_process(10, Process::new().with_parent_pid(1).with_args(["/bin/sh"]));
     /// procfs.set_current_pid(Some(10));
     ///
     /// assert!(fs.read_to_string("/proc/self/stat")?.starts_with("10 (sh) S 1 10 "));

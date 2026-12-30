@@ -141,9 +141,9 @@ impl MemoryLimit {
 ///     b"app.slice",
 ///     Cgroup::new().with_memory_stat(
 ///         MemoryStat::new()
-///             .with_anon(500)
+///             .with_anonymous(500)
 ///             .with_file(450)
-///             .with_shmem(150)
+///             .with_shared(150)
 ///             .with_entry("slab", 128),
 ///     ),
 /// );
@@ -194,7 +194,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_anon(512)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_anonymous(512)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -202,7 +202,7 @@ impl MemoryStat {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_anon(mut self, bytes: u64) -> Self {
+    pub const fn with_anonymous(mut self, bytes: u64) -> Self {
         self.anon = Some(bytes);
         self
     }
@@ -240,7 +240,7 @@ impl MemoryStat {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_shmem(256)));
+    /// sysfs.set_cgroup(b"", Cgroup::new().with_memory_stat(MemoryStat::new().with_shared(256)));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/memory.stat")?.read_to_string(&mut text)?;
@@ -248,7 +248,7 @@ impl MemoryStat {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub const fn with_shmem(mut self, bytes: u64) -> Self {
+    pub const fn with_shared(mut self, bytes: u64) -> Self {
         self.shmem = Some(bytes);
         self
     }
@@ -540,7 +540,7 @@ impl MemoryEvents {
 ///     b"user.slice/app.slice",
 ///     Cgroup::new()
 ///         .with_controllers(["cpu", "memory"])
-///         .with_procs(&[10, 11])
+///         .with_processes(&[10, 11])
 ///         .with_memory_current(4096)
 ///         .with_memory_max(MemoryLimit::bytes(8192)),
 /// );
@@ -618,7 +618,7 @@ impl Cgroup {
     ///
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
-    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_procs(&[100, 101]));
+    /// sysfs.set_cgroup(b"app.slice", Cgroup::new().with_processes(&[100, 101]));
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/cgroup.procs")?.read_to_string(&mut text)?;
@@ -626,8 +626,8 @@ impl Cgroup {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
-    pub fn with_procs(mut self, procs: &[u32]) -> Self {
-        self.set_procs(Some(procs));
+    pub fn with_processes(mut self, procs: &[u32]) -> Self {
+        self.set_processes(Some(procs));
         self
     }
 
@@ -689,7 +689,7 @@ impl Cgroup {
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(
     ///     b"app.slice",
-    ///     Cgroup::new().with_memory_stat(MemoryStat::new().with_anon(100)),
+    ///     Cgroup::new().with_memory_stat(MemoryStat::new().with_anonymous(100)),
     /// );
     ///
     /// let mut text = String::new();
@@ -794,14 +794,14 @@ impl Cgroup {
     /// let fs = unix::Memory::new();
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
-    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_procs(Some(&[42])); });
+    /// sysfs.edit_cgroup(b"app.slice", |cg| { cg.set_processes(Some(&[42])); });
     ///
     /// let mut text = String::new();
     /// fs.open(b"/sys/fs/cgroup/app.slice/cgroup.procs")?.read_to_string(&mut text)?;
     /// assert_eq!(text, "42\n");
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn set_procs(&mut self, procs: Option<&[u32]>) -> &mut Self {
+    pub fn set_processes(&mut self, procs: Option<&[u32]>) -> &mut Self {
         self.procs = procs.map(<[u32]>::to_vec);
         self
     }
@@ -864,7 +864,7 @@ impl Cgroup {
     /// let sysfs = fs.add_sysfs(b"/sys")?;
     /// sysfs.set_cgroup(b"app.slice", Cgroup::new());
     /// sysfs.edit_cgroup(b"app.slice", |cg| {
-    ///     cg.set_memory_stat(Some(MemoryStat::new().with_shmem(64)));
+    ///     cg.set_memory_stat(Some(MemoryStat::new().with_shared(64)));
     /// });
     ///
     /// let mut text = String::new();
