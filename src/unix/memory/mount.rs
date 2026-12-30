@@ -2,6 +2,9 @@
 //! [`SysFs`](crate::unix::SysFs) inside [`unix::Memory`](crate::unix::Memory).
 
 use core::fmt::Write as _;
+use core::ops::Bound;
+use core::time::Duration;
+use std::collections::HashMap;
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -18,6 +21,9 @@ use crate::unix::sysfs::SysFs;
 use crate::{FileId, Kind};
 
 pub(crate) type Name = Box<[u8]>;
+
+/// Raw files by where they are below the mountpoint.
+pub(crate) type Raw = BTreeMap<Vec<Name>, Arc<Vec<u8>>>;
 
 /// A read-only virtual filesystem mounted at a directory node in `Upper`.
 #[derive(Clone)]
@@ -53,6 +59,84 @@ pub(crate) struct VirtualPath {
     pub(crate) components: Vec<Name>,
 }
 
+/// What a virtual entry holds, which is what tells whether it has changed.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Content {
+    Dir(BTreeMap<Name, Kind>),
+    File(Arc<Vec<u8>>),
+    Symlink(Arc<Path>),
+}
+
+/// What a virtual filesystem is made of, where raw files take precedence over
+/// structured entries, which take precedence over the directories that raw
+/// files are in. Nothing is found below something that is not a directory.
+pub(crate) trait Tree {
+    fn raw(&self) -> &Raw;
+    fn lookup_structured(&self, path: &[Name]) -> Option<VirtualEntry>;
+    fn read_structured(&self, path: &[Name]) -> Option<Vec<u8>>;
+    fn structured_children(&self, dir: &[Name], entries: &mut BTreeMap<Name, Kind>);
+
+    /// What is at `path`, without looking at what it is in.
+    fn entry(&self, path: &[Name]) -> Option<VirtualEntry> {
+        let raw = self.raw();
+
+        if raw.contains_key(path) {
+            return Some(VirtualEntry::File);
+        }
+
+        self.lookup_structured(path).or_else(|| {
+            raw.keys()
+                .any(|key| key.len() > path.len() && key.starts_with(path))
+                .then_some(VirtualEntry::Dir)
+        })
+    }
+
+    fn lookup(&self, path: &[Name]) -> Option<VirtualEntry> {
+        for len in 1..path.len() {
+            let VirtualEntry::Dir = self.entry(path.get(..len)?)? else {
+                return None;
+            };
+        }
+
+        self.entry(path)
+    }
+
+    fn children(&self, dir: &[Name]) -> BTreeMap<Name, Kind> {
+        let mut entries = BTreeMap::new();
+
+        if !matches!(self.lookup(dir), Some(VirtualEntry::Dir)) {
+            return entries;
+        }
+
+        self.structured_children(dir, &mut entries);
+
+        for key in self.raw().keys() {
+            match key.strip_prefix(dir) {
+                Some([name]) => {
+                    entries.insert(name.clone(), Kind::File);
+                }
+                Some([name, ..]) => {
+                    entries.entry(name.clone()).or_insert(Kind::Dir);
+                }
+                _ => {}
+            }
+        }
+
+        entries
+    }
+
+    fn read(&self, path: &[Name]) -> Option<Content> {
+        Some(match self.lookup(path)? {
+            VirtualEntry::Dir => Content::Dir(self.children(path)),
+            VirtualEntry::File => Content::File(match self.raw().get(path) {
+                Some(raw) => raw.clone(),
+                None => Arc::new(self.read_structured(path)?),
+            }),
+            VirtualEntry::Symlink(target) => Content::Symlink(target),
+        })
+    }
+}
+
 impl Mount {
     fn tag(&self) -> u64 {
         match self {
@@ -61,47 +145,118 @@ impl Mount {
         }
     }
 
-    pub(crate) fn lookup(&self, components: &[Name]) -> Option<VirtualEntry> {
+    fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
         match self {
-            Self::Proc(procfs) => procfs.lookup(components),
-            Self::Sys(sysfs) => sysfs.lookup(components),
+            Self::Proc(procfs) => procfs.with_tree(f),
+            Self::Sys(sysfs) => sysfs.with_tree(f),
         }
-    }
-
-    pub(crate) fn next_child(&self, dir: &[Name], after: Option<&[u8]>) -> Option<(Name, Kind)> {
-        match self {
-            Self::Proc(procfs) => procfs.next_child(dir, after),
-            Self::Sys(sysfs) => sysfs.next_child(dir, after),
-        }
-    }
-
-    pub(crate) fn read(&self, components: &[Name]) -> Option<Vec<u8>> {
-        match self {
-            Self::Proc(procfs) => procfs.read(components),
-            Self::Sys(sysfs) => sysfs.read(components),
-        }
-    }
-
-    pub(crate) fn metadata(&self, components: &[Name], device: u64, time: Time) -> Option<Stat> {
-        let entry = self.lookup(components)?;
-        let ino = virtual_ino(self.tag(), components);
-        Some(virtual_metadata(device, ino, &entry, time))
     }
 }
 
-/// Deterministic inode number for a virtual path inside a mount, disjoint from
-/// sequential [`NodeId`] values via the top bit.
+/// When a virtual entry was first seen, and when it was last seen to hold
+/// something else.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen {
+    pub(crate) created: Time,
+    pub(crate) modified: Time,
+}
+
+/// A [`Mount`] along with the times of what has been looked at in it.
+///
+/// What it is configured through knows of no clock, so an entry gets its time
+/// when it is looked at, and keeps it for as long as it holds the same.
+pub(crate) struct Mounted {
+    mount: Mount,
+    seen: HashMap<Vec<Name>, (Content, Seen)>,
+}
+
+impl Mounted {
+    pub(crate) fn new(mount: Mount) -> Self {
+        Self {
+            mount,
+            seen: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn lookup(&self, path: &[Name]) -> Option<VirtualEntry> {
+        self.mount.with_tree(|tree| tree.lookup(path))
+    }
+
+    pub(crate) fn next_child(&self, dir: &[Name], after: Option<&[u8]>) -> Option<(Name, Kind)> {
+        let entries = self.mount.with_tree(|tree| tree.children(dir));
+        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+
+        entries
+            .range::<[u8], _>((start, Bound::Unbounded))
+            .next()
+            .map(|(name, kind)| (name.clone(), *kind))
+    }
+
+    pub(crate) fn read(&self, path: &[Name]) -> Option<Content> {
+        self.mount.with_tree(|tree| tree.read(path))
+    }
+
+    /// What is at `path` along with its times, where `now` is only called if
+    /// it is new or holds something else than when it was last looked at.
+    pub(crate) fn observe(
+        &mut self,
+        path: &[Name],
+        now: impl FnOnce() -> Time,
+    ) -> Option<(Content, Seen)> {
+        let content = self.read(path)?;
+
+        if let Some((was, seen)) = self.seen.get_mut(path) {
+            if *was != content {
+                // The length is always zero, so the time has to differ even if
+                // the clock is frozen or has been set back.
+                let next = seen.modified.checked_add(Duration::from_nanos(1));
+                seen.modified = now().max(next.unwrap_or(seen.modified));
+                *was = content.clone();
+            }
+
+            return Some((content, *seen));
+        }
+
+        let now = now();
+
+        let seen = Seen {
+            created: now,
+            modified: now,
+        };
+
+        self.seen.insert(path.to_vec(), (content.clone(), seen));
+        Some((content, seen))
+    }
+
+    /// Like [`Self::observe`], with what is known about the entry.
+    pub(crate) fn metadata(
+        &mut self,
+        path: &[Name],
+        device: u64,
+        now: impl FnOnce() -> Time,
+    ) -> Option<(Content, Stat)> {
+        let (content, seen) = self.observe(path, now)?;
+        let id = FileId::new(device, virtual_ino(self.mount.tag(), path));
+        let stat = virtual_metadata(id, &content, seen);
+        Some((content, stat))
+    }
+}
+
+/// Deterministic inode number for a virtual path inside a mount. The top bit
+/// keeps it apart from sequential [`NodeId`] values, but two paths can still
+/// hash to the same number, however unlikely.
 fn virtual_ino(tag: u64, components: &[Name]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ tag;
 
-    for component in components {
-        hash ^= 0xff;
+    let mut add = |byte: u8| {
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
 
-        for &byte in component {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+    for component in components {
+        // This is never in a name, so names can't run into each other.
+        add(b'/');
+        component.iter().copied().for_each(&mut add);
     }
 
     hash | (1 << 63)
@@ -111,59 +266,27 @@ fn virtual_ino(tag: u64, components: &[Name]) -> u64 {
 ///
 /// Virtual files report `len == 0` (matching Linux procfs and cgroup v2 files),
 /// while opening and reading them yields the full synthesized content.
-pub(crate) fn virtual_metadata(device: u64, ino: u64, entry: &VirtualEntry, time: Time) -> Stat {
-    let id = FileId::new(device, ino);
-    let owner = Some(Owner::process());
+fn virtual_metadata(id: FileId, content: &Content, seen: Seen) -> Stat {
+    let (kind, mode, len) = match content {
+        Content::Dir(..) => (Kind::Dir, 0o555, 0),
+        Content::File(..) => (Kind::File, 0o444, 0),
+        Content::Symlink(target) => (Kind::Symlink, 0o777, target.as_bytes().len() as u64),
+    };
 
-    match entry {
-        VirtualEntry::Dir => Stat {
-            kind: Kind::Dir,
-            directory: false,
-            len: 0,
-            mode: Some(0o555),
-            owner,
-            nlink: Some(1),
-            blocks: Some(0),
-            only_read: false,
-            attributes: None,
-            changed: time,
-            modified: time,
-            created: Some(time),
-            id,
-        },
-        VirtualEntry::File => Stat {
-            kind: Kind::File,
-            directory: false,
-            len: 0,
-            mode: Some(0o444),
-            owner,
-            nlink: Some(1),
-            blocks: Some(0),
-            only_read: false,
-            attributes: None,
-            changed: time,
-            modified: time,
-            created: Some(time),
-            id,
-        },
-        VirtualEntry::Symlink(target) => {
-            let len = target.as_bytes().len() as u64;
-            Stat {
-                kind: Kind::Symlink,
-                directory: false,
-                len,
-                mode: Some(0o777),
-                owner,
-                nlink: Some(1),
-                blocks: Some(blocks(len)),
-                only_read: false,
-                attributes: None,
-                changed: time,
-                modified: time,
-                created: Some(time),
-                id,
-            }
-        }
+    Stat {
+        kind,
+        directory: false,
+        len,
+        mode: Some(mode),
+        owner: Some(Owner::process()),
+        nlink: Some(1),
+        blocks: Some(blocks(len)),
+        only_read: false,
+        attributes: None,
+        changed: seen.modified,
+        modified: seen.modified,
+        created: Some(seen.created),
+        id,
     }
 }
 
@@ -221,51 +344,4 @@ pub(crate) fn split_relative(path: &Path) -> Option<Vec<Name>> {
     }
 
     Some(components)
-}
-
-/// Look up a component slice inside a raw file override map, synthesizing
-/// intermediate directories.
-pub(crate) fn raw_lookup(
-    raw: &BTreeMap<Vec<Name>, Vec<u8>>,
-    path: &[Name],
-) -> Option<VirtualEntry> {
-    if raw.contains_key(path) {
-        return Some(VirtualEntry::File);
-    }
-
-    if path.is_empty() {
-        return (!raw.is_empty()).then_some(VirtualEntry::Dir);
-    }
-
-    let is_prefix = raw
-        .keys()
-        .any(|key| key.len() > path.len() && key.get(..path.len()) == Some(path));
-    is_prefix.then_some(VirtualEntry::Dir)
-}
-
-/// Merge immediate children of `dir` from `raw` into `entries`, keeping raw
-/// files on top while avoiding overriding an existing structured non-directory
-/// with a synthetic raw directory.
-pub(crate) fn raw_children(
-    raw: &BTreeMap<Vec<Name>, Vec<u8>>,
-    dir: &[Name],
-    entries: &mut BTreeMap<Name, Kind>,
-) {
-    let depth = dir.len();
-
-    for key in raw.keys() {
-        if key.len() <= depth || key.get(..depth) != Some(dir) {
-            continue;
-        }
-
-        let Some(name) = key.get(depth) else {
-            continue;
-        };
-
-        if key.len() == depth.saturating_add(1) {
-            entries.insert(name.clone(), Kind::File);
-        } else {
-            entries.entry(name.clone()).or_insert(Kind::Dir);
-        }
-    }
 }

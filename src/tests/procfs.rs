@@ -661,3 +661,240 @@ fn platform_memory_forwards_add_procfs() {
             .contains("btime 1234")
     );
 }
+
+/// Check that everything below `dir` is the same thing by however it is looked
+/// at, and return where all of it is.
+pub(super) fn walk(fs: &unix::Filesystem, dir: &[u8]) -> Vec<(Vec<u8>, char)> {
+    let mut out = Vec::new();
+
+    for name in names(fs, dir) {
+        let path = [dir, b"/", &name].concat();
+        let entry = fs
+            .read_dir(dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.file_name() == name)
+            .unwrap();
+        let listed = entry.file_type().unwrap();
+        let metadata = fs.symlink_metadata(&path[..]).unwrap();
+        assert_eq!(listed, metadata.file_type(), "{path:?}");
+
+        if listed.is_symlink() {
+            assert!(fs.read_link(&path[..]).is_ok(), "{path:?}");
+            out.push((path, 'l'));
+            continue;
+        }
+
+        let mut file = fs.open(&path[..]).unwrap();
+        let read = file.read_to_end(&mut Vec::new());
+
+        if listed.is_dir() {
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::IsADirectory);
+            let below = walk(fs, &path);
+            out.push((path, 'd'));
+            out.extend(below);
+        } else {
+            read.unwrap();
+            assert_eq!(
+                fs.read_dir(&path[..]).err().map(|e| e.kind()),
+                Some(ErrorKind::NotADirectory)
+            );
+            out.push((path, 'f'));
+        }
+    }
+
+    out
+}
+
+#[test]
+fn raw_files_and_structured_entries_agree_however_they_are_looked_at() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_meminfo(Some(MemInfo::new(4096, 2048)));
+    procfs.set_loadavg(Some(LoadAvg::new(1.0, 1.0, 1.0)));
+    procfs.set_memory_pressure(Some(MemoryPressure::default()));
+    procfs.insert_process(1, Process::new().with_args(["/bin/a"]));
+    procfs.insert_process(2, Process::new().with_args(["/bin/b"]));
+    procfs.set_current_pid(Some(1));
+
+    // Below a structured file and a structured link.
+    procfs.set_raw(b"meminfo/sub", b"hidden".to_vec());
+    procfs.set_raw(b"self/sub", b"hidden".to_vec());
+    // In the place of a structured file, link and directory.
+    procfs.set_raw(b"loadavg", b"raw\n".to_vec());
+    procfs.set_raw(b"1/exe", b"raw\n".to_vec());
+    procfs.set_raw(b"2", b"raw\n".to_vec());
+    // In a structured directory, and below another raw file.
+    procfs.set_raw(b"pressure/cpu", b"raw\n".to_vec());
+    procfs.set_raw(b"pressure/cpu/sub", b"hidden".to_vec());
+    let fs = unix::Filesystem::from(mem);
+
+    let found = walk(&fs, b"/proc");
+    let found: Vec<(&str, char)> = found
+        .iter()
+        .map(|(path, kind)| (core::str::from_utf8(path).unwrap(), *kind))
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            ("/proc/1", 'd'),
+            ("/proc/1/cmdline", 'f'),
+            ("/proc/1/environ", 'f'),
+            ("/proc/1/exe", 'f'),
+            ("/proc/1/fd", 'd'),
+            ("/proc/1/stat", 'f'),
+            ("/proc/1/status", 'f'),
+            ("/proc/2", 'f'),
+            ("/proc/loadavg", 'f'),
+            ("/proc/meminfo", 'f'),
+            ("/proc/pressure", 'd'),
+            ("/proc/pressure/cpu", 'f'),
+            ("/proc/pressure/memory", 'f'),
+            ("/proc/self", 'l'),
+        ]
+    );
+
+    assert!(read_text(&fs, b"/proc/meminfo").starts_with("MemTotal:"));
+
+    for raw in [&b"/proc/loadavg"[..], b"/proc/1/exe", b"/proc/2"] {
+        assert_eq!(read_text(&fs, raw), "raw\n");
+    }
+
+    for (path, kind) in [
+        (&b"/proc/meminfo/sub"[..], ErrorKind::NotADirectory),
+        (b"/proc/pressure/cpu/sub", ErrorKind::NotADirectory),
+        (b"/proc/2/stat", ErrorKind::NotADirectory),
+        (b"/proc/self/sub", ErrorKind::NotFound),
+    ] {
+        assert_eq!(fs.metadata(path).unwrap_err().kind(), kind);
+        assert_eq!(fs.open(path).unwrap_err().kind(), kind);
+    }
+
+    procfs.remove_raw(b"2");
+    assert!(fs.is_file(b"/proc/2/stat"));
+}
+
+#[test]
+fn a_directory_that_a_raw_file_replaces_has_nothing_left_in_it() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.insert_process(1, Process::new());
+    let fs = unix::Filesystem::from(mem);
+
+    let mut entries = fs.read_dir(b"/proc/1").unwrap();
+    fs.set_current_dir(b"/proc/1").unwrap();
+    assert!(fs.is_file(b"stat"));
+
+    procfs.set_raw(b"1", b"raw".to_vec());
+    assert!(entries.next().is_none());
+    assert!(fs.metadata(b"stat").is_err());
+}
+
+#[test]
+fn names_with_any_byte_have_inodes_of_their_own() {
+    let mem = unix::Memory::new();
+    let procfs = mem.add_procfs(b"/proc").unwrap();
+    procfs.set_raw(b"a/b", b"".to_vec());
+    procfs.set_raw(b"a\xffb", b"".to_vec());
+
+    assert_ne!(
+        mem.metadata(b"/proc/a/b").unwrap().ino(),
+        mem.metadata(b"/proc/a\xffb").unwrap().ino()
+    );
+}
+
+#[test]
+fn times_only_move_when_what_is_there_changes() {
+    for clock in [Clock::manual(), Clock::frozen()] {
+        let mem = unix::Memory::new();
+        mem.set_clock(clock.clone());
+        let procfs = mem.add_procfs(b"/proc").unwrap();
+        procfs.set_meminfo(Some(MemInfo::new(4096, 2048)));
+        procfs.insert_process(1, Process::new());
+        let fs = unix::Filesystem::from(mem.clone());
+
+        let paths = [&b"/proc"[..], b"/proc/meminfo", b"/proc/1", b"/proc/1/stat"];
+        let modified = || paths.map(|path| fs.metadata(path).unwrap().modified());
+        let open = paths.map(|path| mem.open(path).unwrap());
+        let opened = || {
+            open.each_ref()
+                .map(|file| crate::file::stat(file).unwrap().modified())
+        };
+
+        let first = modified();
+        clock.advance(Duration::from_secs(10)).unwrap();
+        let time = clock.time();
+        assert_eq!(modified(), first);
+        assert_eq!(opened(), first);
+        assert_eq!(clock.time(), time, "looking is not a change");
+
+        // The same again is not a change, and neither is something else.
+        procfs.set_meminfo(Some(MemInfo::new(4096, 2048)));
+        procfs.clone().insert_process(2, Process::new());
+        let second = modified();
+        assert!(second[0] > first[0]);
+        assert_eq!(second[1..], first[1..]);
+        assert_eq!(opened(), second);
+
+        // Through a clone, with a clock that does not move or has gone back.
+        clock.set(std::time::UNIX_EPOCH).unwrap();
+        procfs.clone().set_meminfo(Some(MemInfo::new(4096, 1024)));
+        let third = modified();
+        assert!(third[1] > second[1]);
+        assert_eq!(
+            [third[0], third[2], third[3]],
+            [second[0], second[2], second[3]]
+        );
+        assert_eq!(opened(), third);
+
+        procfs.edit_process(1, |process| {
+            process.set_state('Z');
+        });
+        let fourth = modified();
+        assert!(fourth[3] > third[3]);
+        assert_eq!(fourth[..3], third[..3]);
+
+        // What was open is known as what it was once it is gone.
+        procfs.remove_process(1);
+        procfs.set_meminfo(None);
+        assert!(!fs.exists(b"/proc/meminfo"));
+        assert!(open[1].metadata().is_ok());
+        assert!(open[2].metadata().unwrap().is_dir());
+    }
+}
+
+#[cfg(feature = "staged")]
+#[test]
+fn staged_copy_only_conflicts_if_the_virtual_file_has_changed() {
+    for (clock, change) in [
+        (Clock::manual(), false),
+        (Clock::manual(), true),
+        (Clock::frozen(), true),
+    ] {
+        let base = unix::Memory::new();
+        base.set_clock(clock.clone());
+        let procfs = base.add_procfs(b"/proc").unwrap();
+        procfs.set_meminfo(Some(MemInfo::new(4096, 2048)));
+
+        let staged = unix::Staged::new(base.clone());
+        staged.copy(b"/proc/meminfo", b"/copy").unwrap();
+        clock.advance(Duration::from_secs(10)).unwrap();
+        // Which has nothing to do with what was copied.
+        procfs.insert_process(1, Process::new());
+
+        if change {
+            procfs.set_meminfo(Some(MemInfo::new(4096, 1024)));
+            let error = staged.apply().unwrap_err();
+            assert!(
+                matches!(&error.reason, crate::Reason::Changed(path) if path == Path::new("/proc/meminfo")),
+                "{error}"
+            );
+            assert!(!base.exists(b"/copy"));
+        } else {
+            staged.apply().unwrap();
+            let fs = unix::Filesystem::from(base);
+            assert_eq!(read_text(&fs, b"/copy"), read_text(&fs, b"/proc/meminfo"));
+        }
+    }
+}

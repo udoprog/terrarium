@@ -8,7 +8,6 @@
 
 use core::fmt::{self, Write as _};
 use core::net::{Ipv4Addr, Ipv6Addr};
-use core::ops::Bound;
 use std::sync::{Arc, Mutex};
 
 use alloc::collections::BTreeMap;
@@ -18,9 +17,7 @@ use alloc::vec::Vec;
 
 use crate::Kind;
 use crate::shared::guard;
-use crate::unix::memory::mount::{
-    Name, VirtualEntry, format_cpu_list, raw_children, raw_lookup, split_relative,
-};
+use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list, split_relative};
 use crate::unix::{Path, PathBuf};
 
 /// A handle to a structured virtual procfs mount.
@@ -2148,7 +2145,6 @@ fn format_locks(locks: &[ProcLock]) -> Vec<u8> {
 
 #[derive(Debug, Default)]
 struct ProcState {
-    revision: u64,
     current_pid: Option<u32>,
     processes: BTreeMap<u32, Process>,
     meminfo: Option<MemInfo>,
@@ -2158,14 +2154,10 @@ struct ProcState {
     tcp: Option<Vec<TcpEntry>>,
     tcp6: Option<Vec<Tcp6Entry>>,
     locks: Option<Vec<ProcLock>>,
-    raw: BTreeMap<Vec<Name>, Vec<u8>>,
+    raw: Raw,
 }
 
 impl ProcState {
-    fn touch(&mut self) {
-        self.revision = self.revision.saturating_add(1);
-    }
-
     fn ensure_current_process(&mut self) -> &mut Process {
         let pid = *self.current_pid.get_or_insert(1);
         self.processes.entry(pid).or_default()
@@ -2197,7 +2189,6 @@ impl ProcFs {
     pub fn set_current_pid(&self, pid: Option<u32>) {
         let mut state = guard(&self.inner);
         state.current_pid = pid;
-        state.touch();
     }
 
     /// Return the configured current process ID, if any.
@@ -2242,7 +2233,6 @@ impl ProcFs {
     pub fn set_parent_pid(&self, ppid: u32) {
         let mut state = guard(&self.inner);
         state.ensure_current_process().ppid = ppid;
-        state.touch();
     }
 
     /// Set or clear the current process's cgroup v2 path (`<mount>/self/cgroup`).
@@ -2271,14 +2261,12 @@ impl ProcFs {
         match cgroup {
             Some(cgroup) => {
                 state.ensure_current_process().cgroup = Some(cgroup.to_string());
-                state.touch();
             }
             None => {
                 if let Some(pid) = state.current_pid
                     && let Some(process) = state.processes.get_mut(&pid)
                 {
                     process.cgroup = None;
-                    state.touch();
                 }
             }
         }
@@ -2311,14 +2299,12 @@ impl ProcFs {
         match cpus {
             Some(cpus) => {
                 state.ensure_current_process().cpus_allowed = Some(cpus.to_vec());
-                state.touch();
             }
             None => {
                 if let Some(pid) = state.current_pid
                     && let Some(process) = state.processes.get_mut(&pid)
                 {
                     process.cpus_allowed = None;
-                    state.touch();
                 }
             }
         }
@@ -2340,7 +2326,6 @@ impl ProcFs {
     pub fn insert_process(&self, pid: u32, process: Process) {
         let mut state = guard(&self.inner);
         state.processes.insert(pid, process);
-        state.touch();
     }
 
     /// Mutate the process entry at `<mount>/<pid>` in place, returning `true`
@@ -2368,7 +2353,6 @@ impl ProcFs {
         match state.processes.get_mut(&pid) {
             Some(process) => {
                 f(process);
-                state.touch();
                 true
             }
             None => false,
@@ -2390,11 +2374,7 @@ impl ProcFs {
     /// # Ok::<(), std::io::Error>(())
     /// ```
     pub fn remove_process(&self, pid: u32) {
-        let mut state = guard(&self.inner);
-
-        if state.processes.remove(&pid).is_some() {
-            state.touch();
-        }
+        guard(&self.inner).processes.remove(&pid);
     }
 
     /// Add or replace an open file descriptor symlink at `<mount>/<pid>/fd/<fd>`.
@@ -2437,10 +2417,8 @@ impl ProcFs {
     pub fn remove_fd(&self, pid: u32, fd: u32) {
         let mut state = guard(&self.inner);
 
-        if let Some(process) = state.processes.get_mut(&pid)
-            && process.fds.remove(&fd).is_some()
-        {
-            state.touch();
+        if let Some(process) = state.processes.get_mut(&pid) {
+            process.fds.remove(&fd);
         }
     }
 
@@ -2464,7 +2442,6 @@ impl ProcFs {
     pub fn set_meminfo(&self, meminfo: Option<MemInfo>) {
         let mut state = guard(&self.inner);
         state.meminfo = meminfo;
-        state.touch();
     }
 
     /// Set or remove `<mount>/loadavg`.
@@ -2487,7 +2464,6 @@ impl ProcFs {
     pub fn set_loadavg(&self, loadavg: Option<LoadAvg>) {
         let mut state = guard(&self.inner);
         state.loadavg = loadavg;
-        state.touch();
     }
 
     /// Set or remove `<mount>/stat`.
@@ -2510,7 +2486,6 @@ impl ProcFs {
     pub fn set_stat(&self, stat: Option<ProcStat>) {
         let mut state = guard(&self.inner);
         state.stat = stat;
-        state.touch();
     }
 
     /// Set or remove `<mount>/pressure/memory`.
@@ -2533,7 +2508,6 @@ impl ProcFs {
     pub fn set_memory_pressure(&self, pressure: Option<MemoryPressure>) {
         let mut state = guard(&self.inner);
         state.memory_pressure = pressure;
-        state.touch();
     }
 
     /// Set or remove `<mount>/net/tcp`.
@@ -2557,7 +2531,6 @@ impl ProcFs {
     pub fn set_tcp(&self, entries: Option<Vec<TcpEntry>>) {
         let mut state = guard(&self.inner);
         state.tcp = entries;
-        state.touch();
     }
 
     /// Set or remove `<mount>/net/tcp6`.
@@ -2581,7 +2554,6 @@ impl ProcFs {
     pub fn set_tcp6(&self, entries: Option<Vec<Tcp6Entry>>) {
         let mut state = guard(&self.inner);
         state.tcp6 = entries;
-        state.touch();
     }
 
     /// Set or remove `<mount>/locks`.
@@ -2604,7 +2576,6 @@ impl ProcFs {
     pub fn set_locks(&self, locks: Option<Vec<ProcLock>>) {
         let mut state = guard(&self.inner);
         state.locks = locks;
-        state.touch();
     }
 
     /// Set raw bytes for an arbitrary mount-relative file path (creating
@@ -2634,8 +2605,7 @@ impl ProcFs {
         };
 
         let mut state = guard(&self.inner);
-        state.raw.insert(components, data.into());
-        state.touch();
+        state.raw.insert(components, Arc::new(data.into()));
         true
     }
 
@@ -2655,51 +2625,12 @@ impl ProcFs {
     /// ```
     pub fn remove_raw(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            let mut state = guard(&self.inner);
-
-            if state.raw.remove(&components).is_some() {
-                state.touch();
-            }
+            guard(&self.inner).raw.remove(&components);
         }
     }
 
-    pub(crate) fn lookup(&self, components: &[Name]) -> Option<VirtualEntry> {
-        let state = guard(&self.inner);
-
-        if let Some(entry) = raw_lookup(&state.raw, components) {
-            if matches!(entry, VirtualEntry::File) {
-                return Some(entry);
-            }
-
-            if state.lookup_structured(components).is_none() {
-                return Some(entry);
-            }
-        }
-
-        state.lookup_structured(components)
-    }
-
-    pub(crate) fn read(&self, components: &[Name]) -> Option<Vec<u8>> {
-        let state = guard(&self.inner);
-
-        if let Some(raw) = state.raw.get(components) {
-            return Some(raw.clone());
-        }
-
-        state.read_structured(components)
-    }
-
-    pub(crate) fn next_child(&self, dir: &[Name], after: Option<&[u8]>) -> Option<(Name, Kind)> {
-        let state = guard(&self.inner);
-        let mut entries = BTreeMap::new();
-        state.structured_children(dir, &mut entries);
-        raw_children(&state.raw, dir, &mut entries);
-
-        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
-        entries
-            .range::<[u8], _>((start, Bound::Unbounded))
-            .next()
-            .map(|(name, kind)| (name.clone(), *kind))
+    pub(crate) fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
+        f(&*guard(&self.inner))
     }
 }
 
@@ -2716,7 +2647,11 @@ fn parse_u32_name(name: &[u8]) -> Option<u32> {
     core::str::from_utf8(name).ok()?.parse::<u32>().ok()
 }
 
-impl ProcState {
+impl Tree for ProcState {
+    fn raw(&self) -> &Raw {
+        &self.raw
+    }
+
     fn lookup_structured(&self, components: &[Name]) -> Option<VirtualEntry> {
         match components {
             [] => Some(VirtualEntry::Dir),

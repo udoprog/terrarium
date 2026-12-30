@@ -299,3 +299,105 @@ fn platform_memory_forwards_add_sysfs() {
         "0,2-3\n"
     );
 }
+
+#[test]
+fn raw_files_and_structured_entries_agree_however_they_are_looked_at() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    sysfs.set_online_cpus(Some(&[0]));
+    sysfs.set_present_cpus(Some(&[0]));
+    sysfs.set_cgroup(b"a", Cgroup::new().with_memory_current(1));
+    sysfs.set_cgroup(b"a/b", Cgroup::new().with_memory_current(1));
+    // A cgroup that is called the same as a file of the one that it is in.
+    sysfs.set_cgroup(b"a/memory.current", Cgroup::new());
+
+    // Below a structured file, and in the place of a file and a directory.
+    sysfs.set_raw(b"devices/system/cpu/online/sub", b"hidden".to_vec());
+    sysfs.set_raw(b"devices/system/cpu/present", b"raw\n".to_vec());
+    sysfs.set_raw(b"fs/cgroup/a/b", b"raw\n".to_vec());
+    // In a structured directory.
+    sysfs.set_raw(b"devices/system/node/online", b"raw\n".to_vec());
+    let fs = unix::Filesystem::from(mem);
+
+    let found = super::procfs::walk(&fs, b"/sys");
+    let found: Vec<(&str, char)> = found
+        .iter()
+        .map(|(path, kind)| (core::str::from_utf8(path).unwrap(), *kind))
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            ("/sys/devices", 'd'),
+            ("/sys/devices/system", 'd'),
+            ("/sys/devices/system/cpu", 'd'),
+            ("/sys/devices/system/cpu/online", 'f'),
+            ("/sys/devices/system/cpu/present", 'f'),
+            ("/sys/devices/system/node", 'd'),
+            ("/sys/devices/system/node/online", 'f'),
+            ("/sys/fs", 'd'),
+            ("/sys/fs/cgroup", 'd'),
+            ("/sys/fs/cgroup/a", 'd'),
+            ("/sys/fs/cgroup/a/b", 'f'),
+            ("/sys/fs/cgroup/a/memory.current", 'd'),
+        ]
+    );
+
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/online"), "0\n");
+    assert_eq!(read_text(&fs, b"/sys/devices/system/cpu/present"), "raw\n");
+    assert_eq!(
+        fs.open(b"/sys/fs/cgroup/a/b/memory.current")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotADirectory
+    );
+}
+
+#[test]
+fn times_only_move_when_what_is_there_changes() {
+    let mem = unix::Memory::new();
+    let sysfs = mem.add_sysfs(b"/sys").unwrap();
+    sysfs.set_online_cpus(Some(&[0]));
+    sysfs.set_cgroup(b"a", Cgroup::new().with_memory_current(1));
+
+    let online = b"/sys/devices/system/cpu/online";
+    let current = b"/sys/fs/cgroup/a/memory.current";
+    let modified = |path: &[u8]| mem.metadata(path).unwrap().modified();
+    let (first_online, first_current) = (modified(online), modified(current));
+    assert_eq!(modified(online), first_online);
+
+    sysfs.clone().edit_cgroup(b"a", |cgroup| {
+        cgroup.set_memory_current(Some(2));
+    });
+    assert_eq!(modified(online), first_online);
+    let second_current = modified(current);
+    assert!(second_current > first_current);
+
+    sysfs.set_raw(b"fs/cgroup/a/memory.current", b"2\n".to_vec());
+    assert_eq!(modified(current), second_current);
+    sysfs.set_raw(b"fs/cgroup/a/memory.current", b"3\n".to_vec());
+    assert!(modified(current) > second_current);
+}
+
+#[cfg(feature = "staged")]
+#[test]
+fn staged_copy_only_conflicts_if_the_virtual_file_has_changed() {
+    for change in [false, true] {
+        let base = unix::Memory::new();
+        let sysfs = base.add_sysfs(b"/sys").unwrap();
+        sysfs.set_online_cpus(Some(&[0]));
+
+        let staged = unix::Staged::new(base.clone());
+        staged
+            .copy(b"/sys/devices/system/cpu/online", b"/copy")
+            .unwrap();
+        sysfs.set_possible_cpus(Some(&[0, 1]));
+
+        if change {
+            sysfs.set_online_cpus(Some(&[0, 1]));
+        }
+
+        assert_eq!(staged.apply().is_err(), change);
+        assert_eq!(base.exists(b"/copy"), !change);
+    }
+}

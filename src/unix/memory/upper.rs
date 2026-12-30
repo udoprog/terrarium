@@ -35,7 +35,7 @@ use crate::memory::file::{self, Access, Copied, Held, MemoryData, SharedFile};
 use crate::memory::lower::{Fresh, Lower, NoLower, Rely};
 
 #[cfg(feature = "memory")]
-use super::mount::{Mount, VirtualEntry, VirtualPath};
+use super::mount::{Content, Mount, Mounted, VirtualEntry, VirtualPath};
 use super::rules::{Rules, TrailingSeparators};
 #[cfg(feature = "memory")]
 use crate::unix::procfs::ProcFs;
@@ -137,7 +137,7 @@ where
     current_virtual: Option<Vec<Name>>,
     /// Virtual mounts attached to mountpoint directories.
     #[cfg(feature = "memory")]
-    mounts: HashMap<NodeId, Mount>,
+    mounts: HashMap<NodeId, Mounted>,
     locks: HashMap<NodeId, Arc<Locked>>,
     /// How many names here lead to a [`Node::Below`] that has been given or lost
     /// any since it was found, which is by one.
@@ -706,6 +706,45 @@ where
             },
             entry,
         ))
+    }
+
+    /// What is in a virtual entry, and what is known about it.
+    #[cfg(feature = "memory")]
+    fn virtual_metadata(&mut self, vp: &VirtualPath) -> io::Result<(Content, Stat)> {
+        let device = self.dir(vp.mount)?.device;
+        let now = || self.lower.now().unwrap_or_else(|| self.clock.now());
+
+        self.mounts
+            .get_mut(&vp.mount)
+            .and_then(|mount| mount.metadata(&vp.components, device, now))
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    /// What is known about what is at `location`.
+    fn location_metadata(&mut self, location: &Location) -> io::Result<Stat> {
+        match location {
+            Location::Node(id) => {
+                let metadata = self.metadata(*id)?;
+
+                // A mountpoint has the times of what is mounted there.
+                #[cfg(feature = "memory")]
+                if let Some(mount) = self.mounts.get_mut(id) {
+                    let now = || self.lower.now().unwrap_or_else(|| self.clock.now());
+
+                    if let Some((_, seen)) = mount.observe(&[], now) {
+                        return Ok(Stat {
+                            changed: seen.modified,
+                            modified: seen.modified,
+                            ..metadata
+                        });
+                    }
+                }
+
+                Ok(metadata)
+            }
+            #[cfg(feature = "memory")]
+            Location::Virtual(vp) => Ok(self.virtual_metadata(vp)?.1),
+        }
     }
 
     /// Whether something is the root of a filesystem that has been added, which
@@ -2310,7 +2349,7 @@ impl Upper {
         dir.device = device;
         dir.mode = Some(0o555);
         state.devices = device;
-        state.mounts.insert(id, mount);
+        state.mounts.insert(id, Mounted::new(mount));
         Ok(())
     }
 
@@ -2499,16 +2538,21 @@ where
         })
     }
 
-    /// A directory that is open, which is known about as what it is here
-    /// while it is still here, and as what it was when it was opened once it
-    /// is not, like in [`Self::below`].
-    fn directory(&self, opened: Stat, id: NodeId) -> File {
+    /// What is known about something that is open, which is what it is here
+    /// while it is still here, and what it was when it was opened once it is
+    /// not, like in [`Self::below`].
+    fn described(
+        &self,
+        opened: Stat,
+        location: Location,
+    ) -> impl Fn() -> io::Result<Stat> + Send + Sync + use<L> {
         let fs = self.clone();
 
-        file::directory(move || match guard(&fs.state).metadata(id) {
+        move || match guard(&fs.state).location_metadata(&location) {
+            Ok(metadata) if metadata.kind() != opened.kind() => Ok(opened),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(opened),
             result => result,
-        })
+        }
     }
 
     /// A file that is read through this, which fails when reads are made to.
@@ -2554,19 +2598,7 @@ where
         let loc = state.resolve_location(path, true)?;
         state.looked = state.looked.saturating_add(1);
 
-        match loc {
-            Location::Node(id) => state.metadata(id),
-            #[cfg(feature = "memory")]
-            Location::Virtual(vp) => {
-                let device = state.dir(vp.mount)?.device;
-                let now = state.now();
-                state
-                    .mounts
-                    .get(&vp.mount)
-                    .and_then(|mount| mount.metadata(&vp.components, device, now))
-                    .ok_or_else(|| ErrorKind::NotFound.into())
-            }
-        }
+        state.location_metadata(&loc)
     }
 
     pub(crate) fn file_name(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -2592,19 +2624,7 @@ where
         let loc = state.resolve_location(path, false)?;
         state.looked = state.looked.saturating_add(1);
 
-        match loc {
-            Location::Node(id) => state.metadata(id),
-            #[cfg(feature = "memory")]
-            Location::Virtual(vp) => {
-                let device = state.dir(vp.mount)?.device;
-                let now = state.now();
-                state
-                    .mounts
-                    .get(&vp.mount)
-                    .and_then(|mount| mount.metadata(&vp.components, device, now))
-                    .ok_or_else(|| ErrorKind::NotFound.into())
-            }
-        }
+        state.location_metadata(&loc)
     }
 
     pub(crate) fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
@@ -2745,28 +2765,13 @@ where
 
         #[cfg(feature = "memory")]
         if let Location::Virtual(vp) = loc {
-            let device = state.dir(vp.mount)?.device;
-            let now = state.now();
-            let mount = state.mounts.get(&vp.mount).cloned();
-            let Some(mount) = mount else {
-                return error(ErrorKind::NotFound);
-            };
-            let Some(entry) = mount.lookup(&vp.components) else {
-                return error(ErrorKind::NotFound);
-            };
-            let Some(stat) = mount.metadata(&vp.components, device, now) else {
-                return error(ErrorKind::NotFound);
-            };
+            let (content, stat) = state.virtual_metadata(&vp)?;
+            let described = self.described(stat, Location::Virtual(vp));
 
-            let file = match entry {
-                VirtualEntry::File => {
-                    let Some(bytes) = mount.read(&vp.components) else {
-                        return error(ErrorKind::NotFound);
-                    };
-                    crate::file::from_reader(bytes, Platform::Unix, move || Ok(stat))
-                }
-                VirtualEntry::Dir => file::directory(move || Ok(stat)),
-                VirtualEntry::Symlink(..) => return error(ErrorKind::NotFound),
+            let file = match content {
+                Content::File(bytes) => crate::file::from_reader(bytes, Platform::Unix, described),
+                Content::Dir(..) => file::directory(described),
+                Content::Symlink(..) => return error(ErrorKind::NotFound),
             };
 
             if let Some(opened) = &mut state.opened {
@@ -2782,14 +2787,14 @@ where
         };
 
         if state.is_mount(id) {
-            let stat = state.metadata(id)?;
+            let stat = state.location_metadata(&loc)?;
 
             if let Some(opened) = &mut state.opened {
                 opened.push(path::rooted(at));
             }
 
             drop(state);
-            return Ok(self.checked(file::directory(move || Ok(stat))));
+            return Ok(self.checked(file::directory(self.described(stat, loc))));
         }
 
         let mut below = false;
@@ -2800,7 +2805,7 @@ where
                 below = true;
                 state.lower.open(*origin)?
             }
-            Node::Dir(..) => self.directory(state.metadata(id)?, id),
+            Node::Dir(..) => file::directory(self.described(state.metadata(id)?, loc)),
             _ => return error(ErrorKind::IsADirectory),
         };
 
@@ -3051,14 +3056,14 @@ where
             },
             #[cfg(feature = "memory")]
             Location::Virtual(vp) => {
-                let Some(bytes) = state
+                let Some(Content::File(bytes)) = state
                     .mounts
                     .get(&vp.mount)
                     .and_then(|mount| mount.read(&vp.components))
                 else {
                     return error(ErrorKind::NotFound);
                 };
-                (file::memory(bytes), Some(0o444))
+                (MemoryData::Memory(bytes), Some(0o444))
             }
         };
 

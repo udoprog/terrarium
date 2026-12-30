@@ -7,7 +7,6 @@
 //! dynamically on read from the structured state held by [`SysFs`].
 
 use core::fmt::{self, Write as _};
-use core::ops::Bound;
 use std::sync::{Arc, Mutex};
 
 use alloc::collections::BTreeMap;
@@ -18,9 +17,7 @@ use alloc::vec::Vec;
 use crate::Kind;
 use crate::shared::guard;
 use crate::unix::Path;
-use crate::unix::memory::mount::{
-    Name, VirtualEntry, format_cpu_list, raw_children, raw_lookup, split_relative,
-};
+use crate::unix::memory::mount::{Name, Raw, Tree, VirtualEntry, format_cpu_list, split_relative};
 
 /// A handle to a structured virtual sysfs mount.
 ///
@@ -953,18 +950,11 @@ impl Cgroup {
 
 #[derive(Debug, Default)]
 struct SysState {
-    revision: u64,
     online_cpus: Option<Vec<usize>>,
     possible_cpus: Option<Vec<usize>>,
     present_cpus: Option<Vec<usize>>,
     cgroups: BTreeMap<Vec<Name>, Cgroup>,
-    raw: BTreeMap<Vec<Name>, Vec<u8>>,
-}
-
-impl SysState {
-    fn touch(&mut self) {
-        self.revision = self.revision.saturating_add(1);
-    }
+    raw: Raw,
 }
 
 impl SysFs {
@@ -994,7 +984,6 @@ impl SysFs {
     pub fn set_online_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
         state.online_cpus = cpus.map(<[usize]>::to_vec);
-        state.touch();
     }
 
     /// Set or remove `<mount>/devices/system/cpu/possible`.
@@ -1017,7 +1006,6 @@ impl SysFs {
     pub fn set_possible_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
         state.possible_cpus = cpus.map(<[usize]>::to_vec);
-        state.touch();
     }
 
     /// Set or remove `<mount>/devices/system/cpu/present`.
@@ -1040,7 +1028,6 @@ impl SysFs {
     pub fn set_present_cpus(&self, cpus: Option<&[usize]>) {
         let mut state = guard(&self.inner);
         state.present_cpus = cpus.map(<[usize]>::to_vec);
-        state.touch();
     }
 
     /// Insert or replace the cgroup at `<mount>/fs/cgroup/<path>`.
@@ -1075,7 +1062,6 @@ impl SysFs {
 
         let mut state = guard(&self.inner);
         state.cgroups.insert(components, cgroup);
-        state.touch();
         true
     }
 
@@ -1108,7 +1094,6 @@ impl SysFs {
         match state.cgroups.get_mut(&components) {
             Some(cgroup) => {
                 f(cgroup);
-                state.touch();
                 true
             }
             None => false,
@@ -1131,11 +1116,7 @@ impl SysFs {
     /// ```
     pub fn remove_cgroup(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()) {
-            let mut state = guard(&self.inner);
-
-            if state.cgroups.remove(&components).is_some() {
-                state.touch();
-            }
+            guard(&self.inner).cgroups.remove(&components);
         }
     }
 
@@ -1167,8 +1148,7 @@ impl SysFs {
         };
 
         let mut state = guard(&self.inner);
-        state.raw.insert(components, data.into());
-        state.touch();
+        state.raw.insert(components, Arc::new(data.into()));
         true
     }
 
@@ -1188,51 +1168,12 @@ impl SysFs {
     /// ```
     pub fn remove_raw(&self, path: impl AsRef<Path>) {
         if let Some(components) = split_relative(path.as_ref()).filter(|parts| !parts.is_empty()) {
-            let mut state = guard(&self.inner);
-
-            if state.raw.remove(&components).is_some() {
-                state.touch();
-            }
+            guard(&self.inner).raw.remove(&components);
         }
     }
 
-    pub(crate) fn lookup(&self, components: &[Name]) -> Option<VirtualEntry> {
-        let state = guard(&self.inner);
-
-        if let Some(entry) = raw_lookup(&state.raw, components) {
-            if matches!(entry, VirtualEntry::File) {
-                return Some(entry);
-            }
-
-            if state.lookup_structured(components).is_none() {
-                return Some(entry);
-            }
-        }
-
-        state.lookup_structured(components)
-    }
-
-    pub(crate) fn read(&self, components: &[Name]) -> Option<Vec<u8>> {
-        let state = guard(&self.inner);
-
-        if let Some(raw) = state.raw.get(components) {
-            return Some(raw.clone());
-        }
-
-        state.read_structured(components)
-    }
-
-    pub(crate) fn next_child(&self, dir: &[Name], after: Option<&[u8]>) -> Option<(Name, Kind)> {
-        let state = guard(&self.inner);
-        let mut entries = BTreeMap::new();
-        state.structured_children(dir, &mut entries);
-        raw_children(&state.raw, dir, &mut entries);
-
-        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
-        entries
-            .range::<[u8], _>((start, Bound::Unbounded))
-            .next()
-            .map(|(name, kind)| (name.clone(), *kind))
+    pub(crate) fn with_tree<T>(&self, f: impl FnOnce(&dyn Tree) -> T) -> T {
+        f(&*guard(&self.inner))
     }
 }
 
@@ -1249,6 +1190,12 @@ impl SysState {
         self.cgroups
             .keys()
             .any(|key| key.len() > rel.len() && key.get(..rel.len()) == Some(rel))
+    }
+}
+
+impl Tree for SysState {
+    fn raw(&self) -> &Raw {
+        &self.raw
     }
 
     fn lookup_structured(&self, components: &[Name]) -> Option<VirtualEntry> {
